@@ -20,6 +20,7 @@ def extract_archive(
             "tar",
             "--warning=no-unknown-keyword",
             "--extract",
+            "--no-same-owner",
             "--file",
             archive,
             "--directory",

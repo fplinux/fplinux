@@ -19,7 +19,7 @@ from .archives import extract_archive
 from .node_runtime import install_node_runtime, populate_npm_cache
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 
 @dataclass(frozen=True)
@@ -46,6 +46,23 @@ def _install_file(source: Path, destination: Path, *, mode: int = 0o644) -> None
     destination.chmod(mode)
 
 
+def _apk_add(selectors: Sequence[str]) -> None:
+    """Install APK packages, tolerating unmapped setuid ownership warnings."""
+
+    command = ["apk", "add", "--no-network", "--no-cache", *selectors]
+    result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.stdout:
+        print(result.stdout, end="")
+    if result.returncode == 0:
+        return
+    lines = result.stdout.splitlines()
+    warnings = [line for line in lines if line.startswith("WARNING:")]
+    fatal_errors = [line for line in lines if "ERROR:" in line or "error:" in line]
+    if result.returncode != 2 or not warnings or fatal_errors:
+        raise subprocess.CalledProcessError(result.returncode, command, output=result.stdout)
+    print("ignoring non-fatal APK ownership warnings", file=sys.stderr)
+
+
 def _prepare_system(declarations: dict[str, Any]) -> None:
     repositories = dict.fromkeys(
         record["url"].rsplit("/", 2)[0]
@@ -54,7 +71,7 @@ def _prepare_system(declarations: dict[str, Any]) -> None:
     )
     Path("/etc/apk/repositories").write_text("\n".join(repositories) + "\n", encoding="utf-8")
     selectors = [package for group in declarations["selection"]["apk_groups"] for package in group]
-    subprocess.run(["apk", "add", "--no-network", "--no-cache", *selectors], check=True)
+    _apk_add(selectors)
     subprocess.run(
         [sys.executable, "-B", "-c", "from clang import cindex; cindex.Index.create()"],
         check=True,
