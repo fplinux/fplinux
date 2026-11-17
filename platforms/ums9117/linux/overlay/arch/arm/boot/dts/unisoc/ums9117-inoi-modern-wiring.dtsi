@@ -4,11 +4,6 @@
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/leds/common.h>
 / {
-	memory@80200000 {
-		device_type = "memory";
-		reg = <0x80200000 0x03c00000>;
-	};
-
 	reserved-memory {
 		ranges;
 		#address-cells = <1>;

@@ -16,6 +16,11 @@
 #include "ums9117-inoi-modern-wiring.dtsi"
 
 / {
+	memory@80200000 {
+		device_type = "memory";
+		reg = <0x80200000 0x03c00000>;
+	};
+
 	soc {
 #include "ums9117-cm4-fm-lna-gpio90.dtsi"
 
