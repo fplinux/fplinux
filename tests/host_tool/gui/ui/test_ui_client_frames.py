@@ -59,6 +59,7 @@ def client_frames(
     sources = [
         "fplinux-ui.c",
         "fplinux-ui-marquee.c",
+        "fplinux-ui-ambient.c",
         "fplinux-ui-style.c",
         "fplinux-audio-client.c",
         "fplinux-ui-frame.c",

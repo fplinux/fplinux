@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /*
  * The application ABI of libfplinux-ui.so.1: exactly the functions declared
- * in the installed headers fplinux-ui.h, fplinux-ui-screen.h,
- * fplinux-ui-text.h, fplinux-ui-menu.h, fplinux-ui-prefs.h,
+ * in the installed headers fplinux-ui.h, fplinux-ui-ambient.h,
+ * fplinux-ui-screen.h, fplinux-ui-text.h, fplinux-ui-menu.h, fplinux-ui-prefs.h,
  * fplinux-ui-locale.h, fplinux-ui-symbol-picker.h, fplinux-ui-audio.h,
  * fplinux-ui-vibration.h, fplinux-ui-lights.h, fplinux-ui-frame.h, fplinux-rgb565.h,
  * fplinux-files-browse.h, fplinux-ui-file-picker.h, fplinux-ui-recent.h and
@@ -14,6 +14,19 @@
  */
 {
 global:
+	fplinux_ambient_clear_zones;
+	fplinux_ambient_create;
+	fplinux_ambient_destroy;
+	fplinux_ambient_frame;
+	fplinux_ambient_set_enabled;
+	fplinux_ambient_set_effect;
+	fplinux_ambient_set_scene;
+	fplinux_ambient_set_sink;
+	fplinux_ambient_set_zone;
+	fplinux_ambient_tick;
+	fplinux_ambient_trigger;
+	fplinux_ui_ambient;
+	fplinux_ui_set_ambient_enabled;
 	fplinux_rgb565_viewport_init;
 	fplinux_rgb565_transform;
 	fplinux_rgb565_map_point;
