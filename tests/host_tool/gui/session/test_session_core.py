@@ -116,6 +116,7 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
             str(APORT / "session-settings.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-settings-values.c"),
             str(APORT / "session-battery.c"),
+            str(APORT / "session-modem.c"),
             str(APORT / "session-clock.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-clock-model.c"),
             str(ROOT / "lib/fplinux/fplinux-ui-prefs.c"),
@@ -370,6 +371,7 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "battery-charger-wake-charged",
         "battery-charger-wake-low",
         "battery-charger-wake-critical",
+        "modem-status",
     ],
 )
 def test_session_manager_host_behavior(
