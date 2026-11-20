@@ -69,6 +69,12 @@ firmware = [
   { source = "inoi244-lte-calibration-protect.bin", destination = "fplinux/inoi244-lte-calibration-protect.bin", size = 466616 },
 ]
 
+[modem_dsp]
+firmware = [
+  { source = "inoi244-gsm-dsp.bin", destination = "ums9117/gsm_dsp.bin", size = 2654208 },
+  { source = "inoi244-lte-dsp.bin", destination = "ums9117/lte_dsp.bin", size = 3145728 },
+]
+
 [microsd]
 linux_patches = []
 
