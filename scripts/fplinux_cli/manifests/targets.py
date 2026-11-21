@@ -81,6 +81,7 @@ def load_target(
             *({"audio_profile"} if "audio_profile" in raw else set()),
             *({"fm_radio"} if "fm_radio" in raw else set()),
             *({"lte_calibration"} if "lte_calibration" in raw else set()),
+            *({"modem_dsp"} if "modem_dsp" in raw else set()),
             *({"wcn_firmware"} if "wcn_firmware" in raw else set()),
             *({"loader"} if "loader" in raw else set()),
             *({"nand"} if "nand" in raw else set()),
@@ -271,6 +272,12 @@ def load_target(
         device_data_groups["lte-calibration"] = firmware_array(
             lte["firmware"],
             "target LTE calibration firmware",
+        )
+    if "modem_dsp" in config:
+        modem = exact_table(config.pop("modem_dsp"), {"firmware"}, "target modem DSP")
+        device_data_groups["modem-dsp"] = firmware_array(
+            modem["firmware"],
+            "target modem DSP firmware",
         )
     if "wcn_firmware" in config:
         device_data_groups["wcn-firmware"] = wcn_firmware_declaration(config.pop("wcn_firmware"))
