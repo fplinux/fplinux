@@ -529,7 +529,8 @@ static void dsp_adx_init(struct ums9117_modem *modem)
 
 	memset_io(modem->adx, 0, 0x44);
 	memset_io(modem->adx + 0x44, 0, 0x34);
-	memset_io(modem->adx + 0x78, 0, 0x34);
+	/* Stock clears the full response queue: 4-byte header + 12 x 8 entries. */
+	memset_io(modem->adx + 0x78, 0, 0x64);
 	if (modem->dsp_ddr)
 		memset_io(modem->dsp_ddr + DSP_DDR_BUFFER_OFF, 0,
 			  DSP_DDR_BUFFER_SIZE);
