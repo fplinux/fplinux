@@ -114,6 +114,17 @@
 /* CP DAT_81147190 = 0x80448400; stored in AON_DSP_VEC as (addr >> 1). */
 #define DSP_VECTOR_VALUE (0x80448400U >> 1)
 
+/* AP-visible ADX window: the CP page table identity-maps VA 0xE400 to
+ * physical 0xE400 (small pages). The vendor 0x5001F800 is DSP-local and
+ * hangs the AP bus.
+ */
+#define DSP_ADX_PHYS 0x0000e400
+#define DSP_ADX_WINDOW_SIZE 0x2000
+#define DSP_ADX_CMD_IN 0x000
+#define DSP_ADX_CMD_OUT 0x002
+#define DSP_ADX_CMD0 0x004
+#define DSP_ADX_RESP_WINDOW 0x17ec
+
 /* LTE DSP on-chip share SRAM (vendor U-Boot sharklj1_modem.h):
  *   DSP_BOOT_IRAM_START  0x5001F000 (2K)
  *   LDSP_SHARE_MEM_START 0x5001F800 (10K)  <- CP ADX region [0xE400,0x10C00)
@@ -161,6 +172,7 @@ struct ums9117_modem {
 	void __iomem *gsm_virt;
 	void __iomem *lte_virt;
 	void __iomem *shared_virt;
+	void __iomem *adx;
 	struct regmap *aon_apb;
 	struct regmap *pmu_apb;
 	struct mbox_client mbox_client;
@@ -863,6 +875,53 @@ static ssize_t sram_probe_show(struct device *dev, struct device_attribute *attr
 
 static DEVICE_ATTR_RO(sram_probe);
 
+/*
+ * Enqueue command 5 (DSP version) on the ADX ring and ring the mailbox. The
+ * DSP increments the `out` index when it consumes the descriptor; the response
+ * window at 0xFBEC is dumped for the version payload.
+ */
+static ssize_t dsp_version_show(struct device *dev, struct device_attribute *attr,
+				char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 msg[2] = { 0, 0 };
+	u32 resp[8];
+	u16 in, out = 0;
+	int i, ret;
+
+	if (!modem->adx)
+		return sysfs_emit(buf, "no-window\n");
+	if (!modem->dsp_chan)
+		return sysfs_emit(buf, "no-mailbox\n");
+
+	writew(0, modem->adx + DSP_ADX_CMD_IN);
+	writew(0, modem->adx + DSP_ADX_CMD_OUT);
+	writew(5, modem->adx + DSP_ADX_CMD0);      /* command id */
+	writew(0, modem->adx + DSP_ADX_CMD0 + 2);  /* payload size */
+	writel(0, modem->adx + DSP_ADX_CMD0 + 4);  /* payload offset */
+	writew(1, modem->adx + DSP_ADX_CMD_IN);
+
+	ret = mbox_send_message(modem->dsp_chan, msg);
+	if (ret < 0)
+		return sysfs_emit(buf, "mbox-send=%d\n", ret);
+
+	for (i = 0; i < 500; i++) {
+		out = readw(modem->adx + DSP_ADX_CMD_OUT);
+		if (out == 1)
+			break;
+		udelay(200);
+	}
+	for (i = 0; i < 8; i++)
+		resp[i] = readl(modem->adx + DSP_ADX_RESP_WINDOW + 4 * i);
+	in = readw(modem->adx + DSP_ADX_CMD_IN);
+	return sysfs_emit(buf,
+			  "in=%u out=%u mbox=%d resp=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+			  in, out, ret, resp[0], resp[1], resp[2], resp[3],
+			  resp[4], resp[5], resp[6], resp[7]);
+}
+
+static DEVICE_ATTR_RO(dsp_version);
+
 
 static ssize_t chip_id_show(struct device *dev, struct device_attribute *attr,
 			    char *buf)
@@ -1156,6 +1215,7 @@ static struct attribute *status_attrs[] = {
 	&dev_attr_shared_e28.attr,
 	&dev_attr_apcdac_word.attr,
 	&dev_attr_sram_probe.attr,
+	&dev_attr_dsp_version.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
@@ -1196,6 +1256,7 @@ static struct attribute *modem_attrs[] = {
 	&dev_attr_shared_e28.attr,
 	&dev_attr_apcdac_word.attr,
 	&dev_attr_sram_probe.attr,
+	&dev_attr_dsp_version.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
@@ -1270,8 +1331,12 @@ static int ums9117_modem_probe(struct platform_device *pdev)
 			return -ENOMEM;
 	}
 
-	/* AON/PMU regmaps are optional so the loader still works without them. */
-	modem->aon_apb = syscon_regmap_lookup_by_phandle(dev->of_node,
+	/* AP-visible ADX window (identity-mapped at PA 0xE400). */
+	modem->adx = devm_ioremap(dev, DSP_ADX_PHYS, DSP_ADX_WINDOW_SIZE);
+	if (!modem->adx)
+		dev_warn(dev, "ADX window ioremap failed; ADX commands disabled\n");
+
+	/* AON/PMU regmaps are optional so the loader still works without them. */	modem->aon_apb = syscon_regmap_lookup_by_phandle(dev->of_node,
 							 "fplinux,aon-apb");
 	if (IS_ERR(modem->aon_apb))
 		modem->aon_apb = NULL;
