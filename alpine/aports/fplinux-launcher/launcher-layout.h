@@ -90,6 +90,26 @@ void fplinux_launcher_battery_layout(const struct fplinux_ui_profile_spec *spec,
 				     int width,
 				     struct fplinux_launcher_battery *battery);
 
+/* Five signal bars, at least 0 and at most 5 filled; the operator's left slot. */
+#define FPLINUX_LAUNCHER_SIGNAL_BARS 5
+
+struct fplinux_launcher_signal {
+	struct fplinux_launcher_rect bars[FPLINUX_LAUNCHER_SIGNAL_BARS];
+	/* The operator name's line in the status bar's left slot. */
+	struct fplinux_launcher_rect label;
+};
+
+/*
+ * Place the signal bars immediately left of the battery, bottom aligned and
+ * rising to the battery's height, and the operator label in the left slot
+ * between the lock glyph and the bars. A zero-width label means no room.
+ */
+void fplinux_launcher_signal_layout(const struct fplinux_ui_profile_spec *spec,
+				    int width,
+				    const struct fplinux_launcher_battery *battery,
+				    struct fplinux_launcher_signal *signal);
+
+
 /* A status glyph's square at x, centred above the divider. */
 struct fplinux_launcher_rect
 fplinux_launcher_status_glyph(const struct fplinux_ui_profile_spec *spec,

@@ -145,6 +145,48 @@ void fplinux_launcher_battery_layout(const struct fplinux_ui_profile_spec *spec,
 	}
 }
 
+/*
+ * The five signal bars sit immediately left of the battery, bottom aligned
+ * on the battery's bottom edge; the operator label fills the left slot.
+ */
+void fplinux_launcher_signal_layout(const struct fplinux_ui_profile_spec *spec,
+				    int width,
+				    const struct fplinux_launcher_battery *battery,
+				    struct fplinux_launcher_signal *signal)
+{
+	int bar_width = at_least(spec->battery_bar_width, 1);
+	int bar_height = at_least(spec->battery_bar_height, 1);
+	int gap = spec->gap_small;
+	int total = FPLINUX_LAUNCHER_SIGNAL_BARS * (bar_width + 1) - 1;
+	int right = battery->body.x - gap;
+	int left = right - total;
+	int bottom = battery->body.y + battery->body.height;
+	int label_x = spec->margin + spec->status_icon_size + gap;
+	int label_width = at_least(left - gap - label_x, 0);
+
+	/* Leave the centre of the bar to the clock. */
+	if (label_width > width / 3)
+		label_width = width / 3;
+
+	for (int i = 0; i < FPLINUX_LAUNCHER_SIGNAL_BARS; ++i) {
+		int height = at_least(
+			bar_height * (i + 1) / FPLINUX_LAUNCHER_SIGNAL_BARS, 1);
+
+		signal->bars[i] = (struct fplinux_launcher_rect){
+			.x = left + i * (bar_width + 1),
+			.y = bottom - height,
+			.width = bar_width,
+			.height = height,
+		};
+	}
+	signal->label = (struct fplinux_launcher_rect){
+		.x = label_x,
+		.y = fplinux_launcher_status_y(spec, spec->status_icon_size),
+		.width = label_width,
+		.height = spec->status_icon_size,
+	};
+}
+
 struct fplinux_launcher_rect
 fplinux_launcher_status_glyph(const struct fplinux_ui_profile_spec *spec, int x)
 {
