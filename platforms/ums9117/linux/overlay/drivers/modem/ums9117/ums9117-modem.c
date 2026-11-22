@@ -1176,6 +1176,50 @@ static ssize_t adx_alt_probe_show(struct device *dev,
 
 static DEVICE_ATTR_RO(adx_alt_probe);
 
+/*
+ * Read the DSP->ARM response queue at PA 0xE478 (offset 0x78 from the ADX
+ * window), captured from a stock boot:
+ *
+ *   +0 u16 in, +2 u16 out
+ *   +4 entry[12]: {u16 cmd; u16 len; u32 addr}
+ *
+ * The stock DSP writes the cmd-5 version response here and rings the mailbox.
+ * Reading `in` proves whether the Linux DSP produced any response even when
+ * the mailbox doorbell path is broken.
+ */
+static ssize_t rx_queue_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	int off = 0, i;
+
+	if (!modem->adx)
+		return sysfs_emit(buf, "no-window\n");
+
+	off += sysfs_emit_at(buf, off, "queue in=%u out=%u\n",
+			     readw(modem->adx + 0x78),
+			     readw(modem->adx + 0x7a));
+	for (i = 0; i < 12; i++) {
+		u16 cmd = readw(modem->adx + 0x7c + 8 * i);
+		u16 len = readw(modem->adx + 0x7e + 8 * i);
+		u32 addr = readl(modem->adx + 0x80 + 8 * i);
+
+		if (!cmd && !len && !addr)
+			continue;
+		off += sysfs_emit_at(
+			buf, off, "  slot %2d cmd=%#06x len=%u addr=%#010x\n",
+			i, cmd, len, addr);
+	}
+	off += sysfs_emit_at(buf, off, "resp %08x %08x %08x %08x\n",
+			     readl(modem->adx + DSP_ADX_RESP_WINDOW),
+			     readl(modem->adx + DSP_ADX_RESP_WINDOW + 4),
+			     readl(modem->adx + DSP_ADX_RESP_WINDOW + 8),
+			     readl(modem->adx + DSP_ADX_RESP_WINDOW + 12));
+	return off;
+}
+
+static DEVICE_ATTR_RO(rx_queue);
+
 
 static ssize_t chip_id_show(struct device *dev, struct device_attribute *attr,
 			    char *buf)
@@ -1473,6 +1517,7 @@ static struct attribute *status_attrs[] = {
 	&dev_attr_adx_boot.attr,
 	&dev_attr_adx_replay.attr,
 	&dev_attr_adx_alt_probe.attr,
+	&dev_attr_rx_queue.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
@@ -1517,6 +1562,7 @@ static struct attribute *modem_attrs[] = {
 	&dev_attr_adx_boot.attr,
 	&dev_attr_adx_replay.attr,
 	&dev_attr_adx_alt_probe.attr,
+	&dev_attr_rx_queue.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
