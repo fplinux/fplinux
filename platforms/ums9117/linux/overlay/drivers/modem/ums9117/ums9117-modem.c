@@ -41,6 +41,9 @@
 #include <linux/sysfs.h>
 #include <linux/unaligned.h>
 
+/* Replay table generated from the live stock boot trace. */
+#include "adx_replay_seq.h"
+
 #define GSM_MAGIC "V1GGE_Bugid__990513_"
 
 /* AON_APB (0x402e0000) offsets touched by the CP LTE ADX DSP init. */
@@ -941,6 +944,35 @@ static u16 adx_poll_out(struct ums9117_modem *modem, u16 want)
 }
 
 /*
+ * Send an arbitrary captured command. The stock descriptor points at the
+ * payload window at (0xE4E0 + pay); the payload bytes are in capture order
+ * and are written as little-endian words, reproducing the original ring.
+ */
+static int adx_send_blob(struct ums9117_modem *modem, u16 cmd, u16 size,
+			 const u8 *payload, u16 pay)
+{
+	u32 msg[2] = { 0, 0 };
+	u16 idx = readw(modem->adx + DSP_ADX_CMD_IN) & 7;
+	void __iomem *slot = modem->adx + DSP_ADX_CMD0 + 8 * idx;
+	int i;
+
+	for (i = 0; i < size; i += 4) {
+		u32 word = 0;
+		int n = size - i;
+
+		if (n > 4)
+			n = 4;
+		memcpy(&word, payload + i, n);
+		writel(word, modem->adx + DSP_ADX_CMD_PAYLOAD + pay + i);
+	}
+	writew(cmd, slot);
+	writew(size, slot + 2);
+	writel(pay, slot + 4);
+	writew((idx + 1) & 7, modem->adx + DSP_ADX_CMD_IN);
+	return mbox_send_message(modem->dsp_chan, msg);
+}
+
+/*
  * L1 start probe: the stock cold path waits for the DSP dspcmd handshake, and
  * the layer-1 start sends command 13 (payload 18 00 01 00 <arg> 00 00).
  * Send cmd 13 arg=1, then cmd 5 (DSP version), and report how far the DSP
@@ -1027,6 +1059,67 @@ static ssize_t adx_boot_show(struct device *dev, struct device_attribute *attr,
 }
 
 static DEVICE_ATTR_RO(adx_boot);
+
+/*
+ * Replay the captured stock boot TX stream (gist/gen_adx_replay.py). Each
+ * command is queued and the ring consumer index is polled; the replay stops
+ * after four consecutive commands the DSP did not consume, so an 8-entry ring
+ * wrap cannot hide a stalled DSP.
+ */
+static ssize_t adx_replay_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 resp[8];
+	u16 in, out, expect;
+	int i, j, sent = 0, stall = 0, mbox_err = 0, first_stall = -1;
+
+	if (!modem->adx)
+		return sysfs_emit(buf, "no-window\n");
+	if (!modem->dsp_chan)
+		return sysfs_emit(buf, "no-mailbox\n");
+
+	writew(0, modem->adx + DSP_ADX_CMD_IN);
+	writew(0, modem->adx + DSP_ADX_CMD_OUT);
+
+	for (i = 0; i < ADX_REPLAY_COUNT; i++) {
+		const struct adx_replay_entry *e = &adx_replay_seq[i];
+
+		if (adx_send_blob(modem, e->cmd, e->size,
+				  adx_replay_blob + e->off, e->pay))
+			mbox_err++;
+		sent++;
+
+		expect = (u16)((i + 1) & 7);
+		out = readw(modem->adx + DSP_ADX_CMD_OUT);
+		for (j = 0; j < 250; j++) {
+			if (out == expect)
+				break;
+			udelay(200);
+			out = readw(modem->adx + DSP_ADX_CMD_OUT);
+		}
+		if (out != expect) {
+			if (first_stall < 0)
+				first_stall = i;
+			if (++stall >= 4)
+				break;
+		} else {
+			stall = 0;
+		}
+	}
+
+	in = readw(modem->adx + DSP_ADX_CMD_IN);
+	out = readw(modem->adx + DSP_ADX_CMD_OUT);
+	for (i = 0; i < 8; i++)
+		resp[i] = readl(modem->adx + DSP_ADX_RESP_WINDOW + 4 * i);
+	return sysfs_emit(buf,
+			  "sent=%d/%d first_stall=%d out=%u in=%u mbox_err=%d rx=%u resp=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+			  sent, ADX_REPLAY_COUNT, first_stall, out, in, mbox_err,
+			  modem->mbox_rx_count, resp[0], resp[1], resp[2],
+			  resp[3], resp[4], resp[5], resp[6], resp[7]);
+}
+
+static DEVICE_ATTR_RO(adx_replay);
 
 
 static ssize_t chip_id_show(struct device *dev, struct device_attribute *attr,
@@ -1323,6 +1416,7 @@ static struct attribute *status_attrs[] = {
 	&dev_attr_sram_probe.attr,
 	&dev_attr_dsp_version.attr,
 	&dev_attr_adx_boot.attr,
+	&dev_attr_adx_replay.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
@@ -1365,6 +1459,7 @@ static struct attribute *modem_attrs[] = {
 	&dev_attr_sram_probe.attr,
 	&dev_attr_dsp_version.attr,
 	&dev_attr_adx_boot.attr,
+	&dev_attr_adx_replay.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
