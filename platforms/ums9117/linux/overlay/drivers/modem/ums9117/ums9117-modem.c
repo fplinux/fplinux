@@ -123,7 +123,16 @@
 #define DSP_ADX_CMD_IN 0x000
 #define DSP_ADX_CMD_OUT 0x002
 #define DSP_ADX_CMD0 0x004
+#define DSP_ADX_CMD_PAYLOAD 0x0e0
 #define DSP_ADX_RESP_WINDOW 0x17ec
+
+/* DSP DDR scratch buffer the stock zeroes in LTE_adx_InitInterface before the
+ * release (0x807EC440, 0x100 bytes). It is below the Linux memory node
+ * (0x80800000), so it is not Linux RAM.
+ */
+#define DSP_DDR_BUFFER_PHYS 0x807ec400
+#define DSP_DDR_BUFFER_OFF 0x40
+#define DSP_DDR_BUFFER_SIZE 0x100
 
 /* LTE DSP on-chip share SRAM (vendor U-Boot sharklj1_modem.h):
  *   DSP_BOOT_IRAM_START  0x5001F000 (2K)
@@ -173,6 +182,7 @@ struct ums9117_modem {
 	void __iomem *lte_virt;
 	void __iomem *shared_virt;
 	void __iomem *adx;
+	void __iomem *dsp_ddr;
 	struct regmap *aon_apb;
 	struct regmap *pmu_apb;
 	struct mbox_client mbox_client;
@@ -504,6 +514,23 @@ static void dsp_apply_apcdac(struct ums9117_modem *modem)
 	writel(intercept, modem->shared_virt + DSP_APCDAC_S_INTERCEPT_OFFSET);
 }
 
+/* LTE_adx_InitInterface() zeroes the ADX command/UL/response blocks and the
+ * DSP DDR scratch buffer before the release. The blocks are reachable at PA
+ * 0xE400 (identity-mapped), and the DDR buffer sits below Linux RAM.
+ */
+static void dsp_adx_init(struct ums9117_modem *modem)
+{
+	if (!modem->adx)
+		return;
+
+	memset_io(modem->adx, 0, 0x44);
+	memset_io(modem->adx + 0x44, 0, 0x34);
+	memset_io(modem->adx + 0x78, 0, 0x34);
+	if (modem->dsp_ddr)
+		memset_io(modem->dsp_ddr + DSP_DDR_BUFFER_OFF, 0,
+			  DSP_DDR_BUFFER_SIZE);
+}
+
 static void dsp_init_shared_page(struct ums9117_modem *modem)
 {
 	if (!modem->shared_virt)
@@ -526,6 +553,7 @@ static void dsp_init_shared_page(struct ums9117_modem *modem)
 
 	writel(modem->chip_id, modem->shared_virt + DSP_CHIP_ID_OFFSET);
 	dsp_apply_apcdac(modem);
+	dsp_adx_init(modem);
 
 	dev_info(modem->dev,
 		 "DSP shared context: chip_id=0x%08x apcdac_word=0x%08x%s\n",
@@ -876,17 +904,106 @@ static ssize_t sram_probe_show(struct device *dev, struct device_attribute *attr
 static DEVICE_ATTR_RO(sram_probe);
 
 /*
- * Enqueue command 5 (DSP version) on the ADX ring and ring the mailbox. The
- * DSP increments the `out` index when it consumes the descriptor; the response
- * window at 0xFBEC is dumped for the version payload.
+ * Enqueue one ADX command on the ring and ring the doorbell. The descriptor
+ * layout (stock adx_tx_enqueue) is: u16 cmd at +4, u16 size at +6, u32
+ * payload offset at +8, with the descriptor slot at 8*index. The payload is
+ * written at the start of the command window (0xE4E0, off 0).
+ */
+static int adx_send_cmd(struct ums9117_modem *modem, u16 cmd, u16 size,
+			const u32 *payload, int words)
+{
+	u32 msg[2] = { 0, 0 };
+	u16 idx = readw(modem->adx + DSP_ADX_CMD_IN) & 7;
+	void __iomem *slot = modem->adx + DSP_ADX_CMD0 + 8 * idx;
+	int i;
+
+	for (i = 0; i < words; i++)
+		writel(payload[i], modem->adx + DSP_ADX_CMD_PAYLOAD + 4 * i);
+	writew(cmd, slot);
+	writew(size, slot + 2);
+	writel(0, slot + 4);
+	writew((idx + 1) & 7, modem->adx + DSP_ADX_CMD_IN);
+	return mbox_send_message(modem->dsp_chan, msg);
+}
+
+static u16 adx_poll_out(struct ums9117_modem *modem, u16 want)
+{
+	u16 out = 0;
+	int i;
+
+	for (i = 0; i < 500; i++) {
+		out = readw(modem->adx + DSP_ADX_CMD_OUT);
+		if (out == want)
+			break;
+		udelay(200);
+	}
+	return out;
+}
+
+/*
+ * L1 start probe: the stock cold path waits for the DSP dspcmd handshake, and
+ * the layer-1 start sends command 13 (payload 18 00 01 00 <arg> 00 00).
+ * Send cmd 13 arg=1, then cmd 5 (DSP version), and report how far the DSP
+ * consumes the ring plus the response window.
  */
 static ssize_t dsp_version_show(struct device *dev, struct device_attribute *attr,
 				char *buf)
 {
 	struct ums9117_modem *modem = dev_get_drvdata(dev);
-	u32 msg[2] = { 0, 0 };
+	u32 start_payload[2] = { 0x00010018, 1 };
 	u32 resp[8];
-	u16 in, out = 0;
+	u16 in, out1, out2;
+	int ret, ret2 = 0;
+
+	if (!modem->adx)
+		return sysfs_emit(buf, "no-window\n");
+	if (!modem->dsp_chan)
+		return sysfs_emit(buf, "no-mailbox\n");
+
+	writew(0, modem->adx + DSP_ADX_CMD_IN);
+	writew(0, modem->adx + DSP_ADX_CMD_OUT);
+
+	ret = adx_send_cmd(modem, 13, 8, start_payload, 2);
+	out1 = adx_poll_out(modem, 1);
+
+	ret2 = adx_send_cmd(modem, 5, 0, NULL, 0);
+	out2 = adx_poll_out(modem, 2);
+	in = readw(modem->adx + DSP_ADX_CMD_IN);
+
+	{
+		int i;
+
+		for (i = 0; i < 8; i++)
+			resp[i] = readl(modem->adx + DSP_ADX_RESP_WINDOW + 4 * i);
+	}
+	return sysfs_emit(buf,
+			  "in=%u out13=%u out5=%u mbox=%d/%d resp=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+			  in, out1, out2, ret, ret2, resp[0], resp[1], resp[2],
+			  resp[3], resp[4], resp[5], resp[6], resp[7]);
+}
+
+static DEVICE_ATTR_RO(dsp_version);
+
+/*
+ * Stock LTE L1 start configuration captured from the live ADX ring on
+ * 2026-11-22 (cmd 0, size 120). The DSP consumed both stock startup commands,
+ * so replaying this on the Linux-booted DSP is the Gate-2 experiment.
+ */
+static const u32 l1_start_config[30] = {
+	[0] = 0x55550001,
+	[1] = 0x00000036,
+	[3] = 0x000703e3,
+	[4] = 0x00834000,
+	[28] = 0x00000001,
+	[29] = 0x00000001,
+};
+
+static ssize_t adx_boot_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 resp[8];
+	u16 in, out;
 	int i, ret;
 
 	if (!modem->adx)
@@ -896,31 +1013,20 @@ static ssize_t dsp_version_show(struct device *dev, struct device_attribute *att
 
 	writew(0, modem->adx + DSP_ADX_CMD_IN);
 	writew(0, modem->adx + DSP_ADX_CMD_OUT);
-	writew(5, modem->adx + DSP_ADX_CMD0);      /* command id */
-	writew(0, modem->adx + DSP_ADX_CMD0 + 2);  /* payload size */
-	writel(0, modem->adx + DSP_ADX_CMD0 + 4);  /* payload offset */
-	writew(1, modem->adx + DSP_ADX_CMD_IN);
-
-	ret = mbox_send_message(modem->dsp_chan, msg);
-	if (ret < 0)
-		return sysfs_emit(buf, "mbox-send=%d\n", ret);
-
-	for (i = 0; i < 500; i++) {
-		out = readw(modem->adx + DSP_ADX_CMD_OUT);
-		if (out == 1)
-			break;
-		udelay(200);
-	}
+	for (i = 0; i < 30; i++)
+		writel(l1_start_config[i], modem->adx + DSP_ADX_CMD_PAYLOAD + 4 * i);
+	ret = adx_send_cmd(modem, 0, 120, NULL, 0);
+	out = adx_poll_out(modem, 1);
+	in = readw(modem->adx + DSP_ADX_CMD_IN);
 	for (i = 0; i < 8; i++)
 		resp[i] = readl(modem->adx + DSP_ADX_RESP_WINDOW + 4 * i);
-	in = readw(modem->adx + DSP_ADX_CMD_IN);
 	return sysfs_emit(buf,
-			  "in=%u out=%u mbox=%d resp=%08x %08x %08x %08x %08x %08x %08x %08x\n",
-			  in, out, ret, resp[0], resp[1], resp[2], resp[3],
-			  resp[4], resp[5], resp[6], resp[7]);
+			  "in=%u out=%u mbox=%d rx=%u resp=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+			  in, out, ret, modem->mbox_rx_count, resp[0], resp[1],
+			  resp[2], resp[3], resp[4], resp[5], resp[6], resp[7]);
 }
 
-static DEVICE_ATTR_RO(dsp_version);
+static DEVICE_ATTR_RO(adx_boot);
 
 
 static ssize_t chip_id_show(struct device *dev, struct device_attribute *attr,
@@ -1216,6 +1322,7 @@ static struct attribute *status_attrs[] = {
 	&dev_attr_apcdac_word.attr,
 	&dev_attr_sram_probe.attr,
 	&dev_attr_dsp_version.attr,
+	&dev_attr_adx_boot.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
@@ -1257,6 +1364,7 @@ static struct attribute *modem_attrs[] = {
 	&dev_attr_apcdac_word.attr,
 	&dev_attr_sram_probe.attr,
 	&dev_attr_dsp_version.attr,
+	&dev_attr_adx_boot.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
@@ -1335,6 +1443,9 @@ static int ums9117_modem_probe(struct platform_device *pdev)
 	modem->adx = devm_ioremap(dev, DSP_ADX_PHYS, DSP_ADX_WINDOW_SIZE);
 	if (!modem->adx)
 		dev_warn(dev, "ADX window ioremap failed; ADX commands disabled\n");
+	modem->dsp_ddr = devm_ioremap(dev, DSP_DDR_BUFFER_PHYS, 0x200);
+	if (!modem->dsp_ddr)
+		dev_warn(dev, "DSP DDR buffer ioremap failed\n");
 
 	/* AON/PMU regmaps are optional so the loader still works without them. */	modem->aon_apb = syscon_regmap_lookup_by_phandle(dev->of_node,
 							 "fplinux,aon-apb");
