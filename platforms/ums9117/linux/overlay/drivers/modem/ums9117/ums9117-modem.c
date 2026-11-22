@@ -51,8 +51,6 @@
 #define AON_CLK_EB 0x130 /* APB_RST2; bit16 = WTLCP_LDSP_CORE_SRST (active high) */
 #define AON_DSP_VEC 0x248 /* WTLCP_LDSP_BOOT_VECTOR */
 #define AON_MISC_CFG 0x6c /* AON_REG_PROT; 0x9620 unlocks the LDSP registers */
-#define AON_DSP_VEC2 0x250 /* stock reads 0x18000200 after a working boot */
-#define AON_DSP_VEC2_STS 0x254
 
 /* PMU_APB (0x402b0000) offsets written by pmu_dsp_cfg_80c25904(1).
  *
@@ -702,7 +700,6 @@ static int dsp_power_on(struct ums9117_modem *modem)
 
 	{
 		u32 aon_ctrl = 0, aon_vec = 0, aon_clk = 0, aon_misc = 0;
-		u32 aon_vec2 = 0, aon_vec2_sts = 0;
 		u32 pmu_n44 = 0, pmu_ncc = 0, pmu_n34 = 0, pmu_rst = 0;
 		u32 e00 = readl(modem->shared_virt + DSP_NV_STUB_OFFSET);
 		u32 e04 = readl(modem->shared_virt + 0xe04);
@@ -713,8 +710,6 @@ static int dsp_power_on(struct ums9117_modem *modem)
 
 		regmap_read(modem->aon_apb, AON_DSP_CTRL, &aon_ctrl);
 		regmap_read(modem->aon_apb, AON_DSP_VEC, &aon_vec);
-		regmap_read(modem->aon_apb, AON_DSP_VEC2, &aon_vec2);
-		regmap_read(modem->aon_apb, AON_DSP_VEC2_STS, &aon_vec2_sts);
 		regmap_read(modem->aon_apb, AON_CLK_EB, &aon_clk);
 		regmap_read(modem->aon_apb, AON_MISC_CFG, &aon_misc);
 		regmap_read(modem->pmu_apb, PMU_WTLCP_SYS_CFG, &pmu_n44);
@@ -734,9 +729,6 @@ static int dsp_power_on(struct ums9117_modem *modem)
 			modem->dev,
 			"DSP regs: aon[24c]=0x%08x aon[248]=0x%08x aon[130]=0x%08x aon[06c]=0x%08x\n",
 			aon_ctrl, aon_vec, aon_clk, aon_misc);
-		dev_info(modem->dev,
-			"DSP vec2: aon[250]=0x%08x aon[254]=0x%08x (stock 0x18000200/0x1)\n",
-			aon_vec2, aon_vec2_sts);
 		dev_info(
 			modem->dev,
 			"DSP pmu normal: [0044]=0x%08x [00cc]=0x%08x [0034]=0x%08x [00b0]=0x%08x\n",
