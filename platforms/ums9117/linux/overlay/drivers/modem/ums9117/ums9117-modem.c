@@ -32,6 +32,7 @@
 #include <linux/mfd/syscon.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/nvmem-consumer.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
@@ -43,32 +44,104 @@
 #define GSM_MAGIC "V1GGE_Bugid__990513_"
 
 /* AON_APB (0x402e0000) offsets touched by the CP LTE ADX DSP init. */
-#define AON_DSP_CTRL 0x24c /* bit0 toggled around DSP start */
-#define AON_CLK_EB 0x130 /* bit16 = DSP clock enable */
-#define AON_DSP_VEC 0x248 /* DSP boot/vector value */
-#define AON_MISC_CFG 0x6c /* OR 0x9620 during init */
+#define AON_DSP_CTRL 0x24c /* bit0 = WTLCP_LDSP_BOOT */
+#define AON_CLK_EB 0x130 /* APB_RST2; bit16 = WTLCP_LDSP_CORE_SRST (active high) */
+#define AON_DSP_VEC 0x248 /* WTLCP_LDSP_BOOT_VECTOR */
+#define AON_MISC_CFG 0x6c /* AON_REG_PROT; 0x9620 unlocks the LDSP registers */
 
-/* PMU_APB (0x402b0000) offsets written by FUN_80c25904(1). */
-#define PMU_DSP_CLK_EB0 0x2044
-#define PMU_DSP_CFG 0x20cc
-#define PMU_DSP_CLK_EB1 0x2034
+/* PMU_APB (0x402b0000) offsets written by pmu_dsp_cfg_80c25904(1).
+ *
+ * SPRD PMU exposes each register in three banks: the read/write register at
+ * +0x0000, the write-one-to-set alias at +0x1000 and the write-one-to-clear
+ * alias at +0x2000. The stock DSP code uses the clear aliases to release the
+ * WTLCP power domains. Register names and bit meanings come from the vendor
+ * U-Boot pmu_apb.h (arch-sharkle/chip_sharkle): each PD_*_CFG has
+ * bit25 = FORCE_SHUTDOWN and bit24 = AUTO_SHUTDOWN_EN. Those aliases are
+ * write-only, so read back the normal registers for diagnostics.
+ */
+#define PMU_WTLCP_SYS_CFG 0x0044 /* PD_WTLCP_SYS_CFG */
+#define PMU_LDSP_CFG 0x0034 /* PD_WTLCP_LDSP_CFG (LTE DSP) */
+#define PMU_SLEEP_CTRL 0x00cc /* WTLCP_FORCE_DEEP_SLEEP = bit17 */
+#define PMU_PD_FORCE_SHUTDOWN BIT(25)
+#define PMU_PD_AUTO_SHUTDOWN_EN BIT(24)
+#define PMU_SET_BANK 0x1000
+#define PMU_CLEAR_BANK 0x2000
+
+/* REG_PMU_APB_CP_SOFT_RST (0x00b0). The boot ROM leaves the whole WTLCP
+ * subsystem and the DSP subsystem in soft reset: cold state is 0x107
+ * (bit0 WTLCP_SOFT_RST, bit2 WTLCP_DSP_SYS_SRST, bit8 SP_SYS_SOFT_RST).
+ * CP FUN_80C25928 releases them with a single clear-bank write of 5 before
+ * the LDSP core reset is deasserted. Without it the DSP never fetches an
+ * instruction, even though PMU reports the LDSP power domain as ON.
+ */
+#define PMU_CP_SOFT_RST 0x00b0
+#define PMU_WTLCP_SOFT_RST BIT(0)
+#define PMU_WTLCP_DSP_SYS_SRST BIT(2)
 
 /* LTE DSP shared-memory page (0x80447000). */
 /* FUN_811c2414 writes the NV-derived configuration word here. */
 #define DSP_NV_STUB_OFFSET 0xe00
 #define DSP_READY_OFFSET 0xe14
 #define DSP_READY_MAGIC 0x22222222
+/* The LTE DSP image writes this to e14 from its cold-boot path (the store is
+ * visible in the image as "0x55555555 -> 0x40223f0a"). It is the only
+ * positive proof that the core actually executed; the stock CP only waits
+ * for DSP_READY_MAGIC on the wake/re-init path, never on first power-on.
+ */
+#define DSP_COLD_MAGIC 0x55555555
 #define DSP_READY_POLLS 100
 #define DSP_READY_DELAY_MS 10
 
+/* LTE_adx_InitInterface (0x80d8903a) fills the rest of the shared page before
+ * dsp_init_cold_dd8(): mode word 0, AON chip id and the two APCDAC
+ * slope/intercept pairs.
+ */
+#define DSP_MODE_OFFSET 0xe0c
+#define DSP_CHIP_ID_OFFSET 0xe18
+#define DSP_APCDAC_P_SLOPE_OFFSET 0xe1c
+#define DSP_APCDAC_P_INTERCEPT_OFFSET 0xe20
+#define DSP_APCDAC_S_SLOPE_OFFSET 0xe24
+#define DSP_APCDAC_S_INTERCEPT_OFFSET 0xe28
+
+/* Get_APCDAC_Slope_And_Intercept: efuse block 24, slope=(w>>19)&0xfff,
+ * intercept=w>>6 (drv_rf_ic.c). The kernel efuse nvmem exposes it at 0x60.
+ */
+#define DSP_APCDAC_EFUSE_OFFSET 0x60
+#define DSP_APCDAC_SLOPE_SHIFT 19
+#define DSP_APCDAC_SLOPE_MASK 0xfff
+#define DSP_APCDAC_INTERCEPT_SHIFT 6
+
 /* CP DAT_81147190 = 0x80448400; stored in AON_DSP_VEC as (addr >> 1). */
 #define DSP_VECTOR_VALUE (0x80448400U >> 1)
+
+/* LTE DSP on-chip share SRAM (vendor U-Boot sharklj1_modem.h):
+ *   DSP_BOOT_IRAM_START  0x5001F000 (2K)
+ *   LDSP_SHARE_MEM_START 0x5001F800 (10K)  <- CP ADX region [0xE400,0x10C00)
+ *   TGDSP_SHARE_MEM_START 0x50022000 (4K)
+ * The stock CP reaches this SRAM through its own MMU at VA 0xE400, but the AP
+ * cannot alias it physically: a read at 0x5001F000 raises "external abort on
+ * non-linefetch" (2026-11-22). Publish the ADX window through the DSP host
+ * bridge/MMU, not a direct ioremap.
+ *
+ * ADX control-block layout (from the same runtime capture):
+ *   0xE400 command block (0x44): u16 in, u16 out, 8 x 8-byte descriptors
+ *   0xE444 UL data block (0x34)
+ *   0xE478 response block (0x34)
+ *   0xE4E0 command payload, 0xFBEC response payload
+ */
+
 
 /* CP FUN_811c2458 stages 55 NV records contiguously at 0x80670000 (offset
  * 0x228000 inside the 0x80448000 LTE load window) for 456124 bytes.
  */
 #define LTE_NV_STAGE_OFFSET 0x228000
 #define LTE_NV_STAGE_SIZE 456124
+
+/* The stock CP downloader (FUN_80BC699A) copies exactly this many bytes of the
+ * LTE DSP image; the prepared container is padded to 0x300000 with a small
+ * trailer that is not part of the DSP image.
+ */
+#define LTE_IMAGE_COPY_SIZE 0x2E4000
 
 #define LTEC_MAGIC "LTEC"
 #define LTEC_VERSION 1
@@ -78,6 +151,8 @@ struct dsp_image {
 	phys_addr_t phys;
 	size_t region;
 	size_t header;
+	/* Exact byte count the stock CP copies, 0 to use the whole file. */
+	size_t limit;
 };
 
 struct ums9117_modem {
@@ -99,6 +174,12 @@ struct ums9117_modem {
 	bool nv_e00_hi_set;
 	u32 nv_e04_mask;
 	bool nv_e04_mask_set;
+	/* Shared-page calibration context (LTE_adx_InitInterface). */
+	struct nvmem_cell *apcdac_cell;
+	u32 apcdac_word;
+	bool apcdac_word_set;
+	u32 chip_id;
+	bool chip_id_set;
 	bool gsm_loaded;
 	bool lte_loaded;
 	bool lte_nv_staged;
@@ -147,6 +228,12 @@ static int load_one(struct ums9117_modem *modem, const struct dsp_image *img,
 
 	payload = fw->data + img->header;
 	len = fw->size - img->header;
+	if (img->limit && len > img->limit) {
+		dev_info(modem->dev,
+			 "%s: copying %zu of %zu bytes (stock CP size)\n",
+			 img->name, img->limit, len);
+		len = img->limit;
+	}
 	if (len > img->region) {
 		dev_warn(modem->dev, "%s truncated to region (%zu > %zu)\n",
 			 img->name, len, img->region);
@@ -382,6 +469,59 @@ static int dsp_handshake(struct ums9117_modem *modem)
 	return -ETIMEDOUT;
 }
 
+/* Fill the APCDAC/chip-id fields of the LTE shared page exactly like the stock
+ * LTE_adx_InitInterface() does before dsp_init_cold_dd8(). The DSP startup code
+ * reads this context, so leaving the page uninitialised leaves random DDR
+ * values where the firmware expects RF compensation data.
+ */
+static void dsp_apply_apcdac(struct ums9117_modem *modem)
+{
+	u32 slope = 0, intercept = 0;
+
+	if (!modem->shared_virt)
+		return;
+
+	if (modem->apcdac_word_set) {
+		slope = (modem->apcdac_word >> DSP_APCDAC_SLOPE_SHIFT) &
+			DSP_APCDAC_SLOPE_MASK;
+		intercept = modem->apcdac_word >> DSP_APCDAC_INTERCEPT_SHIFT;
+	}
+
+	writel(slope, modem->shared_virt + DSP_APCDAC_P_SLOPE_OFFSET);
+	writel(intercept, modem->shared_virt + DSP_APCDAC_P_INTERCEPT_OFFSET);
+	writel(slope, modem->shared_virt + DSP_APCDAC_S_SLOPE_OFFSET);
+	writel(intercept, modem->shared_virt + DSP_APCDAC_S_INTERCEPT_OFFSET);
+}
+
+static void dsp_init_shared_page(struct ums9117_modem *modem)
+{
+	if (!modem->shared_virt)
+		return;
+
+	writel(0, modem->shared_virt + DSP_MODE_OFFSET);
+
+	if (!modem->apcdac_word_set && modem->apcdac_cell) {
+		size_t len = 0;
+		void *data;
+
+		data = nvmem_cell_read(modem->apcdac_cell, &len);
+		if (!IS_ERR_OR_NULL(data) && len >= sizeof(u32)) {
+			memcpy(&modem->apcdac_word, data, sizeof(u32));
+			modem->apcdac_word_set = true;
+		}
+		if (!IS_ERR_OR_NULL(data))
+			kfree(data);
+	}
+
+	writel(modem->chip_id, modem->shared_virt + DSP_CHIP_ID_OFFSET);
+	dsp_apply_apcdac(modem);
+
+	dev_info(modem->dev,
+		 "DSP shared context: chip_id=0x%08x apcdac_word=0x%08x%s\n",
+		 modem->chip_id, modem->apcdac_word,
+		 modem->apcdac_word_set ? "" : " (no efuse value)");
+}
+
 static int dsp_power_on(struct ums9117_modem *modem)
 {
 	int ret;
@@ -394,6 +534,13 @@ static int dsp_power_on(struct ums9117_modem *modem)
 	/* Align with stock cold path: FUN_81146c24 in FUN_81146c3a then
 	 * FUN_80c25904(1), before FUN_811c2458/810d1230/release in caller.
 	 */
+	/* LTE_adx_InitInterface primes the shared page. The ADX control blocks
+	 * cannot be touched from the AP: the CP's low 0xE400 window is a
+	 * CP-MMU view of the DSP share SRAM, and a direct 0x5001F000 access
+	 * aborts on non-linefetch. The DSP brings its own rings up; publishing
+	 * them needs the DSP host bridge, still to be wired. */
+	dsp_init_shared_page(modem);
+
 	/* FUN_81146c24: clear DSP start bit, enable DSP clock. */
 	ret = regmap_update_bits(modem->aon_apb, AON_DSP_CTRL, BIT(0), 0);
 	if (ret)
@@ -402,17 +549,38 @@ static int dsp_power_on(struct ums9117_modem *modem)
 	if (ret)
 		return ret;
 
-	/* FUN_80c25904(1): PMU DSP clock/power configuration. */
-	ret = regmap_write(modem->pmu_apb, PMU_DSP_CLK_EB0, 0x02000000);
+	/* pmu_dsp_cfg_80c25904(1), in exactly the stock store order:
+	 *   0x402b2044 = 0x02000000  clear WTLCP_SYS FORCE_SHUTDOWN
+	 *   0x402b2044 = 0x01000000  clear WTLCP_SYS AUTO_SHUTDOWN_EN
+	 *   0x402b20cc = 0x00020000  clear WTLCP_FORCE_DEEP_SLEEP
+	 *   0x402b2034 = 0x03000000  clear LDSP FORCE_SHUTDOWN/AUTO_SHUTDOWN_EN
+	 * The two +0x2044 writes are distinct one-shot clear operations: the
+	 * compiler emits both, but Hex-Rays drops the first as a dead store, so
+	 * do not merge them into a single 0x03000000 write.
+	 */
+	ret = regmap_write(modem->pmu_apb,
+			   PMU_CLEAR_BANK + PMU_WTLCP_SYS_CFG,
+			   PMU_PD_FORCE_SHUTDOWN);
 	if (ret)
 		return ret;
-	ret = regmap_write(modem->pmu_apb, PMU_DSP_CLK_EB0, 0x01000000);
+	/* CP FUN_80C25928: release WTLCP_SOFT_RST and WTLCP_DSP_SYS_SRST.
+	 * Boot leaves 0x107 here, which keeps the DSP core in reset.
+	 */
+	ret = regmap_write(modem->pmu_apb, PMU_CLEAR_BANK + PMU_CP_SOFT_RST,
+			   PMU_WTLCP_SOFT_RST | PMU_WTLCP_DSP_SYS_SRST);
 	if (ret)
 		return ret;
-	ret = regmap_write(modem->pmu_apb, PMU_DSP_CFG, 0x00020000);
+	ret = regmap_write(modem->pmu_apb,
+			   PMU_CLEAR_BANK + PMU_WTLCP_SYS_CFG,
+			   PMU_PD_AUTO_SHUTDOWN_EN);
 	if (ret)
 		return ret;
-	ret = regmap_write(modem->pmu_apb, PMU_DSP_CLK_EB1, 0x03000000);
+	ret = regmap_write(modem->pmu_apb, PMU_CLEAR_BANK + PMU_SLEEP_CTRL,
+			   BIT(17));
+	if (ret)
+		return ret;
+	ret = regmap_write(modem->pmu_apb, PMU_CLEAR_BANK + PMU_LDSP_CFG,
+			   PMU_PD_FORCE_SHUTDOWN | PMU_PD_AUTO_SHUTDOWN_EN);
 	if (ret)
 		return ret;
 
@@ -454,9 +622,27 @@ static int dsp_power_on(struct ums9117_modem *modem)
 	if (modem->dsp_chan)
 		dev_info(modem->dev, "DSP mailbox channel bound (target 3)\n");
 
+	/* Give the DSP a moment to publish its cold-boot marker. This is the
+	 * first time the core is known to fetch instructions; the stock CP
+	 * does not wait here, so keep the timeout short.
+	 */
+	{
+		int i;
+		u32 e14 = 0;
+
+		for (i = 0; i < 20; i++) {
+			e14 = readl(modem->shared_virt + DSP_READY_OFFSET);
+			if (e14 == DSP_COLD_MAGIC || e14 == DSP_READY_MAGIC)
+				break;
+			mdelay(10);
+		}
+		dev_info(modem->dev, "DSP alive=%d e14=0x%08x\n",
+			 e14 == DSP_COLD_MAGIC || e14 == DSP_READY_MAGIC, e14);
+	}
+
 	{
 		u32 aon_ctrl = 0, aon_vec = 0, aon_clk = 0, aon_misc = 0;
-		u32 pmu_2044 = 0, pmu_20cc = 0, pmu_2034 = 0;
+		u32 pmu_n44 = 0, pmu_ncc = 0, pmu_n34 = 0, pmu_rst = 0;
 		u32 e00 = readl(modem->shared_virt + DSP_NV_STUB_OFFSET);
 		u32 e04 = readl(modem->shared_virt + 0xe04);
 		u32 e08 = readl(modem->shared_virt + 0xe08);
@@ -468,9 +654,10 @@ static int dsp_power_on(struct ums9117_modem *modem)
 		regmap_read(modem->aon_apb, AON_DSP_VEC, &aon_vec);
 		regmap_read(modem->aon_apb, AON_CLK_EB, &aon_clk);
 		regmap_read(modem->aon_apb, AON_MISC_CFG, &aon_misc);
-		regmap_read(modem->pmu_apb, PMU_DSP_CLK_EB0, &pmu_2044);
-		regmap_read(modem->pmu_apb, PMU_DSP_CFG, &pmu_20cc);
-		regmap_read(modem->pmu_apb, PMU_DSP_CLK_EB1, &pmu_2034);
+		regmap_read(modem->pmu_apb, PMU_WTLCP_SYS_CFG, &pmu_n44);
+		regmap_read(modem->pmu_apb, PMU_SLEEP_CTRL, &pmu_ncc);
+		regmap_read(modem->pmu_apb, PMU_LDSP_CFG, &pmu_n34);
+		regmap_read(modem->pmu_apb, PMU_CP_SOFT_RST, &pmu_rst);
 		dev_info(
 			modem->dev,
 			"DSP power-on done; ready=%d magic=0x%08x e00=0x%08x e04=0x%08x nv_staged=%d\n",
@@ -486,8 +673,8 @@ static int dsp_power_on(struct ums9117_modem *modem)
 			aon_ctrl, aon_vec, aon_clk, aon_misc);
 		dev_info(
 			modem->dev,
-			"DSP pmu: [2044]=0x%08x [20cc]=0x%08x [2034]=0x%08x\n",
-			pmu_2044, pmu_20cc, pmu_2034);
+			"DSP pmu normal: [0044]=0x%08x [00cc]=0x%08x [0034]=0x%08x [00b0]=0x%08x\n",
+			pmu_n44, pmu_ncc, pmu_n34, pmu_rst);
 	}
 	/* Cold start is complete here: the CP does not wait for a ready magic
 	 * on the first boot path. Use the "handshake" attribute for the re-init
@@ -626,6 +813,62 @@ SHARED_ATTR(shared_e18, 0xe18);
 SHARED_ATTR(shared_e1c, 0xe1c);
 SHARED_ATTR(shared_e20, 0xe20);
 SHARED_ATTR(shared_e24, 0xe24);
+SHARED_ATTR(shared_e28, 0xe28);
+
+static ssize_t apcdac_word_show(struct device *dev, struct device_attribute *attr,
+				char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "0x%08x\n", modem->apcdac_word);
+}
+
+static ssize_t apcdac_word_store(struct device *dev,
+				 struct device_attribute *attr, const char *buf,
+				 size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 value;
+	int ret;
+
+	ret = kstrtou32(buf, 0, &value);
+	if (ret)
+		return ret;
+	modem->apcdac_word = value;
+	modem->apcdac_word_set = true;
+	dsp_apply_apcdac(modem);
+	return count;
+}
+
+static DEVICE_ATTR_RW(apcdac_word);
+
+
+static ssize_t chip_id_show(struct device *dev, struct device_attribute *attr,
+			    char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "0x%08x\n", modem->chip_id);
+}
+
+static ssize_t chip_id_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 value;
+	int ret;
+
+	ret = kstrtou32(buf, 0, &value);
+	if (ret)
+		return ret;
+	modem->chip_id = value;
+	modem->chip_id_set = true;
+	if (modem->shared_virt)
+		writel(value, modem->shared_virt + DSP_CHIP_ID_OFFSET);
+	return count;
+}
+
+static DEVICE_ATTR_RW(chip_id);
 
 static ssize_t mbox_rx_count_show(struct device *dev,
 				   struct device_attribute *attr, char *buf)
@@ -889,6 +1132,9 @@ static struct attribute *status_attrs[] = {
 	&dev_attr_shared_e1c.attr,
 	&dev_attr_shared_e20.attr,
 	&dev_attr_shared_e24.attr,
+	&dev_attr_shared_e28.attr,
+	&dev_attr_apcdac_word.attr,
+	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
 	NULL,
@@ -925,6 +1171,9 @@ static struct attribute *modem_attrs[] = {
 	&dev_attr_shared_e1c.attr,
 	&dev_attr_shared_e20.attr,
 	&dev_attr_shared_e24.attr,
+	&dev_attr_shared_e28.attr,
+	&dev_attr_apcdac_word.attr,
+	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
 	&dev_attr_load.attr,
@@ -960,6 +1209,7 @@ static int ums9117_modem_probe(struct platform_device *pdev)
 		return -ENODEV;
 	modem->lte.phys = res->start;
 	modem->lte.region = resource_size(res);
+	modem->lte.limit = LTE_IMAGE_COPY_SIZE;
 
 	/* A bulk image copy into System RAM would corrupt the running kernel and
 	 * hard-reset the phone. Refuse to probe unless both DSP windows are
@@ -1021,7 +1271,11 @@ static int ums9117_modem_probe(struct platform_device *pdev)
 	{
 		u32 header;
 
-		modem->gsm.header = 0x80; /* V1GGE_Bugid header */
+		/* CP FUN_80BC6990/80BC6994 loads the GSM partition raw (header
+		 * included) at 0x80100000 for 0x300000 bytes, so do not skip the
+		 * V1GGE_Bugid header here: the DSP entry expects it in place.
+		 */
+		modem->gsm.header = 0;
 		modem->lte.header = 0; /* raw CEVA image */
 		if (!of_property_read_u32(dev->of_node, "fplinux,gsm-header",
 					  &header))
@@ -1029,6 +1283,9 @@ static int ums9117_modem_probe(struct platform_device *pdev)
 		if (!of_property_read_u32(dev->of_node, "fplinux,lte-header",
 					  &header))
 			modem->lte.header = header;
+		if (!of_property_read_u32(dev->of_node,
+					  "fplinux,lte-copy-size", &header))
+			modem->lte.limit = header;
 	}
 
 	if (of_property_read_string(dev->of_node, "firmware-name-gsm",
@@ -1053,6 +1310,19 @@ static int ums9117_modem_probe(struct platform_device *pdev)
 	if (!of_property_read_u32(dev->of_node, "fplinux,dsp-nv-e04-mask",
 				  &modem->nv_e04_mask))
 		modem->nv_e04_mask_set = true;
+
+	/* APCDAC calibration word (efuse block 24) and AON chip id, both copied
+	 * into the LTE shared page before the DSP starts.
+	 */
+	if (!of_property_read_u32(dev->of_node, "fplinux,chip-id",
+				  &modem->chip_id))
+		modem->chip_id_set = true;
+	modem->apcdac_cell = nvmem_cell_get(dev, "apcdac");
+	if (IS_ERR(modem->apcdac_cell)) {
+		dev_warn(dev, "APCDAC efuse cell unavailable: %ld\n",
+			 PTR_ERR(modem->apcdac_cell));
+		modem->apcdac_cell = NULL;
+	}
 
 	platform_set_drvdata(pdev, modem);
 
@@ -1083,6 +1353,8 @@ out_status:
 out_mbox:
 	if (modem->dsp_chan)
 		mbox_free_channel(modem->dsp_chan);
+	if (modem->apcdac_cell)
+		nvmem_cell_put(modem->apcdac_cell);
 	return ret;
 }
 
@@ -1094,6 +1366,8 @@ static void ums9117_modem_remove(struct platform_device *pdev)
 	destroy_status(modem);
 	if (modem->dsp_chan)
 		mbox_free_channel(modem->dsp_chan);
+	if (modem->apcdac_cell)
+		nvmem_cell_put(modem->apcdac_cell);
 }
 
 static const struct of_device_id ums9117_modem_of_match[] = {

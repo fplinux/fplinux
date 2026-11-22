@@ -46,6 +46,17 @@
 			reg = <0x80447000 0x00001000>;
 			no-map;
 		};
+
+		/*
+		 * Capture-only reservation (remove after the ADX ring anchor is
+		 * known): keeps the stock CP's ring pointers (*0x81790dc0 /
+		 * *0x81790dc4) intact across a warm reset so they can be read
+		 * back from Linux.
+		 */
+		cp_globals: cp-globals@81700000 {
+			reg = <0x81700000 0x00100000>;
+			no-map;
+		};
 	};
 
 	soc {
@@ -59,6 +70,12 @@
 			/* CP FUN_81146dd8 registers target 3 (MBOX_DSP_CMD). */
 			mbox-names = "dsp";
 			mboxes = <&mailbox 3>;
+			nvmem-cells = <&apcdac>;
+			nvmem-cell-names = "apcdac";
+			/* Stock CP copies (0x81732268) to shared +0xe18. FDL1
+			 * reports CHIP ID = 0x98180001 for this target.
+			 */
+			fplinux,chip-id = <0x98180001>;
 			reg-names = "dsp-gsm", "dsp-lte", "dsp-shared";
 			fplinux,aon-apb = <&aon_apb>;
 			fplinux,pmu-apb = <&pmu_apb>;
