@@ -185,6 +185,7 @@ struct ums9117_modem {
 	void __iomem *lte_virt;
 	void __iomem *shared_virt;
 	void __iomem *adx;
+	void __iomem *adx_alt;
 	void __iomem *dsp_ddr;
 	struct regmap *aon_apb;
 	struct regmap *pmu_apb;
@@ -1121,6 +1122,60 @@ static ssize_t adx_replay_show(struct device *dev,
 
 static DEVICE_ATTR_RO(adx_replay);
 
+/*
+ * Send the first captured boot command through the alternate 32-bit host
+ * window at PA 0x8040e400 and watch the DSP consume it. This tests whether the
+ * DSP's ADX ring view is the 32-bit window rather than PA 0xe400.
+ */
+static ssize_t adx_alt_probe_show(struct device *dev,
+				  struct device_attribute *attr, char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	const struct adx_replay_entry *e = &adx_replay_seq[0];
+	const u8 *payload = adx_replay_blob + e->off;
+	u32 msg[2] = { 0, 0 };
+	void __iomem *alt = modem->adx_alt;
+	u32 resp[8];
+	u16 out = 0;
+	int i, ret;
+
+	if (!alt)
+		return sysfs_emit(buf, "no-alt-window\n");
+	if (!modem->dsp_chan)
+		return sysfs_emit(buf, "no-mailbox\n");
+
+	writew(0, alt + DSP_ADX_CMD_IN);
+	writew(0, alt + DSP_ADX_CMD_OUT);
+	for (i = 0; i < e->size; i += 4) {
+		u32 word = 0;
+		int n = e->size - i;
+
+		if (n > 4)
+			n = 4;
+		memcpy(&word, payload + i, n);
+		writel(word, alt + DSP_ADX_CMD_PAYLOAD + e->pay + i);
+	}
+	writew(e->cmd, alt + DSP_ADX_CMD0);
+	writew(e->size, alt + DSP_ADX_CMD0 + 2);
+	writel(e->pay, alt + DSP_ADX_CMD0 + 4);
+	writew(1, alt + DSP_ADX_CMD_IN);
+	ret = mbox_send_message(modem->dsp_chan, msg);
+	for (i = 0; i < 500; i++) {
+		out = readw(alt + DSP_ADX_CMD_OUT);
+		if (out == 1)
+			break;
+		udelay(200);
+	}
+	for (i = 0; i < 8; i++)
+		resp[i] = readl(alt + DSP_ADX_RESP_WINDOW + 4 * i);
+	return sysfs_emit(buf,
+			  "alt out=%u mbox=%d rx=%u resp=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+			  out, ret, modem->mbox_rx_count, resp[0], resp[1], resp[2],
+			  resp[3], resp[4], resp[5], resp[6], resp[7]);
+}
+
+static DEVICE_ATTR_RO(adx_alt_probe);
+
 
 static ssize_t chip_id_show(struct device *dev, struct device_attribute *attr,
 			    char *buf)
@@ -1417,6 +1472,7 @@ static struct attribute *status_attrs[] = {
 	&dev_attr_dsp_version.attr,
 	&dev_attr_adx_boot.attr,
 	&dev_attr_adx_replay.attr,
+	&dev_attr_adx_alt_probe.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
@@ -1460,6 +1516,7 @@ static struct attribute *modem_attrs[] = {
 	&dev_attr_dsp_version.attr,
 	&dev_attr_adx_boot.attr,
 	&dev_attr_adx_replay.attr,
+	&dev_attr_adx_alt_probe.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
@@ -1538,6 +1595,10 @@ static int ums9117_modem_probe(struct platform_device *pdev)
 	modem->adx = devm_ioremap(dev, DSP_ADX_PHYS, DSP_ADX_WINDOW_SIZE);
 	if (!modem->adx)
 		dev_warn(dev, "ADX window ioremap failed; ADX commands disabled\n");
+	/* Alternate 32-bit host window used by the stock ADX command region. */
+	modem->adx_alt = devm_ioremap(dev, 0x8040e400, DSP_ADX_WINDOW_SIZE);
+	if (!modem->adx_alt)
+		dev_warn(dev, "ADX alt window ioremap failed\n");
 	modem->dsp_ddr = devm_ioremap(dev, DSP_DDR_BUFFER_PHYS, 0x200);
 	if (!modem->dsp_ddr)
 		dev_warn(dev, "DSP DDR buffer ioremap failed\n");
