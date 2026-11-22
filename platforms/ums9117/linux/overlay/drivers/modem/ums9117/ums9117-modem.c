@@ -118,12 +118,11 @@
  *   DSP_BOOT_IRAM_START  0x5001F000 (2K)
  *   LDSP_SHARE_MEM_START 0x5001F800 (10K)  <- CP ADX region [0xE400,0x10C00)
  *   TGDSP_SHARE_MEM_START 0x50022000 (4K)
- * The stock CP reaches this SRAM through its own MMU at VA 0xE400, but the AP
- * cannot alias it physically: a read at 0x5001F000 raises "external abort on
- * non-linefetch" (2026-11-22). Publish the ADX window through the DSP host
- * bridge/MMU, not a direct ioremap.
+ * Those are the DSP-local addresses. The AP cannot use them (0x5001F800 hangs
+ * the bus); the CP page table identity-maps the window at PA 0xE400, so Linux
+ * ioremaps 0xE400. Validated 2026-11-22: the first word reads 0 (idle ring).
  *
- * ADX control-block layout (from the same runtime capture):
+ * ADX control-block layout at PA 0xE400:
  *   0xE400 command block (0x44): u16 in, u16 out, 8 x 8-byte descriptors
  *   0xE444 UL data block (0x34)
  *   0xE478 response block (0x34)
@@ -842,6 +841,28 @@ static ssize_t apcdac_word_store(struct device *dev,
 
 static DEVICE_ATTR_RW(apcdac_word);
 
+/*
+ * One-shot probe of the DSP share SRAM after the DSP is powered. The CP's
+ * page table identity-maps VA 0xE400 to physical 0xE400 (the low 64 KB are
+ * small pages), so that is the AP-visible ADX window; 0x5001F800 is the
+ * DSP-local view and hangs the AP bus. A single read keeps a fault bounded
+ * to this attribute instead of a loop.
+ */
+static ssize_t sram_probe_show(struct device *dev, struct device_attribute *attr,
+			       char *buf)
+{
+	void __iomem *probe = ioremap(0x0000e400, 4);
+	u32 value;
+
+	if (!probe)
+		return sysfs_emit(buf, "no-map\n");
+	value = readl(probe);
+	iounmap(probe);
+	return sysfs_emit(buf, "0x%08x\n", value);
+}
+
+static DEVICE_ATTR_RO(sram_probe);
+
 
 static ssize_t chip_id_show(struct device *dev, struct device_attribute *attr,
 			    char *buf)
@@ -1134,6 +1155,7 @@ static struct attribute *status_attrs[] = {
 	&dev_attr_shared_e24.attr,
 	&dev_attr_shared_e28.attr,
 	&dev_attr_apcdac_word.attr,
+	&dev_attr_sram_probe.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
@@ -1173,6 +1195,7 @@ static struct attribute *modem_attrs[] = {
 	&dev_attr_shared_e24.attr,
 	&dev_attr_shared_e28.attr,
 	&dev_attr_apcdac_word.attr,
+	&dev_attr_sram_probe.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
