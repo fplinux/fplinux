@@ -212,7 +212,13 @@ def _install_node(tools: Mapping[str, ToolInput], resources: Path, temporary: Pa
 def _install_cross_aliases() -> None:
     directory = Path("/usr/local/bin")
     directory.mkdir(parents=True, exist_ok=True)
-    executables = {"cc": "clang", "c++": "clang++", "ld": "ld.lld"}
+    triplet = "armv7-alpine-linux-musleabihf"
+    # clang selects the target from the argv[0] prefix, but neither abuild nor
+    # clang supplies the target sysroot: abuild only uses CBUILDROOT for apk.
+    # Wrap the C/C++ drivers so configure/make links resolve the sysroot's
+    # crtbeginS.o and -lgcc (probe.py passes the same flags explicitly).
+    compilers = {"cc": "clang", "c++": "clang++"}
+    executables = {"ld": "ld.lld"}
     for name in (
         "ar",
         "nm",
@@ -226,11 +232,21 @@ def _install_cross_aliases() -> None:
     ):
         executables[name] = f"arm-none-eabi-{name}"
     for name, executable in executables.items():
-        (directory / f"armv7-alpine-linux-musleabihf-{name}").symlink_to(f"/usr/bin/{executable}")
-    machine = subprocess.check_output(
-        ["armv7-alpine-linux-musleabihf-cc", "-dumpmachine"], text=True
-    ).strip()
-    if machine != "armv7-alpine-linux-musleabihf":
+        (directory / f"{triplet}-{name}").symlink_to(f"/usr/bin/{executable}")
+    for name, executable in compilers.items():
+        wrapper = directory / f"{triplet}-{name}"
+        if wrapper.is_symlink() or wrapper.exists():
+            wrapper.unlink()
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            f"exec /usr/bin/{executable} --target={triplet} "
+            '--sysroot="${CBUILDROOT:-/}" '
+            '"--gcc-toolchain=${CBUILDROOT:-/}/usr" "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+    machine = subprocess.check_output([f"{triplet}-cc", "-dumpmachine"], text=True).strip()
+    if machine != triplet:
         message = "the ARM compiler alias does not select the required target"
         raise SystemExit(message)
     subprocess.run(["arm-none-eabi-gcc", "--version"], check=True)

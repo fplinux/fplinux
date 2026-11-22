@@ -55,6 +55,14 @@ def _builder_ownership_supported(path: Path) -> bool:
     global _BUILDER_OWNERSHIP_SUPPORTED  # noqa: PLW0603 -- one cached filesystem probe.
     if _BUILDER_OWNERSHIP_SUPPORTED is not None:
         return _BUILDER_OWNERSHIP_SUPPORTED
+    if os.geteuid() == 0:
+        # The direct-chroot runner has no sandbox user namespace: the build is
+        # already root, and a root-owned environment tree cannot be written by
+        # the builder account (virtiofs refuses non-owner writes even at mode
+        # 1777). Build as root with abuild -F instead of dropping privileges.
+        _BUILDER_OWNERSHIP_SUPPORTED = False
+        log_message("build runs as root; using root abuild fallback")
+        return False
     account = pwd.getpwnam("builder")
     probe = path / f".fplinux-ownership-probe-{os.getpid()}"
     try:
