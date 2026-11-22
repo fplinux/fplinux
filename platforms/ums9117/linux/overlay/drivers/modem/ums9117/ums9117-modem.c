@@ -137,6 +137,19 @@
 #define DSP_DDR_BUFFER_OFF 0x40
 #define DSP_DDR_BUFFER_SIZE 0x100
 
+/*
+ * The CP BSS holds the ADX ring/queue pointers.  The MOCOR DSP firmware is
+ * linked against the same map and may read these words directly.  The DT
+ * reserves 0x81700000..0x81800000 as "cp-globals", so the driver can publish
+ * the stock values before releasing the DSP.
+ */
+#define CP_GLOBALS_PHYS 0x81700000
+#define CP_GLOBALS_SIZE 0x00100000
+#define CP_ADX_PTR_QUEUE 0x81790DB4
+#define CP_ADX_PTR_BLK 0x81790DB8
+#define CP_ADX_PTR_CMD 0x81790DC0
+#define CP_ADX_PTR_UL 0x81790DC4
+
 /* LTE DSP on-chip share SRAM (vendor U-Boot sharklj1_modem.h):
  *   DSP_BOOT_IRAM_START  0x5001F000 (2K)
  *   LDSP_SHARE_MEM_START 0x5001F800 (10K)  <- CP ADX region [0xE400,0x10C00)
@@ -187,6 +200,7 @@ struct ums9117_modem {
 	void __iomem *adx;
 	void __iomem *adx_alt;
 	void __iomem *dsp_ddr;
+	void __iomem *cp_globals;
 	struct regmap *aon_apb;
 	struct regmap *pmu_apb;
 	struct mbox_client mbox_client;
@@ -1221,6 +1235,34 @@ static ssize_t rx_queue_show(struct device *dev, struct device_attribute *attr,
 
 static DEVICE_ATTR_RO(rx_queue);
 
+/*
+ * Publish the stock ADX ring/queue pointers into the reserved CP BSS before a
+ * power_on, to test whether the DSP firmware reads them.  Stock LTE-boot
+ * values: queue 0xE478, cmd block 0xE400, UL block 0xE444.  The ARM ring is
+ * CP-internal; any mapped value is acceptable for the DSP.
+ */
+static ssize_t adx_ptrs_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+
+	if (!modem->cp_globals)
+		return -ENODEV;
+
+	writel(0x0000E478, modem->cp_globals +
+			       (CP_ADX_PTR_QUEUE - CP_GLOBALS_PHYS));
+	writel(0x0000E478, modem->cp_globals +
+			       (CP_ADX_PTR_BLK - CP_GLOBALS_PHYS));
+	writel(0x0000E400, modem->cp_globals +
+			       (CP_ADX_PTR_CMD - CP_GLOBALS_PHYS));
+	writel(0x0000E444, modem->cp_globals +
+			       (CP_ADX_PTR_UL - CP_GLOBALS_PHYS));
+	dev_info(dev, "ADX pointers published to CP globals\n");
+	return count;
+}
+
+static DEVICE_ATTR_WO(adx_ptrs);
+
 
 static ssize_t chip_id_show(struct device *dev, struct device_attribute *attr,
 			    char *buf)
@@ -1519,6 +1561,7 @@ static struct attribute *status_attrs[] = {
 	&dev_attr_adx_replay.attr,
 	&dev_attr_adx_alt_probe.attr,
 	&dev_attr_rx_queue.attr,
+	&dev_attr_adx_ptrs.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
@@ -1564,6 +1607,7 @@ static struct attribute *modem_attrs[] = {
 	&dev_attr_adx_replay.attr,
 	&dev_attr_adx_alt_probe.attr,
 	&dev_attr_rx_queue.attr,
+	&dev_attr_adx_ptrs.attr,
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
@@ -1649,6 +1693,9 @@ static int ums9117_modem_probe(struct platform_device *pdev)
 	modem->dsp_ddr = devm_ioremap(dev, DSP_DDR_BUFFER_PHYS, 0x200);
 	if (!modem->dsp_ddr)
 		dev_warn(dev, "DSP DDR buffer ioremap failed\n");
+	modem->cp_globals = devm_ioremap(dev, CP_GLOBALS_PHYS, CP_GLOBALS_SIZE);
+	if (!modem->cp_globals)
+		dev_warn(dev, "CP globals ioremap failed\n");
 
 	/* AON/PMU regmaps are optional so the loader still works without them. */	modem->aon_apb = syscon_regmap_lookup_by_phandle(dev->of_node,
 							 "fplinux,aon-apb");
