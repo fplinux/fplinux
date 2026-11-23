@@ -14,6 +14,7 @@
 #include "fplinux-cli.h"
 #include "fplinux-pm-lifecycle.h"
 #include "fplinux-pm-store.h"
+#include "../canvas/fplinux-pm-canvas-core.h"
 #include "../canvas/fplinux-pm-canvas.h"
 #include "../files/fplinux-pm-files.h"
 #include "../../vm/fplinux-pm-vm.h"
@@ -49,13 +50,20 @@ enum command {
 	COMMAND_CONFIRM_REPLACE,
 	COMMAND_REMOVE,
 	COMMAND_RESET,
-	COMMAND_VM_MODE,
+	COMMAND_GAME_SETTINGS,
 	COMMAND_RETRY_SAVE,
+	COMMAND_SAVE_SIZE,
 };
 
-enum { AUX_RECENT = 1, AUX_SETTINGS };
+enum picker_action { PICKER_NONE, PICKER_OPEN, PICKER_CONFIGURE };
 
-enum { SETTING_SIZE = 2, SETTING_VM_MODE, SETTING_HEAP_SIZE };
+enum {
+	SETTING_SIZE = 2,
+	SETTING_VM_MODE,
+	SETTING_HEAP_SIZE,
+	SETTING_NUMERIC_KEYS,
+	SETTING_CANVAS_TEMPO,
+};
 
 enum pm_vm_mode {
 	PM_VM_USE_DEFAULT = -1,
@@ -80,6 +88,21 @@ static const char *const size_labels[] = {
 	"176x220",  "240x320", "320x240",
 };
 #define SIZE_CHOICE_COUNT (sizeof(size_labels) / sizeof(size_labels[0]))
+
+static const struct {
+	unsigned int fps;
+	const char *label;
+} tempo_choices[] = {
+	{ 0, N_("Off") },
+	{ 30, "30" },
+	{ 60, "60" },
+};
+#define TEMPO_CHOICE_COUNT (sizeof(tempo_choices) / sizeof(tempo_choices[0]))
+
+struct pm_canvas_size {
+	unsigned int preset;
+	int width, height;
+};
 
 struct pm_vm_edit {
 	struct fplinux_ui_prefs **target;
@@ -106,23 +129,27 @@ struct pm_app {
 	char *storage;
 	char home_path[PATH_MAX];
 	struct fplinux_ui_file_picker *picker;
-	struct fplinux_ui_screen *home, *auxiliary;
-	struct fplinux_ui_screen *settings_scope, *settings_choice;
+	enum picker_action picker_action;
+	struct fplinux_ui_screen *home, *recent_screen, *settings_screen;
+	struct fplinux_ui_screen *settings_scope, *settings_choice, *size_form;
+	size_t width_item, height_item;
 	struct fplinux_ui_prefs *prefs, *program_prefs;
-	struct fplinux_ui_prefs *recent_vm_prefs;
+	struct fplinux_ui_prefs *profile_prefs;
+	char program_key[FPLINUX_PM_STORE_KEY_SIZE];
 	struct pm_vm_edit vm_edit;
 	struct fplinux_ui_recent recent;
 	struct fplinux_ui_view_settings defaults, settings;
 	size_t setting_row;
-	unsigned int default_size, program_size, run_size;
-	unsigned int auxiliary_kind;
-	bool program_settings;
+	struct pm_canvas_size run_size;
+	bool run_numeric_keys;
+	bool program_settings, external_settings;
 	bool guest_active;
 	bool guest_fullscreen;
 	uint32_t open_request;
 	uint32_t storage_request;
-	bool picker_requested, prefs_error, program_prefs_error;
+	bool prefs_error, program_prefs_error, profile_error;
 	int prefs_read_error, view_read_error, program_prefs_read_error;
+	int profile_view_error;
 	fplinux_pm_app_resize_fn resize;
 	void *resize_context;
 };
@@ -139,7 +166,16 @@ static void show_settings(struct pm_app *app, bool program);
 static void sync_visibility(struct pm_app *app);
 static void show_alert(struct pm_app *app, const char *title, const char *text);
 static void settle_vm_edit(struct pm_app *app);
-static void close_recent_vm_mode(struct pm_app *app);
+static void close_profile_settings(struct pm_app *app);
+static void open_game_settings(struct pm_app *app, const char *path);
+
+static struct fplinux_ui_prefs **settings_target(struct pm_app *app,
+						 bool program)
+{
+	if (!program)
+		return &app->prefs;
+	return app->profile_prefs ? &app->profile_prefs : &app->program_prefs;
+}
 
 static enum pm_vm_mode vm_mode_setting(const struct fplinux_ui_prefs *prefs,
 				       bool program)
@@ -149,9 +185,10 @@ static enum pm_vm_mode vm_mode_setting(const struct fplinux_ui_prefs *prefs,
 		PM_VM_INTERPRETER, PM_VM_JIT);
 }
 
-static bool jit_enabled(const struct pm_app *app)
+static bool jit_enabled(const struct pm_app *app,
+			const struct fplinux_ui_prefs *program)
 {
-	enum pm_vm_mode mode = vm_mode_setting(app->program_prefs, true);
+	enum pm_vm_mode mode = vm_mode_setting(program, true);
 
 	if (mode == PM_VM_USE_DEFAULT)
 		mode = vm_mode_setting(app->prefs, false);
@@ -167,10 +204,13 @@ static bool has_preferences_error(const struct pm_app *app, bool program)
 	       app->view_read_error;
 }
 
-static void update_preferences_status(struct pm_app *app, bool program,
-				      bool failed)
+static void update_preferences_status(struct pm_app *app,
+				      const struct fplinux_ui_prefs *prefs,
+				      bool program, bool failed)
 {
-	if (program)
+	if (prefs && prefs == app->profile_prefs)
+		app->profile_error = failed;
+	else if (program)
 		app->program_prefs_error = failed;
 	else
 		app->prefs_error = failed;
@@ -182,10 +222,13 @@ static void update_preferences_status(struct pm_app *app, bool program,
 				_("Unsaved") :
 				NULL,
 			NULL);
-	if (app->auxiliary && app->auxiliary_kind == AUX_SETTINGS)
+	if (app->settings_screen)
 		fplinux_ui_screen_set_header_status(
-			app->auxiliary,
-			has_preferences_error(app, app->program_settings) ?
+			app->settings_screen,
+			(app->profile_prefs ?
+				 app->profile_error || app->profile_view_error :
+				 has_preferences_error(app,
+						       app->program_settings)) ?
 				_("Unsaved") :
 				NULL,
 			NULL);
@@ -203,7 +246,7 @@ static bool save_preferences(struct pm_app *app, struct fplinux_ui_prefs *prefs,
 	else if (!error)
 		result.error = EIO;
 	failed = result.state != FPLINUX_STORAGE_DURABLE;
-	update_preferences_status(app, program, failed);
+	update_preferences_status(app, prefs, program, failed);
 	if (failed)
 		show_alert(app,
 			   result.state == FPLINUX_STORAGE_PUBLISHED_UNSYNCED ?
@@ -297,9 +340,19 @@ bool fplinux_pm_app_set_fullscreen(bool fullscreen)
 	return true;
 }
 
-unsigned int fplinux_pm_app_canvas_size(void)
+bool fplinux_pm_app_fixed_canvas_size(int *width, int *height)
 {
-	return app.run_size;
+	if (app.run_size.preset != SIZE_CHOICE_COUNT)
+		return fplinux_pm_canvas_preset(app.run_size.preset, width,
+						height);
+	*width = app.run_size.width;
+	*height = app.run_size.height;
+	return true;
+}
+
+bool fplinux_pm_app_numeric_keys(void)
+{
+	return app.run_numeric_keys;
 }
 
 struct fplinux_ui_view_settings fplinux_pm_app_view_settings(void)
@@ -523,6 +576,49 @@ static size_t heap_setting(const struct fplinux_ui_prefs *prefs)
 	return heap_choice_for_mib(fplinux_ui_prefs_get_int(prefs, "heap", 0));
 }
 
+static bool parse_dimension(const char *text, char **end, int *dimension)
+{
+	if (!text || *text < '0' || *text > '9')
+		return false;
+	long value = strtol(text, end, 10);
+
+	if (value > INT_MAX)
+		return false;
+	*dimension = (int)value;
+	return true;
+}
+
+static struct pm_canvas_size
+canvas_setting(const struct fplinux_ui_prefs *prefs,
+	       struct pm_canvas_size fallback)
+{
+	long long preset = fplinux_ui_prefs_get_int_range(
+		prefs, "canvas-size", -1, 0, SIZE_CHOICE_COUNT - 1);
+	const char *text;
+	char *end;
+	int width, height;
+
+	if (preset >= 0)
+		return (struct pm_canvas_size){ .preset = preset };
+	text = fplinux_ui_prefs_get(prefs, "canvas-size", NULL);
+	if (parse_dimension(text, &end, &width) && *end == 'x' &&
+	    parse_dimension(end + 1, &end, &height) && !*end &&
+	    fplinux_pm_canvas_custom_size_valid(width, height))
+		return (struct pm_canvas_size){ SIZE_CHOICE_COUNT, width,
+						height };
+	return fallback;
+}
+
+static size_t tempo_setting(const struct fplinux_ui_prefs *prefs)
+{
+	long long fps = fplinux_ui_prefs_get_int(prefs, "canvas-tempo", 0);
+
+	for (size_t i = 1; i < TEMPO_CHOICE_COUNT; ++i)
+		if (tempo_choices[i].fps == fps)
+			return i;
+	return 0;
+}
+
 static void load_display_preferences(struct pm_app *app)
 {
 	app->defaults = fplinux_ui_view_settings_defaults();
@@ -532,8 +628,6 @@ static void load_display_preferences(struct pm_app *app)
 				&app->defaults, app->prefs, &app->defaults) ?
 				0 :
 				errno;
-	app->default_size = fplinux_ui_prefs_get_int_range(
-		app->prefs, "canvas-size", 0, 0, SIZE_CHOICE_COUNT - 1);
 	app->settings = app->defaults;
 	if (app->program_prefs)
 		app->program_prefs_read_error =
@@ -542,14 +636,12 @@ static void load_display_preferences(struct pm_app *app)
 						      &app->defaults) ?
 				0 :
 				errno;
-	app->program_size = fplinux_ui_prefs_get_int_range(
-		app->program_prefs, "canvas-size", app->default_size, 0,
-		SIZE_CHOICE_COUNT - 1);
 }
 
-static unsigned int effective_heap_kib(const struct pm_app *app)
+static unsigned int effective_heap_kib(const struct pm_app *app,
+				       const struct fplinux_ui_prefs *program)
 {
-	size_t choice = heap_setting(app->program_prefs);
+	size_t choice = heap_setting(program);
 
 	if (choice == 0)
 		choice = heap_setting(app->prefs);
@@ -565,8 +657,10 @@ static void start_vm(struct pm_app *app)
 		.descriptor = app->suite.descriptor,
 		.descriptor_size = app->suite.descriptor_size,
 		.midlet_class = app->midlet->class_name,
-		.heap_kib = effective_heap_kib(app),
-		.enable_jit = jit_enabled(app),
+		.heap_kib = effective_heap_kib(app, app->program_prefs),
+		.enable_jit = jit_enabled(app, app->program_prefs),
+		.canvas_fps =
+			tempo_choices[tempo_setting(app->program_prefs)].fps,
 		.storage_dir = app->storage,
 		.wakeup = vm_wakeup,
 		.wakeup_context = app,
@@ -734,8 +828,10 @@ static int start_midlet(struct pm_app *app,
 	while (fplinux_ui_pop(app->ui))
 		;
 	app->home = NULL;
-	app->auxiliary = NULL;
-	app->settings_scope = app->settings_choice = NULL;
+	app->recent_screen = NULL;
+	app->settings_scope = app->settings_screen = app->settings_choice =
+		NULL;
+	app->size_form = NULL;
 	app->guest_active = true;
 	fplinux_ui_replace(app->ui, suite);
 	loading = fplinux_ui_alert_new(app->ui, FPLINUX_UI_ALERT_INFO,
@@ -789,6 +885,18 @@ static int check_midlet_class(const char *jar_path,
 						    ENOEXEC;
 }
 
+static int check_suite_classes(const struct fplinux_pm_suite *suite)
+{
+	for (size_t i = 0; i < suite->midlet_count; ++i) {
+		int error =
+			check_midlet_class(suite->jar_path, &suite->midlets[i]);
+
+		if (error)
+			return error;
+	}
+	return 0;
+}
+
 /* Check the class before the VM starts, so a broken suite stays in the GUI. */
 static int choose_midlet(struct pm_app *app, size_t index)
 {
@@ -809,13 +917,21 @@ static int choose_midlet(struct pm_app *app, size_t index)
 					   app->suite.jar_path, &store))
 			return errno ? errno : EIO;
 		app->storage = store.rms_path;
+		memcpy(app->program_key, store.prefs_key,
+		       sizeof(app->program_key));
 		fplinux_ui_prefs_close(app->program_prefs);
 		app->program_prefs = fplinux_ui_program_prefs_open(
 			FPLINUX_PM_APP_ID, store.prefs_key);
 		app->program_prefs_error = false;
 		app->program_prefs_read_error = app->program_prefs ? 0 : errno;
 		load_display_preferences(app);
-		app->run_size = app->program_size;
+		struct pm_canvas_size default_size = canvas_setting(
+			app->prefs, (struct pm_canvas_size){ 0 });
+
+		app->run_size =
+			canvas_setting(app->program_prefs, default_size);
+		app->run_numeric_keys = fplinux_ui_prefs_get_bool(
+			app->program_prefs, "numeric-keys", false);
 		return start_midlet(app, midlet);
 	}
 	set_busy(app, NULL);
@@ -991,16 +1107,8 @@ open_document(struct fplinux_ui *ui,
 		return result;
 	}
 	if (app->lifecycle.phase != FPLINUX_PM_PHASE_PICKING) {
-		int class_error = 0;
+		int class_error = check_suite_classes(&suite);
 
-		for (size_t i = 0; i < suite.midlet_count; ++i) {
-			error = check_midlet_class(suite.jar_path,
-						   &suite.midlets[i]);
-			if (error) {
-				class_error = error;
-				break;
-			}
-		}
 		fplinux_pm_suite_cleanup(&suite);
 		close(descriptor);
 		if (class_error) {
@@ -1020,13 +1128,15 @@ open_document(struct fplinux_ui *ui,
 	}
 	document_reply(app, FPLINUX_UI_DOCUMENT_CANCELLED, 0);
 	settle_vm_edit(app);
-	close_recent_vm_mode(app);
+	close_profile_settings(app);
 	while (fplinux_ui_pop(ui))
 		;
 	app->home = NULL;
-	app->auxiliary = NULL;
-	app->settings_scope = app->settings_choice = NULL;
-	app->picker_requested = false;
+	app->recent_screen = NULL;
+	app->settings_scope = app->settings_screen = app->settings_choice =
+		NULL;
+	app->size_form = NULL;
+	app->picker_action = PICKER_NONE;
 	fplinux_pm_suite_cleanup(&app->suite);
 	if (app->jar_directory >= 0)
 		close(app->jar_directory);
@@ -1078,39 +1188,48 @@ static void picker_result(struct fplinux_ui_file_picker *picker,
 {
 	struct pm_app *app = context;
 	char *selected = path ? strdup(path) : NULL;
+	enum picker_action action = app->picker_action;
+	const char *title =
+		action == PICKER_CONFIGURE ? _("Configure JAR/JAD") : _("Open");
 
 	app->picker = NULL;
+	app->picker_action = PICKER_NONE;
 	fplinux_ui_file_picker_close(picker);
 	if (status == FPLINUX_UI_FILE_PICKER_SELECTED) {
-		if (selected)
-			open_path(app, selected);
+		if (!selected)
+			show_alert(app, title, _("Not enough memory."));
+		else if (action == PICKER_CONFIGURE)
+			open_game_settings(app, selected);
 		else
-			show_alert(app, _("Open"), _("Not enough memory."));
+			open_path(app, selected);
 	} else if (status == FPLINUX_UI_FILE_PICKER_ERROR) {
-		show_alert(app, _("Open"), strerror(error));
+		show_alert(app, title, strerror(error));
 	}
 	free(selected);
 }
 
-static void open_picker(struct pm_app *app)
+static void open_picker(struct pm_app *app, enum picker_action action)
 {
 	static const char *const extensions[] = { "jar", "jad", NULL };
 	const struct fplinux_ui_file_picker_options options = {
 		.mode = FPLINUX_UI_FILE_PICKER_FILE,
 		.home = app->home_path,
-		.title = _("Open"),
+		.title = action == PICKER_CONFIGURE ? _("Configure JAR/JAD") :
+						      _("Open"),
 		.extensions = extensions,
 	};
 
-	if (app->storage_request) {
-		app->picker_requested = true;
+	if (app->picker)
 		return;
-	}
-	app->picker_requested = false;
+	app->picker_action = action;
+	if (app->storage_request)
+		return;
 	app->picker = fplinux_ui_file_picker_open(app->ui, &options,
 						  picker_result, app);
-	if (!app->picker)
-		show_alert(app, _("Open"), strerror(errno));
+	if (!app->picker) {
+		app->picker_action = PICKER_NONE;
+		show_alert(app, options.title, strerror(errno));
+	}
 }
 
 static void storage_result(struct fplinux_ui *ui,
@@ -1126,8 +1245,8 @@ static void storage_result(struct fplinux_ui *ui,
 	if (result->request_id == app->storage_request &&
 	    app->storage_request) {
 		app->storage_request = 0;
-		if (app->picker_requested && app->home)
-			open_picker(app);
+		if (app->picker_action != PICKER_NONE && app->home)
+			open_picker(app, app->picker_action);
 	}
 }
 
@@ -1153,23 +1272,21 @@ static void show_recent(struct pm_app *app)
 					       _("Unavailable"));
 	}
 	if (app->recent.count) {
-		if (app->lifecycle.phase == FPLINUX_PM_PHASE_PICKING)
-			add_command(app, screen, COMMAND_VM_MODE,
-				    FPLINUX_UI_COMMAND_SCREEN, _("VM mode"),
-				    "settings");
+		add_command(app, screen, COMMAND_GAME_SETTINGS,
+			    FPLINUX_UI_COMMAND_SCREEN, _("Game settings"),
+			    "settings");
 		add_command(app, screen, COMMAND_REMOVE,
 			    FPLINUX_UI_COMMAND_SCREEN, _("Remove"), "delete");
 	}
 	fplinux_ui_screen_add_command(screen, &back_command);
 	fplinux_ui_screen_set_listener(screen, home_command, NULL, app);
-	app->auxiliary = screen;
-	app->auxiliary_kind = AUX_RECENT;
-	fplinux_ui_push(app->ui, screen);
+	if (fplinux_ui_push(app->ui, screen))
+		app->recent_screen = screen;
 }
 
 static const char *size_label(unsigned int size)
 {
-	return _(size_labels[size]);
+	return size == SIZE_CHOICE_COUNT ? _("Custom") : _(size_labels[size]);
 }
 
 static const char *vm_mode_label(enum pm_vm_mode mode)
@@ -1212,9 +1329,10 @@ vm_mode_choice_new(struct pm_app *app, const struct fplinux_ui_prefs *prefs,
 	return list;
 }
 
-static const char *heap_status(const struct pm_app *app, bool program)
+static const char *heap_status(const struct fplinux_ui_prefs *prefs,
+			       bool program)
 {
-	size_t choice = heap_setting(program ? app->program_prefs : app->prefs);
+	size_t choice = heap_setting(prefs);
 
 	if (!program && choice == 0)
 		choice = heap_choice_for_mib(default_heap_kib() / 1024U);
@@ -1229,13 +1347,12 @@ static bool store_heap_choice(struct fplinux_ui_prefs *prefs, size_t selected)
 					heap_choices[selected].mib);
 }
 
-static struct fplinux_ui_screen *heap_choice_new(struct pm_app *app,
-						 bool program)
+static struct fplinux_ui_screen *
+heap_choice_new(struct pm_app *app, const struct fplinux_ui_prefs *prefs)
 {
 	struct fplinux_ui_screen *list = fplinux_ui_list_new(
 		app->ui, _("Java memory"), FPLINUX_UI_LIST_EXCLUSIVE);
-	size_t selected =
-		heap_setting(program ? app->program_prefs : app->prefs);
+	size_t selected = heap_setting(prefs);
 
 	if (!list)
 		return NULL;
@@ -1246,10 +1363,13 @@ static struct fplinux_ui_screen *heap_choice_new(struct pm_app *app,
 	return list;
 }
 
-static void close_recent_vm_mode(struct pm_app *app)
+static void close_profile_settings(struct pm_app *app)
 {
-	fplinux_ui_prefs_close(app->recent_vm_prefs);
-	app->recent_vm_prefs = NULL;
+	fplinux_ui_prefs_close(app->profile_prefs);
+	app->profile_prefs = NULL;
+	app->profile_error = false;
+	app->profile_view_error = 0;
+	app->external_settings = false;
 }
 
 static void show_restart_notice(struct pm_app *app, const char *message)
@@ -1271,15 +1391,13 @@ static void settle_vm_edit(struct pm_app *app)
 
 	if (!edit->candidate)
 		return;
-	if (edit->target == &app->recent_vm_prefs) {
-		close_recent_vm_mode(app);
-	} else if (edit->result.state != FPLINUX_STORAGE_UNPUBLISHED) {
+	if (edit->result.state != FPLINUX_STORAGE_UNPUBLISHED) {
 		/* Keep the published snapshot, including a pending directory sync. */
 		fplinux_ui_prefs_close(*edit->target);
 		*edit->target = edit->candidate;
 		edit->candidate = NULL;
 		update_preferences_status(
-			app, edit->target == &app->program_prefs,
+			app, *edit->target, edit->target != &app->prefs,
 			edit->result.state != FPLINUX_STORAGE_DURABLE);
 	}
 	fplinux_ui_prefs_close(edit->candidate);
@@ -1303,23 +1421,23 @@ static void vm_save_command(struct fplinux_ui *ui,
 		return;
 	}
 	settle_vm_edit(app);
-	if (app->auxiliary && app->auxiliary_kind == AUX_SETTINGS)
+	if (app->settings_screen)
 		show_settings(app, app->program_settings);
 }
 
 static void write_vm_edit(struct pm_app *app)
 {
 	struct pm_vm_edit *edit = &app->vm_edit;
-	bool jit_before = jit_enabled(app);
+	bool jit_before = jit_enabled(app, app->program_prefs);
 	struct fplinux_ui_screen *alert;
 	bool published;
 
 	edit->result = fplinux_ui_prefs_save(edit->candidate);
 	if (edit->result.state == FPLINUX_STORAGE_DURABLE) {
 		settle_vm_edit(app);
-		if (app->auxiliary && app->auxiliary_kind == AUX_SETTINGS)
+		if (app->settings_screen)
 			show_settings(app, app->program_settings);
-		if (jit_before != jit_enabled(app))
+		if (jit_before != jit_enabled(app, app->program_prefs))
 			show_restart_notice(
 				app,
 				_("The VM mode takes effect when the program starts again."));
@@ -1373,123 +1491,126 @@ static void save_vm_mode(struct pm_app *app, struct fplinux_ui_prefs **target,
 				  app->prefs_read_error;
 	}
 	fplinux_ui_prefs_close(candidate);
-	if (target == &app->recent_vm_prefs)
-		close_recent_vm_mode(app);
 	show_alert(app, _("Cannot save"), strerror(error ? error : EIO));
 }
 
-static void recent_vm_mode_changed(struct fplinux_ui *ui,
-				   struct fplinux_ui_screen *list,
-				   size_t selected, void *context)
+static void open_game_settings(struct pm_app *app, const char *path)
 {
-	struct pm_app *app = context;
-	if (list != app->settings_choice || selected >= 3)
-		return;
-	app->settings_choice = NULL;
-	fplinux_ui_pop(ui);
-	save_vm_mode(app, &app->recent_vm_prefs, true, selected);
-}
-
-static void open_recent_vm_mode(struct pm_app *app)
-{
-	size_t row = fplinux_ui_list_get_focused(app->auxiliary);
 	struct fplinux_pm_suite suite = { 0 };
 	char key[FPLINUX_PM_STORE_KEY_SIZE];
-	struct fplinux_ui_screen *list;
 	enum fplinux_pm_jar_status status;
 	int fd, error;
 
-	if (app->lifecycle.phase != FPLINUX_PM_PHASE_PICKING ||
-	    row >= app->recent.count)
-		return;
-	status =
-		fplinux_pm_suite_open(app->recent.items[row].path, &suite, &fd);
+	status = fplinux_pm_suite_open(path, &suite, &fd);
 	if (status != FPLINUX_PM_JAR_OK) {
 		show_jar_problem(app, status);
 		return;
 	}
-	error = fplinux_pm_store_key(&suite, suite.jar_path, key) ? 0 : errno;
+	error = check_suite_classes(&suite);
+	if (!error && !fplinux_pm_store_key(&suite, suite.jar_path, key))
+		error = errno;
 	fplinux_pm_suite_cleanup(&suite);
 	close(fd);
-	if (!error) {
-		close_recent_vm_mode(app);
-		app->recent_vm_prefs =
+	if (error == ENOEXEC) {
+		show_jar_problem(app, FPLINUX_PM_JAR_FORMAT);
+		return;
+	}
+	if (!error && (!app->program_prefs || strcmp(key, app->program_key))) {
+		app->profile_prefs =
 			fplinux_ui_program_prefs_open(FPLINUX_PM_APP_ID, key);
-		if (!app->recent_vm_prefs)
+		if (!app->profile_prefs)
 			error = errno;
 	}
 	if (error) {
-		show_alert(app, _("VM mode"), strerror(error));
+		show_alert(app, _("Game settings"), strerror(error));
 		return;
 	}
-	list = vm_mode_choice_new(app, app->recent_vm_prefs, true);
-	if (!list) {
-		close_recent_vm_mode(app);
-		return;
-	}
-	fplinux_ui_screen_add_command(list, &back_command);
-	fplinux_ui_screen_set_listener(list, home_command,
-				       recent_vm_mode_changed, app);
-	if (fplinux_ui_push(app->ui, list))
-		app->settings_choice = list;
-	else
-		close_recent_vm_mode(app);
+	app->external_settings = true;
+	show_settings(app, true);
+	if (!app->settings_screen)
+		close_profile_settings(app);
 }
 
 static void show_settings(struct pm_app *app, bool program)
 {
+	const struct fplinux_ui_prefs *prefs = *settings_target(app, program);
+	struct pm_canvas_size default_size =
+		canvas_setting(app->prefs, (struct pm_canvas_size){ 0 });
+	struct pm_canvas_size size =
+		program ? canvas_setting(prefs, default_size) : default_size;
 	struct fplinux_ui_view_settings shown = program ? app->settings :
 							  app->defaults;
-	const char *title = program		? _("This program") :
-			    app->settings_scope ? _("All programs") :
-						  _("Settings");
-	struct fplinux_ui_screen *screen =
-		fplinux_ui_view_settings_list_new(app->ui, title, &shown);
-	bool replacing = app->auxiliary && app->auxiliary_kind == AUX_SETTINGS;
+	const char *title = app->external_settings ? _("Game settings") :
+			    program		   ? _("This program") :
+			    app->settings_scope	   ? _("All programs") :
+						     _("Settings");
+	struct fplinux_ui_screen *screen;
+	bool replacing = app->settings_screen != NULL;
+	char dimensions[32];
+	const char *size_description = size_label(size.preset);
 	size_t row;
 
+	if (app->profile_prefs)
+		app->profile_view_error =
+			fplinux_ui_view_settings_load(&shown, prefs,
+						      &app->defaults) ?
+				0 :
+				errno;
+	screen = fplinux_ui_view_settings_list_new(app->ui, title, &shown);
 	if (!screen)
 		return;
+	if (size.preset == SIZE_CHOICE_COUNT) {
+		snprintf(dimensions, sizeof(dimensions), "%dx%d", size.width,
+			 size.height);
+		size_description = dimensions;
+	}
 	row = fplinux_ui_list_append(screen, _("Size"), NULL);
 	fplinux_ui_list_set_icon(screen, row,
 				 fplinux_ui_glyph(app->ui, "display",
 						  FPLINUX_UI_GLYPH_ROW),
 				 FPLINUX_UI_LIST_ICON_IMAGE);
-	fplinux_ui_list_set_trailing_value(
-		screen, row,
-		size_label(program ? app->program_size : app->default_size));
+	fplinux_ui_list_set_trailing_value(screen, row, size_description);
 	row = fplinux_ui_list_append(screen, "JIT", NULL);
 	fplinux_ui_list_set_icon(screen, row,
 				 fplinux_ui_glyph(app->ui, "settings",
 						  FPLINUX_UI_GLYPH_ROW),
 				 FPLINUX_UI_LIST_ICON_IMAGE);
 	fplinux_ui_list_set_trailing_value(
-		screen, row,
-		jit_status(vm_mode_setting(
-			program ? app->program_prefs : app->prefs, program)));
+		screen, row, jit_status(vm_mode_setting(prefs, program)));
 	row = fplinux_ui_list_append(screen, _("Java memory"), NULL);
 	fplinux_ui_list_set_icon(screen, row,
 				 fplinux_ui_glyph(app->ui, "settings",
 						  FPLINUX_UI_GLYPH_ROW),
 				 FPLINUX_UI_LIST_ICON_IMAGE);
 	fplinux_ui_list_set_trailing_value(screen, row,
-					   heap_status(app, program));
-	if (program)
+					   heap_status(prefs, program));
+	if (program) {
+		row = fplinux_ui_list_append(screen,
+					     _("D-pad and OK as digits"), NULL);
+		fplinux_ui_list_set_trailing_value(
+			screen, row,
+			fplinux_ui_prefs_get_bool(prefs, "numeric-keys",
+						  false) ?
+				_("On") :
+				_("Off"));
+		row = fplinux_ui_list_append(screen, _("Canvas tempo"), NULL);
+		fplinux_ui_list_set_trailing_value(
+			screen, row,
+			_(tempo_choices[tempo_setting(prefs)].label));
 		add_command(app, screen, COMMAND_RESET,
 			    FPLINUX_UI_COMMAND_SCREEN, _("Reset"), "refresh");
+	}
 	fplinux_ui_screen_add_command(screen, &back_command);
 	fplinux_ui_screen_set_listener(screen, home_command, NULL, app);
-	if (has_preferences_error(app, program))
+	if (app->profile_prefs ? app->profile_error || app->profile_view_error :
+				 has_preferences_error(app, program))
 		fplinux_ui_screen_set_header_status(screen, _("Unsaved"), NULL);
 	if (replacing)
 		fplinux_ui_list_set_focused(screen, app->setting_row);
 	app->program_settings = program;
-	app->auxiliary = screen;
-	app->auxiliary_kind = AUX_SETTINGS;
-	if (replacing)
-		fplinux_ui_replace(app->ui, screen);
-	else
-		fplinux_ui_push(app->ui, screen);
+	if (replacing ? fplinux_ui_replace(app->ui, screen) :
+			fplinux_ui_push(app->ui, screen))
+		app->settings_screen = screen;
 }
 
 static void show_settings_scope(struct pm_app *app)
@@ -1508,17 +1629,29 @@ static void show_settings_scope(struct pm_app *app)
 }
 
 static bool store_settings(struct pm_app *app, struct fplinux_ui_prefs *prefs,
-			   bool reset_all, size_t selected)
+			   bool reset_all, size_t selected,
+			   const char *custom_size)
 {
 	if (reset_all)
 		return fplinux_ui_view_settings_reset(prefs) &&
 		       fplinux_ui_prefs_remove(prefs, "canvas-size") &&
 		       fplinux_ui_prefs_remove(prefs, "jit") &&
-		       fplinux_ui_prefs_remove(prefs, "heap");
+		       fplinux_ui_prefs_remove(prefs, "heap") &&
+		       fplinux_ui_prefs_remove(prefs, "numeric-keys") &&
+		       fplinux_ui_prefs_remove(prefs, "canvas-tempo");
 	if (app->setting_row == SETTING_HEAP_SIZE)
 		return store_heap_choice(prefs, selected);
+	if (app->setting_row == SETTING_NUMERIC_KEYS)
+		return fplinux_ui_prefs_set_bool(prefs, "numeric-keys",
+						 selected);
+	if (app->setting_row == SETTING_CANVAS_TEMPO)
+		return fplinux_ui_prefs_set_int(prefs, "canvas-tempo",
+						tempo_choices[selected].fps);
 	if (app->setting_row == SETTING_SIZE) {
-		if (selected == SIZE_CHOICE_COUNT)
+		if (custom_size)
+			return fplinux_ui_prefs_set(prefs, "canvas-size",
+						    custom_size);
+		if (selected > SIZE_CHOICE_COUNT)
 			return fplinux_ui_prefs_remove(prefs, "canvas-size");
 		return fplinux_ui_prefs_set_int(prefs, "canvas-size", selected);
 	}
@@ -1529,13 +1662,13 @@ static bool store_settings(struct pm_app *app, struct fplinux_ui_prefs *prefs,
 						  selected);
 }
 
-static void save_settings(struct pm_app *app, bool reset_all, size_t selected)
+static void save_settings(struct pm_app *app, bool reset_all, size_t selected,
+			  const char *custom_size)
 {
 	bool program = app->program_settings;
-	struct fplinux_ui_prefs **target = program ? &app->program_prefs :
-						     &app->prefs;
-	bool jit_before = jit_enabled(app);
-	unsigned int heap_before = effective_heap_kib(app);
+	struct fplinux_ui_prefs **target = settings_target(app, program);
+	bool jit_before = jit_enabled(app, app->program_prefs);
+	unsigned int heap_before = effective_heap_kib(app, app->program_prefs);
 	int error = 0;
 
 	if (!reset_all && app->setting_row == SETTING_VM_MODE) {
@@ -1546,14 +1679,14 @@ static void save_settings(struct pm_app *app, bool reset_all, size_t selected)
 		struct fplinux_ui_prefs *candidate =
 			reset_all ? fplinux_ui_prefs_copy(*target) : *target;
 
-		if (candidate &&
-		    store_settings(app, candidate, reset_all, selected)) {
+		if (candidate && store_settings(app, candidate, reset_all,
+						selected, custom_size)) {
 			if (reset_all) {
 				fplinux_ui_prefs_close(*target);
 				*target = candidate;
 			}
-			if (reset_all ||
-			    app->setting_row != SETTING_HEAP_SIZE) {
+			if (target != &app->profile_prefs &&
+			    (reset_all || app->setting_row < SETTING_SIZE)) {
 				fplinux_pm_keys_cancel(FPLINUX_UI_KEY_PHONE);
 				fplinux_pm_keys_cancel(FPLINUX_UI_KEY_KEYBOARD);
 				load_display_preferences(app);
@@ -1571,14 +1704,89 @@ static void save_settings(struct pm_app *app, bool reset_all, size_t selected)
 	show_settings(app, program);
 	if (!save_preferences(app, *target, error, program))
 		return;
-	if (heap_before != effective_heap_kib(app))
+	if (target == &app->profile_prefs)
+		return;
+	if (heap_before != effective_heap_kib(app, app->program_prefs))
 		show_restart_notice(
 			app,
 			_("The change takes effect when the program starts again."));
-	else if (jit_before != jit_enabled(app))
+	else if (jit_before != jit_enabled(app, app->program_prefs))
 		show_restart_notice(
 			app,
 			_("The VM mode takes effect when the program starts again."));
+	else if (!reset_all && app->setting_row >= SETTING_NUMERIC_KEYS)
+		show_restart_notice(
+			app,
+			_("The change takes effect when the program starts again."));
+}
+
+static void open_custom_size(struct pm_app *app)
+{
+	const struct fplinux_ui_prefs *prefs =
+		*settings_target(app, app->program_settings);
+	struct pm_canvas_size size =
+		canvas_setting(app->prefs, (struct pm_canvas_size){ 0 });
+	struct fplinux_ui_screen *form =
+		fplinux_ui_form_new(app->ui, _("Custom size"));
+	char width[16], height[16];
+
+	if (!form)
+		return;
+	size = canvas_setting(prefs, size);
+	if (size.preset != SIZE_CHOICE_COUNT &&
+	    !fplinux_pm_canvas_preset(size.preset, &size.width, &size.height)) {
+		const struct fplinux_ui_metrics *metrics =
+			fplinux_ui_metrics(app->ui);
+
+		size.width = metrics->screen_width;
+		size.height = metrics->screen_height;
+	}
+	snprintf(width, sizeof(width), "%d", size.width);
+	snprintf(height, sizeof(height), "%d", size.height);
+	app->width_item = fplinux_ui_form_append_text_field(
+		form, _("Width"), width, 3, FPLINUX_UI_TEXT_NUMERIC);
+	app->height_item = fplinux_ui_form_append_text_field(
+		form, _("Height"), height, 3, FPLINUX_UI_TEXT_NUMERIC);
+	add_command(app, form, COMMAND_SAVE_SIZE, FPLINUX_UI_COMMAND_OK,
+		    _("Save"), "check");
+	fplinux_ui_screen_add_command(form, &back_command);
+	fplinux_ui_screen_set_listener(form, home_command, NULL, app);
+	if (!fplinux_ui_push(app->ui, form))
+		return;
+	if (app->width_item == SIZE_MAX || app->height_item == SIZE_MAX) {
+		fplinux_ui_pop(app->ui);
+		show_alert(app, _("Custom size"), _("Not enough memory."));
+		return;
+	}
+	app->size_form = form;
+}
+
+static bool read_size_field(struct fplinux_ui_screen *form, size_t item,
+			    int *dimension)
+{
+	const char *text = fplinux_ui_form_get_text(form, item);
+	char *end;
+
+	return parse_dimension(text, &end, dimension) && !*end;
+}
+
+static void save_custom_size(struct pm_app *app)
+{
+	int width, height;
+	char value[32];
+
+	if (!read_size_field(app->size_form, app->width_item, &width) ||
+	    !read_size_field(app->size_form, app->height_item, &height) ||
+	    !fplinux_pm_canvas_custom_size_valid(width, height)) {
+		show_alert(
+			app, _("Invalid Canvas size"),
+			_("Use 64 to 640 pixels per side, up to 230,400 pixels total."));
+		return;
+	}
+	snprintf(value, sizeof(value), "%dx%d", width, height);
+	app->size_form = NULL;
+	fplinux_ui_pop(app->ui);
+	save_settings(app, false, SIZE_CHOICE_COUNT, value);
 }
 
 static void settings_changed(struct fplinux_ui *ui,
@@ -1589,51 +1797,85 @@ static void settings_changed(struct fplinux_ui *ui,
 	size_t choices = 3;
 
 	if (app->setting_row == SETTING_SIZE)
-		choices = SIZE_CHOICE_COUNT + app->program_settings;
+		choices = SIZE_CHOICE_COUNT + 1 + app->program_settings;
 	else if (app->setting_row == SETTING_VM_MODE && !app->program_settings)
 		choices = 2;
 	else if (app->setting_row == SETTING_HEAP_SIZE)
 		choices = HEAP_CHOICE_COUNT;
+	else if (app->setting_row == SETTING_NUMERIC_KEYS)
+		choices = 2;
+	else if (app->setting_row == SETTING_CANVAS_TEMPO)
+		choices = TEMPO_CHOICE_COUNT;
 	else if (app->setting_row < SETTING_SIZE && app->program_settings)
 		++choices;
 	if (list != app->settings_choice || selected >= choices)
 		return;
 	app->settings_choice = NULL;
 	fplinux_ui_pop(ui);
-	save_settings(app, false, selected);
+	if (app->setting_row == SETTING_SIZE && selected == SIZE_CHOICE_COUNT)
+		open_custom_size(app);
+	else
+		save_settings(app, false, selected, NULL);
 }
 
 static void open_settings_choice(struct pm_app *app)
 {
+	const struct fplinux_ui_prefs *prefs =
+		*settings_target(app, app->program_settings);
 	struct fplinux_ui_view_settings shown =
 		app->program_settings ? app->settings : app->defaults;
 	struct fplinux_ui_screen *list;
 
-	app->setting_row = fplinux_ui_list_get_focused(app->auxiliary);
-	if (app->setting_row < SETTING_SIZE)
+	app->setting_row = fplinux_ui_list_get_focused(app->settings_screen);
+	if (app->setting_row < SETTING_SIZE) {
+		if (app->profile_prefs)
+			fplinux_ui_view_settings_load(&shown, prefs,
+						      &app->defaults);
 		list = fplinux_ui_view_settings_choice_new(
 			app->ui, app->setting_row, &shown);
-	else if (app->setting_row == SETTING_SIZE) {
-		unsigned int size = app->program_settings ? app->program_size :
-							    app->default_size;
+	} else if (app->setting_row == SETTING_SIZE) {
+		struct pm_canvas_size size = canvas_setting(
+			app->prefs, (struct pm_canvas_size){ 0 });
 
+		size = canvas_setting(prefs, size);
 		list = fplinux_ui_list_new(app->ui, _("Size"),
 					   FPLINUX_UI_LIST_EXCLUSIVE);
 		if (list) {
-			for (unsigned int i = 0; i < SIZE_CHOICE_COUNT; ++i)
+			for (unsigned int i = 0; i <= SIZE_CHOICE_COUNT; ++i)
 				fplinux_ui_list_append(list, size_label(i),
 						       NULL);
-			fplinux_ui_list_set_selected(list, size, true);
-			fplinux_ui_list_set_focused(list, size);
+			fplinux_ui_list_set_selected(list, size.preset, true);
+			fplinux_ui_list_set_focused(list, size.preset);
 		}
 	} else if (app->setting_row == SETTING_VM_MODE)
-		list = vm_mode_choice_new(
-			app,
-			app->program_settings ? app->program_prefs : app->prefs,
-			app->program_settings);
+		list = vm_mode_choice_new(app, prefs, app->program_settings);
 	else if (app->setting_row == SETTING_HEAP_SIZE)
-		list = heap_choice_new(app, app->program_settings);
-	else
+		list = heap_choice_new(app, prefs);
+	else if (app->setting_row == SETTING_NUMERIC_KEYS) {
+		bool selected =
+			fplinux_ui_prefs_get_bool(prefs, "numeric-keys", false);
+
+		list = fplinux_ui_list_new(app->ui, _("D-pad and OK as digits"),
+					   FPLINUX_UI_LIST_EXCLUSIVE);
+		if (list) {
+			fplinux_ui_list_append(list, _("Off"), NULL);
+			fplinux_ui_list_append(list, _("On"), NULL);
+			fplinux_ui_list_set_selected(list, selected, true);
+			fplinux_ui_list_set_focused(list, selected);
+		}
+	} else if (app->setting_row == SETTING_CANVAS_TEMPO) {
+		size_t selected = tempo_setting(prefs);
+
+		list = fplinux_ui_list_new(app->ui, _("Canvas tempo"),
+					   FPLINUX_UI_LIST_EXCLUSIVE);
+		if (list) {
+			for (size_t i = 0; i < TEMPO_CHOICE_COUNT; ++i)
+				fplinux_ui_list_append(
+					list, _(tempo_choices[i].label), NULL);
+			fplinux_ui_list_set_selected(list, selected, true);
+			fplinux_ui_list_set_focused(list, selected);
+		}
+	} else
 		return;
 	if (!list)
 		return;
@@ -1642,8 +1884,8 @@ static void open_settings_choice(struct pm_app *app)
 	fplinux_ui_screen_add_command(list, &back_command);
 	fplinux_ui_screen_set_listener(list, home_command, settings_changed,
 				       app);
-	app->settings_choice = list;
-	fplinux_ui_push(app->ui, list);
+	if (fplinux_ui_push(app->ui, list))
+		app->settings_choice = list;
 }
 
 static void leave_home(struct pm_app *app)
@@ -1652,10 +1894,14 @@ static void leave_home(struct pm_app *app)
 		return;
 	fplinux_ui_pop_to(app->ui, app->home);
 	fplinux_ui_pop(app->ui);
+	settle_vm_edit(app);
+	close_profile_settings(app);
 	app->home = NULL;
-	app->auxiliary = NULL;
-	app->settings_scope = app->settings_choice = NULL;
-	app->picker_requested = false;
+	app->recent_screen = NULL;
+	app->settings_scope = app->settings_screen = app->settings_choice =
+		NULL;
+	app->size_form = NULL;
+	app->picker_action = PICKER_NONE;
 	app->guest_active = true;
 	fplinux_ui_set_fullscreen(app->ui, app->guest_fullscreen);
 	if (app->resize)
@@ -1682,7 +1928,7 @@ static void home_command(struct fplinux_ui *ui,
 			if (guest && row != SIZE_MAX)
 				--row;
 			if (row == 0)
-				open_picker(app);
+				open_picker(app, PICKER_OPEN);
 			else if (row == 1)
 				show_recent(app);
 			else if (row == 2) {
@@ -1690,7 +1936,8 @@ static void home_command(struct fplinux_ui *ui,
 					show_settings_scope(app);
 				else
 					show_settings(app, false);
-			}
+			} else if (row == 3)
+				open_picker(app, PICKER_CONFIGURE);
 		} else if (command_id == COMMAND_BACK) {
 			if (guest)
 				leave_home(app);
@@ -1711,34 +1958,53 @@ static void home_command(struct fplinux_ui *ui,
 	}
 	if (screen == app->settings_choice) {
 		if (command_id == COMMAND_BACK) {
-			if (app->auxiliary_kind == AUX_RECENT)
-				close_recent_vm_mode(app);
 			app->settings_choice = NULL;
 			fplinux_ui_pop(ui);
 		}
 		return;
 	}
-	if (screen != app->auxiliary)
+	if (screen == app->size_form) {
+		if (command_id == COMMAND_SAVE_SIZE)
+			save_custom_size(app);
+		else if (command_id == COMMAND_BACK) {
+			app->size_form = NULL;
+			fplinux_ui_pop(ui);
+		}
 		return;
-	if (app->auxiliary_kind == AUX_RECENT &&
-	    command_id == FPLINUX_UI_SELECT_COMMAND) {
+	}
+	if (screen == app->settings_screen) {
+		if (command_id == FPLINUX_UI_SELECT_COMMAND)
+			open_settings_choice(app);
+		else if (command_id == COMMAND_RESET && app->program_settings)
+			save_settings(app, true, 0, NULL);
+		else if (command_id == COMMAND_BACK) {
+			app->settings_screen = NULL;
+			close_profile_settings(app);
+			fplinux_ui_pop(ui);
+		}
+		return;
+	}
+	if (screen != app->recent_screen)
+		return;
+	if (command_id == FPLINUX_UI_SELECT_COMMAND) {
 		size_t row = fplinux_ui_list_get_focused(screen);
 
 		if (row < app->recent.count) {
 			char *path = strdup(app->recent.items[row].path);
 
-			app->auxiliary = NULL;
+			app->recent_screen = NULL;
 			fplinux_ui_pop(ui);
 			if (path) {
 				open_path(app, path);
 				free(path);
 			}
 		}
-	} else if (app->auxiliary_kind == AUX_RECENT &&
-		   command_id == COMMAND_VM_MODE) {
-		open_recent_vm_mode(app);
-	} else if (app->auxiliary_kind == AUX_RECENT &&
-		   command_id == COMMAND_REMOVE) {
+	} else if (command_id == COMMAND_GAME_SETTINGS) {
+		size_t row = fplinux_ui_list_get_focused(screen);
+
+		if (row < app->recent.count)
+			open_game_settings(app, app->recent.items[row].path);
+	} else if (command_id == COMMAND_REMOVE) {
 		size_t row = fplinux_ui_list_get_focused(screen);
 
 		if (fplinux_ui_recent_remove(&app->recent, row)) {
@@ -1747,7 +2013,7 @@ static void home_command(struct fplinux_ui *ui,
 				fplinux_ui_screen_remove_command(
 					screen, COMMAND_REMOVE);
 				fplinux_ui_screen_remove_command(
-					screen, COMMAND_VM_MODE);
+					screen, COMMAND_GAME_SETTINGS);
 			}
 			bool stored = fplinux_ui_recent_store(&app->recent,
 							      app->prefs);
@@ -1755,14 +2021,8 @@ static void home_command(struct fplinux_ui *ui,
 			save_preferences(app, app->prefs, stored ? 0 : errno,
 					 false);
 		}
-	} else if (app->auxiliary_kind == AUX_SETTINGS &&
-		   command_id == FPLINUX_UI_SELECT_COMMAND) {
-		open_settings_choice(app);
-	} else if (app->auxiliary_kind == AUX_SETTINGS &&
-		   command_id == COMMAND_RESET && app->program_settings) {
-		save_settings(app, true, 0);
-	} else if (command_id == COMMAND_BACK || command_id == COMMAND_CANCEL) {
-		app->auxiliary = NULL;
+	} else if (command_id == COMMAND_BACK) {
+		app->recent_screen = NULL;
 		fplinux_ui_pop(ui);
 	}
 }
@@ -1800,6 +2060,7 @@ static void show_home(struct pm_app *app)
 	append_home_row(app, screen, _("Open"), "folder");
 	append_home_row(app, screen, _("Recent"), "history");
 	append_home_row(app, screen, _("Settings"), "settings");
+	append_home_row(app, screen, _("Configure JAR/JAD"), "settings");
 	if (has_preferences_error(app, false) ||
 	    has_preferences_error(app, true))
 		fplinux_ui_screen_set_header_status(screen, _("Unsaved"), NULL);
@@ -1855,7 +2116,7 @@ static void handle_event(struct fplinux_ui *ui,
 		break;
 	case FPLINUX_UI_EVENT_CLOSE:
 		set_busy(app, NULL);
-		app->picker_requested = false;
+		app->picker_action = PICKER_NONE;
 		if (app->picker) {
 			fplinux_ui_file_picker_close(app->picker);
 			app->picker = NULL;
@@ -1944,7 +2205,7 @@ cleanup:
 	app.ui = NULL;
 	free(app.storage);
 	fplinux_ui_prefs_close(app.vm_edit.candidate);
-	close_recent_vm_mode(&app);
+	close_profile_settings(&app);
 	fplinux_ui_prefs_close(app.program_prefs);
 	fplinux_ui_prefs_close(app.prefs);
 	fplinux_ui_recent_cleanup(&app.recent);

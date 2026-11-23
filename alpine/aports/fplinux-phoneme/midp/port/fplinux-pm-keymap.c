@@ -10,6 +10,8 @@
 #include <kni.h>
 #include <keymap_input.h>
 
+#include "../../port/app/fplinux-pm-app.h"
+
 /* Canvas game actions (javax.microedition.lcdui.Canvas). */
 enum {
 	GA_UP = 1,
@@ -58,17 +60,19 @@ static const KeymapKey keys[] = {
 
 int keymap_get_key_code(int gameAction)
 {
+	bool numeric = fplinux_pm_app_numeric_keys();
+
 	switch (gameAction) {
 	case GA_UP:
-		return KEYMAP_KEY_UP;
+		return numeric ? KEYMAP_KEY_2 : KEYMAP_KEY_UP;
 	case GA_DOWN:
-		return KEYMAP_KEY_DOWN;
+		return numeric ? KEYMAP_KEY_8 : KEYMAP_KEY_DOWN;
 	case GA_LEFT:
-		return KEYMAP_KEY_LEFT;
+		return numeric ? KEYMAP_KEY_4 : KEYMAP_KEY_LEFT;
 	case GA_RIGHT:
-		return KEYMAP_KEY_RIGHT;
+		return numeric ? KEYMAP_KEY_6 : KEYMAP_KEY_RIGHT;
 	case GA_FIRE:
-		return KEYMAP_KEY_SELECT;
+		return numeric ? KEYMAP_KEY_5 : KEYMAP_KEY_SELECT;
 	case GA_GAME_A:
 		return KEYMAP_KEY_1;
 	case GA_GAME_B:

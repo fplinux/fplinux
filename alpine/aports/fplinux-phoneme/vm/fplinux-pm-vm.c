@@ -163,6 +163,13 @@ bool fplinux_pm_vm_start(const struct fplinux_pm_vm_config *config)
 		return false;
 	}
 	const char *fps = getenv("FPLINUX_PHONEME_FPS_LIMIT");
+	char fps_setting[sizeof("4294967295")];
+
+	if (!fps && config->canvas_fps) {
+		snprintf(fps_setting, sizeof(fps_setting), "%u",
+			 config->canvas_fps);
+		fps = fps_setting;
+	}
 	if (fps != NULL)
 		JVMSPI_SetSystemProperty("fplinux.fps.limit", fps);
 	JVM_SetConfig(JVM_CONFIG_HEAP_CAPACITY, (int)(heap_kib * 1024u));

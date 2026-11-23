@@ -159,3 +159,36 @@ msgstr "Сбросить"
 
 msgid "Unsaved"
 msgstr "Не сохранено"
+
+msgid "Configure JAR/JAD"
+msgstr "Настроить JAR/JAD"
+
+msgid "Game settings"
+msgstr "Параметры игры"
+
+msgid "Custom"
+msgstr "Свой"
+
+msgid "D-pad and OK as digits"
+msgstr "Крестовина и OK как цифры"
+
+msgid "Canvas tempo"
+msgstr "Темп Canvas"
+
+msgid "Custom size"
+msgstr "Свой размер"
+
+msgid "Width"
+msgstr "Ширина"
+
+msgid "Height"
+msgstr "Высота"
+
+msgid "Save"
+msgstr "Сохранить"
+
+msgid "Invalid Canvas size"
+msgstr "Недопустимый размер Canvas"
+
+msgid "Use 64 to 640 pixels per side, up to 230,400 pixels total."
+msgstr "Задайте от 64 до 640 пикселей по каждой стороне. Общая площадь — до 230 400 пикселей."

@@ -43,6 +43,8 @@ struct fplinux_pm_vm_config {
 	unsigned int heap_kib;
 	/* Use JIT unless FPLINUX_PHONEME_JIT overrides this setting. */
 	bool enable_jit;
+	/* Target rate for an isolated self-rescheduling Canvas callback. */
+	unsigned int canvas_fps;
 	/*
 	 * Existing writable directory owned by the caller for this suite's RMS
 	 * record stores and other MIDP files; its lifetime is caller-controlled.

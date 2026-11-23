@@ -59,9 +59,9 @@ static volatile sig_atomic_t stop_signal;
 static bool wakeup_pending;
 static unsigned int canvas_preset;
 
-unsigned int fplinux_pm_app_canvas_size(void)
+bool fplinux_pm_app_fixed_canvas_size(int *width, int *height)
 {
-	return canvas_preset;
+	return fplinux_pm_canvas_preset(canvas_preset, width, height);
 }
 static struct key_event key_events[KEY_EVENTS_MAX];
 static size_t key_count;

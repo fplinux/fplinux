@@ -57,7 +57,7 @@ def phoneme_screen(
         yield executable
 
 
-@pytest.mark.parametrize("scenario", ["native", "preset"])
+@pytest.mark.parametrize("scenario", ["native", "preset", "custom"])
 def test_canvas_surface_resize_and_completed_paint(phoneme_screen: Path, scenario: str) -> None:
     result = run_process(
         [str(phoneme_screen), scenario],

@@ -21,9 +21,17 @@ __attribute__((weak)) void fplinux_pm_app_loaded(void)
 {
 }
 
-__attribute__((weak)) unsigned int fplinux_pm_app_canvas_size(void)
+__attribute__((weak)) bool fplinux_pm_app_fixed_canvas_size(int *width,
+							    int *height)
 {
-	return 0;
+	(void)width;
+	(void)height;
+	return false;
+}
+
+__attribute__((weak)) bool fplinux_pm_app_numeric_keys(void)
+{
+	return false;
 }
 
 __attribute__((weak)) struct fplinux_ui_view_settings

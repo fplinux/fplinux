@@ -13,6 +13,7 @@
 #include <fplinux/fplinux-ui-screen.h>
 
 #include "fplinux-pm-app.h"
+#include "fplinux-pm-canvas-core.h"
 #include "fplinux-pm-canvas.h"
 #include "fplinux-pm-vm.h"
 
@@ -41,6 +42,7 @@ static struct fplinux_ui_screen screen;
 static fplinux_pm_app_resize_fn resize_handler;
 static void *resize_context;
 static unsigned int preset;
+static bool custom;
 static MidpEvent last_event;
 static unsigned int event_count;
 static uint16_t draw[16];
@@ -50,9 +52,13 @@ struct fplinux_ui *fplinux_pm_app_ui(void)
 {
 	return &ui;
 }
-unsigned int fplinux_pm_app_canvas_size(void)
+bool fplinux_pm_app_fixed_canvas_size(int *width, int *height)
 {
-	return preset;
+	if (!custom)
+		return fplinux_pm_canvas_preset(preset, width, height);
+	*width = 640;
+	*height = 360;
+	return true;
 }
 struct fplinux_ui_view_settings fplinux_pm_app_view_settings(void)
 {
@@ -143,7 +149,7 @@ void fplinux_pm_canvas_key(struct fplinux_ui *value,
 	(void)key;
 	(void)context;
 }
-void fplinux_pm_keys_stop(void)
+void fplinux_pm_keys_reset(void)
 {
 }
 void fplinux_pm_keys_cleanup(void)
@@ -250,6 +256,28 @@ static void test_preset_paint(jint peer)
 	assert(event_count == 0);
 }
 
+static void test_custom_size(void)
+{
+	const uint16_t expected[] = {
+		0,	0,	0,	0,	0xf800, 0xf800, 0xf800, 0xf800,
+		0x07e0, 0x07e0, 0x07e0, 0x07e0, 0,	0,	0,	0,
+	};
+	uint16_t *pixels = gxj_system_screen_buffer.pixelData;
+
+	assert(lcdlf_get_screen_width(0) == 640);
+	assert(lcdlf_get_screen_height(0) == 360);
+	lcdlf_set_fullscreen_mode(0, KNI_TRUE);
+	assert(lcdlf_get_screen_width(0) == 640);
+	assert(lcdlf_get_screen_height(0) == 360);
+	lcdlf_set_fullscreen_mode(0, KNI_FALSE);
+	assert(pixels == gxj_system_screen_buffer.pixelData);
+	for (int y = 0; y < 360; ++y)
+		for (int x = 0; x < 640; ++x)
+			pixels[y * 640 + x] = y < 180 ? 0xf800 : 0x07e0;
+	lcdlf_refresh(0, 0, 0, 640, 360);
+	expect_published(expected);
+}
+
 int main(int argc, char **argv)
 {
 	jint peer;
@@ -257,6 +285,7 @@ int main(int argc, char **argv)
 	if (argc != 2)
 		return 2;
 	preset = strcmp(argv[1], "preset") == 0 ? 1 : 0;
+	custom = !strcmp(argv[1], "custom");
 	lv_init();
 	ui.display = lv_display_create(4, 4);
 	assert(ui.display);
@@ -276,7 +305,9 @@ int main(int argc, char **argv)
 	assert(peer);
 	set_parameter(0, javax_microedition_lcdui_CanvasLFImpl_prepare0);
 	set_parameter(peer, javax_microedition_lcdui_CanvasLFImpl_activate0);
-	if (preset)
+	if (custom)
+		test_custom_size();
+	else if (preset)
 		test_preset_paint(peer);
 	else
 		test_native_resize(peer);

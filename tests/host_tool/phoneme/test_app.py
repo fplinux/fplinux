@@ -47,6 +47,7 @@ def phoneme_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 str(PORT / "port/app/fplinux-pm-app.c"),
                 str(PORT / "port/app/fplinux-pm-lifecycle.c"),
                 str(PORT / "port/app/fplinux-pm-store.c"),
+                str(PORT / "port/canvas/fplinux-pm-canvas-core.c"),
                 str(PORT / "port/lf-screens/fplinux-pm-lf.c"),
                 str(PORT / "port/lf-screens/fplinux-pm-lf-trace.c"),
                 str(PORT / "vm/fplinux-pm-jar.c"),
@@ -631,6 +632,49 @@ def write_descriptor(descriptor: Path, jar: Path, **overrides: object) -> None:
     descriptor.write_text(
         "".join(f"{name}: {value}\n" for name, value in attributes.items()), encoding="utf-8"
     )
+
+
+def test_game_profile_applies_before_vm_and_shares_identity_with_jad(
+    phoneme_app: Path, tmp_path: Path
+) -> None:
+    jar = tmp_path / "game.jar"
+    descriptor = tmp_path / "suite.jad"
+    write_suite(jar)
+    write_descriptor(descriptor, jar)
+    (tmp_path / "preferences").write_text("canvas-size=3\n", encoding="utf-8")
+
+    def run(scenario: str, path: Path) -> list[str]:
+        result = run_process(
+            [str(phoneme_app)],
+            name=f"phoneME {scenario}",
+            env=os.environ
+            | {
+                "FPLINUX_PM_TEST_SCENARIO": scenario,
+                "FPLINUX_PM_TEST_JAR": str(path),
+                "FPLINUX_PM_TEST_ROOT": str(tmp_path),
+            },
+            timeout=10,
+            check=True,
+        )
+        return result.stdout.splitlines()
+
+    assert not run("game-profile-configure", descriptor)
+    assert not (tmp_path / "rms").exists()
+    (profile,) = tmp_path.glob("programs/*/preferences")
+    assert "canvas-size=640x360\n" in profile.read_text(encoding="utf-8")
+    assert "recent-documents" not in (tmp_path / "preferences").read_text(encoding="utf-8")
+
+    first_launch = run("game-profile-launch", jar)
+    assert "Canvas 640x360, 30, numeric=1" in first_launch
+    (storage,) = (
+        Path(line.removeprefix("storage ")) for line in first_launch if line.startswith("storage ")
+    )
+    record = storage / "record"
+    record.write_bytes(b"saved game")
+
+    assert not run("game-profile-reset", jar)
+    assert "Canvas 176x208, 0, numeric=0" in run("game-profile-launch", descriptor)
+    assert record.read_bytes() == b"saved game"
 
 
 def test_descriptor_opens_named_local_jar_and_is_saved_in_recent(

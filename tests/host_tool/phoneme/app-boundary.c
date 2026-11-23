@@ -85,6 +85,16 @@ static char requested_path[4096];
 static fplinux_ui_storage_cb storage_callback;
 static void *storage_context;
 static const int system_glyph;
+static const struct fplinux_ui_metrics metrics = {
+	.screen_width = 128,
+	.screen_height = 160,
+};
+
+const struct fplinux_ui_metrics *fplinux_ui_metrics(const struct fplinux_ui *ui)
+{
+	assert(ui == &runtime);
+	return &metrics;
+}
 
 int __real_fsync(int fd);
 
@@ -452,6 +462,21 @@ size_t fplinux_ui_form_append_property(struct fplinux_ui_screen *form,
 	return fplinux_ui_form_append_string(form, label, text);
 }
 
+size_t fplinux_ui_form_append_text_field(
+	struct fplinux_ui_screen *form, const char *label, const char *text,
+	size_t max_chars, enum fplinux_ui_text_constraint constraint)
+{
+	assert(max_chars == 3 && constraint == FPLINUX_UI_TEXT_NUMERIC);
+	return fplinux_ui_list_append(form, label, text);
+}
+
+const char *fplinux_ui_form_get_text(const struct fplinux_ui_screen *form,
+				     size_t item)
+{
+	assert(item < form->row_count);
+	return form->details[item];
+}
+
 size_t fplinux_ui_form_append_image(struct fplinux_ui_screen *form,
 				    const char *label, const void *image)
 {
@@ -713,6 +738,13 @@ bool fplinux_pm_vm_start(const struct fplinux_pm_vm_config *config)
 	if (!strncmp(scenario, "vm-settings-", 12))
 		printf("VM mode %s\n",
 		       config->enable_jit ? "JIT" : "Interpreter");
+	if (!strcmp(scenario, "game-profile-launch")) {
+		int width, height;
+
+		assert(fplinux_pm_app_fixed_canvas_size(&width, &height));
+		printf("Canvas %dx%d, %u, numeric=%d\n", width, height,
+		       config->canvas_fps, fplinux_pm_app_numeric_keys());
+	}
 	if (!strcmp(scenario, "jad-local")) {
 		assert(config->descriptor && config->descriptor_size);
 		printf("JAR %s\n", config->jar_path);
@@ -933,6 +965,75 @@ static size_t named_row(const char *label)
 	abort();
 }
 
+static void fill_size(const char *width, const char *height)
+{
+	struct fplinux_ui_screen *form = fplinux_ui_current(&runtime);
+	size_t width_item = named_row("Width"),
+	       height_item = named_row("Height");
+
+	snprintf(form->details[width_item], sizeof(form->details[width_item]),
+		 "%s", width);
+	snprintf(form->details[height_item], sizeof(form->details[height_item]),
+		 "%s", height);
+}
+
+static void configure_game(const char *path, bool cancelled)
+{
+	select_row(named_row("Configure JAR/JAD"));
+	assert(picker_callback);
+	picker_callback((struct fplinux_ui_file_picker *)&runtime,
+			cancelled ? FPLINUX_UI_FILE_PICKER_CANCELLED :
+				    FPLINUX_UI_FILE_PICKER_SELECTED,
+			cancelled ? NULL : path, 0, picker_context);
+	assert(!starts && !requested_path[0]);
+}
+
+static void exercise_game_profile(const char *path)
+{
+	configure_game(path, true);
+	assert(!strcmp(fplinux_ui_current(&runtime)->title, "phoneME"));
+	configure_game(path, false);
+	assert(!strcmp(fplinux_ui_current(&runtime)->title, "Game settings"));
+	select_row(named_row("Size"));
+	choose_value(named_row("Custom"));
+	fill_size("640", "640");
+	command(FPLINUX_UI_COMMAND_OK);
+	assert(fplinux_ui_current(&runtime)->alert);
+	assert(!strcmp(fplinux_ui_current(&runtime)->title,
+		       "Invalid Canvas size"));
+	assert(fplinux_ui_pop(&runtime));
+	fill_size("63", "64");
+	command(FPLINUX_UI_COMMAND_OK);
+	assert(fplinux_ui_current(&runtime)->alert);
+	assert(fplinux_ui_pop(&runtime));
+	fill_size("641", "64");
+	command(FPLINUX_UI_COMMAND_OK);
+	assert(fplinux_ui_current(&runtime)->alert);
+	assert(fplinux_ui_pop(&runtime));
+	fill_size("64", "64");
+	command(FPLINUX_UI_COMMAND_OK);
+	assert(!strcmp(fplinux_ui_current(&runtime)->details[named_row("Size")],
+		       "64x64"));
+	select_row(named_row("Size"));
+	choose_value(named_row("Custom"));
+	fill_size("640", "360");
+	command(FPLINUX_UI_COMMAND_OK);
+	assert(!strcmp(fplinux_ui_current(&runtime)->details[named_row("Size")],
+		       "640x360"));
+	select_row(named_row("Size"));
+	choose_value(named_row("Custom"));
+	fill_size("132", "176");
+	command(FPLINUX_UI_COMMAND_BACK);
+	assert(!strcmp(fplinux_ui_current(&runtime)->details[named_row("Size")],
+		       "640x360"));
+	select_row(named_row("D-pad and OK as digits"));
+	choose_value(named_row("On"));
+	select_row(named_row("Canvas tempo"));
+	choose_value(named_row("30"));
+	command(FPLINUX_UI_COMMAND_BACK);
+	assert(!strcmp(fplinux_ui_current(&runtime)->title, "phoneME"));
+}
+
 static void choose_vm_mode(const char *current, const char *mode)
 {
 	const struct fplinux_ui_screen *screen = fplinux_ui_current(&runtime);
@@ -1069,10 +1170,11 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 	size_t game_depth;
 	assert(ui->document);
 	if (!scenario || !strcmp(scenario, "startup")) {
-		assert(stack[0]->row_count == 3);
+		assert(stack[0]->row_count == 4);
 		assert(!strcmp(stack[0]->rows[0], "Open"));
 		assert(!strcmp(stack[0]->rows[1], "Recent"));
 		assert(!strcmp(stack[0]->rows[2], "Settings"));
+		assert(!strcmp(stack[0]->rows[3], "Configure JAR/JAD"));
 		puts("home offers JAR, recent and settings; no VM started");
 		return 0;
 	}
@@ -1085,6 +1187,24 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		assert(!strcmp(screen->title, "Recent") && !screen->row_count);
 		assert(!has_remove(screen));
 		puts("empty Recent has no Remove action");
+		return 0;
+	}
+	if (!strcmp(scenario, "game-profile-configure")) {
+		exercise_game_profile(jar);
+		return 0;
+	}
+	if (!strcmp(scenario, "game-profile-reset")) {
+		configure_game(jar, false);
+		named_screen_command("Reset");
+		assert(!strcmp(
+			fplinux_ui_current(ui)->details[named_row("Size")],
+			"176x208"));
+		assert(!strcmp(fplinux_ui_current(ui)->details[named_row(
+				       "D-pad and OK as digits")],
+			       "Off"));
+		assert(!strcmp(fplinux_ui_current(ui)
+				       ->details[named_row("Canvas tempo")],
+			       "Off"));
 		return 0;
 	}
 	if (!strcmp(scenario, "storage-picker")) {
@@ -1143,8 +1263,10 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		assert(screen->row_count == 1 &&
 		       !strcmp(screen->rows[0], "Example suite"));
 		screen->focused = 0;
-		named_screen_command("VM mode");
+		named_screen_command("Game settings");
+		select_row(named_row("JIT"));
 		choose_vm_mode("Interpreter", "Use default");
+		command(FPLINUX_UI_COMMAND_BACK);
 		assert(fplinux_ui_current(ui) == screen && !starts);
 		command(FPLINUX_UI_COMMAND_BACK);
 	}
@@ -1159,8 +1281,10 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		screen = fplinux_ui_current(ui);
 		assert(screen->row_count == 1);
 		screen->focused = 0;
-		named_screen_command("VM mode");
+		named_screen_command("Game settings");
+		select_row(named_row("JIT"));
 		resolve_vm_save_fault(ui, true, false);
+		command(FPLINUX_UI_COMMAND_BACK);
 		assert(fplinux_ui_current(ui) == screen && !starts);
 		command(FPLINUX_UI_COMMAND_BACK);
 	}
@@ -1332,7 +1456,9 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		settings = fplinux_pm_app_view_settings();
 		assert(settings.scale == FPLINUX_RGB565_INTEGER &&
 		       settings.rotation == FPLINUX_RGB565_ROTATE_90);
-		assert(fplinux_pm_app_canvas_size() == 0);
+		int width, height;
+
+		assert(!fplinux_pm_app_fixed_canvas_size(&width, &height));
 		disk = fplinux_ui_prefs_open_directory(
 			getenv("FPLINUX_PM_TEST_ROOT"));
 		assert(disk);
@@ -1371,7 +1497,7 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		screen = fplinux_ui_current(ui);
 		assert(!strcmp(screen->title, "Recent") &&
 		       screen->row_count == 1);
-		command(FPLINUX_UI_COMMAND_SCREEN);
+		named_screen_command("Remove");
 		assert(!screen->row_count);
 		command(FPLINUX_UI_COMMAND_BACK);
 		open_global_settings();

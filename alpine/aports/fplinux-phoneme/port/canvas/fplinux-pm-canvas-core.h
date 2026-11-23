@@ -38,6 +38,7 @@ int fplinux_pm_key_code(bool keyboard, unsigned int code, uint32_t unicode);
 /* Zero is native; fixed Canvas presets are indexed 1 through 6. */
 bool fplinux_pm_canvas_preset(unsigned int index, int *width, int *height);
 bool fplinux_pm_canvas_preset_parse(const char *value, unsigned int *index);
+bool fplinux_pm_canvas_custom_size_valid(int width, int height);
 
 /* What decides the size of a Canvas's drawing area. */
 struct fplinux_pm_canvas_geometry {

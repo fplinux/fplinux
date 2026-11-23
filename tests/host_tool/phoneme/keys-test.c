@@ -18,12 +18,18 @@ static lv_timer_t timer;
 static MidpEvent events[8];
 static size_t event_count;
 static enum fplinux_rgb565_rotation rotation;
+static bool numeric;
 int gForegroundDisplayId = 1;
 
 struct fplinux_ui_view_settings fplinux_pm_app_view_settings(void)
 {
 	return (struct fplinux_ui_view_settings){ FPLINUX_RGB565_FIT,
 						  rotation };
+}
+
+bool fplinux_pm_app_numeric_keys(void)
+{
+	return numeric;
 }
 
 struct fplinux_ui *fplinux_pm_canvas_ui(void)
@@ -141,7 +147,47 @@ int main(void)
 	assert(events[5].character == -3 && events[5].action == 1);
 	assert(events[6].character == -3 && events[6].action == 3);
 	assert(events[7].character == -3 && events[7].action == 2);
+
+	event_count = 0;
+	numeric = true;
+	rotation = FPLINUX_RGB565_ROTATE_90;
+	phone.pressed = true;
+	struct fplinux_ui_key digit = {
+		.source = FPLINUX_UI_KEY_PHONE,
+		.code = KEY_NUMERIC_4,
+		.pressed = true,
+	};
+
+	fplinux_pm_canvas_key(NULL, canvas, &phone, NULL);
+	fplinux_pm_canvas_key(NULL, canvas, &digit, NULL);
+	assert(event_count == 1 && events[0].action == 1 &&
+	       events[0].character == '4');
+	phone.pressed = false;
+	fplinux_pm_canvas_key(NULL, canvas, &phone, NULL);
+	assert(event_count == 1 && !timer.paused);
+	timer.callback(&timer);
+	assert(event_count == 2 && events[1].action == 3 &&
+	       events[1].character == '4');
+	fplinux_pm_keys_cancel(FPLINUX_UI_KEY_PHONE);
+	assert(event_count == 3 && events[2].action == 2 &&
+	       events[2].character == '4' && timer.paused);
+	digit.pressed = false;
+	fplinux_pm_canvas_key(NULL, canvas, &digit, NULL);
+	assert(event_count == 3);
+	phone.code = KEY_OK;
+	phone.pressed = true;
+	fplinux_pm_canvas_key(NULL, canvas, &phone, NULL);
+	assert(event_count == 4 && events[3].action == 1 &&
+	       events[3].character == '5');
+	fplinux_pm_keys_reset();
+	assert(timer.paused);
+	fplinux_pm_canvas_key(NULL, canvas, &phone, NULL);
+	phone.pressed = false;
+	fplinux_pm_canvas_key(NULL, canvas, &phone, NULL);
+	assert(event_count == 6 && events[4].action == 1 &&
+	       events[4].character == '5' && events[5].action == 2 &&
+	       events[5].character == '5');
 	fplinux_pm_keys_cleanup();
-	puts("keys: seat cancellation preserves other held input");
+	puts("keys: seat cancellation, rotated digit aliases and focus reset");
 	return 0;
 }

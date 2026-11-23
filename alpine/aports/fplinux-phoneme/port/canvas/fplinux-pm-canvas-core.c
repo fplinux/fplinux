@@ -51,6 +51,13 @@ bool fplinux_pm_canvas_preset_parse(const char *value, unsigned int *index)
 	return false;
 }
 
+bool fplinux_pm_canvas_custom_size_valid(int width, int height)
+{
+	/* A 230400-pixel RGB565 buffer occupies 450 KiB. */
+	return width >= 64 && width <= 640 && height >= 64 && height <= 640 &&
+	       width * height <= 230400;
+}
+
 static int phone_key_code(unsigned int code)
 {
 	switch (code) {

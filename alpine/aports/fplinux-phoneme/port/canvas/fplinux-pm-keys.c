@@ -45,9 +45,7 @@ static struct {
 	size_t held_next;
 	lv_timer_t *timer;
 	const struct fplinux_ui_screen *screen;
-	int midp;
-	bool keyboard;
-	unsigned int code;
+	struct held_key *repeated;
 } keys;
 
 /* The event queue exists only while the VM runs (a Canvas may outlive it). */
@@ -80,20 +78,57 @@ void fplinux_pm_vm_post_key(int key_code, int action)
 		post_key(action, key_code);
 }
 
-void fplinux_pm_keys_stop(void)
+static void stop_repeat(void)
 {
 	keys.screen = NULL;
+	keys.repeated = NULL;
 	if (keys.timer)
 		lv_timer_pause(keys.timer);
 }
 
+void fplinux_pm_keys_reset(void)
+{
+	stop_repeat();
+	memset(keys.held, 0, sizeof(keys.held));
+	keys.held_next = 0;
+}
+
 void fplinux_pm_keys_cleanup(void)
 {
-	fplinux_pm_keys_stop();
+	fplinux_pm_keys_reset();
 	if (keys.timer)
 		lv_timer_delete(keys.timer);
 	keys.timer = NULL;
-	memset(keys.held, 0, sizeof(keys.held));
+}
+
+static struct held_key *find_alias(int midp)
+{
+	if (!fplinux_pm_app_numeric_keys() ||
+	    (midp != '2' && midp != '4' && midp != '5' && midp != '6' &&
+	     midp != '8'))
+		return NULL;
+	for (size_t i = 0; i < HELD_MAX; ++i)
+		if (keys.held[i].midp == midp)
+			return &keys.held[i];
+	return NULL;
+}
+
+static void release_held(struct held_key *held)
+{
+	int midp = held->midp;
+	struct held_key *alias;
+
+	held->midp = 0;
+	alias = find_alias(midp);
+	if (keys.repeated == held) {
+		if (alias)
+			keys.repeated = alias;
+		else
+			stop_repeat();
+	}
+	if (alias)
+		return;
+	post_key(MIDP_RELEASED, midp);
 }
 
 void fplinux_pm_keys_cancel(enum fplinux_ui_key_source source)
@@ -105,11 +140,7 @@ void fplinux_pm_keys_cancel(enum fplinux_ui_key_source source)
 
 		if (!held->midp || held->keyboard != keyboard)
 			continue;
-		if (keys.screen && keys.keyboard == keyboard &&
-		    keys.code == held->code)
-			fplinux_pm_keys_stop();
-		post_key(MIDP_RELEASED, held->midp);
-		held->midp = 0;
+		release_held(held);
 	}
 }
 
@@ -121,16 +152,16 @@ static void repeat(lv_timer_t *timer)
 	if (!ui || !fplinux_ui_is_visible(ui) ||
 	    fplinux_ui_lifecycle(ui) != FPLINUX_UI_FOREGROUND ||
 	    !fplinux_pm_canvas_is_active(keys.screen)) {
-		fplinux_pm_keys_stop();
+		stop_repeat();
 		return;
 	}
 	lv_timer_set_period(timer, REPEAT_PERIOD_MS);
 	if (GetEventQueueFreeCount(0) > REPEAT_QUEUE_RESERVE)
-		post_key(KEY_REPEATED, keys.midp);
+		post_key(KEY_REPEATED, keys.repeated->midp);
 }
 
 static void start_repeat(const struct fplinux_ui_screen *screen,
-			 const struct held_key *held)
+			 struct held_key *held)
 {
 	if (!keys.timer) {
 		keys.timer = lv_timer_create(repeat, REPEAT_DELAY_MS, NULL);
@@ -138,9 +169,7 @@ static void start_repeat(const struct fplinux_ui_screen *screen,
 			return;
 	}
 	keys.screen = screen;
-	keys.midp = held->midp;
-	keys.keyboard = held->keyboard;
-	keys.code = held->code;
+	keys.repeated = held;
 	lv_timer_set_period(keys.timer, REPEAT_DELAY_MS);
 	lv_timer_reset(keys.timer);
 	lv_timer_resume(keys.timer);
@@ -164,6 +193,7 @@ static void press(const struct fplinux_ui_screen *screen,
 		fplinux_pm_app_view_settings().rotation;
 	static const int clockwise[] = { -3, -4, -2, -1 };
 	static const int counterclockwise[] = { -4, -3, -1, -2 };
+	static const int numeric[] = { '2', '8', '4', '6', '5' };
 
 	if (!midp || held)
 		return;
@@ -175,6 +205,9 @@ static void press(const struct fplinux_ui_screen *screen,
 		else if (rotation == FPLINUX_RGB565_ROTATE_270)
 			midp = counterclockwise[index];
 	}
+	if (fplinux_pm_app_numeric_keys() && midp <= FPLINUX_PM_KEY_UP &&
+	    midp >= FPLINUX_PM_KEY_SELECT)
+		midp = numeric[-midp - 1];
 	for (size_t i = 0; !held && i < HELD_MAX; ++i)
 		if (!keys.held[i].midp)
 			held = &keys.held[i];
@@ -182,25 +215,23 @@ static void press(const struct fplinux_ui_screen *screen,
 		/* More keys held than slots: the oldest slot gives way. */
 		held = &keys.held[keys.held_next];
 		keys.held_next = (keys.held_next + 1) % HELD_MAX;
-		post_key(MIDP_RELEASED, held->midp);
+		release_held(held);
 	}
+	bool already_held = find_alias(midp) != NULL;
+
 	*held = (struct held_key){ keyboard, key->code, midp };
-	post_key(MIDP_PRESSED, midp);
-	start_repeat(screen, held);
+	if (!already_held) {
+		post_key(MIDP_PRESSED, midp);
+		start_repeat(screen, held);
+	}
 }
 
 static void release(const struct fplinux_ui_key *key, bool keyboard)
 {
 	struct held_key *held = find_held(keyboard, key->code);
-	int midp = held ? held->midp : 0;
 
 	if (held)
-		held->midp = 0;
-	if (!midp)
-		return;
-	if (keys.screen && keys.keyboard == keyboard && keys.code == key->code)
-		fplinux_pm_keys_stop();
-	post_key(MIDP_RELEASED, midp);
+		release_held(held);
 }
 
 void fplinux_pm_canvas_key(struct fplinux_ui *ui,

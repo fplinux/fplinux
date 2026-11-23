@@ -13,7 +13,9 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def test_input_cancel_releases_only_its_seat_and_preserves_other_repeat(tmp_path: Path) -> None:
+def test_canvas_key_release_preserves_held_aliases_and_resets_on_focus_loss(
+    tmp_path: Path,
+) -> None:
     port = ROOT / "alpine/aports/fplinux-phoneme"
     harness = ROOT / "tests/host_tool/phoneme"
     executable = tmp_path / "keys"
@@ -39,5 +41,5 @@ def test_input_cancel_releases_only_its_seat_and_preserves_other_repeat(tmp_path
         [str(executable)], name="phoneME separate phone and keyboard cancellation", timeout=10
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout == "keys: seat cancellation preserves other held input\n"
+    assert result.stdout == "keys: seat cancellation, rotated digit aliases and focus reset\n"
     assert result.stderr == ""

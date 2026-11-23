@@ -126,14 +126,13 @@ static uint64_t monotonic_us(void)
 
 static void canvas_size(bool full_screen, bool titled, int *width, int *height)
 {
-	unsigned int preset = fplinux_pm_app_canvas_size();
 	struct fplinux_pm_canvas_geometry geometry = {
 		.runtime = port.ui != NULL,
 		.full_screen = full_screen,
 		.titled = titled && !full_screen,
 	};
 
-	if (fplinux_pm_canvas_preset(preset, width, height))
+	if (fplinux_pm_app_fixed_canvas_size(width, height))
 		return;
 
 	if (port.ui) {
@@ -399,7 +398,7 @@ static void peer_deleted(lv_event_t *event)
 		if (port.flush)
 			fplinux_ui_frame_set_timer(port.frame, port.flush,
 						   false);
-		fplinux_pm_keys_stop();
+		fplinux_pm_keys_reset();
 		fplinux_pm_device_canvas_shown(false);
 	}
 	free(peer);
@@ -467,6 +466,7 @@ int lcdlf_ui_init(void)
 	size_t width = 240;
 	size_t height = 320;
 	size_t capacity;
+	int fixed_width, fixed_height;
 
 	port.ui = fplinux_pm_app_ui();
 	if (port.ui) {
@@ -483,6 +483,13 @@ int lcdlf_ui_init(void)
 					  surface_height);
 	}
 	capacity = width * height;
+	if (fplinux_pm_app_fixed_canvas_size(&fixed_width, &fixed_height)) {
+		size_t fixed_capacity =
+			(size_t)fixed_width * (size_t)fixed_height;
+
+		if (fixed_capacity > capacity)
+			capacity = fixed_capacity;
+	}
 	/* A buffer kept for peers of an earlier run is reused if it fits. */
 	if (port.pixels && port.capacity < capacity) {
 		fputs("fplinux-phoneme: screen buffer still in use\n", stderr);
@@ -767,7 +774,7 @@ static void set_active(struct canvas_peer *peer)
 {
 	if (peer == port.active)
 		return;
-	fplinux_pm_keys_stop();
+	fplinux_pm_keys_reset();
 	port.active = peer;
 	port.pending = false;
 	if (peer) {

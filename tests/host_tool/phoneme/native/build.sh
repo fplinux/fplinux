@@ -19,6 +19,7 @@ msgfmt --check --output-file="$work/locale/ru/LC_MESSAGES/fplinux-ui.mo" "$root/
 ui_host_build_application -I"$aport/port/app" -I"$aport/vm" -I"$shared" \
 	"$aport/port/app/fplinux-pm-app.c" "$aport/port/app/fplinux-pm-lifecycle.c" \
 	"$aport/port/app/fplinux-pm-store.c" "$aport/vm/fplinux-pm-jar.c" \
+	"$aport/port/canvas/fplinux-pm-canvas-core.c" \
 	"$fixtures/vm-peer.c" "$shared/ui-observer.c" "$shared/commit-layout.c" \
 	"$screens/native-glyph-resources.c" \
 	-Wl,--wrap=open -Wl,--wrap=fsync -Wl,--wrap=fplinux_language_load \
