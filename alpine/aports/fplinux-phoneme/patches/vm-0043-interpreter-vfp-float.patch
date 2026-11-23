@@ -1,0 +1,57 @@
+--- a/cldc/src/vm/cpu/arm/TemplateTable_arm.cpp
++++ b/cldc/src/vm/cpu/arm/TemplateTable_arm.cpp
+@@ -2459,6 +2459,46 @@
+ 
+ #if ENABLE_FLOAT
+ 
++#if defined(LINUX) && ENABLE_ARM_VFP && !ENABLE_SOFT_FLOAT && \
++    !ENABLE_THUMB_COMPILER && !ENABLE_ARM9_VFP_BUG_WORKAROUND
++static void generate_vfp_float_bytecode(SourceMacros* masm,
++                                        j_operation operation) {
++  // Use the same operand order and scalar VFP operation as the C helpers.
++  // In particular, preserve raw NaN handling and the current FPSCR settings.
++  masm->simple_c_setup_arguments(T_FLOAT, T_FLOAT, operation != j_sub);
++  masm->fmsr(Assembler::s0, Assembler::r1);
++  masm->fmsr(Assembler::s2, Assembler::r0);
++  switch (operation) {
++    case j_add:
++      masm->fadds(Assembler::s0, Assembler::s2, Assembler::s0);
++      break;
++    case j_sub:
++      masm->fsubs(Assembler::s0, Assembler::s2, Assembler::s0);
++      break;
++    case j_mul:
++      masm->fmuls(Assembler::s0, Assembler::s2, Assembler::s0);
++      break;
++    default:
++      SHOULD_NOT_REACH_HERE();
++  }
++  masm->fmrs(Assembler::r0, Assembler::s0);
++  masm->prefetch(1);
++  masm->simple_c_store_result(T_FLOAT);
++  masm->dispatch(SourceMacros::tos_interpreter_basic);
++}
++
++void bc_fadd::generate() {
++  generate_vfp_float_bytecode(this, j_add);
++}
++
++void bc_fsub::generate() {
++  generate_vfp_float_bytecode(this, j_sub);
++}
++
++void bc_fmul::generate() {
++  generate_vfp_float_bytecode(this, j_mul);
++}
++#else
+ void bc_fadd::generate() {
+   simple_c_bytecode("jvm_fadd", T_FLOAT, T_FLOAT, T_FLOAT, true);
+ }
+@@ -2470,6 +2510,7 @@
+ void bc_fmul::generate() {
+   simple_c_bytecode("jvm_fmul", T_FLOAT, T_FLOAT, T_FLOAT, true);
+ }
++#endif
+ 
+ void bc_fdiv::generate() {
+   simple_c_bytecode("jvm_fdiv", T_FLOAT, T_FLOAT, T_FLOAT, false);

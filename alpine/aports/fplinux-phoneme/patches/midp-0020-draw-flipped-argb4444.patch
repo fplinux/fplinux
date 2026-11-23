@@ -1,0 +1,83 @@
+diff --git a/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_image.c b/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_image.c
+index e7a2322..dcbb4d3 100644
+--- a/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_image.c
++++ b/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_image.c
+@@ -233,4 +233,66 @@ blend_pixel(gxj_pixel_type source, gxj_pixel_type old, unsigned int alpha) {
+ }
+ 
++/*
++ * Draw transparent ARGB4444 rows bottom to top into an opaque target.
++ * The caller validates the source array and translated destination bounds.
++ * Return false for targets that need the regular image renderer.
++ */
++jboolean
++gx_draw_argb4444_flip(const java_imagedata *image, const jshort *clip,
++                     const jshort *pixels, jint offset, jint stride,
++                     jint x, jint y, jint width, jint height) {
++    gxj_screen_buffer imageBuf;
++    gxj_screen_buffer *dst =
++        gxj_get_image_screen_buffer_impl(image, &imageBuf, NULL);
++    int left = x > clip[0] ? x : clip[0];
++    int top = y > clip[1] ? y : clip[1];
++    int right = x + width < clip[2] ? x + width : clip[2];
++    int bottom = y + height < clip[3] ? y + height : clip[3];
++    int row;
++
++    dst = getScreenBuffer(dst);
++    if (dst->alphaData != NULL || dst->pixelData == NULL)
++        return KNI_FALSE;
++    if (left < 0)
++        left = 0;
++    if (top < 0)
++        top = 0;
++    if (right > dst->width)
++        right = dst->width;
++    if (bottom > dst->height)
++        bottom = dst->height;
++    if (left >= right || top >= bottom)
++        return KNI_TRUE;
++
++    for (row = top; row < bottom; row++) {
++        int sourceRow = height - 1 - (row - y);
++        const jshort *src =
++            pixels + (offset + (int64_t)sourceRow * stride + (left - x));
++        gxj_pixel_type *target =
++            dst->pixelData + (size_t)row * dst->width + left;
++        int col;
++
++        for (col = 0; col < right - left; col++) {
++            unsigned int value = (uint16_t)src[col];
++            unsigned int alpha = value >> 12;
++            unsigned int rgb, red, green, blue;
++            gxj_pixel_type color;
++
++            if (alpha == 0)
++                continue;
++            /* Expand color nibbles before quantizing to the image format. */
++            red = (value >> 8) & 15;
++            green = (value >> 4) & 15;
++            blue = value & 15;
++            rgb = ((red << 16) | (green << 8) | blue) * 17;
++            color = GXJ_RGB24TORGB16(rgb);
++            if (alpha != 15)
++                color = blend_pixel(color, target[col], alpha * 17);
++            target[col] = color;
++        }
++    }
++    return KNI_TRUE;
++}
++
+ /* Straight-alpha source-over for an offscreen image with an alpha plane. */
+ static void
+diff --git a/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_intern_image.h b/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_intern_image.h
+index f8614a1..de0ec13 100644
+--- a/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_intern_image.h
++++ b/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_intern_image.h
+@@ -101,3 +101,7 @@ void draw_imageregion(gxj_screen_buffer *imageBuf,
+ 		      jint transform);
+ 
++jboolean gx_draw_argb4444_flip(const java_imagedata *image, const jshort *clip,
++                              const jshort *pixels, jint offset, jint stride,
++                              jint x, jint y, jint width, jint height);
++
+ #endif /* _GXJ_INTERN_IMAGE_H__  */

@@ -668,7 +668,7 @@ enum {
 	MODE_TEXEL = 128,
 	MODE_MASKED = 256,
 	MODE_MODULATE = 512,
-	/* Both wrap modes repeat. */
+	/* Both axes repeat and their extents fit in the exact sampler. */
 	MODE_REPEAT = 1024,
 };
 
@@ -720,6 +720,26 @@ INLINE int nearest_index(float coord, int extent, float flimit, bool repeat)
 	if (value >= flimit)
 		return extent - 1;
 	return (int)value;
+}
+
+/* All integers through 2^24 are exact in a Java float. */
+enum { MAX_REPEAT_EXTENT = 1 << 24 };
+
+INLINE int nearest_repeat_index(float coord, int extent)
+{
+	uint32_t bits;
+
+	/* Nonnegative coordinates below 1 need no wrapping. */
+	memcpy(&bits, &coord, sizeof(bits));
+	if (bits >= 0x3f800000U) {
+		if (!isfinite(coord))
+			return 0;
+		coord -= floor_float(coord);
+	}
+	/* A negative coordinate rounded during wrapping can give exactly 1. */
+	int index = (int)(coord * (float)extent);
+
+	return index < extent - 1 ? index : extent - 1;
 }
 
 /* How the texel and the color combine, the common cases apart from the rest. */
@@ -869,8 +889,7 @@ INLINE void raster_rows(const struct raster *r, const int mode)
 	const float inv_w_a = pa.inv_w, inv_w_b = pb.inv_w, inv_w_c = pc.inv_w;
 	const int width = r->width, height = r->height;
 	const float limit_s = (float)(width - 1), limit_t = (float)(height - 1);
-	const bool repeat_s = (mode & MODE_REPEAT) || r->repeat_s;
-	const bool repeat_t = (mode & MODE_REPEAT) || r->repeat_t;
+	const bool repeat_s = r->repeat_s, repeat_t = r->repeat_t;
 	const bool linear = !(mode & MODE_PLAIN) && r->linear;
 	const int function = r->function;
 	const bool has_color = r->has_color, has_alpha = r->has_alpha;
@@ -1036,10 +1055,21 @@ INLINE void raster_rows(const struct raster *r, const int mode)
 				if (linear) {
 					texel = sample_linear(r->surface, u, v);
 				} else {
-					int s = nearest_index(u, width, limit_s,
-							      repeat_s);
-					int t = nearest_index(
-						v, height, limit_t, repeat_t);
+					int s, t;
+
+					if (mode & MODE_REPEAT) {
+						s = nearest_repeat_index(u,
+									 width);
+						t = nearest_repeat_index(
+							v, height);
+					} else {
+						s = nearest_index(u, width,
+								  limit_s,
+								  repeat_s);
+						t = nearest_index(v, height,
+								  limit_t,
+								  repeat_t);
+					}
 
 					texel = (uint32_t)texture[t * width + s];
 				}
@@ -1327,8 +1357,11 @@ static void rasterize(struct target *target, const struct surface *surface,
 		mode |= MODE_PLAIN;
 	if (surface->texture) {
 		mode |= MODE_TEXTURE |
-			((flags & PERSPECTIVE) ? MODE_PERSPECTIVE : 0) |
-			(raster.repeat_s && raster.repeat_t ? MODE_REPEAT : 0);
+			((flags & PERSPECTIVE) ? MODE_PERSPECTIVE : 0);
+		if (raster.repeat_s && raster.repeat_t &&
+		    raster.width <= MAX_REPEAT_EXTENT &&
+		    raster.height <= MAX_REPEAT_EXTENT)
+			mode |= MODE_REPEAT;
 		if (raster.kind == BLEND_TEXEL)
 			mode = (mode | MODE_TEXEL) & ~MODE_SMOOTH;
 		else if (raster.kind == BLEND_MASKED)
@@ -1722,18 +1755,56 @@ struct coordinates {
 	int components;
 };
 
+struct vertex_ranges {
+	const jint *bounds;
+	int length;
+	jint dense[2];
+};
+
+static bool vertex_ranges_init(struct vertex_ranges *ranges, jarray array,
+			       int first, int end)
+{
+	if (KNI_IsNullHandle(array)) {
+		ranges->dense[0] = first;
+		ranges->dense[1] = end;
+		ranges->bounds = ranges->dense;
+		ranges->length = 2;
+		return true;
+	}
+
+	int length = KNI_GetArrayLength(array);
+
+	if (length < 4 || length % 2)
+		return false;
+	const jint *bounds = SNI_GetRawArrayPointer(array);
+
+	if (bounds[0] != first || bounds[length - 1] != end)
+		return false;
+	int previous_end = first - 1;
+
+	for (int i = 0; i < length; i += 2) {
+		int start = bounds[i], stop = bounds[i + 1];
+
+		if (start <= previous_end || stop <= start || stop > end)
+			return false;
+		previous_end = stop;
+	}
+	ranges->bounds = bounds;
+	ranges->length = length;
+	return true;
+}
+
 static float transform_row(const jfloat *row, float x, float y, float z)
 {
 #pragma STDC FP_CONTRACT OFF
 	return row[0] * x + row[1] * y + row[2] * z + row[3];
 }
 
-static void prepare_vertices(jfloat *vertices, int count,
-			     const struct coordinates *positions,
-			     const jfloat *projection,
-			     const struct coordinates *tex_coords,
-			     const jfloat *texture, bool constant_color,
-			     uint32_t color, float alpha)
+static void
+prepare_vertices(jfloat *vertices, const struct vertex_ranges *ranges,
+		 const struct coordinates *positions, const jfloat *projection,
+		 const struct coordinates *tex_coords, const jfloat *texture,
+		 bool constant_color, uint32_t color, float alpha)
 {
 	/* Match the separate float operations in the Java transforms. */
 #pragma STDC FP_CONTRACT OFF
@@ -1756,48 +1827,65 @@ static void prepare_vertices(jfloat *vertices, int count,
 	float g = (color >> 8) & 255U;
 	float b = color & 255U;
 
-	for (int i = 0; i < count; ++i, vertices += VERTEX_COMPONENTS) {
-		const jshort *point =
-			position_input.values + i * position_input.components;
-		float x = point[0] * position[0] + position[1];
-		float y = point[1] * position[0] + position[2];
-		float z = (position_input.components > 2 ? point[2] : 0) *
-				  position[0] +
-			  position[3];
+	for (int run = 0; run < ranges->length; run += 2) {
+		int first = ranges->bounds[run], end = ranges->bounds[run + 1];
+		jfloat *vertex = vertices + first * VERTEX_COMPONENTS;
+		const jshort *points = position_input.values +
+				       first * position_input.components;
+		const jshort *tex_points = tex_input.values;
 
-		vertices[X] = transform_row(matrix, x, y, z);
-		vertices[Y] = transform_row(matrix + 4, x, y, z);
-		vertices[Z] = transform_row(matrix + 8, x, y, z);
-		vertices[W] = transform_row(matrix + 12, x, y, z);
-		if (texture) {
-			/* p is the third coordinate, which M3G calls r. */
-			float s = 0, t = 0, p = 0;
+		if (tex_points)
+			tex_points += first * tex_input.components;
+		for (int i = 0; i < end - first;
+		     ++i, vertex += VERTEX_COMPONENTS) {
+			const jshort *point =
+				points + i * position_input.components;
+			float x = point[0] * position[0] + position[1];
+			float y = point[1] * position[0] + position[2];
+			float z =
+				(position_input.components > 2 ? point[2] : 0) *
+					position[0] +
+				position[3];
 
-			if (tex_input.values) {
-				const jshort *coords = tex_input.values +
-						       i * tex_input.components;
+			vertex[X] = transform_row(matrix, x, y, z);
+			vertex[Y] = transform_row(matrix + 4, x, y, z);
+			vertex[Z] = transform_row(matrix + 8, x, y, z);
+			vertex[W] = transform_row(matrix + 12, x, y, z);
+			if (texture) {
+				/* p is the third coordinate, which M3G calls r. */
+				float s = 0, t = 0, p = 0;
 
-				s = coords[0] * tex_bias[0] + tex_bias[1];
-				t = coords[1] * tex_bias[0] + tex_bias[2];
-				if (tex_input.components > 2)
-					p = coords[2] * tex_bias[0] +
-					    tex_bias[3];
+				if (tex_points) {
+					const jshort *coords =
+						tex_points +
+						i * tex_input.components;
+
+					s = coords[0] * tex_bias[0] +
+					    tex_bias[1];
+					t = coords[1] * tex_bias[0] +
+					    tex_bias[2];
+					if (tex_input.components > 2)
+						p = coords[2] * tex_bias[0] +
+						    tex_bias[3];
+				}
+				float u = transform_row(tex_matrix, s, t, p);
+				float v =
+					transform_row(tex_matrix + 4, s, t, p);
+				float q =
+					transform_row(tex_matrix + 12, s, t, p);
+
+				vertex[U] = u / q;
+				vertex[V] = v / q;
+			} else {
+				vertex[U] = 0;
+				vertex[V] = 0;
 			}
-			float u = transform_row(tex_matrix, s, t, p);
-			float v = transform_row(tex_matrix + 4, s, t, p);
-			float q = transform_row(tex_matrix + 12, s, t, p);
-
-			vertices[U] = u / q;
-			vertices[V] = v / q;
-		} else {
-			vertices[U] = 0;
-			vertices[V] = 0;
-		}
-		if (constant_color) {
-			vertices[A] = a;
-			vertices[R] = r;
-			vertices[G] = g;
-			vertices[B] = b;
+			if (constant_color) {
+				vertex[A] = a;
+				vertex[R] = r;
+				vertex[G] = g;
+				vertex[B] = b;
+			}
 		}
 	}
 }
@@ -1812,7 +1900,7 @@ KNIDECL(javax_microedition_m3g_Rasterizer_prepareVertices0)
 
 	positions.components = KNI_GetParameterAsInt(4);
 	tex_coords.components = KNI_GetParameterAsInt(8);
-	KNI_StartHandles(7);
+	KNI_StartHandles(8);
 	KNI_DeclareHandle(vertices);
 	KNI_DeclareHandle(position_values);
 	KNI_DeclareHandle(position_scale_bias);
@@ -1820,6 +1908,7 @@ KNIDECL(javax_microedition_m3g_Rasterizer_prepareVertices0)
 	KNI_DeclareHandle(tex_values);
 	KNI_DeclareHandle(tex_scale_bias);
 	KNI_DeclareHandle(texture_matrix);
+	KNI_DeclareHandle(ranges_array);
 	KNI_GetParameterAsObject(1, vertices);
 	KNI_GetParameterAsObject(3, position_values);
 	KNI_GetParameterAsObject(5, position_scale_bias);
@@ -1827,6 +1916,7 @@ KNIDECL(javax_microedition_m3g_Rasterizer_prepareVertices0)
 	KNI_GetParameterAsObject(7, tex_values);
 	KNI_GetParameterAsObject(9, tex_scale_bias);
 	KNI_GetParameterAsObject(10, texture_matrix);
+	KNI_GetParameterAsObject(15, ranges_array);
 	if (count < 1 || first < 0 || first >= count ||
 	    KNI_IsNullHandle(vertices) ||
 	    count > KNI_GetArrayLength(vertices) / VERTEX_COMPONENTS ||
@@ -1839,44 +1929,48 @@ KNIDECL(javax_microedition_m3g_Rasterizer_prepareVertices0)
 	    KNI_IsNullHandle(projection) || KNI_GetArrayLength(projection) < 16)
 		goto done;
 
-	const jfloat *texture = NULL;
+	bool has_texture = !KNI_IsNullHandle(texture_matrix);
+	bool has_tex_coords = has_texture && !KNI_IsNullHandle(tex_values);
 
-	if (!KNI_IsNullHandle(texture_matrix)) {
-		if (KNI_GetArrayLength(texture_matrix) < 16)
+	if (has_texture && KNI_GetArrayLength(texture_matrix) < 16)
+		goto done;
+	if (has_tex_coords) {
+		if (tex_coords.components < 2 || tex_coords.components > 4 ||
+		    KNI_IsNullHandle(tex_scale_bias) ||
+		    KNI_GetArrayLength(tex_scale_bias) < 4)
 			goto done;
-		texture = SNI_GetRawArrayPointer(texture_matrix);
-		if (!KNI_IsNullHandle(tex_values)) {
-			if (tex_coords.components < 2 ||
-			    tex_coords.components > 4 ||
-			    KNI_IsNullHandle(tex_scale_bias) ||
-			    KNI_GetArrayLength(tex_scale_bias) < 4)
-				goto done;
-			if (count > KNI_GetArrayLength(tex_values) /
-					    tex_coords.components) {
-				exception =
-					"java/lang/ArrayIndexOutOfBoundsException";
-				goto done;
-			}
-			tex_coords.values =
-				(const jshort *)SNI_GetRawArrayPointer(
-					tex_values) +
-				first * tex_coords.components;
+		if (count >
+		    KNI_GetArrayLength(tex_values) / tex_coords.components) {
+			exception = "java/lang/ArrayIndexOutOfBoundsException";
+			goto done;
+		}
+	}
+
+	SNI_BEGIN_RAW_POINTERS
+	struct vertex_ranges ranges;
+
+	if (vertex_ranges_init(&ranges, ranges_array, first, count)) {
+		const jfloat *texture =
+			has_texture ? SNI_GetRawArrayPointer(texture_matrix) :
+				      NULL;
+
+		if (has_tex_coords) {
+			tex_coords.values = SNI_GetRawArrayPointer(tex_values);
 			tex_coords.scale_bias =
 				SNI_GetRawArrayPointer(tex_scale_bias);
 		}
+		positions.values = SNI_GetRawArrayPointer(position_values);
+		positions.scale_bias =
+			SNI_GetRawArrayPointer(position_scale_bias);
+		prepare_vertices(SNI_GetRawArrayPointer(vertices), &ranges,
+				 &positions, SNI_GetRawArrayPointer(projection),
+				 &tex_coords, texture,
+				 KNI_GetParameterAsBoolean(11),
+				 (uint32_t)KNI_GetParameterAsInt(12),
+				 KNI_GetParameterAsFloat(13));
+		exception = NULL;
 	}
-	positions.values =
-		(const jshort *)SNI_GetRawArrayPointer(position_values) +
-		first * positions.components;
-	positions.scale_bias = SNI_GetRawArrayPointer(position_scale_bias);
-	prepare_vertices((jfloat *)SNI_GetRawArrayPointer(vertices) +
-				 first * VERTEX_COMPONENTS,
-			 count - first, &positions,
-			 SNI_GetRawArrayPointer(projection), &tex_coords,
-			 texture, KNI_GetParameterAsBoolean(11),
-			 (uint32_t)KNI_GetParameterAsInt(12),
-			 KNI_GetParameterAsFloat(13));
-	exception = NULL;
+	SNI_END_RAW_POINTERS
 
 done:
 	if (exception)
@@ -1892,12 +1986,10 @@ struct directional_lighting {
 	bool directional_first;
 };
 
-static bool shade_directional_vertices(jfloat *vertices, int count,
-				       const jshort *normals,
-				       const jfloat *inverse,
-				       const jfloat *direction,
-				       const struct directional_lighting *light,
-				       float alpha)
+static bool shade_directional_vertices(
+	jfloat *vertices, const struct vertex_ranges *ranges,
+	const jshort *normals, const jfloat *inverse, const jfloat *direction,
+	const struct directional_lighting *light, float alpha)
 {
 	/* Match the Java float operations and light accumulation order. */
 #pragma STDC FP_CONTRACT OFF
@@ -1922,42 +2014,50 @@ static bool shade_directional_vertices(jfloat *vertices, int count,
 		directional[axis] = channel(light->directional_color, shift);
 	}
 
-	for (int i = 0; i < count;
-	     ++i, normals += 3, vertices += VERTEX_COMPONENTS) {
-		float normal[3];
+	for (int run = 0; run < ranges->length; run += 2) {
+		int first = ranges->bounds[run], end = ranges->bounds[run + 1];
+		jfloat *vertex = vertices + first * VERTEX_COMPONENTS;
+		const jshort *values = normals + first * 3;
 
-		for (int axis = 0; axis < 3; ++axis)
-			normal[axis] = normals[0] * inverse[axis] +
-				       normals[1] * inverse[4 + axis] +
-				       normals[2] * inverse[8 + axis];
-		float length = (float)sqrt(normal[0] * normal[0] +
-					   normal[1] * normal[1] +
-					   normal[2] * normal[2]);
+		for (int i = first; i < end;
+		     ++i, values += 3, vertex += VERTEX_COMPONENTS) {
+			float normal[3];
 
-		if (length != 0) {
 			for (int axis = 0; axis < 3; ++axis)
-				normal[axis] /= length;
-		}
-		float facing = normal[0] * direction[0] +
-			       normal[1] * direction[1] +
-			       normal[2] * direction[2];
-		float gain = directional_gain * facing;
+				normal[axis] = values[0] * inverse[axis] +
+					       values[1] * inverse[4 + axis] +
+					       values[2] * inverse[8 + axis];
+			float length = (float)sqrt(normal[0] * normal[0] +
+						   normal[1] * normal[1] +
+						   normal[2] * normal[2]);
 
-		vertices[A] = alpha;
-		for (int axis = 0; axis < 3; ++axis) {
-			float color = base[axis];
-
-			if (!(facing <= 0)) {
-				float reflected = directional[axis] *
-						  (gain * diffuse[axis] + .0f);
-
-				if (light->directional_first)
-					color = (emissive[axis] + reflected) +
-						ambient[axis];
-				else
-					color += reflected;
+			if (length != 0) {
+				for (int axis = 0; axis < 3; ++axis)
+					normal[axis] /= length;
 			}
-			vertices[R + axis] = color_component(color);
+			float facing = normal[0] * direction[0] +
+				       normal[1] * direction[1] +
+				       normal[2] * direction[2];
+			float gain = directional_gain * facing;
+
+			vertex[A] = alpha;
+			for (int axis = 0; axis < 3; ++axis) {
+				float color = base[axis];
+
+				if (!(facing <= 0)) {
+					float reflected =
+						directional[axis] *
+						(gain * diffuse[axis] + .0f);
+
+					if (light->directional_first)
+						color = (emissive[axis] +
+							 reflected) +
+							ambient[axis];
+					else
+						color += reflected;
+				}
+				vertex[R + axis] = color_component(color);
+			}
 		}
 	}
 	return true;
@@ -1981,15 +2081,17 @@ KNIDECL(javax_microedition_m3g_Rasterizer_shadeDirectional0)
 	int first = KNI_GetParameterAsInt(15);
 	jboolean shaded = KNI_FALSE;
 
-	KNI_StartHandles(4);
+	KNI_StartHandles(5);
 	KNI_DeclareHandle(vertices);
 	KNI_DeclareHandle(normals);
 	KNI_DeclareHandle(inverse);
 	KNI_DeclareHandle(direction);
+	KNI_DeclareHandle(ranges_array);
 	KNI_GetParameterAsObject(1, vertices);
 	KNI_GetParameterAsObject(3, normals);
 	KNI_GetParameterAsObject(4, inverse);
 	KNI_GetParameterAsObject(12, direction);
+	KNI_GetParameterAsObject(16, ranges_array);
 
 	if (count > 0 && first >= 0 && first < count &&
 	    !KNI_IsNullHandle(vertices) &&
@@ -2002,14 +2104,15 @@ KNIDECL(javax_microedition_m3g_Rasterizer_shadeDirectional0)
 	    isfinite(light.ambient_intensity) &&
 	    isfinite(light.directional_intensity)) {
 		SNI_BEGIN_RAW_POINTERS
-		shaded = shade_directional_vertices(
-			(jfloat *)SNI_GetRawArrayPointer(vertices) +
-				first * VERTEX_COMPONENTS,
-			count - first,
-			(const jshort *)SNI_GetRawArrayPointer(normals) +
-				first * 3,
-			SNI_GetRawArrayPointer(inverse),
-			SNI_GetRawArrayPointer(direction), &light, alpha);
+		struct vertex_ranges ranges;
+
+		if (vertex_ranges_init(&ranges, ranges_array, first, count))
+			shaded = shade_directional_vertices(
+				SNI_GetRawArrayPointer(vertices), &ranges,
+				SNI_GetRawArrayPointer(normals),
+				SNI_GetRawArrayPointer(inverse),
+				SNI_GetRawArrayPointer(direction), &light,
+				alpha);
 		SNI_END_RAW_POINTERS
 	}
 	KNI_EndHandles();

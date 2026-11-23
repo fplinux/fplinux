@@ -1,0 +1,42 @@
+--- a/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_graphics.c
++++ b/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_graphics.c
+@@ -139,12 +139,17 @@
+ static unsigned short alphaComposition(jint src,
+                                        unsigned short dst,
+                                        unsigned char As) {
+-  unsigned char Rs = (unsigned char)(src >> 16);
+   unsigned char Rd = (unsigned char)
+     ((((dst & 0xF800) << 5) | (dst & 0xE000)) >> 13);
+-  int pRr = ((int)Rs - Rd) * As + Rd * 0xff;
+-  unsigned char Rr =
+-    (unsigned char)( div(pRr) );
++  unsigned char Bd = (unsigned char)
++    ((dst & 0x001F) << 3) | ((dst & 0x001C) >> 2);
++  unsigned int source_rb = (unsigned int)src & 0x00ff00ffU;
++  unsigned int target_rb = ((unsigned int)Rd << 16) | Bd;
++  unsigned int rb = source_rb * As + target_rb * (255 - As);
++
++  /* Each weighted channel fits in 16 bits, including the /255 rounding. */
++  rb += ((rb >> 8) & 0x00ff00ffU) + 0x00010001U;
++  rb = (rb >> 8) & 0x00ff00ffU;
+ 
+   unsigned char Gs = (unsigned char)(src >> 8);
+   unsigned char Gd = (unsigned char)
+@@ -153,15 +158,8 @@
+   unsigned char Gr =
+     (unsigned char)( div(pGr) );
+ 
+-  unsigned char Bs = (unsigned char)(src);
+-  unsigned char Bd = (unsigned char)
+-    ((dst & 0x001F) << 3) | ((dst & 0x001C) >> 2);
+-  int pBr = ((int)Bs - Bd) * As + Bd * 0xff;
+-  unsigned char Br =
+-    (unsigned char)( div(pBr) );
+-
+-  /* compose RGB from separate color components */
+-  return ((Rr & 0xF8) << 8) + ((Gr & 0xFC) << 3) + (Br >> 3);
++  return (unsigned short)(((rb & 0x00f80000U) >> 8) |
++                          ((Gr & 0xFC) << 3) | ((rb & 0xffU) >> 3));
+ }
+ 
+ 

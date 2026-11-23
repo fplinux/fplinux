@@ -100,10 +100,9 @@ final class Rasterizer {
         }
         if (left >= right || top >= bottom) return;
         if (vertices.length < count * COMPONENTS) vertices = new float[count * COMPONENTS];
-        // Prepare and shade only the vertices the strips refer to: submeshes
-        // of one mesh share a vertex buffer but use parts of it.
         int first = triangles.minIndex, end = triangles.maxIndex + 1;
         if (first >= end) return; // no strips
+        int[] ranges = triangles.vertexRanges;
         SkinnedMesh skin = mesh instanceof SkinnedMesh ? (SkinnedMesh) mesh : null;
         MorphingMesh morph = mesh instanceof MorphingMesh ? (MorphingMesh) mesh : null;
         boolean deformed = skin != null || morph != null;
@@ -145,12 +144,12 @@ final class Rasterizer {
                          texCoords == null ? null : texCoords.data,
                          texCoords == null ? 0 : texCoords.components, buffer.texTransform[0],
                          texture == null ? null : texture.matrix, constantColor,
-                         buffer.defaultColor, alpha, first);
+                         buffer.defaultColor, alpha, first, ranges);
         if (skin != null) skin.prepareSkinning();
         if (morph != null) morph.prepareMorphing();
         boolean shaded = inverse != null && !deformed && fogPoint == null && !local &&
             !backLighting &&
-            shadeDirectional(buffer, count, first, end, inverse, material, lights, scope, alpha);
+            shadeDirectional(buffer, count, first, end, ranges, inverse, material, lights, scope, alpha);
         int shadeEnd = shaded || (constantColor && !deformed) ? first : end;
         float[] normal = null;
         if (shadeEnd != first) {
@@ -343,7 +342,7 @@ final class Rasterizer {
         state[14] = filter;
     }
 
-    private boolean shadeDirectional(VertexBuffer buffer, int count, int first, int end,
+    private boolean shadeDirectional(VertexBuffer buffer, int count, int first, int end, int[] ranges,
                                      float[] inverse, Material material, Vector lights,
                                      int scope, float alpha) {
         VertexArray normals = buffer.normals;
@@ -374,7 +373,7 @@ final class Rasterizer {
                               material.emissive, material.ambient, material.diffuse,
                               ambient.color, ambient.intensity,
                               directional.light.color, directional.light.intensity,
-                              directional.direction, directionalFirst, alpha, first);
+                              directional.direction, directionalFirst, alpha, first, ranges);
     }
 
     private static int light(int color, Material material, float[] normal, float[] eye,
@@ -435,21 +434,21 @@ final class Rasterizer {
                                       int color, boolean colorClear, boolean depthClear,
                                       int[] image, int[] crop, boolean opaque);
 
-    // Both natives process the vertices from first up to end.
+    // Null ranges select the whole [first, end) interval.
     private static native void prepareVertices0(float[] vertices, int end,
                                                short[] positions, int positionComponents,
                                                float[] positionScaleBias, float[] projection,
                                                short[] texCoords, int texComponents,
                                                float[] texScaleBias, float[] textureMatrix,
                                                boolean constantColor, int color, float alpha,
-                                               int first);
+                                               int first, int[] ranges);
 
     private static native boolean shadeDirectional0(float[] vertices, int end, short[] normals,
                                                     float[] inverse, int emissive, int ambient,
                                                     int diffuse, int ambientColor, float ambientIntensity,
                                                     int directionalColor, float directionalIntensity,
                                                     float[] direction, boolean directionalFirst, float alpha,
-                                                    int first);
+                                                    int first, int[] ranges);
 
     private static native void draw0(int[] pixels, int[] view,
                                     float[] vertices, int vertexCount, int[] strips, int[] indices,

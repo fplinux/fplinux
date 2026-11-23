@@ -7,6 +7,7 @@
 #include <gxj_screen_buffer.h>
 #include <gxapi_graphics.h>
 #include <gxapi_intern_graphics.h>
+#include <gxj_intern_image.h>
 
 static void draw_4444_rows(const java_graphics *graphics, const jshort *pixels,
 			   int offset, int stride, int x, int y, int width,
@@ -56,6 +57,7 @@ KNIEXPORT KNI_RETURNTYPE_BOOLEAN KNIDECL(com_nokia_mid_ui_DirectUtils_draw4444)
 	int width = KNI_GetParameterAsInt(7);
 	int height = KNI_GetParameterAsInt(8);
 	jboolean alpha = KNI_GetParameterAsBoolean(9);
+	jboolean flip_vertical = KNI_GetParameterAsBoolean(10);
 	jboolean handled = KNI_FALSE;
 
 	KNI_StartHandles(2);
@@ -71,20 +73,42 @@ KNIEXPORT KNI_RETURNTYPE_BOOLEAN KNIDECL(com_nokia_mid_ui_DirectUtils_draw4444)
 		int64_t last = offset + ((int64_t)height - 1) * stride;
 		int length = KNI_GetArrayLength(pixels);
 
-		/* Other coordinates keep the original drawRGB integer arithmetic. */
+		/* Retain the existing renderer outside the short coordinate range. */
 		if (left >= INT16_MIN && left + width <= INT16_MAX &&
 		    top >= INT16_MIN && top + height <= INT16_MAX &&
 		    offset >= 0 && (int64_t)offset + width <= length &&
-		    last >= 0 && last + width <= length) {
+		    last >= 0 && last + width <= length &&
+		    (!flip_vertical ||
+		     (width <= INT16_MAX && height <= INT16_MAX))) {
+			handled = KNI_TRUE;
 			if (GRAPHICS_OP_IS_ALLOWED(graphics)) {
 				SNI_BEGIN_RAW_POINTERS
-				draw_4444_rows(g,
-					       SNI_GetRawArrayPointer(pixels),
-					       offset, stride, (int)left,
-					       (int)top, width, height, alpha);
+				const jshort *source =
+					SNI_GetRawArrayPointer(pixels);
+
+				if (flip_vertical) {
+					const java_imagedata *image =
+						g->img ? g->img->imageData :
+							 NULL;
+					const jshort clip[] = {
+						g->clipX1,
+						g->clipY1,
+						g->clipX2,
+						g->clipY2,
+					};
+
+					handled = gx_draw_argb4444_flip(
+						image, clip, source, offset,
+						stride, (int)left, (int)top,
+						width, height);
+				} else {
+					draw_4444_rows(g, source, offset,
+						       stride, (int)left,
+						       (int)top, width, height,
+						       alpha);
+				}
 				SNI_END_RAW_POINTERS
 			}
-			handled = KNI_TRUE;
 		}
 	}
 	KNI_EndHandles();

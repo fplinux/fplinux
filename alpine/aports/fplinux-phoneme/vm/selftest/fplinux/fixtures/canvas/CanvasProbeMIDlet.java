@@ -359,7 +359,32 @@ public class CanvasProbeMIDlet extends MIDlet implements Runnable {
         boolean packedOpaque = raw[0] == expected[0] && raw[1] == expected[1] &&
             raw[2] == expected[2];
         say("nokia pixels short=" + shortPixels + " literal=" + literal +
-            " int=" + intPixels + " backwards=" + backwards + " packedOpaque=" + packedOpaque);
+            " int=" + intPixels + " backwards=" + backwards + " packedOpaque=" + packedOpaque +
+            " packedFlipped=" + flippedPackedPixels());
+    }
+
+    private static boolean flippedPackedPixels() {
+        Image image = Image.createImage(4, 4);
+        Graphics graphics = image.getGraphics();
+        graphics.translate(1, 1);
+        graphics.setClip(1, 1, 2, 2);
+        short[] source = {
+            (short) 0xff00, (short) 0xffff, (short) 0xf0ff, 0,
+            (short) 0xff0f, (short) 0x8f08, 0x000f, 0,
+            (short) 0xfff0, (short) 0xf0f0, (short) 0xf00f,
+        };
+        DirectUtils.getDirectGraphics(graphics).drawPixels(source, true, 8, -4,
+            0, 0, 3, 3, DirectGraphics.FLIP_VERTICAL, DirectGraphics.TYPE_USHORT_4444_ARGB);
+
+        Image visible = Image.createRGBImage(new int[] {
+            0x88ff0088, 0x000000ff,
+            0xff00ff00, 0xff0000ff,
+        }, 2, 2, true);
+        Image reference = Image.createImage(4, 4);
+        reference.getGraphics().drawImage(visible, 2, 2, Graphics.TOP | Graphics.LEFT);
+        int[] expected = new int[16];
+        reference.getRGB(expected, 0, 4, 0, 0, 4, 4);
+        return matchesPixels(image, expected);
     }
 
     private void mascotPixels() {

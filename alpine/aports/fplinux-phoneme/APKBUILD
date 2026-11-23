@@ -164,7 +164,7 @@ _build_midp_java() {
 			-cp "$srcdir/midp-build/classes.zip" -romconfig rom.cfg \
 			-RemoveDeadMethods -EnableROMCompilation -RemoveROMUnusedStaticFields \
 			-RemoveUnusedSymbols -CompactROMBytecodes -SimpleROMInliner \
-			-RemoveDuplicatedROMStackmaps +GenerateROMStructs -romize
+			+RemoveDuplicatedROMStackmaps +GenerateROMStructs -romize
 	)
 	cp "$srcdir/romstructs/ROMStructs.h" "$srcdir/midp-build/c/"
 }

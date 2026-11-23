@@ -119,7 +119,8 @@ final class M3gProbe {
             " depthClears=" + depthClears(renderer) + " targetReads=" + targetReads(renderer) +
             " lightingAndFog=" + lightingAndFog +
             " implicitIndices=" + implicitIndices(renderer, pixels) +
-            " submeshRanges=" + submeshRanges(renderer) +
+            " submeshRanges=" + submeshRanges(renderer, false) +
+            " sparseSubmeshes=" + submeshRanges(renderer, true) +
             " transformVectors=" + transformVectors() + " transformMath=" + transformMath() +
             " alphaAndHud=" + alphaAndHud + " skinning=" + skinning(renderer, pixels) +
             " sprite=" + sprite(renderer, pixels) + " morphing=" + morphing(renderer, pixels) +
@@ -1693,9 +1694,9 @@ final class M3gProbe {
         return true;
     }
 
-    // Submeshes that use separate parts of one lit vertex buffer render like
-    // meshes with their own buffers, with native and with Java lighting (fog).
-    private static boolean submeshRanges(Graphics3D renderer) {
+    // Submeshes sharing a lit vertex buffer render like meshes with their own
+    // dense buffers, including when the shared buffer has gaps or fog is used.
+    private static boolean submeshRanges(Graphics3D renderer, boolean sparse) {
         byte[] corners = {
             -9, 9, 0, -9, -9, 0, -1, 9, 0, -1, -9, 0,
             1, 9, 0, 1, -9, 0, 9, 9, 0, 9, -9, 0,
@@ -1705,6 +1706,36 @@ final class M3gProbe {
             0, 0, 4, 1, 0, 4, 0, 1, 4, 1, 1, 4,
             4, 0, 2, 0, 4, 1, 4, 4, 1, 3, 0, 1,
         };
+        VertexBuffer buffer;
+        IndexBuffer[] strips;
+        if (sparse) {
+            // Leave unused vertices between each strip's referenced runs and
+            // interleave the strips in the shared buffer.
+            int[] left = { 3, 34, 35, 69 };
+            int[] right = { 7, 38, 39, 75 };
+            int count = 76;
+            byte[] scatteredCorners = new byte[count * 3];
+            short[] scatteredDirections = new short[count * 3];
+            int[][] indices = { left, right };
+            for (int strip = 0; strip < indices.length; strip++) {
+                for (int i = 0; i < indices[strip].length; i++) {
+                    int source = (4 * strip + i) * 3, destination = indices[strip][i] * 3;
+                    System.arraycopy(corners, source, scatteredCorners, destination, 3);
+                    System.arraycopy(directions, source, scatteredDirections, destination, 3);
+                }
+            }
+            buffer = litBuffer(scatteredCorners, scatteredDirections, 0, count);
+            strips = new IndexBuffer[] {
+                new TriangleStripArray(left, new int[] { 4 }),
+                new TriangleStripArray(right, new int[] { 4 }),
+            };
+        } else {
+            buffer = litBuffer(corners, directions, 0, 8);
+            strips = new IndexBuffer[] {
+                new TriangleStripArray(0, new int[] { 4 }),
+                new TriangleStripArray(4, new int[] { 4 }),
+            };
+        }
         Appearance[] looks = { new Appearance(), new Appearance() };
         int[] diffuse = { 0xffc04020, 0xff2050c0 };
         for (int i = 0; i < 2; i++) {
@@ -1729,11 +1760,7 @@ final class M3gProbe {
                 if (pass == 1) {
                     looks[1].setFog(new Fog());
                 }
-                VertexBuffer buffer = litBuffer(corners, directions, 0, 8);
-                Mesh mesh = new Mesh(buffer, new IndexBuffer[] {
-                    new TriangleStripArray(0, new int[] { 4 }),
-                    new TriangleStripArray(4, new int[] { 4 }),
-                }, looks);
+                Mesh mesh = new Mesh(buffer, strips, looks);
                 renderNode(renderer, target, mesh, shared);
                 Group group = new Group();
                 for (int i = 0; i < 2; i++) {
@@ -1746,8 +1773,8 @@ final class M3gProbe {
                 }
                 for (int i = 0; i < shared.length; i++) {
                     if (shared[i] != separate[i]) {
-                        System.err.println("M3G submesh range pass " + pass + ", pixel " + i +
-                            " shared 0x" + Integer.toHexString(shared[i]) +
+                        System.err.println("M3G submeshes sparse=" + sparse + " pass " + pass +
+                            ", pixel " + i + " shared 0x" + Integer.toHexString(shared[i]) +
                             ", separate 0x" + Integer.toHexString(separate[i]));
                         return false;
                     }

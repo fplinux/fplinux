@@ -1,0 +1,176 @@
+--- a/cldc/src/vm/cpu/arm/Assembler_arm.hpp
++++ b/cldc/src/vm/cpu/arm/Assembler_arm.hpp
+@@ -494,14 +494,24 @@
+   }
+ 
+   // Integer divide extension (Cortex-A7 and later): rd = rn / rm.
++  static int sdiv_instruction(Register rd, Register rn, Register rm,
++                              Condition cond) {
++    return cond << 28 | 0x0710f010 | rd << 16 | rm << 8 | rn;
++  }
++
+   void sdiv(Register rd, Register rn, Register rm, Condition cond = al) {
+-    emit(cond << 28 | 0x0710f010 | rd << 16 | rm << 8 | rn);
++    emit(sdiv_instruction(rd, rn, rm, cond));
+   }
+ 
+   // rd = ra - rn * rm
++  static int mls_instruction(Register rd, Register rn, Register rm,
++                             Register ra, Condition cond) {
++    return cond << 28 | 0x00600090 | rd << 16 | ra << 12 | rm << 8 | rn;
++  }
++
+   void mls(Register rd, Register rn, Register rm, Register ra,
+            Condition cond = al) {
+-    emit(cond << 28 | 0x00600090 | rd << 16 | ra << 12 | rm << 8 | rn);
++    emit(mls_instruction(rd, rn, rm, ra, cond));
+   }
+ 
+   void bx(Register rm, Condition cond = al) {
+--- a/cldc/src/vm/cpu/arm/Assembler_armthumb.hpp
++++ b/cldc/src/vm/cpu/arm/Assembler_armthumb.hpp
+@@ -331,10 +331,18 @@
+ 
+ #endif
+ 
++#if defined(LINUX) && !ENABLE_THUMB_COMPILER
++#define GP_ARM_LINUX_SYMBOLS_DO(value) \
++    value(arm_has_idiv, sizeof(int))
++#else
++#define GP_ARM_LINUX_SYMBOLS_DO(value)
++#endif
++
+ #define GP_INTERNAL_SYMBOLS_DO(pointer, value) \
+         GP_INTERNAL_SYMBOLS1_DO(pointer, value) \
+         GP_INTERNAL_SYMBOLS2_DO(pointer, value) \
+-        GP_INTERNAL_SYMBOLS3_DO(pointer, value)
++        GP_INTERNAL_SYMBOLS3_DO(pointer, value) \
++        GP_ARM_LINUX_SYMBOLS_DO(value)
+ 
+ // Use GP_SYMBOLS_DO() to iterate over all symbols that may be
+ // accessed by the compiler using ldr_using_gp()
+--- a/cldc/src/vm/cpu/arm/CodeGenerator_arm.cpp
++++ b/cldc/src/vm/cpu/arm/CodeGenerator_arm.cpp
+@@ -1679,19 +1679,9 @@
+   }
+ }
+ 
+-#if defined(__arm__) && defined(__linux__) && !CROSS_GENERATOR
+-extern "C" unsigned long getauxval(unsigned long type);
+-#endif
+-
+-// Whether this processor has SDIV (the Linux HWCAP_IDIVA bit).
+ static bool has_hardware_divide() {
+-#if defined(__arm__) && defined(__linux__) && !CROSS_GENERATOR
+-  static int known = -1;
+-  if (known < 0) {
+-    enum { AT_HWCAP_TYPE = 16, HWCAP_IDIVA_BIT = 1 << 17 };
+-    known = (getauxval(AT_HWCAP_TYPE) & HWCAP_IDIVA_BIT) != 0;
+-  }
+-  return known != 0 && !GenerateROMImage;
++#if defined(__arm__) && defined(__linux__) && ARM_EXECUTABLE && !ENABLE_C_INTERPRETER
++  return _arm_has_idiv != 0 && !GenerateROMImage;
+ #else
+   return false;
+ #endif
+--- a/cldc/src/vm/cpu/arm/CompilerStubs_arm.cpp
++++ b/cldc/src/vm/cpu/arm/CompilerStubs_arm.cpp
+@@ -411,6 +411,23 @@
+ #endif
+ 
+   comment("Register r0 holds the dividend, r1 the divisor");
++
++#if defined(LINUX)
++  Label software_divide;
++  ldr_using_gp(tmp1, "arm_has_idiv");
++  cmp(tmp1, zero);
++  b(software_divide, eq);
++
++  // Preserve the operands and return address used by the zero-divisor path.
++  mov(Divisor, reg(r1), set_CC);
++  b(division_by_zero, eq);
++  sdiv(Quotient, Dividend, Divisor);
++  mls(Remainder, Quotient, Divisor, Dividend);
++  jmpx(lr);
++
++bind(software_divide);
++#endif
++
+ bind_global("compiler_idiv_irem");
+ 
+   comment("Copy Divisor to another register and free r1");
+--- a/cldc/src/vm/cpu/arm/SourceAssembler_arm.cpp
++++ b/cldc/src/vm/cpu/arm/SourceAssembler_arm.cpp
+@@ -207,6 +207,13 @@
+   emit_comment_and_cr();
+ }
+ 
++void SourceAssembler::emit_instruction_word(int instr) {
++  // Keep optional instructions in the ARM text mapping without requiring
++  // their architecture extension for the rest of the generated loop.
++  stream()->print("\t%s\t0x%08x", GenerateGNUCode ? ".inst" : "DCD", instr);
++  emit_comment_and_cr();
++}
++
+ void SourceAssembler::emit_comment_and_cr() {
+   if (!GenerateGPTableOnly) {
+     if (_eol_comment[0] != 0 || _use_offset_comments) {
+--- a/cldc/src/vm/cpu/arm/SourceAssembler_arm.hpp
++++ b/cldc/src/vm/cpu/arm/SourceAssembler_arm.hpp
+@@ -35,6 +35,7 @@
+ 
+   // disassembler
+   virtual void emit(int instr);
++  void emit_instruction_word(int instr);
+   virtual void ldr_big_integer(Register rd, int imm32, Condition cond = al);
+   char _eol_comment[1024];
+ 
+@@ -261,6 +262,13 @@
+   void define_word(int    x);
+   void define_long(int    x);
+   void define_long(const Label& L);
++  void sdiv(Register rd, Register rn, Register rm, Condition cond = al) {
++    emit_instruction_word(sdiv_instruction(rd, rn, rm, cond));
++  }
++  void mls(Register rd, Register rn, Register rm, Register ra,
++           Condition cond = al) {
++    emit_instruction_word(mls_instruction(rd, rn, rm, ra, cond));
++  }
+ 
+   void define_bytes(const char* s, bool word_align = true);
+   void define_zeros(int size); // zeroed area of (size) bytes
+--- a/cldc/src/vm/os/linux/OS_linux.cpp
++++ b/cldc/src/vm/os/linux/OS_linux.cpp
+@@ -44,6 +44,10 @@
+ 
+ #include <time.h>
+ 
++#if defined(__arm__) && ARM_EXECUTABLE && !ENABLE_C_INTERPRETER && !ENABLE_THUMB_COMPILER
++extern "C" unsigned long getauxval(unsigned long type);
++#endif
++
+ // this flag allows running with Valgrind, advanced memory checker for
+ // x86 Linux see http://developer.kde.org/~sewardj/ for more details
+ #define ENABLE_VALGRIND 0
+@@ -940,6 +944,11 @@
+ 
+ extern "C" void jvm_set_vfp_fast_mode();
+ void Os::initialize() {
++#if defined(__arm__) && ARM_EXECUTABLE && !ENABLE_C_INTERPRETER && !ENABLE_THUMB_COMPILER
++  enum { AT_HWCAP_TYPE = 16, HWCAP_IDIVA_BIT = 1 << 17 };
++  _arm_has_idiv = (getauxval(AT_HWCAP_TYPE) & HWCAP_IDIVA_BIT) != 0;
++#endif
++
+ #if USE_ARM_VFP_RUN_FAST_MODE
+   if (RunFastMode) {
+     // Linux by default does not use RunFast mode. This option makes
+--- a/cldc/src/vm/share/utilities/GlobalDefinitions.hpp
++++ b/cldc/src/vm/share/utilities/GlobalDefinitions.hpp
+@@ -1907,6 +1907,7 @@
+ #endif
+ 
+   extern int*     _rom_constant_pool_fast;  // ARM only
++  extern int      _arm_has_idiv;             // Linux ARM only
+   extern _KNI_HandleInfo*
+                   last_kni_handle_info;
+   extern struct _JVM_PerformanceCounters

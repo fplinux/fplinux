@@ -27,7 +27,8 @@ public class DirectUtils {
 
     private static native boolean draw4444(Graphics graphics, short[] pixels,
                                            int offset, int stride, int x, int y,
-                                           int width, int height, boolean alpha);
+                                           int width, int height, boolean alpha,
+                                           boolean flipVertical);
 
     private static final class ImageGraphics implements DirectGraphics {
         // One row per counterclockwise quarter turn. Columns select the flips
@@ -126,11 +127,14 @@ public class DirectUtils {
             if (count == 0) {
                 return;
             }
-            if (format == TYPE_USHORT_4444_ARGB && transform == Sprite.TRANS_NONE &&
-                    !FPLinuxNokiaImage.hasAlpha(graphics) &&
-                    draw4444(graphics, pixels, offset, stride, x, y, width, height,
-                             transparency)) {
-                return;
+            if (format == TYPE_USHORT_4444_ARGB) {
+                boolean flipVertical = transparency && manipulation == FLIP_VERTICAL;
+                if ((transform == Sprite.TRANS_NONE || flipVertical) &&
+                        !FPLinuxNokiaImage.hasAlpha(graphics) &&
+                        draw4444(graphics, pixels, offset, stride, x, y, width,
+                                 height, transparency, flipVertical)) {
+                    return;
+                }
             }
             int[] argb = NokiaPixels.fromShorts(pixels, offset, stride, width,
                                                 height, format);
