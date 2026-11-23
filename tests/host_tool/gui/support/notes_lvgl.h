@@ -10,5 +10,6 @@ typedef uint8_t lv_opa_t;
 typedef struct lv_font lv_font_t;
 typedef struct lv_obj lv_obj_t;
 typedef struct lv_draw_buf lv_draw_buf_t;
+typedef struct lv_image_dsc lv_image_dsc_t;
 
 #endif
