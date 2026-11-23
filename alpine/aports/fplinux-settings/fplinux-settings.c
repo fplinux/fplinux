@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/utsname.h>
 #include <time.h>
 
@@ -94,6 +95,16 @@ struct choice {
 	const int *values;
 	const char *const *labels;
 	size_t count;
+};
+
+static const struct {
+	enum fplinux_audio_route route;
+	const char *label;
+} output_routes[] = {
+	{ FPLINUX_AUDIO_ROUTE_AUTO, N_("Automatic") },
+	{ FPLINUX_AUDIO_ROUTE_SPEAKER, N_("Speaker") },
+	{ FPLINUX_AUDIO_ROUTE_HEADPHONES, N_("Headphones") },
+	{ FPLINUX_AUDIO_ROUTE_BLUETOOTH, N_("Bluetooth audio") },
 };
 
 static const char *const screen_off_labels[] = {
@@ -199,8 +210,10 @@ struct settings_app {
 	bool volume_previewing;
 	bool volume_pending;
 	struct choice output_choice;
-	int output_values[3];
-	const char *output_labels[3];
+	int output_values[ARRAY_SIZE(output_routes)];
+	const char *output_labels[ARRAY_SIZE(output_routes)];
+	unsigned int available_outputs;
+	char bluetooth_address[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
 	size_t output;
 	enum fplinux_audio_route output_route;
 	bool output_known;
@@ -356,6 +369,33 @@ static const char *translate(const char *key)
 static const char *choice_label(const struct choice *choice, size_t index)
 {
 	return index < choice->count ? translate(choice->labels[index]) : "";
+}
+
+static const char *output_label(const struct settings_app *app, size_t index)
+{
+	const struct choice *choice = &app->output_choice;
+
+	if (index >= choice->count)
+		return _("Unavailable");
+	if (choice->values[index] == FPLINUX_AUDIO_ROUTE_BLUETOOTH &&
+	    app->bluetooth && app->bluetooth_address[0]) {
+		for (size_t i = 0;
+		     i < fplinux_bluez_adapter_device_count(app->bluetooth);
+		     ++i) {
+			const struct fplinux_bluez_device *device =
+				fplinux_bluez_adapter_device_at(app->bluetooth,
+								i);
+
+			if (strcasecmp(device->address, app->bluetooth_address))
+				continue;
+			if (device->alias[0])
+				return device->alias;
+			if (device->name[0])
+				return device->name;
+			break;
+		}
+	}
+	return choice_label(choice, index);
 }
 
 static enum fplinux_ui_theme_kind theme_kind(const struct settings_app *app)
@@ -612,7 +652,11 @@ static void open_choice(struct settings_app *app, const struct choice *choice,
 	if (!list)
 		return;
 	for (size_t i = 0; i < choice->count; i++)
-		fplinux_ui_list_append(list, choice_label(choice, i), NULL);
+		fplinux_ui_list_append(list,
+				       choice == &app->output_choice ?
+					       output_label(app, i) :
+					       choice_label(choice, i),
+				       NULL);
 	if (current < choice->count) {
 		fplinux_ui_list_set_selected(list, current, true);
 		fplinux_ui_list_set_focused(list, current);
@@ -1280,10 +1324,62 @@ static void show_sound(struct settings_app *app)
 				    level[1] :
 				    _("Unavailable"));
 	fplinux_ui_list_set(app->sound, SOUND_OUTPUT, _("Output"),
-			    app->output_choice.count ?
-				    choice_label(&app->output_choice,
-						 app->output) :
-				    _("Unavailable"));
+			    output_label(app, app->output));
+}
+
+static void show_output_choice(struct settings_app *app)
+{
+	size_t bluetooth;
+
+	if (!app->choice_list || app->choice != &app->output_choice)
+		return;
+	bluetooth = option_index(&app->output_choice,
+				 FPLINUX_AUDIO_ROUTE_BLUETOOTH);
+	if (bluetooth < app->output_choice.count)
+		fplinux_ui_list_set(app->choice_list, bluetooth,
+				    output_label(app, bluetooth), NULL);
+	show_choice_state(app);
+}
+
+static void update_output_routes(struct settings_app *app, unsigned int routes)
+{
+	struct choice *choice = &app->output_choice;
+	struct fplinux_ui_screen *list =
+		app->choice == choice ? app->choice_list : NULL;
+	size_t focused = list ? fplinux_ui_list_get_focused(list) : SIZE_MAX;
+	int focused_route = focused < choice->count ? choice->values[focused] :
+						      -1;
+
+	if (app->available_outputs == routes)
+		return;
+	app->available_outputs = routes;
+	*choice = (struct choice){
+		.title = N_("Output"),
+		.setting = FPLINUX_UI_SETTING_AUDIO_OUTPUT,
+		.values = app->output_values,
+		.labels = app->output_labels,
+	};
+	for (size_t i = 0; i < ARRAY_SIZE(output_routes); ++i) {
+		if (!(routes & FPLINUX_UI_AUDIO_OUTPUT(output_routes[i].route)))
+			continue;
+		app->output_values[choice->count] = output_routes[i].route;
+		app->output_labels[choice->count++] = output_routes[i].label;
+	}
+	app->output = app->output_known ?
+			      option_index(choice, app->output_route) :
+			      choice->count;
+	show_sound(app);
+	if (!list)
+		return;
+	fplinux_ui_list_delete_all(list);
+	for (size_t i = 0; i < choice->count; ++i)
+		fplinux_ui_list_append(list, output_label(app, i), NULL);
+	focused = option_index(choice, focused_route);
+	if (focused >= choice->count)
+		focused = app->output;
+	if (focused < choice->count)
+		fplinux_ui_list_set_focused(list, focused);
+	show_choice_state(app);
 }
 
 static void sound_command(struct fplinux_ui *ui, struct fplinux_ui_screen *list,
@@ -1326,6 +1422,7 @@ static void open_sound(struct settings_app *app)
 	fplinux_ui_push(app->ui, list);
 	query_setting(app, FPLINUX_UI_SETTING_AUDIO_OUTPUT);
 	query_setting(app, FPLINUX_UI_SETTING_AUDIO_OUTPUTS);
+	query_setting(app, FPLINUX_UI_SETTING_BLUETOOTH_AUDIO);
 }
 
 static void show_time_language(struct settings_app *app)
@@ -1614,6 +1711,8 @@ static void bluetooth_changed(void *context)
 	struct settings_app *app = context;
 
 	show_root_bluetooth(app);
+	show_sound(app);
+	show_output_choice(app);
 	if (app->bluetooth_view)
 		fplinux_settings_bluetooth_changed(app->bluetooth_view);
 }
@@ -1981,44 +2080,16 @@ static void apply_setting(struct settings_app *app,
 						  setting->value.level);
 		return;
 	}
-	case FPLINUX_UI_SETTING_AUDIO_OUTPUTS: {
-		static const struct {
-			enum fplinux_audio_route route;
-			const char *label;
-		} options[] = {
-			{ FPLINUX_AUDIO_ROUTE_AUTO, N_("Automatic") },
-			{ FPLINUX_AUDIO_ROUTE_SPEAKER, N_("Speaker") },
-			{ FPLINUX_AUDIO_ROUTE_HEADPHONES, N_("Headphones") },
-		};
-
-		app->output_choice = (struct choice){
-			.title = N_("Output"),
-			.setting = FPLINUX_UI_SETTING_AUDIO_OUTPUT,
-			.values = app->output_values,
-			.labels = app->output_labels,
-		};
-		for (size_t i = 0; i < ARRAY_SIZE(options); ++i) {
-			if (!(setting->value.routes &
-			      FPLINUX_UI_AUDIO_OUTPUT(options[i].route)))
-				continue;
-			app->output_values[app->output_choice.count] =
-				options[i].route;
-			app->output_labels[app->output_choice.count++] =
-				options[i].label;
-		}
-		app->output = app->output_known ?
-				      option_index(&app->output_choice,
-						   app->output_route) :
-				      app->output_choice.count;
-		show_sound(app);
+	case FPLINUX_UI_SETTING_AUDIO_OUTPUTS:
+		update_output_routes(app, setting->value.routes);
 		return;
-	}
 	case FPLINUX_UI_SETTING_AUDIO_OUTPUT:
 		app->output_route = setting->value.route;
 		app->output_known = true;
 		app->output =
 			option_index(&app->output_choice, app->output_route);
 		show_sound(app);
+		show_output_choice(app);
 		return;
 	case FPLINUX_UI_SETTING_SCREEN_OFF:
 		app->screen_off = option_index(&screen_off_choice,
@@ -2198,8 +2269,7 @@ static void show_error(struct settings_app *app,
 			show_root(app);
 		} else if (kind == FPLINUX_UI_SETTING_AUDIO_OUTPUTS ||
 			   kind == FPLINUX_UI_SETTING_AUDIO_OUTPUT) {
-			app->output_choice.count = 0;
-			show_sound(app);
+			update_output_routes(app, 0);
 		}
 		return;
 	}
@@ -2270,6 +2340,19 @@ static void handle_event(struct fplinux_ui *ui,
 		}
 		if (kind == FPLINUX_UI_SETTING_NONE)
 			break;
+		if (kind == FPLINUX_UI_SETTING_BLUETOOTH_AUDIO) {
+			if (message->type == FPLINUX_UI_SESSION_SETTING) {
+				snprintf(app->bluetooth_address,
+					 sizeof(app->bluetooth_address), "%s",
+					 message->setting.value
+						 .bluetooth_address);
+				show_sound(app);
+				show_output_choice(app);
+			}
+			fplinux_settings_bluetooth_audio_result(
+				app->bluetooth_view, message);
+			break;
+		}
 		if (app->volume_pending &&
 		    (kind == volume_setting_kind(app->volume_class, false) ||
 		     kind == (app->volume_class == SOUND_CLASS_MEDIA ?

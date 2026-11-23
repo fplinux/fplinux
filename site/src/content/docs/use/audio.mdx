@@ -52,6 +52,8 @@ With **Output → Automatic**, supported headphone detection selects wired headp
 
 Use **Settings → Sound → Output** for an explicit supported output. A headphone-only phone does not gain a speaker option, and Qin's fixed speaker does not gain wired headphones. The service retains the chosen output separately from the current plug state.
 
+For [Bluetooth headphones](/fplinux/use/bluetooth/#connect-bluetooth-headphones), use **Connect audio** on the paired device. The selected Bluetooth output carries Media. The alarm uses the local audio policy. Select a local output before starting FM.
+
 For direct ALSA diagnosis with audiod stopped, supported UMS9117 targets also expose separate output switches. For example, to enable the speaker:
 
 ```sh title="Phone"

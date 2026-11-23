@@ -55,9 +55,9 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
         ],
         name="compile controlled Settings screen boundary",
     )
-    json_flags = run_process(
-        ["pkg-config", "--cflags", "--libs", "json-c"],
-        name="resolve session protocol dependency",
+    session_flags = run_process(
+        ["pkg-config", "--cflags", "--libs", "json-c", "dbus-1"],
+        name="resolve session protocol and D-Bus dependencies",
         timeout=10,
         check=True,
     )
@@ -84,6 +84,7 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
             str(Path(__file__).with_name("fplinux-session-core-test.c")),
             str(APORT / "session-core.c"),
             str(APORT / "session-bluetooth.c"),
+            str(APORT / "session-bluealsa.c"),
             str(APORT / "session-child.c"),
             str(APORT / "session-storage.c"),
             str(APORT / "session-audio.c"),
@@ -123,7 +124,7 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
             "-Wl,--wrap=fopen",
             "-Wl,--wrap=fsync",
             "-Wl,--wrap=write",
-            *json_flags.stdout.split(),
+            *session_flags.stdout.split(),
             "-o",
             str(executable),
         ],
@@ -211,6 +212,7 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "document-closing-busy",
         "document-launcher-unauthorized",
         "document-cold-return",
+        "document-back-keeps-handler",
         "document-exit-before-frame",
         "document-runtime-fullscreen-return",
         "document-closed-origin-catalogue",

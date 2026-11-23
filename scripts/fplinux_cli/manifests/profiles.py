@@ -366,6 +366,10 @@ def load_profile(
         if profile != "default"
         else ["fplinux-soundfont-lite"]
     )
+    if profile == "microsd-uboot":
+        expected_packages = sorted(
+            [*expected_packages, "fplinux-bluealsa", "fplinux-bluez-libs", "fplinux-sbc"]
+        )
     if packages != expected_packages:
         fail(f"profile {profile} rootfs packages must match the system content policy")
     runtime = exact_table(

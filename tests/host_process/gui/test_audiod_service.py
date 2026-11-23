@@ -37,6 +37,7 @@ MESSAGE = struct.Struct("=IIIIIIiI")
 HELLO, OPEN, OPENED, ERROR, CLOSE, KICK = range(1, 7)
 PAUSE = 7
 WRITE, READ, HEARD, STATE, SLEEPING = 16, 20, 24, 28, 32
+REASON = 36
 PLAYING, PAUSED, UNAVAILABLE, ENDED = range(4)
 
 
@@ -142,7 +143,7 @@ class AudioService:
         self.activities: list[tuple[int, int, str]] = []
 
     def run(
-        self, check: Callable[[], None], **environment: str
+        self, check: Callable[[], None], *, options: tuple[str, ...] = (), **environment: str
     ) -> subprocess.CompletedProcess[str]:
         """Run the daemon for one exercise and always request shutdown."""
 
@@ -154,7 +155,7 @@ class AudioService:
                 process.terminate()
 
         return run_process(
-            [str(self.executable), "--dir", str(self.work)],
+            [str(self.executable), "--dir", str(self.work), *options],
             name="run production audio daemon with fake ALSA",
             timeout=15,
             env={
@@ -343,9 +344,10 @@ class AudioService:
         if ring.append(first, count):
             self.send(client, KICK, stream=stream)
 
-    def played_left(self) -> list[int]:
+    def played_left(self, output: Path | None = None) -> list[int]:
         """Read recorded mono output and verify identical stereo channels."""
-        samples = array("h", self.played.read_bytes() if self.played.exists() else b"")
+        path = output if output is not None else self.played
+        samples = array("h", path.read_bytes() if path.exists() else b"")
         assert samples[0::2] == samples[1::2], "mono must feed both channels"
         return list(samples[0::2])
 
@@ -713,6 +715,148 @@ def test_invalid_volume_packets_leave_both_levels_unchanged(audiod: AudioService
         assert (status["media"], status["alarm"]) == (0, 10)
 
     audiod.run(exercise)
+
+
+def test_slow_bluetooth_open_keeps_volume_and_local_alarm_responsive(
+    audiod: AudioService,
+) -> None:
+    hold = audiod.work / "bluetooth-hold"
+    lost = audiod.work / "bluetooth-lost"
+
+    def exercise() -> None:
+        control = audiod.manager()
+        hold.touch()
+        for malformed in (
+            audio_wire.set_output(3),
+            audio_wire.set_bluetooth("00:00:00:00:00:00"),
+            audio_wire.set_bluetooth("02:aa:bb:cc:dd:fg"),
+            audio_wire.set_bluetooth("02:aa:bb:cc:dd:ff")[:-1] + b"x",
+        ):
+            control.send(malformed)
+        audiod.set_volume(control, "ALARM", 10)
+        assert audiod.count("bluetooth open") == 0
+
+        control.send(audio_wire.set_bluetooth("02:aa:bb:cc:dd:ff"))
+        audiod.wait(lambda: audiod.count("bluetooth open") == 1, "PCM open did not start")
+        audiod.set_volume(control, "MEDIA", 4)
+        (clock,), pid = audiod.connect()
+        audiod.announce(control, pid, clock=True)
+        audiod.hello(clock)
+        stream, ring = audiod.open_stream(clock)
+        ring.append(0, 2400, level=-16000)
+        audiod.send(clock, KICK, stream=stream)
+        audiod.wait(lambda: ring.field(HEARD) == 2400, "Alarm waited for Bluetooth open")
+        assert -16000 in audiod.played_left()
+        lost.touch()
+        hold.unlink()
+        audiod.expect_control(control, audio_wire.output_error(errno.ENODEV))
+        assert audiod.status()["output"] == 0
+
+    audiod.run(
+        exercise,
+        FPLINUX_AUDIOD_FAKE_BLUETOOTH_HOLD=str(hold),
+        FPLINUX_AUDIOD_FAKE_BLUETOOTH_LOST=str(lost),
+    )
+
+
+def test_bluetooth_peer_changes_and_disconnect_require_explicit_media_resume(
+    audiod: AudioService,
+) -> None:
+    lost = audiod.work / "bluetooth-lost"
+    played = audiod.work / "bluetooth-played"
+    first = played.with_suffix(".02:12:34:56:78:90")
+    second = played.with_suffix(".F2:56:34:12:78:90")
+
+    def exercise() -> None:
+        control, client, _, stream, ring = audiod.playing_stream()
+        control.send(audio_wire.set_bluetooth("02:12:34:56:78:90"))
+        audiod.expect_control(control, audio_wire.output_applied(3))
+        assert audiod.status()["output"] == audiod.status()["applied"] == 3
+        audiod.radio_ready.touch()
+        with connect_unix_seqpacket(audiod.work / "radio.sock") as radio:
+            radio.send(audio_wire.radio_play(999))
+            assert radio.recv(32) == struct.pack("<BI", 4, errno.EBUSY)
+        assert audiod.count("radio tune") == 0
+
+        audiod.set_volume(control, "MEDIA", 0)
+        ring.append(0, 14400, level=12000)
+        audiod.send(client, KICK, stream=stream)
+        audiod.wait(lambda: ring.field(READ) >= 480, "Bluetooth PCM received no frames")
+        assert audiod.played_left(first) and not any(audiod.played_left(first))
+        audiod.set_volume(control, "MEDIA", 10)
+        audiod.wait(lambda: 12000 in audiod.played_left(first), "Bluetooth stayed muted")
+
+        control.send(audio_wire.set_bluetooth("F2:56:34:12:78:90"))
+        audiod.expect_control(control, audio_wire.output_applied(3))
+        assert (ring.field(STATE), ring.field(REASON)) == (PAUSED, 5)
+        assert not audiod.played_left(second)
+        opens = {event for _, event in audiod.card_events() if event.startswith("bluetooth open")}
+        assert opens == {
+            "bluetooth open bluealsa:DEV=02:12:34:56:78:90,PROFILE=a2dp,CODEC=SBC",
+            "bluetooth open bluealsa:DEV=F2:56:34:12:78:90,PROFILE=a2dp,CODEC=SBC",
+        }
+        first_samples = first.stat().st_size
+        audiod.send(client, PAUSE, stream=stream, flags=0)
+        audiod.wait(lambda: 12000 in audiod.played_left(second), "Explicit Play missed new peer")
+        assert first.stat().st_size == first_samples
+
+        lost.touch()
+        audiod.expect_control(control, audio_wire.BLUETOOTH_LOST)
+        assert (ring.field(STATE), ring.field(REASON)) == (PAUSED, 5)
+        control.send(audio_wire.set_output(1))
+        audiod.expect_control(control, audio_wire.output_applied(1))
+        assert audiod.status()["pcm"] == 0
+        assert not audiod.played.exists()
+        ring.append(14400, 2400, level=12000)
+        audiod.send(client, PAUSE, stream=stream, flags=0)
+        audiod.wait(lambda: 12000 in audiod.played_left(), "Explicit Play did not resume locally")
+
+    audiod.run(
+        exercise,
+        FPLINUX_AUDIOD_FAKE_BLUETOOTH_PLAYED=str(played),
+        FPLINUX_AUDIOD_FAKE_BLUETOOTH_LOST=str(lost),
+    )
+
+
+def test_bluetooth_long_delay_drains_and_alarm_uses_only_local_pcm(
+    audiod: AudioService,
+) -> None:
+    played = audiod.work / "bluetooth-played"
+    peer = played.with_suffix(".02:12:34:56:78:90")
+
+    def exercise() -> None:
+        control, client, _, stream, ring = audiod.playing_stream()
+        control.send(audio_wire.set_bluetooth("02:12:34:56:78:90"))
+        audiod.expect_control(control, audio_wire.output_applied(3))
+        ring.append(0, 12000, level=12000)
+        audiod.send(client, KICK, stream=stream)
+        audiod.wait(lambda: ring.field(READ) == 12000, "Bluetooth PCM did not consume the ring")
+        assert ring.field(HEARD) < 12000
+        audiod.wait(lambda: ring.field(HEARD) == 12000, "Bluetooth delay stalled the heard cursor")
+
+        ring.append(12000, 14400, level=12000)
+        audiod.send(client, KICK, stream=stream)
+        audiod.wait(lambda: ring.field(READ) >= 12480, "Media did not resume on Bluetooth")
+        (clock,), pid = audiod.connect()
+        audiod.announce(control, pid, clock=True)
+        audiod.hello(clock)
+        clock_stream, clock_ring = audiod.open_stream(clock)
+        clock_ring.append(0, 9600, level=-16000)
+        audiod.send(clock, KICK, stream=clock_stream)
+        audiod.wait(lambda: audiod.status()["clock"] == 1, "Clock did not take focus")
+        status = audiod.status()
+        assert (status["output"], status["applied"]) == (3, 1)
+        audiod.wait(lambda: clock_ring.field(HEARD) == 9600, "Alarm did not drain locally")
+        audiod.wait(lambda: ring.field(HEARD) == 26400, "Bluetooth did not resume after Alarm")
+        assert min(audiod.played_left()) == -16000 and max(audiod.played_left()) <= 0
+        assert min(audiod.played_left(peer)) >= 0 and max(audiod.played_left(peer)) == 12000
+        assert audiod.status()["applied"] == 3
+
+    audiod.run(
+        exercise,
+        FPLINUX_AUDIOD_FAKE_BLUETOOTH_PLAYED=str(played),
+        FPLINUX_AUDIOD_FAKE_BLUETOOTH_DELAY="19200",
+    )
 
 
 def test_kick_opens_default_pcm_and_idle_releases_after_three_seconds(
@@ -1313,7 +1457,11 @@ def test_qin_fixed_speaker_uses_master_maximum_and_restores_original(
         assert "hw 44100 2 441 1323" in [event for _, event in audiod.card_events()]
         assert "pcm master 7" in [event for _, event in audiod.card_events()]
 
-    audiod.run(exercise, FPLINUX_AUDIOD_FAKE_QIN="1")
+    audiod.run(
+        exercise,
+        options=("--rate", "44100", "--fixed-speaker"),
+        FPLINUX_AUDIOD_FAKE_QIN="1",
+    )
     assert audiod.card_events()[-1][1] == "master final 3"
 
 

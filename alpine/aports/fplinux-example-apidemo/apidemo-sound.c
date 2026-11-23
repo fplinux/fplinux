@@ -132,6 +132,9 @@ void apidemo_sound_setting(struct apidemo *app,
 		} else if (setting->value.route ==
 			   FPLINUX_AUDIO_ROUTE_HEADPHONES) {
 			text = _("Headphones");
+		} else if (setting->value.route ==
+			   FPLINUX_AUDIO_ROUTE_BLUETOOTH) {
+			text = _("Bluetooth audio");
 		}
 	}
 	set_line(media ? sound.media_volume : sound.output, text);

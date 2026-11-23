@@ -33,6 +33,7 @@
 #include "fplinux-ui-profile.h"
 #include "session-audio.h"
 #include "session-battery.h"
+#include "session-bluealsa.h"
 #include "session-bluetooth.h"
 #include "session-child.h"
 #include "session-clock.h"
@@ -1812,8 +1813,8 @@ void fplinux_session_home(struct fplinux_session *session)
 	return_home(session);
 }
 
-static bool close_to_document_origin(struct fplinux_session *session,
-				     struct process *process)
+static bool return_to_document_origin(struct fplinux_session *session,
+				      struct process *process, bool retain)
 {
 	struct process *origin =
 		task_for_token(session, process->return_origin);
@@ -1824,13 +1825,27 @@ static bool close_to_document_origin(struct fplinux_session *session,
 	    entry.mode == FPLINUX_UI_SESSION_LAUNCHER)
 		return false;
 	finish_launch(session);
-	/* Keep the closing scene until the caller and its bars can replace it. */
+	/* Keep the current scene until the caller and its bars can replace it. */
 	hold_scene(session, HELD_SCENE_LAUNCH);
-	request_close(session, process);
+	if (!retain)
+		request_close(session, process);
 	if (begin_launch(session, &entry, FPLINUX_UI_SESSION_ACTIVATION_RESUME,
 			 -1, 0, 0))
 		process->return_origin = 0;
 	return true;
+}
+
+static void back_keep_running(struct fplinux_session *session,
+			      struct process *process)
+{
+	if (process != session->app || !app_in_foreground(session) ||
+	    process->close_serial || clock_due(session))
+		return;
+	session->launcher_home_view = false;
+	if (return_to_document_origin(session, process, true))
+		return;
+	leave_app(session, true);
+	send_active(session);
 }
 
 static void finish_user_close(struct fplinux_session *session,
@@ -1865,7 +1880,7 @@ static void finish_user_close(struct fplinux_session *session,
 		release_scene(session, HELD_SCENE_CLOSE);
 	if (!return_tasks && app_in_foreground(session)) {
 		session->launcher_home_view = false;
-		if (close_to_document_origin(session, process))
+		if (return_to_document_origin(session, process, false))
 			return;
 	}
 	if (process->leaving)
@@ -3156,10 +3171,76 @@ static void outputs_reply(struct fplinux_session *session,
 	if (session->audio_headphones)
 		routes |=
 			FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_HEADPHONES);
+	if (session->bluetooth_audio_peer[0])
+		routes |=
+			FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_BLUETOOTH);
 	fplinux_session_setting_reply(
 		session, process, FPLINUX_UI_SETTING_AUDIO_OUTPUTS,
 		(union fplinux_ui_setting_value){ .routes = routes }, serial,
 		false);
+}
+
+static void bluetooth_audio_reply(struct fplinux_session *session,
+				  struct process *process, uint32_t serial)
+{
+	union fplinux_ui_setting_value value = { 0 };
+
+	strcpy(value.bluetooth_address, session->bluetooth_audio_peer);
+	fplinux_session_setting_reply(session, process,
+				      FPLINUX_UI_SETTING_BLUETOOTH_AUDIO, value,
+				      serial, false);
+}
+
+static void publish_bluetooth_output(struct fplinux_session *session)
+{
+	struct process *process =
+		task_for_id(session, FPLINUX_SESSION_SETTINGS);
+
+	if (!process || process->control_fd < 0)
+		return;
+	bluetooth_audio_reply(session, process, 0);
+	if (session->audio_capabilities_known)
+		outputs_reply(session, process, 0);
+	enum fplinux_audio_route route = session->audio.applied_output;
+
+	if (!session->audio.output_known ||
+	    (route == FPLINUX_AUDIO_ROUTE_BLUETOOTH &&
+	     !session->bluetooth_audio_peer[0]))
+		route = session->audio.local_output;
+	fplinux_session_setting_reply(
+		session, process, FPLINUX_UI_SETTING_AUDIO_OUTPUT,
+		(union fplinux_ui_setting_value){ .route = route }, 0, false);
+}
+
+static void reconcile_bluetooth_output(struct fplinux_session *session,
+				       uint64_t now, uint64_t *earliest)
+{
+	struct fplinux_session_audio *audio = &session->audio;
+	bool lost = audio->bluetooth_lost;
+
+	audio->bluetooth_lost = false;
+	if (!session->bluetooth_audio_peer[0])
+		return;
+	if (!lost &&
+	    fplinux_session_bluealsa_available(session->bluealsa,
+					       session->bluetooth_audio_peer)) {
+		session->bluetooth_pcm_deadline_ms = 0;
+		return;
+	}
+	if (!lost && !fplinux_session_bluealsa_known(session->bluealsa))
+		return;
+	if (!lost && now < session->bluetooth_pcm_deadline_ms) {
+		if (!*earliest ||
+		    session->bluetooth_pcm_deadline_ms < *earliest)
+			*earliest = session->bluetooth_pcm_deadline_ms;
+		return;
+	}
+	session->bluetooth_audio_peer[0] = '\0';
+	if (audio->desired_output == FPLINUX_AUDIO_ROUTE_BLUETOOTH &&
+	    !session->output_request.pending)
+		fplinux_session_audio_set_output(audio, audio->local_output,
+						 now);
+	publish_bluetooth_output(session);
 }
 
 static void query_outputs(struct fplinux_session *session,
@@ -3259,6 +3340,19 @@ static void output_setting(struct fplinux_session *session,
 			   const struct fplinux_ui_session_message *message)
 {
 	struct setting_request *request = &session->output_request;
+	const bool bluetooth = message->setting.kind ==
+			       FPLINUX_UI_SETTING_BLUETOOTH_AUDIO;
+	const char *peer = bluetooth ?
+				   message->setting.value.bluetooth_address :
+				   session->bluetooth_audio_peer;
+	const enum fplinux_audio_route route =
+		bluetooth ? FPLINUX_AUDIO_ROUTE_BLUETOOTH :
+			    message->setting.value.route;
+
+	if (bluetooth && message->setting.operation == FPLINUX_UI_SETTING_GET) {
+		bluetooth_audio_reply(session, process, message->serial);
+		return;
+	}
 	if (!session->audio.output_known) {
 		fplinux_session_setting_error(process, message, "unavailable");
 		return;
@@ -3275,19 +3369,30 @@ static void output_setting(struct fplinux_session *session,
 		fplinux_session_setting_error(process, message, "busy");
 		return;
 	}
+	if (route == FPLINUX_AUDIO_ROUTE_BLUETOOTH &&
+	    !fplinux_audio_bluetooth_address_valid(peer)) {
+		fplinux_session_setting_error(process, message, "unavailable");
+		return;
+	}
 	session->output_restore = session->audio.applied_output;
-	request->route = message->setting.value.route;
+	request->route = route;
 	request->audio_fd = session->audio.fd;
 	fplinux_session_remember_setting_request(request, process, message);
-	fplinux_session_audio_set_output(&session->audio, request->route,
-					 fplinux_session_now_ms(session));
+	uint64_t now = fplinux_session_now_ms(session);
+
+	if (route == FPLINUX_AUDIO_ROUTE_BLUETOOTH) {
+		strcpy(session->output_request_bluetooth, peer);
+		fplinux_session_audio_set_bluetooth(&session->audio, peer, now);
+	} else {
+		fplinux_session_audio_set_output(&session->audio, route, now);
+	}
 }
 
 static void finish_output_request(struct fplinux_session *session)
 {
 	struct setting_request *request = &session->output_request;
 	struct process *process;
-	bool failed;
+	bool failed, bluetooth;
 
 	if (!request->pending)
 		return;
@@ -3296,8 +3401,19 @@ static void finish_output_request(struct fplinux_session *session)
 		 session->audio.output_error;
 	if (!failed && session->audio.output_waiting)
 		return;
+	failed = failed || !session->audio.output_known ||
+		 request->route != session->audio.applied_output;
+	bluetooth = request->kind == FPLINUX_UI_SETTING_BLUETOOTH_AUDIO;
 	request->pending = false;
-	process = fplinux_session_setting_requester(session, request);
+	if (bluetooth) {
+		/* A parked Settings still needs its asynchronous connection result. */
+		process = process_for_pid(session, request->pid);
+		if (process && (process->policy.token != request->token ||
+				process->control_fd < 0))
+			process = NULL;
+	} else {
+		process = fplinux_session_setting_requester(session, request);
+	}
 	if (failed) {
 		struct fplinux_ui_session_message attempted = {
 			.serial = request->serial,
@@ -3306,12 +3422,44 @@ static void finish_output_request(struct fplinux_session *session)
 				     .value.route = request->route },
 		};
 
-		fplinux_session_audio_set_output(
-			&session->audio, session->output_restore,
-			fplinux_session_now_ms(session));
+		uint64_t now = fplinux_session_now_ms(session);
+
+		if (bluetooth)
+			strcpy(attempted.setting.value.bluetooth_address,
+			       session->output_request_bluetooth);
+		if (session->output_restore == FPLINUX_AUDIO_ROUTE_BLUETOOTH &&
+		    session->bluetooth_audio_peer[0] &&
+		    !strcmp(session->audio.applied_bluetooth,
+			    session->bluetooth_audio_peer))
+			fplinux_session_audio_set_bluetooth(
+				&session->audio,
+				session->audio.applied_bluetooth, now);
+		else
+			fplinux_session_audio_set_output(
+				&session->audio, session->audio.local_output,
+				now);
 		if (process)
 			fplinux_session_setting_error(process, &attempted,
 						      "unavailable");
+		return;
+	}
+	if (request->route == FPLINUX_AUDIO_ROUTE_BLUETOOTH) {
+		strcpy(session->bluetooth_audio_peer,
+		       session->audio.applied_bluetooth);
+		/* ObjectManager signals arrive on a different connection than the ACK. */
+		session->bluetooth_pcm_deadline_ms =
+			fplinux_session_now_ms(session) +
+			FPLINUX_SESSION_AUDIO_VOLUME_TIMEOUT_MS;
+		if (process && bluetooth)
+			bluetooth_audio_reply(session, process,
+					      request->serial);
+		else if (process)
+			fplinux_session_setting_reply(
+				session, process, request->kind,
+				(union fplinux_ui_setting_value){
+					.route = request->route },
+				request->serial, false);
+		publish_bluetooth_output(session);
 		return;
 	}
 	strcpy(session->settings.audio_output,
@@ -3324,6 +3472,10 @@ static void finish_output_request(struct fplinux_session *session)
 			(union fplinux_ui_setting_value){
 				.route = session->audio.applied_output },
 			request->serial, true);
+	if (!session->bluealsa && session->bluetooth_audio_peer[0]) {
+		session->bluetooth_audio_peer[0] = '\0';
+		publish_bluetooth_output(session);
+	}
 }
 
 static void close_midi_consumers(struct fplinux_session *session)
@@ -3398,6 +3550,7 @@ static void handle_setting(struct fplinux_session *session,
 		query_outputs(session, process, message);
 		return;
 	case FPLINUX_UI_SETTING_AUDIO_OUTPUT:
+	case FPLINUX_UI_SETTING_BLUETOOTH_AUDIO:
 		output_setting(session, process, message);
 		return;
 	case FPLINUX_UI_SETTING_BRIGHTNESS_PREVIEW:
@@ -3809,6 +3962,11 @@ static bool receive_message(struct fplinux_session *session, struct peer *peer,
 		if (process != session->app && process != &session->launcher)
 			break;
 		fplinux_session_home(session);
+		break;
+	case FPLINUX_UI_SESSION_BACK_KEEP_RUNNING:
+		if (process == &session->launcher)
+			return false;
+		back_keep_running(session, process);
 		break;
 	case FPLINUX_UI_SESSION_CANCEL:
 		if (process != &session->launcher)
@@ -4563,11 +4721,13 @@ static void advance(struct fplinux_session *session)
 	uint64_t old_clock_missed = session->clock.model.missed_total;
 
 	fplinux_session_power_advance(&session->power, time);
+	fplinux_session_bluealsa_dispatch(session->bluealsa);
 	fplinux_session_audio_dispatch(&session->audio, time);
 	/* An ACK may already have sent the next coalesced desired level. */
 	publish_system_levels(session);
 	refresh_audio_activity(session);
 	fplinux_session_volume_finish_requests(session);
+	reconcile_bluetooth_output(session, time, &earliest);
 	finish_output_request(session);
 	finish_outputs_query(session, time, &earliest);
 	fplinux_session_volume_repeat_keys(session, time, &earliest);
@@ -4905,6 +5065,15 @@ fplinux_session_create(const struct fplinux_session_options *options)
 	fplinux_audio_route_parse(session->settings.audio_output, &route);
 	fplinux_session_audio_set_output(&session->audio, route,
 					 fplinux_session_now_ms(session));
+	if (session->has_audio && access("/usr/bin/bluealsad", X_OK) == 0) {
+		session->bluealsa = fplinux_session_bluealsa_create();
+		if (session->bluealsa &&
+		    !add_fd(session,
+			    fplinux_session_bluealsa_fd(session->bluealsa))) {
+			fplinux_session_bluealsa_destroy(session->bluealsa);
+			session->bluealsa = NULL;
+		}
+	}
 	session->wireless = fplinux_session_wireless_create();
 	if (session->wireless &&
 	    !add_fd(session, fplinux_session_wireless_fd(session->wireless))) {
@@ -5020,6 +5189,7 @@ void fplinux_session_destroy(struct fplinux_session *session)
 	remove_fd(session, session->listener_fd);
 	remove_fd(session, session->clock_signal_fd);
 	remove_fd(session, session->audio_status_fd);
+	fplinux_session_bluealsa_destroy(session->bluealsa);
 	fplinux_session_bluetooth_destroy(session->bluetooth);
 	if (session->wireless) {
 		epoll_ctl(session->epoll_fd, EPOLL_CTL_DEL,

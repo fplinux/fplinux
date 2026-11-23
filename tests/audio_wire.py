@@ -10,6 +10,7 @@ if TYPE_CHECKING:
     from socket import socket
 
 SYNC = b"\x07"
+BLUETOOTH_LOST = b"\x0d"
 RADIO_READY = b"\x03"
 _CLASSES = {"MEDIA": 1, "ALARM": 2}
 _ACTIVITY = b"\x0b"
@@ -48,6 +49,14 @@ def set_output(route: int) -> bytes:
 
 def output_applied(route: int) -> bytes:
     return bytes((9, route))
+
+
+def set_bluetooth(address: str) -> bytes:
+    return b"\x0c" + address.encode("ascii") + b"\0"
+
+
+def output_error(error: int) -> bytes:
+    return struct.pack("<BH", 10, error)
 
 
 def app(pid: int, uid: int, *, background: bool = False) -> bytes:

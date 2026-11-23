@@ -30,6 +30,8 @@ enum fplinux_audio_control_type {
 	FPLINUX_AUDIO_OUTPUT_APPLIED = 9, /* route u8 */
 	FPLINUX_AUDIO_OUTPUT_ERROR = 10, /* errno u16 */
 	FPLINUX_AUDIO_CONTROL_ACTIVITY = 11, /* pid u32, uid u32, state u8 */
+	FPLINUX_AUDIO_SET_BLUETOOTH = 12, /* NUL-terminated Bluetooth address */
+	FPLINUX_AUDIO_BLUETOOTH_LOST = 13,
 };
 
 enum fplinux_audio_control_direction {
@@ -77,6 +79,7 @@ struct fplinux_audio_control {
 			enum fplinux_audio_activity state;
 		} activity;
 		enum fplinux_audio_route route;
+		char bluetooth_address[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
 		int error;
 	};
 };

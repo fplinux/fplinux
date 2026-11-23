@@ -80,6 +80,8 @@ struct fplinux_audio_streams {
 	unsigned int last_gone;
 	struct fplinux_audio_connection connections[FPLINUX_AUDIO_CONNECTIONS];
 	struct fplinux_audio_stream streams[FPLINUX_AUDIO_STREAMS];
+	struct fplinux_audio_mixer_mark (
+		*bluetooth_history)[FPLINUX_AUDIO_BLUETOOTH_HISTORY];
 	enum fplinux_audio_output output;
 	uint32_t rate;
 	unsigned int media_volume;
@@ -106,6 +108,13 @@ void fplinux_audio_streams_volume(struct fplinux_audio_streams *streams,
 /* Hold existing media before a private output is disconnected. */
 void fplinux_audio_streams_private_output_lost(
 	struct fplinux_audio_streams *streams);
+/* Changes Media history storage after its previous PCM has been discarded. */
+bool fplinux_audio_streams_bluetooth(struct fplinux_audio_streams *streams,
+				     bool enabled);
+/* Discard the sample ramps belonging to a closed PCM. */
+void fplinux_audio_streams_clear_output(struct fplinux_audio_streams *streams);
+bool fplinux_audio_streams_output_pending(
+	const struct fplinux_audio_streams *streams);
 
 /* Applies an already decoded process policy command. */
 void fplinux_audio_streams_command(struct fplinux_audio_streams *streams,

@@ -85,6 +85,11 @@ struct fplinux_session_audio {
 	enum fplinux_audio_route desired_output;
 	enum fplinux_audio_route sent_output;
 	enum fplinux_audio_route applied_output;
+	enum fplinux_audio_route local_output;
+	char desired_bluetooth[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
+	char sent_bluetooth[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
+	char applied_bluetooth[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
+	bool bluetooth_lost;
 	bool output_waiting;
 	bool output_known;
 	int output_error;
@@ -131,6 +136,8 @@ bool fplinux_session_audio_volume_pending(
 bool fplinux_session_audio_set_output(struct fplinux_session_audio *audio,
 				      enum fplinux_audio_route output,
 				      uint64_t now_ms);
+bool fplinux_session_audio_set_bluetooth(struct fplinux_session_audio *audio,
+					 const char *address, uint64_t now_ms);
 /* Only the current announced APP's service-owned media state is returned. */
 enum fplinux_ui_session_playback
 fplinux_session_audio_playback(const struct fplinux_session_audio *audio,

@@ -141,6 +141,50 @@ static void assert_volume(const struct fplinux_session_audio *audio,
 	assert(applied == expected);
 }
 
+static void exercise_bluetooth_selection(struct fplinux_session_audio *audio,
+					 int server)
+{
+	assert(fplinux_session_audio_set_output(
+		audio, FPLINUX_AUDIO_ROUTE_HEADPHONES, 5));
+	expect(server, PACKET("\x02\x02"));
+	acknowledge(server, PACKET("\x09\x02"));
+	fplinux_session_audio_dispatch(audio, 6);
+	assert(!fplinux_session_audio_set_bluetooth(audio, "00:00:00:00:00:00",
+						    6));
+	expect_none(server);
+	assert(fplinux_session_audio_set_bluetooth(audio, "02:00:00:00:00:0A",
+						   6));
+	expect(server, PACKET("\x0c"
+			      "02:00:00:00:00:0A\0"));
+	acknowledge(server, PACKET("\x09\x03"));
+	fplinux_session_audio_dispatch(audio, 7);
+	assert(!strcmp(audio->applied_bluetooth, "02:00:00:00:00:0A"));
+
+	assert(fplinux_session_audio_set_bluetooth(audio, "02:00:00:00:00:0B",
+						   7));
+	expect(server, PACKET("\x0c"
+			      "02:00:00:00:00:0B\0"));
+	acknowledge(server, PACKET("\x0d"));
+	acknowledge(server, PACKET("\x09\x03"));
+	fplinux_session_audio_dispatch(audio, 8);
+	assert(!strcmp(audio->applied_bluetooth, "02:00:00:00:00:0B"));
+	expect_none(server);
+
+	acknowledge(server, PACKET("\x0d"));
+	fplinux_session_audio_dispatch(audio, 9);
+	assert(audio->bluetooth_lost && !audio->applied_bluetooth[0]);
+	expect(server, PACKET("\x02\x02"));
+	acknowledge(server, PACKET("\x09\x02"));
+	fplinux_session_audio_dispatch(audio, 9);
+	assert(audio->applied_output == FPLINUX_AUDIO_ROUTE_HEADPHONES);
+
+	assert(fplinux_session_audio_set_output(audio, FPLINUX_AUDIO_ROUTE_AUTO,
+						9));
+	expect(server, PACKET("\x02\x00"));
+	acknowledge(server, PACKET("\x09\x00"));
+	fplinux_session_audio_dispatch(audio, 9);
+}
+
 static void exercise_live_service(const char *path, pid_t service)
 {
 	struct fplinux_session_audio audio;
@@ -320,6 +364,7 @@ static void exercise_independent_peer(const char *path)
 	expect(server, PACKET("\x05\xf4\x01\x00\x00"));
 	fplinux_session_audio_gone(&audio, 500, 2);
 	expect_none(server);
+	exercise_bluetooth_selection(&audio, server);
 	/* A failed control connection retains actual state for full resync. */
 	close(server);
 	assert(epoll_wait(epoll_fd, &event, 1, 2000) == 1);

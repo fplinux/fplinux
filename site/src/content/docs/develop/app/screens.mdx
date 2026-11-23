@@ -53,6 +53,8 @@ Lower priority numbers choose keys and order the items in Options. Equal priorit
 
 Use one label that fits its key on supported profiles. When a form needs Save and Options, put Save on an actionable row. Keep extended choices in rows and reserve the right key for cancellation. A fullscreen Canvas can use `fplinux_ui_canvas_set_fullscreen_bar()` to display its assigned keys in the standard bar. The content-size accessor accounts for that bar.
 
+On settings lists, show page-wide operations such as scanning or opening a list of saved items as selectable rows. Attach operations on a specific device or network to that item or its details page. If a scan updates the list, keep focus on the same operation or item while it is available.
+
 Use `fplinux_ui_list_set_select_label()` to name the centre action of an IMPLICIT or EXCLUSIVE List. Passing null restores the standard Select label. A MULTIPLE List keeps its Mark or Unmark action. The label does not disable input or change the selection policy; the application must handle any operation already in progress.
 
 Use a null label for the standard translated word of a Back, Cancel, Exit, Stop, OK or Help command. These types also get a standard glyph when no image is supplied. Item and Screen commands need their own labels and action glyphs. Supply an explicit [system glyph](/fplinux/develop/app/design/#icons-and-images) for a different meaning, such as Search on an OK command or Clear on a Cancel command. An unavailable image does not remove the action.

@@ -6,6 +6,22 @@
 #define UNITY FPLINUX_AUDIO_MIXER_UNITY
 #define HISTORY FPLINUX_AUDIO_MIXER_HISTORY
 
+void fplinux_audio_mixer_history(struct fplinux_audio_mixer_stream *stream,
+				 struct fplinux_audio_mixer_mark *bluetooth,
+				 uint64_t output)
+{
+	struct fplinux_audio_mixer_mark *marks = bluetooth ? bluetooth :
+							     stream->marks;
+
+	stream->bluetooth_marks = bluetooth;
+	stream->newest = 0;
+	stream->count = 1;
+	marks[0] = (struct fplinux_audio_mixer_mark){
+		.output = output,
+		.read = stream->read,
+	};
+}
+
 void fplinux_audio_mixer_stream_init(struct fplinux_audio_mixer_stream *stream,
 				     const int16_t *frames, uint32_t capacity,
 				     uint32_t rate, uint32_t channels,
@@ -51,12 +67,19 @@ static int32_t ramp_slope(const struct fplinux_audio_mixer_gain *gain,
 
 static void remember(struct fplinux_audio_mixer_stream *stream, uint64_t output)
 {
-	stream->newest = (stream->newest + 1) % HISTORY;
-	stream->marks[stream->newest] = (struct fplinux_audio_mixer_mark){
+	struct fplinux_audio_mixer_mark *marks =
+		stream->bluetooth_marks ? stream->bluetooth_marks :
+					  stream->marks;
+	unsigned int capacity = stream->bluetooth_marks ?
+					FPLINUX_AUDIO_BLUETOOTH_HISTORY :
+					HISTORY;
+
+	stream->newest = (stream->newest + 1) & (capacity - 1);
+	marks[stream->newest] = (struct fplinux_audio_mixer_mark){
 		.output = output,
 		.read = stream->read,
 	};
-	if (stream->count < HISTORY)
+	if (stream->count < capacity)
 		++stream->count;
 }
 
@@ -159,32 +182,44 @@ void fplinux_audio_mixer_ramp_down(int32_t *mix, uint32_t frames,
 uint32_t fplinux_audio_mixer_heard(struct fplinux_audio_mixer_stream *stream,
 				   uint64_t played)
 {
-	unsigned int index = stream->newest, later = index, i;
+	const struct fplinux_audio_mixer_mark *marks =
+		stream->bluetooth_marks ? stream->bluetooth_marks :
+					  stream->marks;
+	unsigned int mask = (stream->bluetooth_marks ?
+				     FPLINUX_AUDIO_BLUETOOTH_HISTORY :
+				     HISTORY) -
+			    1;
+	unsigned int oldest = (stream->newest + 1 - stream->count) & mask;
+	unsigned int first = 0, end = stream->count;
+	const struct fplinux_audio_mixer_mark *mark;
+	uint32_t heard;
 
-	for (i = 0; i < stream->count; ++i) {
-		const struct fplinux_audio_mixer_mark *mark =
-			&stream->marks[index];
-
-		if (mark->output <= played) {
-			uint32_t heard = mark->read;
-
-			if (i) {
-				const struct fplinux_audio_mixer_mark *next =
-					&stream->marks[later];
-
-				heard += (uint32_t)((uint64_t)(next->read -
-							       mark->read) *
-						    (played - mark->output) /
-						    (next->output -
-						     mark->output));
-			}
-			if ((int32_t)(heard - stream->heard) > 0)
-				stream->heard = heard;
-			break;
-		}
-		later = index;
-		index = (index + HISTORY - 1) % HISTORY;
+	if (played < marks[oldest].output)
+		return stream->heard;
+	if (played >= marks[stream->newest].output) {
+		stream->heard = marks[stream->newest].read;
+		return stream->heard;
 	}
+	while (end - first > 1) {
+		unsigned int middle = first + (end - first) / 2;
+
+		if (marks[(oldest + middle) & mask].output <= played)
+			first = middle;
+		else
+			end = middle;
+	}
+	mark = &marks[(oldest + first) & mask];
+	heard = mark->read;
+	{
+		const struct fplinux_audio_mixer_mark *next =
+			&marks[(oldest + end) & mask];
+
+		heard += (uint32_t)((uint64_t)(next->read - mark->read) *
+				    (played - mark->output) /
+				    (next->output - mark->output));
+	}
+	if ((int32_t)(heard - stream->heard) > 0)
+		stream->heard = heard;
 	return stream->heard;
 }
 

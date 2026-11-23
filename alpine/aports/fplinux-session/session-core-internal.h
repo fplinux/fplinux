@@ -351,6 +351,10 @@ struct fplinux_session {
 	struct fplinux_system_levels system_levels;
 	struct setting_request output_request;
 	enum fplinux_audio_route output_restore;
+	char output_request_bluetooth[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
+	char bluetooth_audio_peer[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
+	uint64_t bluetooth_pcm_deadline_ms;
+	struct fplinux_session_bluealsa *bluealsa;
 	struct setting_request capabilities_request;
 	int audio_status_fd;
 	uint64_t audio_status_deadline_ms;

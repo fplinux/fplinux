@@ -54,8 +54,8 @@ int fplinux_audio_status_receive(int fd, struct fplinux_audio_status *status)
 	if (bytes != sizeof(packet) || packet[0] != STATUS_SNAPSHOT ||
 	    packet[1] > FPLINUX_AUDIO_VOLUME_MAX ||
 	    packet[2] > FPLINUX_AUDIO_VOLUME_MAX ||
-	    packet[7] > FPLINUX_AUDIO_ROUTE_HEADPHONES ||
-	    packet[8] > FPLINUX_AUDIO_ROUTE_HEADPHONES)
+	    packet[7] > FPLINUX_AUDIO_ROUTE_BLUETOOTH ||
+	    packet[8] > FPLINUX_AUDIO_ROUTE_BLUETOOTH)
 		goto invalid;
 	for (size_t i = 9; i <= 17; ++i)
 		if (packet[i] > 1)

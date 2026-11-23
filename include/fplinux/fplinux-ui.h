@@ -346,8 +346,10 @@ bool fplinux_ui_softkey_bar_set(struct fplinux_ui *ui, lv_obj_t *bar,
 				const char *right);
 /* Standard title band at the top of the screen; content starts below it. */
 lv_obj_t *fplinux_ui_header(struct fplinux_ui *ui, const char *title);
-/* Request ordinary close and the catalogue (Back on the first screen). */
+/* Request ordinary close and return to the document caller or catalogue. */
 bool fplinux_ui_back(struct fplinux_ui *ui);
+/* Return from the first screen while retaining the application in Tasks. */
+bool fplinux_ui_back_keep_running(struct fplinux_ui *ui);
 /*
  * Request ordinary close after completing the document. A queued acceptance
  * accompanies this request without waiting for another frame. The close

@@ -911,6 +911,8 @@ static void check_simple_packets(int sender, int receiver)
 		  "\"centre\":\"Open\",\"right\":\"Back\"}" },
 		{ FPLINUX_UI_SESSION_HOME, "{\"type\":\"HOME\"}" },
 		{ FPLINUX_UI_SESSION_EXIT, "{\"type\":\"EXIT\"}" },
+		{ FPLINUX_UI_SESSION_BACK_KEEP_RUNNING,
+		  "{\"type\":\"BACK_KEEP_RUNNING\"}" },
 		{ FPLINUX_UI_SESSION_CLOSE, "{\"type\":\"CLOSE\"}" },
 		{ FPLINUX_UI_SESSION_ERROR,
 		  "{\"type\":\"ERROR\",\"reason\":\"app-unavailable\"}" },

@@ -129,6 +129,7 @@ static const char *const message_names[] = {
 	[FPLINUX_UI_SESSION_BLUETOOTH_READY] = "BLUETOOTH_READY",
 	[FPLINUX_UI_SESSION_BLUETOOTH_ACTION] = "BLUETOOTH_ACTION",
 	[FPLINUX_UI_SESSION_BLUETOOTH_SEND] = "BLUETOOTH_SEND",
+	[FPLINUX_UI_SESSION_BACK_KEEP_RUNNING] = "BACK_KEEP_RUNNING",
 };
 
 static const char *const level_names[] = {
@@ -203,6 +204,7 @@ static const char *const route_names[] = {
 	[FPLINUX_AUDIO_ROUTE_AUTO] = "AUTO",
 	[FPLINUX_AUDIO_ROUTE_SPEAKER] = "SPEAKER",
 	[FPLINUX_AUDIO_ROUTE_HEADPHONES] = "HEADPHONES",
+	[FPLINUX_AUDIO_ROUTE_BLUETOOTH] = "BLUETOOTH",
 };
 
 static const char *const setting_names[] = {
@@ -227,6 +229,7 @@ static const char *const setting_names[] = {
 	[FPLINUX_UI_SETTING_THEME] = "theme",
 	[FPLINUX_UI_SETTING_WIFI] = "wifi",
 	[FPLINUX_UI_SETTING_MIDI_SOUNDFONT] = "midi_soundfont",
+	[FPLINUX_UI_SETTING_BLUETOOTH_AUDIO] = "bluetooth_audio",
 	[FPLINUX_UI_SETTING_UNKNOWN] = "unknown",
 };
 
@@ -1352,6 +1355,7 @@ enum setting_payload {
 	SETTING_THEME,
 	SETTING_ENABLED,
 	SETTING_SOUNDFONT,
+	SETTING_BLUETOOTH_ADDRESS,
 };
 
 static enum setting_payload
@@ -1374,6 +1378,8 @@ setting_payload(const struct fplinux_ui_setting *setting)
 		return SETTING_ROUTE;
 	case FPLINUX_UI_SETTING_AUDIO_OUTPUTS:
 		return SETTING_ROUTES;
+	case FPLINUX_UI_SETTING_BLUETOOTH_AUDIO:
+		return SETTING_BLUETOOTH_ADDRESS;
 	case FPLINUX_UI_SETTING_SCREEN_OFF:
 	case FPLINUX_UI_SETTING_AUTO_LOCK:
 		return SETTING_SECONDS;
@@ -1435,7 +1441,8 @@ static bool setting_value_valid(const struct fplinux_ui_setting *setting)
 	unsigned int valid_routes =
 		FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_AUTO) |
 		FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_SPEAKER) |
-		FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_HEADPHONES);
+		FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_HEADPHONES) |
+		FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_BLUETOOTH);
 
 	switch (setting_payload(setting)) {
 	case SETTING_STEP:
@@ -1452,6 +1459,13 @@ static bool setting_value_valid(const struct fplinux_ui_setting *setting)
 	case SETTING_SOUNDFONT:
 		return value->soundfont[0] &&
 		       memchr(value->soundfont, '\0', sizeof(value->soundfont));
+	case SETTING_BLUETOOTH_ADDRESS:
+		return memchr(value->bluetooth_address, '\0',
+			      sizeof(value->bluetooth_address)) &&
+		       (fplinux_audio_bluetooth_address_valid(
+				value->bluetooth_address) ||
+			(setting->operation == FPLINUX_UI_SETTING_RESULT &&
+			 !value->bluetooth_address[0]));
 	case SETTING_TIME:
 		return setting_time_shape(&value->time);
 	case SETTING_THEME:
@@ -1553,6 +1567,11 @@ static void add_setting(struct json_object *object,
 		break;
 	case SETTING_SOUNDFONT:
 		add_string(entry, "soundfont", value->soundfont);
+		break;
+	case SETTING_BLUETOOTH_ADDRESS:
+		json_object_object_add(
+			entry, "address",
+			json_object_new_string(value->bluetooth_address));
 		break;
 	case SETTING_TIME:
 		field = json_object_new_object();
@@ -1708,6 +1727,10 @@ static bool get_setting_payload(struct json_object *entry,
 	case SETTING_SOUNDFONT:
 		return get_string(entry, "soundfont", value->soundfont,
 				  sizeof(value->soundfont));
+	case SETTING_BLUETOOTH_ADDRESS:
+		return json_object_object_get_ex(entry, "address", &field) &&
+		       get_string(entry, "address", value->bluetooth_address,
+				  sizeof(value->bluetooth_address));
 	case SETTING_TIME:
 		return json_object_object_get_ex(entry, "time", &field) &&
 		       json_object_is_type(field, json_type_object) &&

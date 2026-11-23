@@ -3,7 +3,8 @@
  * fplinux-audiod mixes the application and clock streams that the session
  * manager allows to play, opens the card on the first audible frame and releases it
  * after a while of silence, so that FM radio and root tools find it free.
- * One thread and one poll loop; the protocol is fplinux-audio-protocol.h.
+ * The mixer and policy share one poll loop. Only opening the Bluetooth PCM
+ * runs on a worker, since it can wait for D-Bus.
  */
 #define _GNU_SOURCE
 
@@ -26,6 +27,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/eventfd.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -71,6 +74,7 @@ enum {
 	POLL_RADIO_LISTEN,
 	POLL_RADIO,
 	POLL_CONTROLS,
+	POLL_BLUETOOTH_OPEN,
 	POLL_CONNECTIONS,
 	POLL_DEVICE = POLL_CONNECTIONS + FPLINUX_AUDIO_CONNECTIONS,
 	POLL_COUNT = POLL_DEVICE + FPLINUX_AUDIO_DEVICE_FDS,
@@ -81,6 +85,15 @@ struct options {
 	unsigned int period;
 	unsigned int buffer;
 	unsigned int rate;
+};
+
+struct bluetooth_open {
+	struct fplinux_audio_device device;
+	char address[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
+	pthread_t thread;
+	int event;
+	int result;
+	bool running;
 };
 
 struct audio_service {
@@ -100,6 +113,11 @@ struct audio_service {
 	bool radio_announced;
 	uint64_t timer_ms;
 	struct fplinux_audio_device device;
+	struct bluetooth_open bluetooth_open;
+	char bluetooth_address[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
+	char bluetooth_requested[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
+	bool bluetooth_pcm;
+	bool bluetooth_lost;
 	struct fplinux_audio_streams streams;
 	uint64_t clipped_samples;
 	int device_error;
@@ -244,10 +262,23 @@ static bool peer(int fd, struct ucred *credentials)
 	       length == sizeof(*credentials);
 }
 
+static void forget_bluetooth(struct audio_service *service)
+{
+	if (!service->bluetooth_address[0])
+		return;
+	fplinux_audio_streams_private_output_lost(&service->streams);
+	if (service->bluetooth_pcm)
+		close_device(service);
+	fplinux_audio_streams_bluetooth(&service->streams, false);
+	service->bluetooth_address[0] = '\0';
+}
+
 static void drop_manager(struct audio_service *service)
 {
 	close(service->manager);
 	service->manager = -1;
+	service->bluetooth_requested[0] = '\0';
+	forget_bluetooth(service);
 	fplinux_audio_streams_manager(&service->streams, false, 0);
 	if (service->device.pcm)
 		close_device(service);
@@ -276,6 +307,21 @@ static void accept_manager(struct audio_service *service, uint64_t now)
 	}
 }
 
+static bool output_result(struct audio_service *service,
+			  enum fplinux_audio_route route, int error)
+{
+	struct fplinux_audio_control result = {
+		.type = FPLINUX_AUDIO_OUTPUT_APPLIED, .route = route
+	};
+
+	service->device_error = error;
+	if (error < 0) {
+		result.type = FPLINUX_AUDIO_OUTPUT_ERROR;
+		result.error = -error;
+	}
+	return fplinux_audio_control_send(service->manager, &result) == 0;
+}
+
 static bool apply_control(struct audio_service *service,
 			  struct fplinux_audio_control *command)
 {
@@ -298,16 +344,34 @@ static bool apply_control(struct audio_service *service,
 		command->type = FPLINUX_AUDIO_VOLUME_APPLIED;
 		break;
 	case FPLINUX_AUDIO_SET_OUTPUT:
+		if (service->bluetooth_requested[0]) {
+			service->bluetooth_requested[0] = '\0';
+			if (!output_result(service,
+					   FPLINUX_AUDIO_ROUTE_BLUETOOTH,
+					   -ECANCELED))
+				return false;
+		}
 		error = fplinux_audio_device_route(&service->device,
 						   command->route);
-		service->device_error = error;
-		if (error < 0) {
-			command->type = FPLINUX_AUDIO_OUTPUT_ERROR;
-			command->error = -error;
-		} else {
-			command->type = FPLINUX_AUDIO_OUTPUT_APPLIED;
+		if (!error) {
+			forget_bluetooth(service);
+			service->bluetooth_lost = false;
 		}
-		break;
+		return output_result(service, command->route, error);
+	case FPLINUX_AUDIO_SET_BLUETOOTH:
+		if (service->bluetooth_requested[0])
+			return output_result(
+				service, FPLINUX_AUDIO_ROUTE_BLUETOOTH, -EBUSY);
+		if (!strcasecmp(service->bluetooth_address,
+				command->bluetooth_address))
+			return output_result(service,
+					     FPLINUX_AUDIO_ROUTE_BLUETOOTH, 0);
+		if (service->radio_requested)
+			return output_result(
+				service, FPLINUX_AUDIO_ROUTE_BLUETOOTH, -EBUSY);
+		memcpy(service->bluetooth_requested, command->bluetooth_address,
+		       sizeof(service->bluetooth_requested));
+		return true;
 	default:
 		fplinux_audio_streams_command(&service->streams, command);
 		return true;
@@ -427,8 +491,13 @@ static void diagnostic(struct audio_service *service)
 		.media_volume = service->streams.media_volume,
 		.alarm_volume = service->streams.alarm_volume,
 		.rate = device->rate,
-		.route = device->route,
-		.applied_route = device->applied_route,
+		.route = service->bluetooth_address[0] ?
+				 FPLINUX_AUDIO_ROUTE_BLUETOOTH :
+				 device->route,
+		.applied_route = service->bluetooth_address[0] &&
+						 !device->alarm_active ?
+					 FPLINUX_AUDIO_ROUTE_BLUETOOTH :
+					 device->applied_route,
 		.speaker = device->speaker_id != 0 || device->fixed_speaker,
 		.headphones = device->headphone_id != 0,
 		.jack = device->jack_id != 0,
@@ -532,9 +601,13 @@ static void read_radio(struct audio_service *service)
 		radio_ready(service);
 		return;
 	}
-	error = private_output_missing(service) ?
-			-ENODEV :
-			fplinux_audio_device_tune(&service->device,
+	if (service->bluetooth_address[0] || service->bluetooth_requested[0] ||
+	    service->bluetooth_lost)
+		error = -EBUSY;
+	else if (private_output_missing(service))
+		error = -ENODEV;
+	else
+		error = fplinux_audio_device_tune(&service->device,
 						  command.frequency);
 	if (error < 0) {
 		radio_error(service, error);
@@ -546,15 +619,135 @@ static void read_radio(struct audio_service *service)
 static void close_device(struct audio_service *service)
 {
 	fplinux_audio_device_close(&service->device);
+	service->bluetooth_pcm = false;
 	/* What the card held and what was not written yet is dropped. */
 	service->device.written = service->streams.mixed;
 	service->pending = 0;
-	memset(service->streams.tail, 0, sizeof(service->streams.tail));
+	fplinux_audio_streams_clear_output(&service->streams);
 	fplinux_audio_streams_publish(&service->streams,
 				      service->device.written);
 	service->streams.output = FPLINUX_AUDIO_OUTPUT_CLOSED;
 }
 
+static void bluetooth_lost(struct audio_service *service, int error)
+{
+	const struct fplinux_audio_control message = {
+		.type = FPLINUX_AUDIO_BLUETOOTH_LOST,
+	};
+
+	fprintf(stderr, "fplinux-audiod: Bluetooth output lost: %s\n",
+		fplinux_audio_device_error(error));
+	service->device_error = error;
+	service->bluetooth_lost = true;
+	forget_bluetooth(service);
+	if (service->manager >= 0 &&
+	    fplinux_audio_control_send(service->manager, &message) < 0)
+		drop_manager(service);
+}
+
+static void *open_bluetooth_pcm(void *data)
+{
+	struct bluetooth_open *job = data;
+	struct sched_param parameter = { 0 };
+	char name[sizeof(
+		"bluealsa:DEV=00:00:00:00:00:00,PROFILE=a2dp,CODEC=SBC")];
+	int notified;
+
+	pthread_setschedparam(pthread_self(), SCHED_OTHER, &parameter);
+	snprintf(name, sizeof(name), "bluealsa:DEV=%s,PROFILE=a2dp,CODEC=SBC",
+		 job->address);
+	job->result = fplinux_audio_device_open_pcm(&job->device, name);
+	do {
+		notified = eventfd_write(job->event, 1);
+	} while (notified < 0 && errno == EINTR);
+	return NULL;
+}
+
+static int start_bluetooth_open(struct audio_service *service,
+				const char *address)
+{
+	struct bluetooth_open *job = &service->bluetooth_open;
+	int error;
+
+	memcpy(job->address, address, sizeof(job->address));
+	job->device = (struct fplinux_audio_device){
+		.period = service->device.period,
+		.buffer = service->device.buffer,
+		.rate = service->device.rate,
+	};
+	error = pthread_create(&job->thread, NULL, open_bluetooth_pcm, job);
+	job->running = error == 0;
+	return -error;
+}
+
+static void activate_bluetooth(struct audio_service *service, uint64_t now)
+{
+	struct fplinux_audio_device *pcm = &service->bluetooth_open.device;
+
+	service->bluetooth_pcm = true;
+	service->device.pcm = pcm->pcm;
+	service->device.fd_count = pcm->fd_count;
+	memcpy(service->device.fds, pcm->fds, sizeof(pcm->fds));
+	pcm->pcm = NULL;
+	service->streams.output = FPLINUX_AUDIO_OUTPUT_OPEN;
+	service->audible_ms = now;
+	service->underrun = false;
+}
+
+/* The prepared candidate never becomes audible before current policy applies. */
+static bool finish_bluetooth_open(struct audio_service *service, uint64_t now)
+{
+	struct bluetooth_open *job = &service->bluetooth_open;
+	eventfd_t ready;
+	bool requested, selected, activated = false;
+	int error;
+
+	if (eventfd_read(job->event, &ready) < 0)
+		return false;
+	pthread_join(job->thread, NULL);
+	job->running = false;
+	requested = !strcasecmp(job->address, service->bluetooth_requested);
+	selected = !strcasecmp(job->address, service->bluetooth_address);
+	error = job->result;
+	if (requested) {
+		if (!error &&
+		    !fplinux_audio_streams_bluetooth(&service->streams, true))
+			error = -ENOMEM;
+		service->bluetooth_requested[0] = '\0';
+		if (!error) {
+			if (service->bluetooth_address[0] && !selected)
+				fplinux_audio_streams_private_output_lost(
+					&service->streams);
+			memcpy(service->bluetooth_address, job->address,
+			       sizeof(service->bluetooth_address));
+			service->bluetooth_lost = false;
+			service->streams.private_unavailable = false;
+			selected = true;
+		}
+	} else if (selected && error < 0) {
+		bluetooth_lost(service, error);
+	}
+	if (selected && !error) {
+		fplinux_audio_streams_refresh(&service->streams);
+		if (!service->streams.clock_active) {
+			if (service->device.pcm)
+				close_device(service);
+			service->streams.output = FPLINUX_AUDIO_OUTPUT_CLOSED;
+			if (fplinux_audio_streams_refresh(&service->streams)) {
+				activate_bluetooth(service, now);
+				activated = true;
+			}
+		}
+	}
+	if (job->device.pcm)
+		fplinux_audio_device_close(&job->device);
+	if (requested &&
+	    !output_result(service, FPLINUX_AUDIO_ROUTE_BLUETOOTH, error)) {
+		drop_manager(service);
+		return false;
+	}
+	return activated;
+}
 static void make_unavailable(struct audio_service *service, uint64_t now)
 {
 	service->streams.output = FPLINUX_AUDIO_OUTPUT_UNAVAILABLE;
@@ -575,6 +768,10 @@ static bool recover(struct audio_service *service, long error, uint64_t now)
 		if (!error)
 			return true;
 	}
+	if (service->bluetooth_pcm) {
+		bluetooth_lost(service, (int)error);
+		return false;
+	}
 	fprintf(stderr, "fplinux-audiod: card %s failed: %s; streams wait\n",
 		service->device.name, fplinux_audio_device_error((int)error));
 	close_device(service);
@@ -586,7 +783,8 @@ static bool recover(struct audio_service *service, long error, uint64_t now)
 static void fill(struct audio_service *service, uint64_t now)
 {
 	struct fplinux_audio_device *device = &service->device;
-	long result;
+	uint64_t played;
+	long result, delay;
 
 	for (;;) {
 		if (service->pending) {
@@ -627,8 +825,25 @@ static void fill(struct audio_service *service, uint64_t now)
 					   device->period);
 		service->pending = device->period;
 	}
-	fplinux_audio_streams_publish(&service->streams,
-				      fplinux_audio_device_played(device));
+	delay = fplinux_audio_device_delay(device);
+	if (delay < 0 && service->bluetooth_pcm) {
+		recover(service, delay, now);
+		return;
+	}
+	if (delay < 0)
+		delay = 0;
+	if (service->bluetooth_pcm) {
+		/* Leave a mark before the reported position, even with a pending period. */
+		long maximum =
+			(FPLINUX_AUDIO_BLUETOOTH_HISTORY - 2) * device->period;
+
+		if (delay > maximum)
+			delay = maximum;
+	}
+	played = (uint64_t)delay > device->written ?
+			 0 :
+			 device->written - (uint64_t)delay;
+	fplinux_audio_streams_publish(&service->streams, played);
 }
 
 static void open_device(struct audio_service *service, uint64_t now)
@@ -649,6 +864,15 @@ static void open_device(struct audio_service *service, uint64_t now)
 	service->underrun = false;
 }
 
+static uint64_t idle_deadline(const struct audio_service *service)
+{
+	if (service->streams.output != FPLINUX_AUDIO_OUTPUT_OPEN ||
+	    (service->bluetooth_pcm &&
+	     fplinux_audio_streams_output_pending(&service->streams)))
+		return NEVER;
+	return service->audible_ms + IDLE_MS;
+}
+
 /*
  * The policy first, so that eligibility changes precede the next period;
  * then the card: write, release after silence, open for audible frames.
@@ -658,15 +882,32 @@ static bool advance(struct audio_service *service, uint64_t now,
 		    bool card_ready)
 {
 	enum fplinux_audio_output *output = &service->streams.output;
-	bool wanted;
+	bool bluetooth = service->bluetooth_address[0] != '\0';
+	bool physical_missing = private_output_missing(service);
+	bool wanted, play_bluetooth;
 	int error;
 
-	service->streams.private_unavailable = private_output_missing(service);
+	if (service->bluetooth_requested[0] &&
+	    !service->bluetooth_open.running) {
+		error = start_bluetooth_open(service,
+					     service->bluetooth_requested);
+		if (error < 0) {
+			service->bluetooth_requested[0] = '\0';
+			if (!output_result(service,
+					   FPLINUX_AUDIO_ROUTE_BLUETOOTH,
+					   error))
+				drop_manager(service);
+		}
+	}
+	service->streams.private_unavailable = service->bluetooth_lost ||
+					       (!bluetooth && physical_missing);
 	if (service->streams.private_unavailable && service->radio_requested)
 		drop_radio(service);
 	fplinux_audio_streams_refresh(&service->streams);
-	if (service->streams.private_unavailable &&
-	    !service->device.alarm_active && service->device.pcm)
+	play_bluetooth = bluetooth && !service->streams.clock_active;
+	if (service->device.pcm && (service->bluetooth_pcm != play_bluetooth ||
+				    (!play_bluetooth && physical_missing &&
+				     !service->device.alarm_active)))
 		close_device(service);
 	error = fplinux_audio_device_alarm(&service->device,
 					   service->streams.clock_active);
@@ -696,11 +937,13 @@ static bool advance(struct audio_service *service, uint64_t now,
 	}
 	if (*output == FPLINUX_AUDIO_OUTPUT_OPEN && card_ready)
 		fill(service, now);
-	if (*output == FPLINUX_AUDIO_OUTPUT_OPEN &&
-	    now - service->audible_ms >= IDLE_MS) {
+	if (now >= idle_deadline(service)) {
+		bool was_bluetooth = service->bluetooth_pcm;
+
 		close_device(service);
-		printf("fplinux-audiod: card %s closed after %u ms of silence\n",
-		       service->device.name, IDLE_MS);
+		if (!was_bluetooth)
+			printf("fplinux-audiod: card %s closed after %u ms of silence\n",
+			       service->device.name, IDLE_MS);
 	}
 	/* Rings sleep while the card is not open; look at them again. */
 	wanted = fplinux_audio_streams_refresh(&service->streams);
@@ -708,6 +951,16 @@ static bool advance(struct audio_service *service, uint64_t now,
 	    (*output == FPLINUX_AUDIO_OUTPUT_UNAVAILABLE &&
 	     now < service->retry_ms))
 		return wanted;
+	if (play_bluetooth) {
+		if (service->bluetooth_address[0] &&
+		    !service->bluetooth_open.running) {
+			error = start_bluetooth_open(
+				service, service->bluetooth_address);
+			if (error < 0)
+				bluetooth_lost(service, error);
+		}
+		return wanted;
+	}
 	open_device(service, now);
 	wanted = fplinux_audio_streams_refresh(&service->streams);
 	if (*output == FPLINUX_AUDIO_OUTPUT_OPEN)
@@ -744,6 +997,8 @@ static void watch(struct audio_service *service, struct pollfd *fds)
 	fds[POLL_RADIO] = (struct pollfd){ service->radio, POLLIN, 0 };
 	fds[POLL_CONTROLS] =
 		(struct pollfd){ service->device.control_fd, POLLIN, 0 };
+	fds[POLL_BLUETOOTH_OPEN] =
+		(struct pollfd){ service->bluetooth_open.event, POLLIN, 0 };
 	for (i = 0; i < FPLINUX_AUDIO_CONNECTIONS; ++i) {
 		const struct fplinux_audio_connection *connection =
 			&service->streams.connections[i];
@@ -768,6 +1023,7 @@ static int serve(struct audio_service *service)
 	struct pollfd fds[POLL_COUNT];
 
 	for (;;) {
+		const struct _snd_pcm *polled_pcm = service->device.pcm;
 		bool card_ready = false, wanted;
 		uint64_t now, next, expirations;
 		unsigned int i;
@@ -804,8 +1060,10 @@ static int serve(struct audio_service *service)
 		if (fds[POLL_RADIO_LISTEN].revents & POLLIN)
 			accept_radio(service);
 		if (fds[POLL_CONTROLS].revents) {
-			bool private_output = service->device.applied_route ==
-					      FPLINUX_AUDIO_ROUTE_HEADPHONES;
+			bool private_output =
+				!service->bluetooth_address[0] &&
+				service->device.applied_route ==
+					FPLINUX_AUDIO_ROUTE_HEADPHONES;
 			int changed =
 				fplinux_audio_device_events(&service->device);
 
@@ -850,18 +1108,20 @@ static int serve(struct audio_service *service)
 		}
 		if (fds[POLL_STREAM].revents & POLLIN)
 			accept_streams(service, now);
-		for (i = 0; i < service->device.fd_count; ++i)
-			if (fds[POLL_DEVICE + i].revents)
-				card_ready = true;
+		if (polled_pcm && polled_pcm == service->device.pcm)
+			for (i = 0; i < service->device.fd_count; ++i)
+				if (fds[POLL_DEVICE + i].revents)
+					card_ready = true;
 		if (card_ready)
 			card_ready = fplinux_audio_device_ready(
 				&service->device, &fds[POLL_DEVICE]);
 		next = fplinux_audio_streams_expire(&service->streams, now);
+		if (fds[POLL_BLUETOOTH_OPEN].revents & POLLIN)
+			card_ready |= finish_bluetooth_open(service, now);
 		wanted = advance(service, now, card_ready);
 		announce_activity(service);
-		if (service->streams.output == FPLINUX_AUDIO_OUTPUT_OPEN &&
-		    service->audible_ms + IDLE_MS < next)
-			next = service->audible_ms + IDLE_MS;
+		if (idle_deadline(service) < next)
+			next = idle_deadline(service);
 		if (service->streams.output ==
 			    FPLINUX_AUDIO_OUTPUT_UNAVAILABLE &&
 		    wanted && service->retry_ms < next)
@@ -907,11 +1167,13 @@ static int start(struct audio_service *service, const char *directory)
 	service->signals = signalfd(-1, &stops, SFD_CLOEXEC | SFD_NONBLOCK);
 	service->timer =
 		timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+	service->bluetooth_open.event = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
 	service->mix = calloc((size_t)service->device.period * 2,
 			      sizeof(*service->mix));
 	service->output = calloc((size_t)service->device.period * 2,
 				 sizeof(*service->output));
-	if (service->signals < 0 || service->timer < 0 || !service->mix ||
+	if (service->signals < 0 || service->timer < 0 ||
+	    service->bluetooth_open.event < 0 || !service->mix ||
 	    !service->output)
 		return -1;
 	service->control = listen_at(service->control_path, 0600);
@@ -974,6 +1236,7 @@ int main(int argc, char **argv)
 		.status = -1,
 		.radio_listen = -1,
 		.radio = -1,
+		.bluetooth_open.event = -1,
 		.timer_ms = NEVER,
 	};
 	enum fplinux_cli_result parsed = fplinux_cli_parse(&cli, argc, argv);
@@ -1065,5 +1328,10 @@ done:
 	}
 	free(service.mix);
 	free(service.output);
+	/* The process can exit while a disconnected service delays its D-Bus reply. */
+	if (service.bluetooth_open.running)
+		_Exit(result);
+	if (service.bluetooth_open.event >= 0)
+		close(service.bluetooth_open.event);
 	return result;
 }

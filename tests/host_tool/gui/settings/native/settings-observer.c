@@ -3,6 +3,7 @@
 #include "fplinux-language.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <fplinux/fplinux-ui.h>
 #include <fplinux/fplinux-ui-screen.h>
 #include <libintl.h>
@@ -13,9 +14,23 @@
 #include <sys/socket.h>
 #include <sys/utsname.h>
 #include <time.h>
+#include <unistd.h>
 
 static struct fplinux_ui *application_ui;
 static unsigned int completed_frames;
+
+int __real_access(const char *path, int mode);
+
+int __wrap_access(const char *path, int mode)
+{
+	if (mode == X_OK && !strcmp(path, "/usr/bin/bluealsad")) {
+		if (getenv("FPLINUX_SETTINGS_TEST_BLUETOOTH_AUDIO"))
+			return 0;
+		errno = ENOENT;
+		return -1;
+	}
+	return __real_access(path, mode);
+}
 
 time_t __real_time(time_t *result);
 

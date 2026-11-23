@@ -70,6 +70,8 @@ build() {
 package() {
 	make DESTDIR="$pkgdir" install
 	install -Dm755 "$srcdir/bluealsa.initd" "$pkgdir/etc/init.d/bluealsa"
+	mkdir -p "$pkgdir/etc/runlevels/default"
+	ln -s /etc/init.d/bluealsa "$pkgdir/etc/runlevels/default/bluealsa"
 	install -Dm644 "$builddir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 	install -Dm644 "$CBUILDROOT/usr/share/licenses/fplinux-glib-static-dev/LGPL-2.1-or-later.txt" \
 		"$pkgdir/usr/share/licenses/$pkgname/LGPL-2.1-or-later.txt"

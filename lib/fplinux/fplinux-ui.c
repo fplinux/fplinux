@@ -2987,6 +2987,16 @@ bool fplinux_ui_back(struct fplinux_ui *ui)
 	return fplinux_ui_send(ui, &message);
 }
 
+bool fplinux_ui_back_keep_running(struct fplinux_ui *ui)
+{
+	struct fplinux_ui_session_message message = {
+		.type = FPLINUX_UI_SESSION_BACK_KEEP_RUNNING,
+	};
+
+	fplinux_ui_cancel_key_repeat(ui, NULL);
+	return fplinux_ui_send(ui, &message);
+}
+
 bool fplinux_ui_back_after_document(struct fplinux_ui *ui)
 {
 	struct frame_ack *document = &ui->frame_acks[FRAME_ACK_DOCUMENT];

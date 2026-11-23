@@ -1898,5 +1898,8 @@ msgstr "Динамик"
 msgid "Headphones"
 msgstr "Наушники"
 
+msgid "Bluetooth audio"
+msgstr "Звук по Bluetooth"
+
 msgid "Unavailable"
 msgstr "Недоступно"

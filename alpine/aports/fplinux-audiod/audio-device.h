@@ -81,6 +81,9 @@ int fplinux_audio_device_radio_close(struct fplinux_audio_device *device);
 
 /* Opens and prepares the card; 0 or a negative errno. */
 int fplinux_audio_device_open(struct fplinux_audio_device *device);
+/* Opens a PCM without touching the sound card's mixer controls. */
+int fplinux_audio_device_open_pcm(struct fplinux_audio_device *device,
+				  const char *name);
 /* Closes the card and drops the frames it still holds. */
 void fplinux_audio_device_close(struct fplinux_audio_device *device);
 /* Whether the card wants frames or has failed, given its poll results. */
@@ -93,8 +96,8 @@ long fplinux_audio_device_write(struct fplinux_audio_device *device,
 				const int16_t *frames, uint32_t count);
 /* Prepares the card again after an underrun or a suspend. */
 int fplinux_audio_device_recover(struct fplinux_audio_device *device);
-/* Output frames that have left the card: written minus its delay. */
-uint64_t fplinux_audio_device_played(struct fplinux_audio_device *device);
+/* Output frames still held by the PCM, or a negative errno. */
+long fplinux_audio_device_delay(struct fplinux_audio_device *device);
 const char *fplinux_audio_device_error(int error);
 
 #endif

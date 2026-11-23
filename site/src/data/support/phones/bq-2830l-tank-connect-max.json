@@ -133,7 +133,7 @@
     "stock": "available",
     "hardware": "present",
     "status": "partial",
-    "note": "RAM pairing, bidirectional OPP, PAN data and Internet ping, and short SBC A2DP playback to a Linux PC. Physical Bluetooth peripherals and sustained operation are unverified."
+    "note": "RAM pairing, bidirectional OPP, PAN data and Internet ping, and short SBC A2DP playback to a Linux PC from the system card. Physical Bluetooth peripherals and sustained operation are unverified."
   },
   "wi-fi": {
     "stock": "available",
@@ -242,7 +242,7 @@
   },
   "bluetooth-a2dp-linux-pc": {
     "status": "partial",
-    "note": "Short 48 kHz stereo SBC playback to a Linux PC in the RAM profile; long playback, reconnect and suspend are unverified."
+    "note": "Short 48 kHz stereo SBC playback from Music to a Linux PC on a system card. Playback pauses when disconnected and resumes on Play after reconnecting. Long playback and suspend are unverified."
   },
   "bluetooth-a2dp-headsets": {
     "stock": "unknown",

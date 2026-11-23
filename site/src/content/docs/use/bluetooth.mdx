@@ -13,7 +13,7 @@ import Figure from '../../../components/Figure.astro';
 import BluetoothPan from '../../../assets/diagrams/bluetooth-pan.svg';
 import Key from '../../../components/Key.astro';
 
-Use **Settings → Bluetooth** to turn the radio on or off, change the phone name and visibility, find and pair devices, and send or receive a file. Bluetooth Internet connections (PAN) and optional A2DP audio output use the shell procedures below. Check [support status](/fplinux/phones/#support-status) and your [phone page](/fplinux/phones/) for the supported functions, peers and profiles before using a procedure below.
+Use **Settings → Bluetooth** to turn the radio on or off, change the phone name and visibility, pair devices, connect headphones, and send or receive files. Bluetooth Internet connections (PAN) use the shell procedure below. Check [support status](/fplinux/phones/#support-status) and your [phone page](/fplinux/phones/) for supported functions and profiles.
 
 These procedures apply to supported [UMS9117](/fplinux/platforms/ums9117/) phones. Bluetooth is unsupported on the [SC9820E Xiaomi Qin 1s+](/fplinux/platforms/sc9820e/); preparing optional radio data does not enable it.
 
@@ -167,9 +167,15 @@ Internet traffic goes through Bluetooth only. The USB link to your computer stay
 
 <Figure caption="Internet over Bluetooth"><BluetoothPan /></Figure>
 
-## Send audio to an A2DP sink
+## Connect Bluetooth headphones
 
-Copy `fplinux-bluealsa.apk`, `fplinux-bluez-libs.apk` and `fplinux-sbc.apk` from your build's `apks/` directory to `/tmp`, as described in [Optional packages](/fplinux/guides/packages/). Install them together, then start the service on the phone:
+On a system microSD, open **Settings → Bluetooth**, pair the headphones, then open their device page and choose **Connect audio**. After the connection succeeds, the headphones appear in **Settings → Sound → Output**. Play music or start an application as usual. Media volume controls the signal sent to the headphones.
+
+The connection uses stereo A2DP with SBC. If the headphones disconnect, Media pauses and the system restores the previous local output. Connect the headphones again before pressing **Play**. You can also select a local output in **Sound**.
+
+### Send audio to an A2DP sink
+
+In a RAM session, copy `fplinux-bluealsa.apk`, `fplinux-bluez-libs.apk` and `fplinux-sbc.apk` from your build's `apks/` directory to `/tmp`, as described in [Optional packages](/fplinux/guides/packages/). Install them together, then start the service on the phone:
 
 ```sh title="Phone"
 apk add --no-network --allow-untrusted --force-non-repository \
@@ -190,9 +196,7 @@ Select the Bluetooth output explicitly when playing a file:
 aplay -D 'bluealsa:DEV=PEER-MAC,PROFILE=a2dp,CODEC=SBC' /tmp/audio.wav
 ```
 
-Replace `PEER-MAC` with the paired sink's exact address. Finish playback before disconnecting. After reconnecting, start a new playback command. The service does not replace the default audio output or start automatically at boot. Before removing `fplinux-bluealsa`, stop it with `rc-service bluealsa stop`.
-
-Use this procedure only with a sink and boot profile supported on your phone page. Audio to physical headsets and other phones has not been tested. This service supports SBC only; HFP and SCO are not supported.
+Replace `PEER-MAC` with the paired sink's exact address. Finish direct playback before disconnecting. To remove the optional package, first stop the service with `rc-service bluealsa stop`.
 
 ## Keyboards and mice
 

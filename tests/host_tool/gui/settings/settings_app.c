@@ -1896,6 +1896,13 @@ bool fplinux_ui_list_delete(struct fplinux_ui_screen *list, size_t index)
 	return true;
 }
 
+void fplinux_ui_list_delete_all(struct fplinux_ui_screen *list)
+{
+	memset(list->rows, 0, sizeof(list->rows));
+	list->count = 0;
+	list->focused = 0;
+}
+
 bool fplinux_ui_list_set(struct fplinux_ui_screen *list, size_t index,
 			 const char *text, const char *detail)
 {
@@ -1997,6 +2004,22 @@ bool fplinux_bluez_adapter_powered(const struct fplinux_bluez_adapter *adapter)
 	return false;
 }
 
+size_t
+fplinux_bluez_adapter_device_count(const struct fplinux_bluez_adapter *adapter)
+{
+	no_adapter(adapter);
+	return 0;
+}
+
+const struct fplinux_bluez_device *
+fplinux_bluez_adapter_device_at(const struct fplinux_bluez_adapter *adapter,
+				size_t index)
+{
+	(void)index;
+	no_adapter(adapter);
+	return NULL;
+}
+
 /* The Bluetooth controller is exercised by the native private-bus tests. */
 struct fplinux_settings_bluetooth *
 fplinux_settings_bluetooth_new(struct fplinux_ui *ui,
@@ -2037,6 +2060,14 @@ void fplinux_settings_bluetooth_finished(
 {
 	(void)applied;
 	no_adapter(bluetooth);
+}
+
+void fplinux_settings_bluetooth_audio_result(
+	struct fplinux_settings_bluetooth *bluetooth,
+	const struct fplinux_ui_session_message *message)
+{
+	(void)message;
+	assert(!bluetooth);
 }
 
 void fplinux_settings_bluetooth_event(

@@ -34,7 +34,7 @@ ui_host_build_application -pthread -I"$common" -I"$settings" $(pkg-config --cfla
 	"$screens_dir/settings-observer.c" \
 	"$common/list-values-observer.c" \
 	"$common/native-glyph-resources.c" \
-	-Wl,--wrap=open \
+	-Wl,--wrap=open -Wl,--wrap=access \
 	-Wl,--wrap=fplinux_ui_open -Wl,--wrap=lv_display_flush_ready \
 	-Wl,--wrap=libintl_bindtextdomain \
 	-Wl,--wrap=fplinux_system_info_read_os_name \

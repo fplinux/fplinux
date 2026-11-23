@@ -172,6 +172,8 @@ int fplinux_audio_device_route(struct fplinux_audio_device *device,
 	bool muted = device->fm_muted;
 	int result;
 
+	if (route == FPLINUX_AUDIO_ROUTE_BLUETOOTH)
+		return -EINVAL;
 	if (applied == FPLINUX_AUDIO_ROUTE_AUTO)
 		applied = device->jack_id && device->jack_present ?
 				  FPLINUX_AUDIO_ROUTE_HEADPHONES :
@@ -512,7 +514,6 @@ static int set_software(snd_pcm_t *pcm,
 
 int fplinux_audio_device_open(struct fplinux_audio_device *device)
 {
-	snd_pcm_t *pcm;
 	int result;
 
 	if (device->fm_enabled)
@@ -520,7 +521,16 @@ int fplinux_audio_device_open(struct fplinux_audio_device *device)
 	result = prepare_pcm_volume(device);
 	if (result < 0)
 		return result;
-	result = snd_pcm_open(&pcm, device->name, SND_PCM_STREAM_PLAYBACK,
+	return fplinux_audio_device_open_pcm(device, device->name);
+}
+
+int fplinux_audio_device_open_pcm(struct fplinux_audio_device *device,
+				  const char *name)
+{
+	snd_pcm_t *pcm;
+	int result;
+
+	result = snd_pcm_open(&pcm, name, SND_PCM_STREAM_PLAYBACK,
 			      SND_PCM_NONBLOCK);
 	if (result < 0)
 		return result;
@@ -582,16 +592,12 @@ int fplinux_audio_device_recover(struct fplinux_audio_device *device)
 	return snd_pcm_prepare(device->pcm);
 }
 
-uint64_t fplinux_audio_device_played(struct fplinux_audio_device *device)
+long fplinux_audio_device_delay(struct fplinux_audio_device *device)
 {
-	snd_pcm_sframes_t delay = 0;
+	snd_pcm_sframes_t delay;
+	int error = snd_pcm_delay(device->pcm, &delay);
 
-	/* A card that cannot tell has played or lost everything. */
-	if (snd_pcm_delay(device->pcm, &delay) < 0 || delay < 0)
-		delay = 0;
-	if ((uint64_t)delay > device->written)
-		return 0;
-	return device->written - (uint64_t)delay;
+	return error < 0 ? error : delay > 0 ? delay : 0;
 }
 
 const char *fplinux_audio_device_error(int error)

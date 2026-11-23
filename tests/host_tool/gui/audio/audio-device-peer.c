@@ -129,6 +129,14 @@ int fplinux_audio_device_open(struct fplinux_audio_device *device)
 	return 0;
 }
 
+int fplinux_audio_device_open_pcm(struct fplinux_audio_device *device,
+				  const char *name)
+{
+	(void)device;
+	(void)name;
+	return -ENODEV;
+}
+
 void fplinux_audio_device_close(struct fplinux_audio_device *device)
 {
 	close(device->fds[0].fd);
@@ -172,9 +180,10 @@ int fplinux_audio_device_recover(struct fplinux_audio_device *device)
 	return 0;
 }
 
-uint64_t fplinux_audio_device_played(struct fplinux_audio_device *device)
+long fplinux_audio_device_delay(struct fplinux_audio_device *device)
 {
-	return device->written;
+	(void)device;
+	return 0;
 }
 
 const char *fplinux_audio_device_error(int error)

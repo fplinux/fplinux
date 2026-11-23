@@ -521,9 +521,10 @@ STATUS_PACKET = bytes.fromhex(
 
 
 @pytest.mark.parametrize(
-    ("packet", "error"),
+    ("packet", "expected"),
     [
-        (STATUS_PACKET, None),
+        (STATUS_PACKET, (1, 2)),
+        (STATUS_PACKET[:7] + b"\x03\x03" + STATUS_PACKET[9:], (3, 3)),
         (None, errno.ETIMEDOUT),
         (b"", errno.EPROTO),
         (STATUS_PACKET[:-1], errno.EPROTO),
@@ -531,12 +532,13 @@ STATUS_PACKET = bytes.fromhex(
         (b"\x02" + STATUS_PACKET[1:], errno.EPROTO),
         (b"\x01\x0b" + STATUS_PACKET[2:], errno.EPROTO),
         (STATUS_PACKET[:3] + bytes(4) + STATUS_PACKET[7:], errno.EPROTO),
-        (STATUS_PACKET[:8] + b"\x03" + STATUS_PACKET[9:], errno.EPROTO),
+        (STATUS_PACKET[:8] + b"\x04" + STATUS_PACKET[9:], errno.EPROTO),
         (STATUS_PACKET[:9] + b"\x02" + STATUS_PACKET[10:], errno.EPROTO),
         (STATUS_PACKET[:-1] + b"\x80", errno.EPROTO),
     ],
     ids=[
         "valid",
+        "bluetooth",
         "timeout",
         "closed",
         "short",
@@ -553,7 +555,7 @@ def test_status_cli_requires_one_valid_snapshot(
     service_directory: Path,
     programs: tuple[Path, Path],
     packet: bytes | None,
-    error: int | None,
+    expected: int | tuple[int, int],
 ) -> None:
     with ExitStack() as cleanup:
         listener = cleanup.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET))
@@ -575,15 +577,16 @@ def test_status_cli_requires_one_valid_snapshot(
             timeout=3,
             while_running=send_snapshot,
         )
-    if error is not None:
+    if isinstance(expected, int):
         assert result.returncode == 1
         assert result.stdout == ""
-        assert result.stderr == f"fplinux-audiod: status: {os.strerror(error)}\n"
+        assert result.stderr == f"fplinux-audiod: status: {os.strerror(expected)}\n"
     else:
         assert result.returncode == 0
         assert result.stderr == ""
         assert result.stdout == (
-            "STATE media=7 alarm=2 rate=44100 output=1 applied=2 speaker=0 headphones=1"
+            f"STATE media=7 alarm=2 rate=44100 output={expected[0]} applied={expected[1]}"
+            " speaker=0 headphones=1"
             " jack=1 plugged=1 fm=1 fm_active=0 clock=1 foreground=0 pcm=1"
             " clipped=18446744073709551615 error=19\n"
         )

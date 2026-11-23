@@ -7,7 +7,7 @@
 #include <string.h>
 #include <sys/socket.h>
 
-#define CONTROL_PACKET_BYTES 10
+#define CONTROL_PACKET_BYTES (1 + FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES)
 #define CONTROL_ERROR_MAX 4095
 
 static const uint8_t packet_sizes[] = {
@@ -22,12 +22,15 @@ static const uint8_t packet_sizes[] = {
 	[FPLINUX_AUDIO_OUTPUT_APPLIED] = 2,
 	[FPLINUX_AUDIO_OUTPUT_ERROR] = 3,
 	[FPLINUX_AUDIO_CONTROL_ACTIVITY] = 10,
+	[FPLINUX_AUDIO_SET_BLUETOOTH] = CONTROL_PACKET_BYTES,
+	[FPLINUX_AUDIO_BLUETOOTH_LOST] = 1,
 };
 
 static const char *const route_names[] = {
 	[FPLINUX_AUDIO_ROUTE_AUTO] = "AUTO",
 	[FPLINUX_AUDIO_ROUTE_SPEAKER] = "SPEAKER",
 	[FPLINUX_AUDIO_ROUTE_HEADPHONES] = "HEADPHONES",
+	[FPLINUX_AUDIO_ROUTE_BLUETOOTH] = "BLUETOOTH",
 };
 
 static bool route_valid(enum fplinux_audio_route route)
@@ -122,6 +125,9 @@ static bool encode(uint8_t *packet, const struct fplinux_audio_control *message)
 		return volume_valid(message->volume.class,
 				    message->volume.level);
 	case FPLINUX_AUDIO_SET_OUTPUT:
+		if (message->route == FPLINUX_AUDIO_ROUTE_BLUETOOTH)
+			return false;
+		/* fall through */
 	case FPLINUX_AUDIO_OUTPUT_APPLIED:
 		packet[1] = message->route;
 		return route_valid(message->route);
@@ -138,6 +144,14 @@ static bool encode(uint8_t *packet, const struct fplinux_audio_control *message)
 		packet[5] = message->eligible.enabled;
 		return put_pid(packet + 1, message->eligible.pid);
 	case FPLINUX_AUDIO_CONTROL_SYNC:
+	case FPLINUX_AUDIO_BLUETOOTH_LOST:
+		return true;
+	case FPLINUX_AUDIO_SET_BLUETOOTH:
+		if (!fplinux_audio_bluetooth_address_valid(
+			    message->bluetooth_address))
+			return false;
+		memcpy(packet + 1, message->bluetooth_address,
+		       sizeof(message->bluetooth_address));
 		return true;
 	case FPLINUX_AUDIO_OUTPUT_ERROR:
 		if (message->error <= 0 || message->error > CONTROL_ERROR_MAX)
@@ -166,6 +180,9 @@ static bool decode(const uint8_t *packet, struct fplinux_audio_control *message)
 		return volume_valid(message->volume.class,
 				    message->volume.level);
 	case FPLINUX_AUDIO_SET_OUTPUT:
+		if (packet[1] == FPLINUX_AUDIO_ROUTE_BLUETOOTH)
+			return false;
+		/* fall through */
 	case FPLINUX_AUDIO_OUTPUT_APPLIED:
 		message->route = packet[1];
 		return route_valid(message->route);
@@ -184,7 +201,13 @@ static bool decode(const uint8_t *packet, struct fplinux_audio_control *message)
 		return packet[5] <= 1 &&
 		       get_pid(packet + 1, &message->eligible.pid);
 	case FPLINUX_AUDIO_CONTROL_SYNC:
+	case FPLINUX_AUDIO_BLUETOOTH_LOST:
 		return true;
+	case FPLINUX_AUDIO_SET_BLUETOOTH:
+		memcpy(message->bluetooth_address, packet + 1,
+		       sizeof(message->bluetooth_address));
+		return fplinux_audio_bluetooth_address_valid(
+			message->bluetooth_address);
 	case FPLINUX_AUDIO_OUTPUT_ERROR:
 		message->error = packet[1] | (packet[2] << 8);
 		return message->error > 0 &&
@@ -234,7 +257,8 @@ int fplinux_audio_control_receive(int fd,
 	type = packet[0];
 	if (type >= sizeof(packet_sizes) || bytes != packet_sizes[type] ||
 	    (direction == FPLINUX_AUDIO_TO_SERVICE) !=
-		    (type <= FPLINUX_AUDIO_CONTROL_SYNC) ||
+		    (type <= FPLINUX_AUDIO_CONTROL_SYNC ||
+		     type == FPLINUX_AUDIO_SET_BLUETOOTH) ||
 	    !decode(packet, message)) {
 		errno = EPROTO;
 		return -1;

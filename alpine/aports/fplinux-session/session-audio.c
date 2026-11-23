@@ -63,6 +63,13 @@ static void disconnect(struct fplinux_session_audio *audio)
 	}
 	audio->output_known = false;
 	audio->output_waiting = false;
+	if (audio->desired_output == FPLINUX_AUDIO_ROUTE_BLUETOOTH ||
+	    audio->applied_bluetooth[0]) {
+		audio->bluetooth_lost = true;
+		audio->desired_output = audio->local_output;
+		audio->desired_bluetooth[0] = '\0';
+		audio->applied_bluetooth[0] = '\0';
+	}
 	audio->ready = false;
 	for (i = 0; i < FPLINUX_SESSION_AUDIO_PROCESSES; ++i) {
 		audio->processes[i].announced = false;
@@ -119,14 +126,22 @@ static bool send_output(struct fplinux_session_audio *audio, uint64_t now_ms)
 		.type = FPLINUX_AUDIO_SET_OUTPUT,
 		.route = audio->desired_output,
 	};
+	bool bluetooth = audio->desired_output == FPLINUX_AUDIO_ROUTE_BLUETOOTH;
 
+	if (bluetooth) {
+		command.type = FPLINUX_AUDIO_SET_BLUETOOTH;
+		strcpy(command.bluetooth_address, audio->desired_bluetooth);
+	}
 	if (!send_control(audio, &command, now_ms))
 		return false;
 	audio->sent_output = audio->desired_output;
+	strcpy(audio->sent_bluetooth, audio->desired_bluetooth);
 	audio->output_waiting = true;
 	audio->output_error = 0;
+	/* A BlueALSA open can wait for both object discovery and transport. */
 	audio->output_deadline_ms =
-		now_ms + FPLINUX_SESSION_AUDIO_VOLUME_TIMEOUT_MS;
+		now_ms +
+		(bluetooth ? 60000 : FPLINUX_SESSION_AUDIO_VOLUME_TIMEOUT_MS);
 	return true;
 }
 
@@ -382,12 +397,28 @@ bool fplinux_session_audio_set_output(struct fplinux_session_audio *audio,
 				      enum fplinux_audio_route output,
 				      uint64_t now_ms)
 {
-	if (!fplinux_audio_route_name(output))
+	if (!fplinux_audio_route_name(output) ||
+	    output == FPLINUX_AUDIO_ROUTE_BLUETOOTH)
 		return false;
 	audio->desired_output = output;
+	audio->desired_bluetooth[0] = '\0';
 	audio->output_error = 0;
 	if (audio->fd >= 0 && audio->ready && !audio->output_waiting &&
 	    (!audio->output_known || audio->applied_output != output))
+		send_output(audio, now_ms);
+	return true;
+}
+
+bool fplinux_session_audio_set_bluetooth(struct fplinux_session_audio *audio,
+					 const char *address, uint64_t now_ms)
+{
+	if (!fplinux_audio_bluetooth_address_valid(address))
+		return false;
+	audio->desired_output = FPLINUX_AUDIO_ROUTE_BLUETOOTH;
+	strcpy(audio->desired_bluetooth, address);
+	audio->output_error = 0;
+	if (audio->fd >= 0 && audio->ready && !audio->output_waiting &&
+	    (!audio->output_known || strcmp(audio->applied_bluetooth, address)))
 		send_output(audio, now_ms);
 	return true;
 }
@@ -441,6 +472,20 @@ static bool acknowledge(struct fplinux_session_audio *audio,
 			return false;
 		return complete_replay(audio, now_ms);
 	}
+	if (message->type == FPLINUX_AUDIO_BLUETOOTH_LOST) {
+		audio->bluetooth_lost = true;
+		audio->applied_bluetooth[0] = '\0';
+		audio->output_known = false;
+		/* A different peer can still be opening after the old one vanished. */
+		if (audio->output_waiting &&
+		    audio->sent_output == FPLINUX_AUDIO_ROUTE_BLUETOOTH)
+			return true;
+		if (audio->desired_output == FPLINUX_AUDIO_ROUTE_BLUETOOTH) {
+			audio->desired_output = audio->local_output;
+			audio->desired_bluetooth[0] = '\0';
+		}
+		return audio->output_waiting || send_output(audio, now_ms);
+	}
 	if (!audio->output_waiting)
 		goto invalid;
 	if (message->type == FPLINUX_AUDIO_OUTPUT_APPLIED) {
@@ -449,7 +494,14 @@ static bool acknowledge(struct fplinux_session_audio *audio,
 		audio->output_waiting = false;
 		audio->output_known = true;
 		audio->applied_output = message->route;
-		if (audio->desired_output != audio->applied_output)
+		if (message->route == FPLINUX_AUDIO_ROUTE_BLUETOOTH)
+			strcpy(audio->applied_bluetooth, audio->sent_bluetooth);
+		else {
+			audio->local_output = message->route;
+			audio->applied_bluetooth[0] = '\0';
+		}
+		if (audio->desired_output != audio->applied_output ||
+		    strcmp(audio->desired_bluetooth, audio->applied_bluetooth))
 			return send_output(audio, now_ms);
 		return complete_replay(audio, now_ms);
 	}

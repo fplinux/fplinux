@@ -41,7 +41,7 @@ The high-level screens handle their pending input and repeat cancellation. Custo
 
 ## Ordinary closing and unsaved work
 
-Use `fplinux_ui_back()` to request ordinary close to the catalog. `fplinux_ui_go_back()` does this from the first high-level screen. `fplinux_ui_home()` backgrounds the application instead. The session owns the red-key Home action and task switching; applications do not intercept it to add their own exit choice.
+Use `fplinux_ui_back()` to request ordinary close and return to the document caller or catalog. `fplinux_ui_go_back()` does this from the first high-level screen. Use `fplinux_ui_back_keep_running()` for a Back action that follows the same route and retains the app in Tasks, such as leaving a playing track with a background audio grant. `fplinux_ui_home()` backgrounds the application and opens Home. The session owns the red-key Home action and task switching; applications do not intercept it to add their own exit choice.
 
 Register a close handler when leaving may require a decision:
 

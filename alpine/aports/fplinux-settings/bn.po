@@ -348,6 +348,21 @@ msgstr "জোড়া বাঁধুন"
 msgid "Connect"
 msgstr "সংযোগ দিন"
 
+msgid "Connect audio"
+msgstr "শব্দের জন্য সংযোগ দিন"
+
+msgid "Bluetooth audio"
+msgstr "ব্লুটুথ অডিও"
+
+msgid "Connecting audio…"
+msgstr "অডিও সংযোগ হচ্ছে…"
+
+msgid "Ready to play"
+msgstr "শব্দ বাজানোর জন্য প্রস্তুত"
+
+msgid "Cannot use this device for audio. Try again."
+msgstr "এই ডিভাইসে শব্দ বাজানো যাচ্ছে না। আবার চেষ্টা করুন।"
+
 msgid "Disconnect"
 msgstr "সংযোগ কাটুন"
 

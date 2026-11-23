@@ -7611,8 +7611,41 @@ open_cold_document(struct fixture *fixture, struct peer *launcher,
 	return handler;
 }
 
+static void check_retained_handler_back(struct fixture *fixture,
+					struct peer *launcher,
+					struct peer *handler)
+{
+	struct fplinux_ui_session_message snapshot =
+		query_tasks(fixture, launcher);
+	const struct fplinux_ui_session_task *task =
+		task_record(&snapshot, "org.example.handler");
+	uint32_t token = task->token;
+	struct fplinux_ui_session_message active;
+
+	CHECK(task->lifecycle == FPLINUX_UI_SESSION_BACKGROUND);
+	return_home(fixture, launcher);
+	set_tasks_view(fixture, launcher, true);
+	task_action(fixture, launcher, FPLINUX_UI_SESSION_ACTIVATE,
+		    "org.example.handler", token);
+	active = active_for(fixture, launcher, "org.example.handler");
+	acknowledge(fixture, launcher, &active);
+	CHECK(fplinux_session_focused_pid(fixture->session) == handler->pid);
+	clear_messages(fixture, launcher);
+	send_type(fixture, handler, FPLINUX_UI_SESSION_BACK_KEEP_RUNNING);
+	active = active_for(fixture, launcher, "");
+	CHECK(!active.enabled &&
+	      active.launcher_view == FPLINUX_UI_LAUNCHER_VIEW_CATALOGUE);
+	acknowledge(fixture, launcher, &active);
+	CHECK(fplinux_session_focused_pid(fixture->session) == launcher->pid);
+	snapshot = query_tasks(fixture, launcher);
+	task = task_record(&snapshot, "org.example.handler");
+	CHECK(task->token == token &&
+	      task->lifecycle == FPLINUX_UI_SESSION_BACKGROUND);
+}
+
 static void test_document_cold_return(struct fixture *fixture,
-				      bool fullscreen_handler)
+				      bool fullscreen_handler,
+				      enum fplinux_ui_session_message_type back)
 {
 	const uint16_t handler_scene[] = { 0x1111, 0x2222, 0x3333, 0x4444 };
 	const uint16_t catalogue[] = { 0xffff, 0xffff, 0x0000, 0x0000 };
@@ -7659,11 +7692,12 @@ static void test_document_cold_return(struct fixture *fixture,
 	hold_activation(fixture, origin);
 	clear_messages(fixture, launcher);
 	clear_messages(fixture, origin);
-	send_type(fixture, handler, FPLINUX_UI_SESSION_EXIT);
+	send_type(fixture, handler, back);
 	active = active_for(fixture, launcher, "");
 	present_scene(fixture, catalogue);
 	acknowledge(fixture, launcher, &active);
-	wait_reaped(fixture, handler->pid);
+	if (back == FPLINUX_UI_SESSION_EXIT)
+		wait_reaped(fixture, handler->pid);
 	/* The caller's pending activation cannot expose the launcher catalogue. */
 	expect_scene(fixture, handler_scene);
 	document = wait_message(fixture, origin, FPLINUX_UI_SESSION_ACTIVATION,
@@ -7686,6 +7720,8 @@ static void test_document_cold_return(struct fixture *fixture,
 	pump(fixture, 20);
 	CHECK(!take_message(origin, FPLINUX_UI_SESSION_ACTIVATION, NULL,
 			    &result));
+	if (back == FPLINUX_UI_SESSION_BACK_KEEP_RUNNING)
+		check_retained_handler_back(fixture, launcher, handler);
 }
 
 static void
@@ -8586,11 +8622,16 @@ int main(int argc, char **argv)
 	else if (!strcmp(argv[1], "document-launcher-unauthorized"))
 		test_document_launcher_is_unauthorized(fixture);
 	else if (!strcmp(argv[1], "document-cold-return"))
-		test_document_cold_return(fixture, false);
+		test_document_cold_return(fixture, false,
+					  FPLINUX_UI_SESSION_EXIT);
+	else if (!strcmp(argv[1], "document-back-keeps-handler"))
+		test_document_cold_return(fixture, false,
+					  FPLINUX_UI_SESSION_BACK_KEEP_RUNNING);
 	else if (!strcmp(argv[1], "document-exit-before-frame"))
 		test_document_exit_before_frame_returns_to_origin(fixture);
 	else if (!strcmp(argv[1], "document-runtime-fullscreen-return"))
-		test_document_cold_return(fixture, true);
+		test_document_cold_return(fixture, true,
+					  FPLINUX_UI_SESSION_EXIT);
 	else if (!strcmp(argv[1], "document-closed-origin-catalogue"))
 		test_document_closed_origin_returns_catalogue(fixture);
 	else if (!strcmp(argv[1], "document-nested-return-scenes"))

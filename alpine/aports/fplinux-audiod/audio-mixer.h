@@ -25,6 +25,8 @@
  * period; the output buffer may hold at most this many periods less two.
  */
 #define FPLINUX_AUDIO_MIXER_HISTORY 16U
+/* A2DP latency and the BlueALSA client offset can approach ten seconds. */
+#define FPLINUX_AUDIO_BLUETOOTH_HISTORY 1024U
 
 /* A Q15 gain that moves from current to target across the next period. */
 struct fplinux_audio_mixer_gain {
@@ -54,6 +56,7 @@ struct fplinux_audio_mixer_stream {
 	/* What the stream added at the end of the last period, per channel. */
 	int32_t last[FPLINUX_AUDIO_MIXER_CHANNELS];
 	struct fplinux_audio_mixer_mark marks[FPLINUX_AUDIO_MIXER_HISTORY];
+	struct fplinux_audio_mixer_mark *bluetooth_marks;
 	unsigned int newest;
 	unsigned int count;
 };
@@ -67,6 +70,11 @@ void fplinux_audio_mixer_stream_init(struct fplinux_audio_mixer_stream *stream,
 				     const int16_t *frames, uint32_t capacity,
 				     uint32_t rate, uint32_t channels,
 				     uint64_t output);
+
+/* Selects storage for a fresh output timeline after dropping all queued PCM. */
+void fplinux_audio_mixer_history(struct fplinux_audio_mixer_stream *stream,
+				 struct fplinux_audio_mixer_mark *bluetooth,
+				 uint64_t output);
 
 /*
  * Mixes the stream's next period of frames output frames into mix, the

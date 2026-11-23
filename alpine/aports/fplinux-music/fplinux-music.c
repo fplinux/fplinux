@@ -568,7 +568,10 @@ static void command(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 	(void)screen;
 	switch (command_id) {
 	case CMD_BACK:
-		fplinux_ui_go_back(ui);
+		if (app->playing && fplinux_ui_audio_background_supported(ui))
+			fplinux_ui_back_keep_running(ui);
+		else
+			fplinux_ui_go_back(ui);
 		break;
 	case CMD_PLAY:
 		toggle_play(app);

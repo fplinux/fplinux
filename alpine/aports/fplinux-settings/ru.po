@@ -346,6 +346,21 @@ msgstr "Сопрячь"
 msgid "Connect"
 msgstr "Подключить"
 
+msgid "Connect audio"
+msgstr "Подключить звук"
+
+msgid "Bluetooth audio"
+msgstr "Звук по Bluetooth"
+
+msgid "Connecting audio…"
+msgstr "Подключение звука…"
+
+msgid "Ready to play"
+msgstr "Звук готов к воспроизведению"
+
+msgid "Cannot use this device for audio. Try again."
+msgstr "Не удалось вывести звук на это устройство. Повторите."
+
 msgid "Disconnect"
 msgstr "Отключить"
 

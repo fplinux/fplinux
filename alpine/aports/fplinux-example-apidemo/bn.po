@@ -1838,5 +1838,8 @@ msgstr "স্পিকার"
 msgid "Headphones"
 msgstr "হেডফোন"
 
+msgid "Bluetooth audio"
+msgstr "ব্লুটুথ অডিও"
+
 msgid "Unavailable"
 msgstr "পাওয়া যাচ্ছে না"

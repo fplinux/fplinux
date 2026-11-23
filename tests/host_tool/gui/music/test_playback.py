@@ -234,3 +234,33 @@ def test_music_restores_a_file_when_the_stored_folder_flag_is_invalid(
         "position_ms": "1250",
         "repeat": "0",
     }
+
+
+def test_music_back_keeps_the_resumed_stream_playing(
+    music_application: Path, tmp_path: Path
+) -> None:
+    track = tmp_path / "resume.wav"
+    with wave.open(str(track), "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(b"\xe8\x03" * 32000)
+    state = tmp_path / "state"
+    preferences = state / "fplinux/org.fplinux.music/preferences"
+    preferences.parent.mkdir(mode=0o700, parents=True)
+    preferences.write_text(f"source={track}\ntrack=resume.wav\nfolder=0\n", encoding="utf-8")
+    keypad = ROOT / "tests/host_tool/gui/screens/keypad.xkb"
+    with TemporaryDirectory(prefix="fpmusic-") as temporary:
+        run_process(
+            [
+                str(music_application / "music-state-peer"),
+                str(music_application / "music"),
+                str(Path(temporary) / "session.sock"),
+                str(keypad),
+                str(Path(temporary) / "stream.sock"),
+                "-",
+                "playback-back",
+            ],
+            name="resume Music, press Back, and observe continued audio delivery",
+            env=os.environ | {"HOME": str(tmp_path), "XDG_STATE_HOME": str(state)},
+            timeout=12,
+            check=True,
+        )

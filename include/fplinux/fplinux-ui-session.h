@@ -83,6 +83,7 @@ enum fplinux_ui_session_message_type {
 	FPLINUX_UI_SESSION_BLUETOOTH_READY,
 	FPLINUX_UI_SESSION_BLUETOOTH_ACTION,
 	FPLINUX_UI_SESSION_BLUETOOTH_SEND,
+	FPLINUX_UI_SESSION_BACK_KEEP_RUNNING,
 };
 
 enum fplinux_ui_bluetooth_phase {
@@ -273,6 +274,7 @@ enum fplinux_ui_setting_kind {
 	FPLINUX_UI_SETTING_THEME,
 	FPLINUX_UI_SETTING_WIFI,
 	FPLINUX_UI_SETTING_MIDI_SOUNDFONT,
+	FPLINUX_UI_SETTING_BLUETOOTH_AUDIO,
 	FPLINUX_UI_SETTING_UNKNOWN,
 };
 
@@ -311,6 +313,7 @@ union fplinux_ui_setting_value {
 	bool enabled;
 	char locale[FPLINUX_UI_SESSION_LOCALE_BYTES];
 	char soundfont[FPLINUX_UI_SESSION_TEXT_BYTES];
+	char bluetooth_address[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
 	struct fplinux_ui_setting_time time;
 };
 
@@ -388,8 +391,10 @@ struct fplinux_ui_status_bar {
  * FRAME_MAX_WIDTH/HEIGHT/PIXELS. SCM_RIGHTS transfers it outside the JSON object.
  * CANCEL ends startup or BUSY without an application-crashed notice.
  *
- * HOME backgrounds the foreground application. EXIT requests ordinary close
- * and a return to the catalogue; a cancelled close keeps the application.
+ * HOME backgrounds the foreground application and shows Home. EXIT requests
+ * ordinary close and a return to the document caller or catalogue; a cancelled
+ * close keeps the application. BACK_KEEP_RUNNING takes the same return route
+ * and retains the application as a background task.
  * LIFECYCLE reports foreground, background or closing independently of surface
  * VISIBILITY. PREPARE_CLOSE(serial, reason) starts an ordinary user close.
  * CLOSE_REPLY returns the same serial and a close_response. Wait

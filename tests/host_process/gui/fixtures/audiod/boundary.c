@@ -17,12 +17,18 @@
  *   fails with an underrun;
  * - FPLINUX_AUDIOD_FAKE_LEVELS: record the configured speaker, headphone
  *   left and headphone right levels when the control device closes.
+ * - FPLINUX_AUDIOD_FAKE_BLUETOOTH_PLAYED: sample capture base for A2DP,
+ *   with the Bluetooth address appended to the path;
+ * - FPLINUX_AUDIOD_FAKE_BLUETOOTH_HOLD: file that delays A2DP PCM open;
+ * - FPLINUX_AUDIOD_FAKE_BLUETOOTH_LOST: file that disconnects A2DP PCMs;
+ * - FPLINUX_AUDIOD_FAKE_BLUETOOTH_DELAY: transport latency in frames.
  */
 #define _GNU_SOURCE
 
 #include <alsa/asoundlib.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <time.h>
 #include <linux/videodev2.h>
 #include <stdarg.h>
@@ -45,6 +51,8 @@ struct _snd_pcm {
 	uint64_t written;
 	bool started;
 	bool held;
+	bool bluetooth;
+	long transport_delay;
 	uint64_t start_ns;
 };
 
@@ -511,6 +519,47 @@ static snd_pcm_uframes_t delay_of(snd_pcm_t *pcm)
 	return (snd_pcm_uframes_t)(pcm->written - consumed(pcm));
 }
 
+static bool file_exists(const char *variable)
+{
+	const char *path = getenv(variable);
+
+	return path && access(path, F_OK) == 0;
+}
+
+static int open_bluetooth(snd_pcm_t **pcm, const char *name)
+{
+	const char *played = getenv("FPLINUX_AUDIOD_FAKE_BLUETOOTH_PLAYED");
+	const char *delay = getenv("FPLINUX_AUDIOD_FAKE_BLUETOOTH_DELAY");
+	snd_pcm_t *device;
+
+	event("bluetooth open %s", name);
+	while (file_exists("FPLINUX_AUDIOD_FAKE_BLUETOOTH_HOLD"))
+		usleep(5000);
+	if (file_exists("FPLINUX_AUDIOD_FAKE_BLUETOOTH_LOST"))
+		return -ENODEV;
+	device = calloc(1, sizeof(*device));
+	if (!device)
+		return -ENOMEM;
+	device->timer =
+		timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+	if (device->timer < 0) {
+		int error = errno;
+		free(device);
+		return -error;
+	}
+	if (played) {
+		char path[PATH_MAX];
+
+		snprintf(path, sizeof(path), "%s.%.17s", played,
+			 name + strlen("bluealsa:DEV="));
+		device->played = fopen(path, "ab");
+	}
+	device->bluetooth = true;
+	device->transport_delay = delay ? strtol(delay, NULL, 10) : 0;
+	*pcm = device;
+	return 0;
+}
+
 int snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stream,
 		 int mode)
 {
@@ -519,6 +568,8 @@ int snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stream,
 
 	if (stream != SND_PCM_STREAM_PLAYBACK || mode != SND_PCM_NONBLOCK)
 		return -EINVAL;
+	if (!strncmp(name, "bluealsa:", 9))
+		return open_bluetooth(pcm, name);
 	if (getenv("FPLINUX_AUDIOD_FAKE_ABSENT")) {
 		event("absent");
 		return -ENOENT;
@@ -552,6 +603,11 @@ int snd_pcm_close(snd_pcm_t *pcm)
 	close(pcm->timer);
 	if (pcm->played)
 		fclose(pcm->played);
+	if (pcm->bluetooth) {
+		free(pcm);
+		event("bluetooth close");
+		return 0;
+	}
 	card_open = false;
 	event("close");
 	return 0;
@@ -697,6 +753,8 @@ snd_pcm_sframes_t snd_pcm_avail_update(snd_pcm_t *pcm)
 {
 	const char *hold = getenv("FPLINUX_AUDIOD_FAKE_HOLD_PCM");
 
+	if (pcm->bluetooth && file_exists("FPLINUX_AUDIOD_FAKE_BLUETOOTH_LOST"))
+		return -ENODEV;
 	if (hold && access(hold, F_OK) == 0) {
 		if (!pcm->held)
 			event("pcm hold");
@@ -717,6 +775,11 @@ int snd_pcm_poll_descriptors_revents(snd_pcm_t *pcm, struct pollfd *fds,
 		return -EINVAL;
 	if (read(pcm->timer, &ticks, sizeof(ticks)) < 0 && errno != EAGAIN)
 		return -errno;
+	if (pcm->bluetooth &&
+	    file_exists("FPLINUX_AUDIOD_FAKE_BLUETOOTH_LOST")) {
+		*revents = POLLERR;
+		return -ENODEV;
+	}
 	*revents = snd_pcm_avail_update(pcm) >=
 				   (snd_pcm_sframes_t)pcm->software.avail_min ?
 			   POLLOUT :
@@ -762,7 +825,7 @@ snd_pcm_sframes_t snd_pcm_writei(snd_pcm_t *pcm, const void *frames,
 
 int snd_pcm_delay(snd_pcm_t *pcm, snd_pcm_sframes_t *delay)
 {
-	*delay = (snd_pcm_sframes_t)delay_of(pcm);
+	*delay = (snd_pcm_sframes_t)delay_of(pcm) + pcm->transport_delay;
 	return 0;
 }
 

@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -275,6 +276,11 @@ static bool open_stream(struct fplinux_audio_streams *streams,
 					fplinux_audio_ring_frames(ring),
 					capacity, request->rate,
 					request->channels, streams->mixed);
+	if (!connection->clock && streams->bluetooth_history)
+		fplinux_audio_mixer_history(
+			&stream->mixer,
+			streams->bluetooth_history[stream - streams->streams],
+			streams->mixed);
 	stream->mixer.step = ((uint64_t)request->rate << 32) / streams->rate;
 	update(streams, stream);
 	stream->mixer.gain.current = stream->mixer.gain.target;
@@ -570,6 +576,55 @@ void fplinux_audio_streams_private_output_lost(
 	fplinux_audio_streams_refresh(streams);
 }
 
+bool fplinux_audio_streams_bluetooth(struct fplinux_audio_streams *streams,
+				     bool enabled)
+{
+	if (enabled == (streams->bluetooth_history != NULL))
+		return true;
+	if (enabled) {
+		streams->bluetooth_history =
+			calloc(FPLINUX_AUDIO_APP_STREAMS,
+			       sizeof(*streams->bluetooth_history));
+		if (!streams->bluetooth_history)
+			return false;
+	}
+	for (unsigned int i = 0; i < FPLINUX_AUDIO_APP_STREAMS; ++i)
+		if (streams->streams[i].ring)
+			fplinux_audio_mixer_history(
+				&streams->streams[i].mixer,
+				enabled ? streams->bluetooth_history[i] : NULL,
+				streams->mixed);
+	if (!enabled) {
+		free(streams->bluetooth_history);
+		streams->bluetooth_history = NULL;
+	}
+	return true;
+}
+
+void fplinux_audio_streams_clear_output(struct fplinux_audio_streams *streams)
+{
+	memset(streams->tail, 0, sizeof(streams->tail));
+	for (unsigned int i = 0; i < FPLINUX_AUDIO_STREAMS; ++i) {
+		struct fplinux_audio_mixer_stream *mixer =
+			&streams->streams[i].mixer;
+
+		memset(mixer->last, 0, sizeof(mixer->last));
+	}
+}
+
+bool fplinux_audio_streams_output_pending(
+	const struct fplinux_audio_streams *streams)
+{
+	for (unsigned int i = 0; i < FPLINUX_AUDIO_STREAMS; ++i) {
+		const struct fplinux_audio_stream *stream =
+			&streams->streams[i];
+
+		if (stream->ring && stream->mixer.heard != stream->mixer.read)
+			return true;
+	}
+	return false;
+}
+
 void fplinux_audio_streams_manager(struct fplinux_audio_streams *streams,
 				   bool connected, uint64_t now_ms)
 {
@@ -741,4 +796,6 @@ void fplinux_audio_streams_stop(struct fplinux_audio_streams *streams)
 		if (streams->connections[i].state !=
 		    FPLINUX_AUDIO_CONNECTION_FREE)
 			fplinux_audio_streams_disconnect(streams, i);
+	free(streams->bluetooth_history);
+	streams->bluetooth_history = NULL;
 }

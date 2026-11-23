@@ -538,6 +538,38 @@ def test_actual_settings_bluetooth_devices_use_live_paths_and_pairing_consent(
         )
 
 
+def test_actual_settings_bluetooth_audio_waits_for_session_and_tracks_selected_output(
+    settings_native: Path, tmp_path: Path
+) -> None:
+    """Exercise the real Settings with a private BlueZ peer and controlled Session replies."""
+    with private_bus() as bus:
+        result = run_process(
+            [
+                str(settings_native / "settings-screens"),
+                str(settings_native / "settings"),
+                str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
+                str(tmp_path / "session.sock"),
+                str(tmp_path),
+                str(ROOT / "alpine/aports/fplinux-language"),
+                "bluetooth-audio",
+            ],
+            name="connect the paired audio sink and switch the live Settings output",
+            env=bus.environment()
+            | {
+                "FPLINUX_SETTINGS_TEST_WIDTH": "240",
+                "FPLINUX_SETTINGS_TEST_HEIGHT": "320",
+                "FPLINUX_SETTINGS_TEST_LOCALE": "en",
+                "FPLINUX_SETTINGS_TEST_THEME": "dark",
+            },
+            timeout=20,
+            check=True,
+        )
+    assert result.stdout == (
+        "settings-bluetooth-audio: paired profile requires Session confirmation "
+        "and live output follows the selected peer\n"
+    )
+
+
 def test_actual_settings_bluetooth_sends_selected_file_and_waits_for_cancellation(
     settings_native: Path, tmp_path: Path
 ) -> None:

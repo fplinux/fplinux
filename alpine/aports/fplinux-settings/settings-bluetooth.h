@@ -29,6 +29,9 @@ void fplinux_settings_bluetooth_changed(
 	struct fplinux_settings_bluetooth *bluetooth);
 void fplinux_settings_bluetooth_finished(
 	struct fplinux_settings_bluetooth *bluetooth, bool applied);
+void fplinux_settings_bluetooth_audio_result(
+	struct fplinux_settings_bluetooth *bluetooth,
+	const struct fplinux_ui_session_message *message);
 void fplinux_settings_bluetooth_event(
 	struct fplinux_settings_bluetooth *bluetooth,
 	const struct fplinux_ui_event *event);

@@ -48,6 +48,9 @@ struct capture {
 	/* The Bluetooth scenario's BlueZ; other scenarios have no bus. */
 	bool bluetooth;
 	struct bluez_fake *bluez;
+	unsigned int audio_outputs;
+	enum fplinux_audio_route audio_output;
+	char audio_address[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
 	uint32_t document_serial;
 	enum fplinux_ui_document_status document_status;
 	const char *stage;
@@ -58,6 +61,9 @@ struct capture {
 #define VISITOR HCI0 "/dev_22_33_44_55_66_77"
 #define SPEAKER HCI0 "/dev_33_44_55_66_77_88"
 #define TRANSFER_PEER HCI0 "/dev_01_23_45_67_89_AB"
+#define WIRED_OUTPUTS                                        \
+	(FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_AUTO) | \
+	 FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_HEADPHONES))
 
 static const char warning[] =
 	"Changing this setting closes other apps. Unsaved changes may be lost.";
@@ -115,12 +121,14 @@ static void answer_query(struct capture *capture,
 		reply.setting.value.seconds = 0;
 		break;
 	case FPLINUX_UI_SETTING_AUDIO_OUTPUT:
-		reply.setting.value.route = FPLINUX_AUDIO_ROUTE_AUTO;
+		reply.setting.value.route = capture->audio_output;
 		break;
 	case FPLINUX_UI_SETTING_AUDIO_OUTPUTS:
-		reply.setting.value.routes =
-			FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_AUTO) |
-			FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_HEADPHONES);
+		reply.setting.value.routes = capture->audio_outputs;
+		break;
+	case FPLINUX_UI_SETTING_BLUETOOTH_AUDIO:
+		strcpy(reply.setting.value.bluetooth_address,
+		       capture->audio_address);
 		break;
 	case FPLINUX_UI_SETTING_INPUT_LOCALE:
 		strcpy(reply.setting.value.locale, capture->input_locale);
@@ -444,6 +452,10 @@ static void start(struct capture *capture, char **arguments)
 		if (arguments[6] && !strcmp(arguments[6], "wifi"))
 			assert(setenv("FPLINUX_SETTINGS_TEST_WIFI", "1", 1) ==
 			       0);
+		assert(unsetenv("FPLINUX_SETTINGS_TEST_BLUETOOTH_AUDIO") == 0);
+		if (arguments[6] && !strcmp(arguments[6], "bluetooth-audio"))
+			assert(setenv("FPLINUX_SETTINGS_TEST_BLUETOOTH_AUDIO",
+				      "1", 1) == 0);
 		assert(snprintf(catalogues, sizeof(catalogues), "%.*s/locale",
 				(int)(slash - arguments[1]),
 				arguments[1]) < (int)sizeof(catalogues));
@@ -1429,6 +1441,139 @@ static void bluetooth_devices(struct capture *capture)
 	puts("settings-bluetooth-devices: real paths retain focus; pairing, connection and trust are distinct; hiding releases only owned discovery and the agent");
 }
 
+static void publish_audio_outputs(struct capture *capture)
+{
+	static const enum fplinux_ui_setting_kind kinds[] = {
+		FPLINUX_UI_SETTING_BLUETOOTH_AUDIO,
+		FPLINUX_UI_SETTING_AUDIO_OUTPUTS,
+		FPLINUX_UI_SETTING_AUDIO_OUTPUT,
+	};
+
+	for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); ++i)
+		answer_query(capture, &(struct fplinux_ui_session_message){
+					      .setting.kind = kinds[i],
+				      });
+}
+
+static uint32_t wait_headphone_request(struct capture *capture,
+				       const char *address, const char *uuid)
+{
+	const union fplinux_ui_setting_value *request = wait_setting_change(
+		capture, FPLINUX_UI_SETTING_BLUETOOTH_AUDIO);
+
+	assert(!strcmp(request->bluetooth_address, address));
+	assert(bluez_fake_device_connection_requested(capture->bluez, SPEAKER,
+						      "ConnectProfile", uuid));
+	assert(!bluez_fake_device_connected(capture->bluez, VISITOR));
+	assert(capture->request.serial);
+	return capture->request.serial;
+}
+
+static void bluetooth_audio(struct capture *capture)
+{
+	const char *const address = "33:44:55:66:77:88";
+	const char *const services[] = {
+		"0000110b-0000-1000-8000-00805f9b34fb"
+	};
+	struct fplinux_ui_session_message reply = {
+		.type = FPLINUX_UI_SESSION_ERROR,
+		.setting.kind = FPLINUX_UI_SETTING_BLUETOOTH_AUDIO,
+		.setting.operation = FPLINUX_UI_SETTING_SET,
+		.reason = "failed",
+	};
+	uint64_t deadline;
+
+	bluez_fake_add_device(capture->bluez, SPEAKER, address,
+			      "Desk headphones", true);
+	bluez_fake_set_device_uuids(capture->bluez, SPEAKER, services, 1);
+	bluez_fake_add_device(capture->bluez, VISITOR, "22:33:44:55:66:77",
+			      "Travel headphones", true);
+	bluez_fake_set_device_uuids(capture->bluez, VISITOR, services, 1);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_DOWN);
+	wait_bluetooth(capture, "On");
+	press(capture, KEY_OK);
+	wait_label(capture, "Power");
+	for (size_t i = 0; i < 4; ++i)
+		press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
+	wait_label(capture, "Desk headphones");
+	press(capture, KEY_OK);
+	wait_label(capture, address);
+	for (size_t i = 0; i < 4; ++i)
+		press(capture, KEY_DOWN);
+	wait_label(capture, "Connect audio");
+	press(capture, KEY_OK);
+	reply.serial = wait_headphone_request(capture, address, services[0]);
+	wait_label(capture, "Connecting audio…");
+	assert(bluez_fake_device_connected(capture->bluez, SPEAKER));
+	publish_audio_outputs(capture);
+	pump_for(capture, 100);
+	assert(has_label(capture, "Connecting audio…"));
+	assert(!has_label(capture, "Ready to play"));
+	strcpy(reply.setting.value.bluetooth_address, address);
+	assert(fplinux_ui_session_send(capture->session, &reply));
+	capture->has_request = false;
+	wait_label(capture, "Cannot use this device for audio. Try again.");
+	press(capture, KEY_F14);
+	wait_label(capture, "Connect audio");
+	press(capture, KEY_UP);
+	press(capture, KEY_UP);
+	press(capture, KEY_OK);
+	wait_label(capture, "Audio sink");
+	wait_legends(capture, "", "Connect audio", "Back");
+	press(capture, KEY_OK);
+	reply.serial = wait_headphone_request(capture, address, services[0]);
+	reply.type = FPLINUX_UI_SESSION_SETTING;
+	reply.applied = true;
+	reply.setting.operation = FPLINUX_UI_SETTING_RESULT;
+	reply.reason[0] = '\0';
+	assert(fplinux_ui_session_send(capture->session, &reply));
+	capture->has_request = false;
+	wait_label(capture, "Ready to play");
+
+	strcpy(capture->audio_address, address);
+	capture->audio_outputs |=
+		FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_BLUETOOTH);
+	capture->audio_output = FPLINUX_AUDIO_ROUTE_BLUETOOTH;
+	publish_audio_outputs(capture);
+	for (size_t i = 0; i < 5; ++i)
+		press(capture, KEY_F14);
+	wait_label(capture, "Settings");
+	press(capture, KEY_UP);
+	press(capture, KEY_OK);
+	wait_label(capture, "Desk headphones");
+	press(capture, KEY_DOWN);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
+	wait_label(capture, "Headphones");
+	wait_label(capture, "Desk headphones");
+	/* Down from the current Bluetooth route wraps to Automatic. */
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
+	assert(wait_setting_change(capture, FPLINUX_UI_SETTING_AUDIO_OUTPUT)
+		       ->route == FPLINUX_AUDIO_ROUTE_AUTO);
+	capture->has_request = false;
+	capture->audio_output = FPLINUX_AUDIO_ROUTE_AUTO;
+	publish_audio_outputs(capture);
+	wait_label(capture, "Automatic");
+	press(capture, KEY_OK);
+	wait_label(capture, "Desk headphones");
+	/* Losing the remote output updates the open selector. */
+	capture->audio_address[0] = '\0';
+	capture->audio_outputs = WIRED_OUTPUTS;
+	publish_audio_outputs(capture);
+	deadline = fplinux_ui_frame_now_ms() + 3000;
+	while ((has_label(capture, "Desk headphones") ||
+		has_label(capture, "Bluetooth audio")) &&
+	       fplinux_ui_frame_now_ms() < deadline)
+		pump(capture);
+	assert(!has_label(capture, "Desk headphones"));
+	assert(!has_label(capture, "Bluetooth audio"));
+	assert(has_label(capture, "Headphones"));
+	puts("settings-bluetooth-audio: paired profile requires Session confirmation and live output follows the selected peer");
+}
+
 static pid_t start_obex(struct capture *capture, const char *mode,
 			const char *name)
 {
@@ -1905,6 +2050,7 @@ int main(int argc, char **argv)
 		(!strcmp(argv[6], "root-values") ||
 		 !strcmp(argv[6], "bluetooth") ||
 		 !strcmp(argv[6], "bluetooth-devices") ||
+		 !strcmp(argv[6], "bluetooth-audio") ||
 		 !strcmp(argv[6], "bluetooth-transfers") ||
 		 !strcmp(argv[6], "section-values") ||
 		 !strcmp(argv[6], "sound") || !strcmp(argv[6], "root-sound") ||
@@ -1912,7 +2058,9 @@ int main(int argc, char **argv)
 	capture.bluetooth = argc == 7 &&
 			    (!strcmp(argv[6], "bluetooth") ||
 			     !strcmp(argv[6], "bluetooth-devices") ||
+			     !strcmp(argv[6], "bluetooth-audio") ||
 			     !strcmp(argv[6], "bluetooth-transfers"));
+	capture.audio_outputs = WIRED_OUTPUTS;
 	capture.initial_media_unknown = argc == 7 &&
 					!strcmp(argv[6], "root-sound");
 	if (capture.bluetooth) {
@@ -1929,6 +2077,8 @@ int main(int argc, char **argv)
 		}
 		if (!strcmp(argv[6], "bluetooth-devices"))
 			bluetooth_devices(&capture);
+		else if (!strcmp(argv[6], "bluetooth-audio"))
+			bluetooth_audio(&capture);
 		else
 			bluetooth_switch(&capture);
 		close_and_reap(&capture);
