@@ -93,8 +93,14 @@ msgstr "Сведения"
 msgid "Copy"
 msgstr "Копировать"
 
+msgid "Copy here"
+msgstr "Копировать"
+
 msgid "Move"
 msgstr "Переместить"
+
+msgid "Move here"
+msgstr "Перенести"
 
 msgid "Rename"
 msgstr "Переименовать"

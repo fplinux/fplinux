@@ -132,6 +132,8 @@ struct files_app {
 	struct fplinux_volume_snapshot volumes;
 	/* The rows in the current Places list, including while it is covered. */
 	struct fplinux_volume_snapshot places_volumes;
+	/* Files' outstanding storage request when the picker joined it. */
+	uint32_t picker_joined_request;
 	/* Results arriving during a transfer are delivered when its picker resumes. */
 	struct fplinux_volume_result picker_deferred_request;
 	struct fplinux_volume_result picker_deferred_latest;
@@ -538,6 +540,7 @@ static void cancel_picker(struct files_app *app)
 	app->picker = false;
 	app->name_box = NULL;
 	app->source[0] = '\0';
+	app->picker_joined_request = 0;
 	app->picker_has_deferred_request = false;
 	app->picker_has_deferred_latest = false;
 }
@@ -1916,8 +1919,12 @@ static void storage_result(struct fplinux_ui *ui,
 
 	(void)ui;
 	if (app->file_picker) {
+		bool joined = result->request_id == app->picker_joined_request;
+
+		if (joined)
+			app->picker_joined_request = 0;
 		if (app->job.active || app->waiting) {
-			if (result->request_id != app->storage_request) {
+			if (joined || result->request_id != app->storage_request) {
 				app->picker_deferred_request = *result;
 				app->picker_has_deferred_request = true;
 			}
@@ -2088,6 +2095,8 @@ static void folder_command(struct fplinux_ui *ui,
 			.home = app->home,
 			.title = id == COMMAND_MOVE ? _("Move to") :
 						      _("Copy to"),
+			.folder_action = id == COMMAND_MOVE ? _("Move here") :
+							      _("Copy here"),
 			.writable = true,
 		};
 
@@ -2100,7 +2109,9 @@ static void folder_command(struct fplinux_ui *ui,
 		app->folder = NULL;
 		app->file_picker = fplinux_ui_file_picker_open(
 			ui, &options, picker_result, app);
-		if (!app->file_picker) {
+		if (app->file_picker) {
+			app->picker_joined_request = app->storage_request;
+		} else {
 			app->folder = app->origin;
 			app->origin = NULL;
 			app->picker = false;

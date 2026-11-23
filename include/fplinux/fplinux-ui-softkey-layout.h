@@ -8,9 +8,9 @@ struct fplinux_softkey_box {
 	int width;
 };
 
-/* Natural widths, narrowest first; long legends share the remaining room. */
+/* Fixed slots in key order: Left, OK, Right. */
 __attribute__((visibility("hidden"))) void
-fplinux_softkey_layout(int width, int margin, int gap, const int widths[3],
+fplinux_softkey_layout(int width, int margin, int gap,
 		       struct fplinux_softkey_box boxes[3]);
 
 #endif

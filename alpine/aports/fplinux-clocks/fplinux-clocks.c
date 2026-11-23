@@ -18,6 +18,8 @@
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #define VIEW_LIMIT 8
 
+static const unsigned int repeat_masks[] = { 0, 127, 31, 96 };
+
 enum view_kind {
 	VIEW_HOME,
 	VIEW_FACE,
@@ -399,6 +401,16 @@ static const char *repeat_name(unsigned int days)
 	}
 }
 
+static size_t repeat_index(const struct clock_alarm_spec *spec)
+{
+	if (spec->schedule == CLOCK_ALARM_ONCE)
+		return 0;
+	for (size_t index = 1; index < COUNT(repeat_masks); ++index)
+		if (spec->repeat_days == repeat_masks[index])
+			return index;
+	return COUNT(repeat_masks);
+}
+
 static void repeat_text(unsigned int days, char *text, size_t capacity)
 {
 	static const char *const names[] = {
@@ -651,18 +663,34 @@ static void editor_action_refresh(struct clock_app *app,
 	bool saving = app->client.pending &&
 		      app->client.request.op != CLOCK_REQUEST_SNAPSHOT &&
 		      !app->waiting_retry;
-	const struct fplinux_ui_command save = {
-		.id = CMD_SAVE,
-		.type = FPLINUX_UI_COMMAND_OK,
-		.label = app->waiting_retry || app->save_failed ? _("Retry") :
-								  label,
-	};
+	const char *action =
+		app->waiting_retry || app->save_failed ? _("Retry") : label;
 
-	if (!saving) {
-		fplinux_ui_form_set_string(view->screen, item, save.label);
-		fplinux_ui_form_add_item_command(view->screen, item, &save);
+	if (view->kind == VIEW_ALARM_EDIT) {
+		if (saving)
+			fplinux_ui_screen_remove_command(view->screen,
+							 CMD_SAVE);
+		else
+			add_command(app->ui, view, CMD_SAVE,
+				    FPLINUX_UI_COMMAND_OK, action,
+				    app->waiting_retry || app->save_failed ?
+					    "refresh" :
+					    "check",
+				    0, true);
+	} else {
+		const struct fplinux_ui_command save = {
+			.id = CMD_SAVE,
+			.type = FPLINUX_UI_COMMAND_OK,
+			.label = action,
+		};
+
+		if (!saving) {
+			fplinux_ui_form_set_string(view->screen, item, action);
+			fplinux_ui_form_add_item_command(view->screen, item,
+							 &save);
+		}
+		fplinux_ui_form_set_hidden(view->screen, item, saving);
 	}
-	fplinux_ui_form_set_hidden(view->screen, item, saving);
 }
 
 static void alarm_form_refresh(struct clock_app *app, struct clock_screen *view,
@@ -700,9 +728,6 @@ static void alarm_form_refresh(struct clock_app *app, struct clock_screen *view,
 			states, COUNT(states));
 		fplinux_ui_form_set_choice(view->screen, view->items[6],
 					   app->alarm.spec.enabled ? 1 : 0);
-		string_item(view, 7, NULL, _("Save"));
-		fplinux_ui_form_set_appearance(view->screen, view->items[7],
-					       FPLINUX_UI_APPEARANCE_BUTTON);
 	} else {
 		fplinux_ui_form_set_value_text(view->screen, view->items[1],
 					       repeat);
@@ -884,6 +909,9 @@ static void lists_refresh(struct clock_app *app, struct clock_screen *view)
 						     _("No missed alarms"));
 	}
 	list_update(view, count, ids, text, detail);
+	if (view->kind == VIEW_ALARMS)
+		fplinux_ui_list_set_select_label(
+			view->screen, clock->alarm_count ? NULL : _("Add"));
 	if (view->kind == VIEW_ALARMS && app->focus_alarm_id) {
 		for (size_t i = 0; i < count; ++i)
 			if (ids[i] == app->focus_alarm_id)
@@ -1519,16 +1547,18 @@ static void open_view(struct clock_app *app, enum view_kind kind,
 		break;
 	case VIEW_REPEAT:
 		view = new_view(app, kind, 0, _("Repeat"),
-				FPLINUX_UI_LIST_IMPLICIT, false);
+				FPLINUX_UI_LIST_EXCLUSIVE, false);
 		if (!view)
 			return;
-		for (size_t i = 0; i < 5; ++i) {
-			static const unsigned int masks[] = { 0, 127, 31, 96,
-							      1 };
-
+		for (size_t i = 0; i < COUNT(repeat_masks); ++i)
 			fplinux_ui_list_append(view->screen,
-					       repeat_name(masks[i]), NULL);
-		}
+					       repeat_name(repeat_masks[i]),
+					       NULL);
+		fplinux_ui_list_append(view->screen, repeat_name(1), NULL);
+		size_t current = repeat_index(&app->alarm.spec);
+
+		fplinux_ui_list_set_selected(view->screen, current, true);
+		fplinux_ui_list_set_focused(view->screen, current);
 		add_command(app->ui, view, CMD_BACK, FPLINUX_UI_COMMAND_CANCEL,
 			    _("Cancel"), "cancel", 0, false);
 		break;
@@ -1838,6 +1868,22 @@ static void edit_accepted(struct fplinux_ui *ui,
 		app->alarm.date_chosen = true;
 }
 
+static void repeat_choice(struct clock_app *app, size_t selected)
+{
+	if (selected >= COUNT(repeat_masks)) {
+		pop_view(app, false);
+		open_view(app, VIEW_DAYS, 0);
+		return;
+	}
+	app->alarm.spec.schedule = selected ? CLOCK_ALARM_WEEKLY :
+					      CLOCK_ALARM_ONCE;
+	app->alarm.spec.repeat_days = repeat_masks[selected];
+	app->alarm.dirty = true;
+	++app->alarm.revision;
+	pop_view(app, false);
+	alarm_form_refresh(app, top(app), true);
+}
+
 static void changed(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 		    size_t index, void *context)
 {
@@ -1847,7 +1893,9 @@ static void changed(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 
 	if (!view || screen != view->screen)
 		return;
-	if (view->kind == VIEW_ALARM_EDIT) {
+	if (view->kind == VIEW_REPEAT) {
+		repeat_choice(app, index);
+	} else if (view->kind == VIEW_ALARM_EDIT) {
 		draft_capture(app, view);
 		if (index == view->items[2])
 			app->alarm.date_chosen = true;
@@ -1889,30 +1937,12 @@ static void select_row(struct clock_app *app, struct clock_screen *view)
 		break;
 	}
 	case VIEW_ALARMS:
-		if (id)
-			open_alarm(app, (uint32_t)id);
+		open_alarm(app, (uint32_t)id);
 		break;
 	case VIEW_WORLD:
 		if (id)
 			open_view(app, VIEW_OFFSET, id);
 		break;
-	case VIEW_REPEAT: {
-		static const unsigned int masks[] = { 0, 127, 31, 96 };
-
-		if (selected >= COUNT(masks)) {
-			pop_view(app, false);
-			open_view(app, VIEW_DAYS, 0);
-			break;
-		}
-		app->alarm.spec.schedule = selected ? CLOCK_ALARM_WEEKLY :
-						      CLOCK_ALARM_ONCE;
-		app->alarm.spec.repeat_days = masks[selected];
-		app->alarm.dirty = true;
-		++app->alarm.revision;
-		pop_view(app, false);
-		alarm_form_refresh(app, top(app), true);
-		break;
-	}
 	case VIEW_OFFSET_CHOICE:
 		if (selected <= (size_t)((CLOCK_WORLD_MAX_OFFSET_MINUTES -
 					  CLOCK_WORLD_MIN_OFFSET_MINUTES) /

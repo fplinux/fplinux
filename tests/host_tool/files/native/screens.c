@@ -50,6 +50,7 @@ struct capture {
 	/* A refresh held until the scenario chooses its result and delivery. */
 	bool hold_refresh;
 	uint32_t refresh_serial;
+	const char *picker_pending_operation;
 	bool hold_eject;
 	uint32_t eject_serial;
 	uint32_t eject_volume;
@@ -61,6 +62,8 @@ struct capture {
 	bool slow_reads;
 	bool fail_reads;
 	int read_gate[2];
+	bool gate_copy;
+	int copy_gate[2];
 };
 
 static const char *word(const struct capture *capture, const char *english,
@@ -512,6 +515,17 @@ static void start(struct capture *capture, char **arguments)
 		assert(access(path, R_OK) == 0);
 		assert(setenv("FPLINUX_NATIVE_GLYPHS", path, 1) == 0);
 		assert(setenv("HOME", arguments[4], 1) == 0);
+		if (capture->picker_pending_operation)
+			assert(setenv("FPLINUX_PICKER_PENDING_OPERATION",
+				      capture->picker_pending_operation,
+				      1) == 0);
+		if (capture->gate_copy) {
+			close(capture->copy_gate[1]);
+			snprintf(descriptor, sizeof(descriptor), "%d",
+				 capture->copy_gate[0]);
+			assert(setenv("FPLINUX_FILES_COPY_GATE_FD", descriptor,
+				      1) == 0);
+		}
 		if (capture->slow_reads) {
 			close(capture->read_gate[1]);
 			snprintf(descriptor, sizeof(descriptor), "%d",
@@ -537,6 +551,8 @@ static void start(struct capture *capture, char **arguments)
 	}
 	close(wayland[1]);
 	close(observer[1]);
+	if (capture->gate_copy)
+		close(capture->copy_gate[0]);
 	if (capture->slow_reads)
 		close(capture->read_gate[0]);
 	capture->observer = observer[0];
@@ -552,6 +568,12 @@ static void start(struct capture *capture, char **arguments)
 	strcpy(config.locale, arguments[8]);
 	strcpy(config.input_locale, "en");
 	assert(fplinux_ui_session_send(capture->session, &config));
+	if (capture->picker_pending_operation) {
+		wait_label(capture, "Done", false);
+		fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
+		activate(capture, true, 118);
+		return;
+	}
 	wait_label(capture, word(capture, "Files", "Файлы"), false);
 	assert(!has_label(capture,
 			  word(capture, "Memory card", "Карта памяти")));
@@ -596,9 +618,7 @@ static void start_copy(struct capture *capture)
 	move_to(capture, 1);
 	press(capture, KEY_ENTER);
 	wait_label(capture,
-		   word(capture,
-			"No subfolders. Select this folder with the left key.",
-			"Подпапок нет. Выберите эту папку левой клавишей."),
+		   word(capture, "No subfolders.", "Нет вложенных папок."),
 		   false);
 	press(capture, KEY_COMPOSE);
 	wait_label(capture, word(capture, "Copying", "Копирование"), false);
@@ -1021,6 +1041,54 @@ static void deliver_refresh(struct capture *capture)
 	pump_for(capture, 200);
 }
 
+static void wait_refresh_request(struct capture *capture)
+{
+	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
+
+	while (!capture->refresh_serial && fplinux_ui_frame_now_ms() < deadline)
+		pump(capture);
+	assert(capture->refresh_serial);
+}
+
+static void copy_conflict_keeps_refresh(struct capture *capture)
+{
+	char path[1024];
+	FILE *file;
+
+	wait_refresh_request(capture);
+	start_copy(capture);
+	/* Each activation can send a refresh once Files has processed the reply. */
+	for (uint32_t serial = 120; serial <= 121; serial++) {
+		reply_storage(capture, capture->refresh_serial);
+		capture->refresh_serial = 0;
+		activate(capture, false, serial);
+		wait_refresh_request(capture);
+	}
+	assert(snprintf(path, sizeof(path), "%s/Files/b-dir/large.bin",
+			capture->directory) < (int)sizeof(path));
+	file = fopen(path, "wx");
+	assert(file && fputs("Existing destination", file) >= 0);
+	assert(fclose(file) == 0);
+	assert(close(capture->copy_gate[1]) == 0);
+
+	wait_label(capture, "Operation failed", false);
+	press(capture, KEY_ENTER);
+	wait_editor_text(capture, "large.bin");
+	option(capture, "Cancel");
+	wait_label(capture, "No subfolders.", false);
+	press(capture, KEY_ESC);
+	wait_conflict_list(capture, "My files", 2, 1);
+	press(capture, KEY_ESC);
+	wait_conflict_list(capture, "Copy to", 1, 0);
+
+	capture->volumes.home_persistent = true;
+	deliver_refresh(capture);
+	wait_label(capture, "Home directory", false);
+	set_card(capture);
+	close_and_reap(capture);
+	puts("files-conflict-refresh: Refresh finds the card after returning to the picker");
+}
+
 static void places_continuity(struct capture *capture)
 {
 	struct fplinux_volume swap;
@@ -1146,8 +1214,11 @@ static void return_after_transfer(struct capture *capture, bool move)
 	move_to(capture, 1);
 	press(capture, KEY_ENTER);
 	wait_label(capture,
-		   "No subfolders. Select this folder with the left key.",
+		   word(capture, "No subfolders.", "Нет вложенных папок."),
 		   false);
+	assert(!strcmp(capture->left,
+		       move ? word(capture, "Move here", "Перенести") :
+			      word(capture, "Copy here", "Копировать")));
 	press(capture, KEY_COMPOSE);
 	wait_conflict_list(capture, "Search results", move ? 19 : 20, 14);
 	assert(has_label(capture, move ? "z-14-long-visible-name.txt" :
@@ -1270,6 +1341,65 @@ static void picker_selection(struct capture *capture, bool vxp)
 	activate(capture, false, 119);
 	close_and_reap(capture);
 	puts("picker-select: directories and matching regular files; selected path returned");
+}
+
+static void picker_filter_empty(struct capture *capture)
+{
+	press(capture, KEY_ENTER);
+	wait_conflict_list(capture, "My files", 3, 0);
+	press(capture, KEY_ENTER);
+	wait_label(capture, "No matching files.", false);
+	press(capture, KEY_ESC);
+	wait_conflict_list(capture, "My files", 3, 0);
+	press(capture, KEY_ESC);
+	wait_conflict_list(capture, "Files", 1, 0);
+	press(capture, KEY_ESC);
+	wait_label(capture, "Picker closed", false);
+	activate(capture, false, 119);
+	close_and_reap(capture);
+	puts("picker-filter-empty: non-empty folders with only unsupported files explain the filter result");
+}
+
+static void picker_refresh_join(struct capture *capture, bool eject)
+{
+	struct fplinux_volume *volume = &capture->volumes.volumes[0];
+
+	capture->hold_refresh = true;
+	capture->volumes.count = 1;
+	volume->id = 11;
+	strcpy(volume->label, "Documents");
+	set_mounted_card(capture, volume);
+
+	wait_label(capture, "My files", false);
+	pump_for(capture, 100);
+	if (eject) {
+		uint32_t serial = capture->eject_serial;
+		struct fplinux_ui_session_message reply = {
+			.type = FPLINUX_UI_SESSION_STORAGE_RESULT,
+			.serial = serial,
+			.volume_result = { .request_id = serial, .error = EIO },
+		};
+
+		assert(serial && !capture->refresh_serial);
+		press(capture, KEY_ESC);
+		wait_label(capture, "Picker closed", false);
+		activate(capture, true, 120);
+		wait_label(capture, "My files", false);
+		assert(!capture->refresh_serial);
+		assert(fplinux_ui_session_send(capture->session, &reply));
+		pump_for(capture, 100);
+	}
+	assert(capture->refresh_serial);
+	assert(!has_label(capture,
+			  "The file or storage is no longer available."));
+	deliver_refresh(capture);
+	wait_label(capture, "Memory card", false);
+	assert(capture->observed.count == 2);
+	press(capture, KEY_ESC);
+	wait_label(capture, "Picker closed", false);
+	activate(capture, false, 119);
+	close_and_reap(capture);
+	puts("picker-refresh-join: one snapshot and no error from another operation");
 }
 
 static void picker_cancel(struct capture *capture, bool slow)
@@ -1416,11 +1546,24 @@ int main(int argc, char **argv)
 	size_t first;
 
 	assert(argc == 9 || argc == 10);
+	if (argc == 10) {
+		capture.hold_eject =
+			!strcmp(argv[9], "picker-refresh-after-eject");
+		if (capture.hold_eject)
+			capture.picker_pending_operation = "eject";
+		else if (!strcmp(argv[9], "picker-refresh-join"))
+			capture.picker_pending_operation = "refresh";
+		capture.gate_copy = !strcmp(argv[9], "conflict-refresh");
+		capture.hold_refresh = capture.picker_pending_operation ||
+				       capture.gate_copy;
+	}
 	capture.slow_reads = argc == 10 && (!strcmp(argv[9], "slow") ||
 					    !strcmp(argv[9], "picker-slow"));
 	capture.fail_reads = argc == 10 && !strcmp(argv[9], "picker-error");
 	if (capture.slow_reads)
 		assert(pipe(capture.read_gate) == 0);
+	if (capture.gate_copy)
+		assert(pipe(capture.copy_gate) == 0);
 	start(&capture, argv);
 	if (argc == 10) {
 		if (!strcmp(argv[9], "shared-card") ||
@@ -1431,12 +1574,18 @@ int main(int argc, char **argv)
 			picker_error(&capture);
 		else if (!strcmp(argv[9], "picker-card"))
 			picker_removed_card(&capture);
+		else if (capture.picker_pending_operation)
+			picker_refresh_join(&capture, capture.hold_eject);
+		else if (capture.gate_copy)
+			copy_conflict_keeps_refresh(&capture);
 		else if (!strcmp(argv[9], "picker-connect"))
 			picker_connect_and_eject(&capture);
 		else if (!strcmp(argv[9], "picker-jar") ||
 			 !strcmp(argv[9], "picker-vxp"))
 			picker_selection(&capture,
 					 !strcmp(argv[9], "picker-vxp"));
+		else if (!strcmp(argv[9], "picker-filter-empty"))
+			picker_filter_empty(&capture);
 		else if (!strcmp(argv[9], "picker-cancel") ||
 			 !strcmp(argv[9], "picker-slow"))
 			picker_cancel(&capture,
@@ -1549,15 +1698,13 @@ int main(int argc, char **argv)
 	press(&capture, KEY_ENTER);
 	wait_label(&capture, "b-dir", false);
 	assert(capture.observed.count == 2);
-	assert(!strcmp(capture.left, word(&capture, "Here", "Сюда")));
+	assert(!strcmp(capture.left, word(&capture, "Copy here", "Копировать")));
 	assert(!strcmp(capture.centre, word(&capture, "Open", "Открыть")));
 	save_frame(&capture, "files-destination");
 	move_to(&capture, 1);
 	press(&capture, KEY_ENTER);
 	wait_label(&capture,
-		   word(&capture,
-			"No subfolders. Select this folder with the left key.",
-			"Подпапок нет. Выберите эту папку левой клавишей."),
+		   word(&capture, "No subfolders.", "Нет вложенных папок."),
 		   false);
 	press(&capture, KEY_COMPOSE);
 	wait_label(&capture, word(&capture, "Copying", "Копирование"), false);

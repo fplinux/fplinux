@@ -48,6 +48,8 @@ Measure translated text with the selected font. Character counts do not predict 
 
 Single-line runtime text that does not fit, such as a title, list row, form value or soft-key legend, shows the longest start that fits followed by three dots of the same font on its baseline; text that fits is never shortened. A focused element's text scrolls to show the rest. A raw one-line LVGL label with `LV_LABEL_LONG_MODE_DOTS` shortens the same way.
 
+The soft-key bar gives the Left, Centre and Right keys fixed slots in the available width. Each slot keeps its position and width when a key has no action or its legend changes. A long legend shortens within its own slot.
+
 Use theme roles such as `foreground`, `surface`, `accent`, `warning` and `danger`. A selected row, warning and unavailable control must remain understandable in both themes and without relying only on color. Keep the active focus visible. The runtime owns theme and metric pointers; do not free or copy those structures.
 
 ## Icons and images

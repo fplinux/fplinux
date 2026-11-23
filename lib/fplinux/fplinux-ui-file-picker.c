@@ -4,6 +4,7 @@
 #include "fplinux-ui-file-picker.h"
 #include "fplinux-ui-menu.h"
 #include "fplinux-ui-screen.h"
+#include "fplinux-ui-internal.h"
 #include "fplinux-utf8.h"
 
 #include <errno.h>
@@ -69,6 +70,7 @@ struct fplinux_ui_file_picker {
 	int storage_error;
 	bool card_read_failed;
 	lv_timer_t *places_update;
+	bool refresh_after_request;
 	char row_label[NAME_MAX * 4 + 1];
 };
 
@@ -426,7 +428,9 @@ static void read_present(struct fplinux_ui *ui, void *context)
 			fplinux_ui_form_append_string(
 				screen, NULL,
 				picker->mode == FPLINUX_UI_FILE_PICKER_FOLDER ?
-					_("No subfolders. Select this folder with the left key.") :
+					_("No subfolders.") :
+				folder->directory.count ?
+					_("No matching files.") :
 					_("This folder is empty."));
 	}
 	if (!screen) {
@@ -691,6 +695,20 @@ static void request_storage(struct fplinux_ui_file_picker *picker,
 				      NULL, picker) != NULL;
 }
 
+static void refresh_storage(struct fplinux_ui_file_picker *picker)
+{
+	enum fplinux_volume_operation operation;
+
+	picker->storage_request =
+		fplinux_ui_storage_pending(picker->ui, &operation);
+	if (picker->storage_request) {
+		picker->refresh_after_request = operation !=
+						FPLINUX_VOLUME_REFRESH;
+		return;
+	}
+	request_storage(picker, FPLINUX_VOLUME_REFRESH, NULL);
+}
+
 static void places_command(struct fplinux_ui *ui,
 			   struct fplinux_ui_screen *screen, int id,
 			   void *context)
@@ -780,6 +798,11 @@ void fplinux_ui_file_picker_storage_result(
 		picker->storage_error = result->error;
 		if (!fplinux_ui_wait_end(picker->ui, storage_present, picker))
 			storage_present(picker->ui, picker);
+		return;
+	}
+	if (own && picker->refresh_after_request) {
+		picker->refresh_after_request = false;
+		refresh_storage(picker);
 		return;
 	}
 	if (picker->folder && picker->folder->volume_id && !picker->waiting &&
@@ -874,7 +897,7 @@ struct fplinux_ui_file_picker *fplinux_ui_file_picker_open(
 					   picker);
 	if (!fplinux_ui_push(ui, picker->places))
 		goto failed;
-	request_storage(picker, FPLINUX_VOLUME_REFRESH, NULL);
+	refresh_storage(picker);
 	return picker;
 
 failed:

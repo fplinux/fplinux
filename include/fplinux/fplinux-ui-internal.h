@@ -12,6 +12,7 @@
 #include "fplinux-ui-menu.h"
 #include "fplinux-ui-profile.h"
 #include "fplinux-ui-text.h"
+#include "fplinux-volumes.h"
 
 /* Shared by the library's sources but not exported from it. */
 #define FPLINUX_UI_INTERNAL __attribute__((visibility("hidden")))
@@ -53,6 +54,10 @@ fplinux_ui_control_focus(struct fplinux_ui *ui, lv_obj_t *frame, bool focused);
  * runtime's local legend bar; its Canvas keeps the launcher's own bars.
  */
 FPLINUX_UI_INTERNAL bool fplinux_ui_is_launcher(const struct fplinux_ui *ui);
+
+/* Join a storage operation already outstanding on this runtime. */
+FPLINUX_UI_INTERNAL uint32_t fplinux_ui_storage_pending(
+	const struct fplinux_ui *ui, enum fplinux_volume_operation *operation);
 
 /*
  * Static modal dimming, using the semantic theme's scrim roles. Only the

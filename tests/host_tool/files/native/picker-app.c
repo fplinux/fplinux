@@ -5,11 +5,14 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 struct application {
 	struct fplinux_ui *ui;
 	struct fplinux_ui_screen *base;
 	struct fplinux_ui_file_picker *picker;
+	struct fplinux_ui_file_picker_options options;
+	const char *pending_operation;
 };
 
 static void result(struct fplinux_ui_file_picker *picker,
@@ -36,6 +39,13 @@ static void result(struct fplinux_ui_file_picker *picker,
 	assert(fplinux_ui_screen_set_title(app->base, "Picker closed"));
 }
 
+static void open_picker(struct application *app)
+{
+	app->picker = fplinux_ui_file_picker_open(app->ui, &app->options,
+						  result, app);
+	assert(app->picker);
+}
+
 static void storage_result(struct fplinux_ui *ui,
 			   const struct fplinux_volume_result *volume,
 			   void *context)
@@ -49,17 +59,35 @@ static void storage_result(struct fplinux_ui *ui,
 static void event(struct fplinux_ui *ui, const struct fplinux_ui_event *event,
 		  void *context)
 {
-	(void)context;
+	struct application *app = context;
+
 	if (event->type == FPLINUX_UI_EVENT_CLOSE)
 		fplinux_ui_quit(ui);
-	else if (event->type == FPLINUX_UI_EVENT_ACTIVATION)
+	else if (event->type == FPLINUX_UI_EVENT_ACTIVATION &&
+		 app->pending_operation && !app->picker) {
+		bool eject = !strcmp(app->pending_operation, "eject");
+
+		app->pending_operation = NULL;
+		assert(fplinux_ui_storage_request(
+			ui,
+			eject ? FPLINUX_VOLUME_EJECT : FPLINUX_VOLUME_REFRESH,
+			eject ? 11 : 0));
+		open_picker(app);
+	} else if (event->type == FPLINUX_UI_EVENT_ACTIVATION &&
+		   event->activation == FPLINUX_UI_ACTIVATION_OPEN &&
+		   !app->picker) {
+		open_picker(app);
+	} else if (event->type == FPLINUX_UI_EVENT_ACTIVATION) {
 		fplinux_ui_storage_request(ui, FPLINUX_VOLUME_REFRESH, 0);
+	}
 }
 
 int main(void)
 {
 	static const char *const extensions[] = { "jar", "vxp", NULL };
-	struct application app = { 0 };
+	struct application app = {
+		.pending_operation = getenv("FPLINUX_PICKER_PENDING_OPERATION"),
+	};
 	struct fplinux_ui_file_picker_options options = {
 		.mode = FPLINUX_UI_FILE_PICKER_FILE,
 		.extensions = extensions,
@@ -71,15 +99,15 @@ int main(void)
 	assert(snprintf(home, sizeof(home), "%s/Files", getenv("HOME")) <
 	       (int)sizeof(home));
 	options.home = home;
+	app.options = options;
 	app.ui = fplinux_ui_open("org.fplinux.files", event, &app);
 	assert(app.ui);
 	base = fplinux_ui_form_new(app.ui, "Done");
 	assert(base && fplinux_ui_push(app.ui, base));
 	app.base = base;
 	fplinux_ui_set_storage_handler(app.ui, storage_result, &app);
-	app.picker =
-		fplinux_ui_file_picker_open(app.ui, &options, result, &app);
-	assert(app.picker);
+	if (!app.pending_operation)
+		open_picker(&app);
 	result_code = fplinux_ui_run(app.ui);
 	fplinux_ui_file_picker_close(app.picker);
 	fplinux_ui_close(app.ui);

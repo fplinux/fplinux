@@ -535,6 +535,10 @@ static void select_first_option(struct capture *capture, const char *label)
 static void activate_editor_action(struct capture *capture, const char *label)
 {
 	redraw(capture);
+	if (!strcmp(capture->left, label)) {
+		press(capture, 1, KEY_F13);
+		return;
+	}
 	for (unsigned int step = 0; strcmp(capture->centre, label) && step < 8;
 	     ++step) {
 		press(capture, 1, KEY_DOWN);
@@ -665,13 +669,18 @@ static void alarm_editor(struct capture *capture)
 
 	press(capture, 1, KEY_OK);
 	wait_label(capture, "Alarms");
+	wait_legends(capture, "Options", "Add", "Back");
+	press(capture, 1, KEY_OK);
+	wait_label(capture, "New alarm");
+	press(capture, 1, KEY_F14);
+	wait_label(capture, "Alarms");
 	add_alarm(capture);
 	wait_label(capture, "New alarm");
 	redraw(capture);
 	assert(capture->observed.time_fields == 1);
 	assert(capture->observed.date_fields == 1);
 	assert(capture->observed.duration_fields == 0);
-	wait_legends(capture, "", "Edit", "Cancel");
+	wait_legends(capture, "Save", "Edit", "Cancel");
 	save_frame(capture, "clocks-alarm-edit");
 	press(capture, 1, KEY_OK);
 	repeat_key(capture, KEY_NUMERIC_0, 2);
@@ -709,7 +718,7 @@ static void alarm_editor(struct capture *capture)
 	press(capture, 1, KEY_OK);
 	focus_form_item(capture, 4);
 	save_label(capture);
-	wait_legends(capture, "", "Edit", "Cancel");
+	wait_legends(capture, "Save", "Edit", "Cancel");
 	activate_editor_action(capture, "Save");
 	expect_request(capture, CLOCK_REQUEST_ALARM_ADD);
 	assert(capture->operation.alarm.schedule == CLOCK_ALARM_ONCE);
@@ -1064,7 +1073,7 @@ static void activation_waits_for_alarm_reply(struct capture *capture,
 		activate(capture, FPLINUX_UI_SESSION_ACTIVATION_OPEN);
 		wait_label(capture, "Change not saved");
 		press(capture, 1, KEY_F14);
-		wait_legends(capture, "", "Edit", "Cancel");
+		wait_legends(capture, "Retry", "Edit", "Cancel");
 		redraw(capture);
 		wait_label(capture, "New alarm");
 		assert(capture->observed.time_fields == 1);
@@ -1082,7 +1091,7 @@ static void activation_waits_for_alarm_reply(struct capture *capture,
 			wait_label(capture,
 				   "Return to the start without saving?");
 			press(capture, 1, KEY_F14);
-			wait_legends(capture, "", "Edit", "Cancel");
+			wait_legends(capture, "Save", "Edit", "Cancel");
 			redraw(capture);
 			wait_label(capture, "Edit alarm");
 			assert(capture->observed.time_fields == 1);
@@ -1717,6 +1726,11 @@ static void repeat_schedule(struct capture *capture)
 	press(capture, 1, KEY_UP);
 	press(capture, 1, KEY_OK);
 	wait_label(capture, "Repeat");
+	press(capture, 1, KEY_OK);
+	wait_label(capture, "Edit alarm");
+	focus_form_item(capture, 1);
+	press(capture, 1, KEY_OK);
+	wait_label(capture, "Repeat");
 	repeat_key(capture, KEY_DOWN, 4);
 	press(capture, 1, KEY_OK);
 	wait_label(capture, "Choose days");
@@ -1738,7 +1752,7 @@ static void repeat_schedule(struct capture *capture)
 	redraw(capture);
 	assert(capture->observed.date_fields == 0);
 	wait_label_absent(capture, "Date");
-	wait_legends(capture, "", "Edit", "Cancel");
+	wait_legends(capture, "Save", "Edit", "Cancel");
 	activate_editor_action(capture, "Save");
 	expect_request(capture, CLOCK_REQUEST_ALARM_EDIT);
 	assert(capture->operation.alarm.schedule == CLOCK_ALARM_WEEKLY);
@@ -1754,11 +1768,11 @@ static void repeat_schedule(struct capture *capture)
 	wait_label(capture, "Edit alarm");
 	press(capture, 1, KEY_DOWN);
 	press(capture, 1, KEY_OK);
-	repeat_key(capture, KEY_DOWN, 4);
 	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_F14);
+	wait_label(capture, "Choose days");
+	select_first_option(capture, "Done");
 	wait_label(capture, "Edit alarm");
+	wait_label(capture, "Tue Thu Sat");
 	focus_form_item(capture, 0);
 	press(capture, 1, KEY_OK);
 	press(capture, 1, KEY_UP);
@@ -2300,6 +2314,17 @@ static void root_values_share_a_column(struct capture *capture, bool landscape,
 				    index == 2 ? "clocks-root-stopwatch" :
 						 "clocks-root-world");
 	}
+	repeat_key(capture, KEY_UP, 3);
+	press(capture, 1, KEY_OK);
+	wait_label(capture, russian ? "Будильники" : "Alarms");
+	press(capture, 1, KEY_OK);
+	wait_label(capture, russian ? "Изменить будильник" : "Edit alarm");
+	wait_legends(capture, russian ? "Сохранить" : "Save",
+		     russian ? "Изменить" : "Edit",
+		     russian ? "Отмена" : "Cancel");
+	press(capture, 1, KEY_F14);
+	wait_label(capture, russian ? "Будильники" : "Alarms");
+	press(capture, 1, KEY_F14);
 	puts("clocks-root-values: real glyphs and current alarm, timer, stopwatch and offset values fit; landscape shares a right column");
 }
 

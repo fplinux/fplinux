@@ -136,8 +136,11 @@ msgstr "Общие файлы"
 msgid "My files"
 msgstr "Мои файлы"
 
-msgid "No subfolders. Select this folder with the left key."
-msgstr "Подпапок нет. Выберите эту папку левой клавишей."
+msgid "No subfolders."
+msgstr "Нет вложенных папок."
+
+msgid "No matching files."
+msgstr "Нет подходящих файлов."
 
 msgid "Not enough memory. Close and try again."
 msgstr "Недостаточно памяти. Закройте и попробуйте снова."

@@ -85,8 +85,15 @@ ssize_t __wrap_write(int descriptor, const void *data, size_t size)
 	struct stat metadata;
 
 	if (size >= 4096 && fstat(descriptor, &metadata) == 0 &&
-	    S_ISREG(metadata.st_mode))
-		usleep(20000);
+	    S_ISREG(metadata.st_mode)) {
+		const char *gate = getenv("FPLINUX_FILES_COPY_GATE_FD");
+		char unused;
+
+		if (gate)
+			assert(read(atoi(gate), &unused, 1) == 0);
+		else
+			usleep(20000);
+	}
 	return __real_write(descriptor, data, size);
 }
 

@@ -286,6 +286,22 @@ def test_files_cancelled_copy_returns_to_source_without_error(
     assert not list((files / "b-dir").iterdir())
 
 
+def test_files_return_to_picker_after_conflict_keeps_refresh_available(
+    files_native: Path, populated_home: Path
+) -> None:
+    (populated_home / "card").mkdir()
+    report = run_scenario(
+        files_native,
+        populated_home,
+        "conflict-refresh",
+        name="actual Files destination refresh after a copy conflict",
+    )
+    assert report == (
+        "files-conflict-refresh: Refresh finds the card after returning to the picker\n"
+    )
+    assert (populated_home / "Files/b-dir/large.bin").read_text() == "Existing destination"
+
+
 def test_files_close_question_survives_completed_copy(
     files_native: Path, populated_home: Path
 ) -> None:
@@ -443,10 +459,13 @@ def test_files_help_returns_before_connecting_to_session(
     [
         ("picker-jar", "selected:Files/game.JAR"),
         ("picker-vxp", "selected:Files/z.vxp"),
+        ("picker-filter-empty", "cancelled"),
         ("picker-cancel", "cancelled"),
         ("picker-slow", "cancelled"),
         ("picker-card", "cancelled"),
         ("picker-connect", "cancelled"),
+        ("picker-refresh-join", "cancelled"),
+        ("picker-refresh-after-eject", "cancelled"),
         ("picker-error", f"error:{errno.ENOMEM}"),
     ],
 )
@@ -456,6 +475,8 @@ def test_shared_picker_filters_navigates_and_returns_selection_or_cancel(
     files = tmp_path / "Files"
     files.mkdir()
     (files / "a-dir").mkdir()
+    if scenario == "picker-filter-empty":
+        (files / "a-dir/hidden.txt").write_bytes(b"unsupported")
     (files / "game.JAR").write_bytes(b"jar")
     (files / "z.vxp").write_bytes(b"vxp")
     (files / "hidden.txt").write_bytes(b"not a supported format")

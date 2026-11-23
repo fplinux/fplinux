@@ -177,6 +177,7 @@ struct fplinux_ui {
 	void *storage_context;
 	uint32_t next_storage_request;
 	uint32_t storage_request;
+	enum fplinux_volume_operation storage_operation;
 	uint32_t volume_step_serial;
 	struct fplinux_system_levels system_levels;
 	bool system_levels_received;
@@ -2609,7 +2610,18 @@ uint32_t fplinux_ui_storage_request(struct fplinux_ui *ui,
 	if (!fplinux_ui_session_send(ui->session_fd, &message))
 		return 0;
 	ui->storage_request = message.serial;
+	ui->storage_operation = operation;
 	return message.serial;
+}
+
+uint32_t fplinux_ui_storage_pending(const struct fplinux_ui *ui,
+				    enum fplinux_volume_operation *operation)
+{
+	if (!ui || !ui->storage_request)
+		return 0;
+	if (operation)
+		*operation = ui->storage_operation;
+	return ui->storage_request;
 }
 
 void fplinux_ui_set_document_handler(struct fplinux_ui *ui,
@@ -3334,15 +3346,6 @@ bool fplinux_ui_scrim_attach(struct fplinux_ui *ui, lv_obj_t *popup)
 
 /* The modal legend bar */
 
-static int32_t font_text_width(const char *text, const lv_font_t *font)
-{
-	lv_point_t size;
-
-	lv_text_get_size(&size, text, font, 0, 0, LV_COORD_MAX,
-			 LV_TEXT_FLAG_NONE);
-	return size.x;
-}
-
 static void legend_bar_deleted(lv_event_t *event)
 {
 	struct fplinux_ui *ui = lv_event_get_user_data(event);
@@ -3471,7 +3474,6 @@ bool fplinux_ui_softkey_bar_set(struct fplinux_ui *ui, lv_obj_t *bar,
 	const lv_font_t *font = ui->theme.font_softkey;
 	struct legend_texts *texts = legend_texts(bar);
 	struct fplinux_softkey_box boxes[3];
-	int widths[3];
 	int height = ui->metrics.softkey_height;
 
 	if (!texts) {
@@ -3487,11 +3489,10 @@ bool fplinux_ui_softkey_bar_set(struct fplinux_ui *ui, lv_obj_t *bar,
 			errno = EINVAL;
 			return false;
 		}
-		widths[i] = font_text_width(legends[i], font);
 	}
 	lv_obj_update_layout(bar);
 	fplinux_softkey_layout(lv_obj_get_width(bar), ui->spec->legend_margin,
-			       ui->spec->legend_gap, widths, boxes);
+			       ui->spec->legend_gap, boxes);
 	for (int i = 0; i < 3; ++i) {
 		lv_obj_t *label = lv_obj_get_child(bar, i);
 		const char *shown = boxes[i].width ? legends[i] : "";
