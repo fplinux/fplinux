@@ -137,5 +137,8 @@ msgstr "Вкл."
 msgid "Pointer"
 msgstr "Указатель"
 
+msgid "Use default"
+msgstr "Как в общих настройках"
+
 msgid "Reset"
 msgstr "Сбросить"

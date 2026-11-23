@@ -101,7 +101,8 @@ static void exercise_restoration(struct fplinux_ui_frame_peer *compositor,
 
 int main(int argc, char **argv)
 {
-	assert(argc == 6 || (argc == 7 && !strcmp(argv[6], "document")));
+	assert(argc == 6 || (argc == 7 && (!strcmp(argv[6], "document") ||
+					   !strcmp(argv[6], "restore-file"))));
 	alarm(10);
 	const struct fplinux_ui_session_message config = {
 		.type = FPLINUX_UI_SESSION_CONFIG,
@@ -142,9 +143,11 @@ int main(int argc, char **argv)
 	do {
 		message = fplinux_ui_frame_wait_message(&compositor, session);
 	} while (message.type != FPLINUX_UI_SESSION_READY);
-	if (argc == 7) {
+	if (argc == 7 && !strcmp(argv[6], "document")) {
 		open_document(&compositor, session, argv[4], 1, 0);
 		open_document(&compositor, session, argv[5], 2, EINVAL);
+	} else if (argc == 7) {
+		wait_saved(&compositor, "folder", "0");
 	} else {
 		exercise_restoration(&compositor, session, argv[4], argv[5]);
 	}

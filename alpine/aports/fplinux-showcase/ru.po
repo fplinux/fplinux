@@ -76,6 +76,9 @@ msgstr "Последний результат"
 msgid "Settings not saved"
 msgstr "Параметры не сохранены"
 
+msgid "Saving not confirmed"
+msgstr "Сохранение не подтверждено"
+
 #, c-format
 msgid "These settings apply for this session only.\n\n%s"
 msgstr "Эти параметры действуют только до закрытия приложения.\n\n%s"

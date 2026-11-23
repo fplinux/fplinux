@@ -93,6 +93,36 @@ struct fplinux_ui_prefs *fplinux_ui_prefs_open(const char *app_id)
 	return fplinux_ui_prefs_open_directory(directory);
 }
 
+struct fplinux_ui_prefs *fplinux_ui_program_prefs_open(const char *app_id,
+						       const char *identity_key)
+{
+	char directory[PATH_MAX];
+	size_t length;
+
+	if (!identity_key || strlen(identity_key) != 64) {
+		errno = EINVAL;
+		return NULL;
+	}
+	for (size_t i = 0; i < 64; ++i) {
+		char c = identity_key[i];
+
+		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+			errno = EINVAL;
+			return NULL;
+		}
+	}
+	if (!state_directory_path(app_id, directory, sizeof(directory)))
+		return NULL;
+	length = strlen(directory);
+	if (snprintf(directory + length, sizeof(directory) - length,
+		     "/programs/%s",
+		     identity_key) >= (int)(sizeof(directory) - length)) {
+		errno = ENAMETOOLONG;
+		return NULL;
+	}
+	return fplinux_ui_prefs_open_directory(directory);
+}
+
 struct preference {
 	char *key;
 	char *value;
@@ -342,6 +372,46 @@ fail:
 	return NULL;
 }
 
+struct fplinux_ui_prefs *
+fplinux_ui_prefs_copy(const struct fplinux_ui_prefs *prefs)
+{
+	struct fplinux_ui_prefs *copy;
+	int error;
+
+	if (!prefs) {
+		errno = EINVAL;
+		return NULL;
+	}
+	copy = malloc(sizeof(*copy));
+	if (!copy)
+		return NULL;
+	*copy = *prefs;
+	copy->items = NULL;
+	copy->capacity = prefs->count;
+	copy->count = 0;
+	if (!prefs->count)
+		return copy;
+	copy->items = calloc(prefs->count, sizeof(*copy->items));
+	if (!copy->items)
+		goto fail;
+	for (size_t i = 0; i < prefs->count; ++i) {
+		struct preference *item = &copy->items[copy->count++];
+
+		item->key = strdup(prefs->items[i].key);
+		if (!item->key)
+			goto fail;
+		item->value = strdup(prefs->items[i].value);
+		if (!item->value)
+			goto fail;
+	}
+	return copy;
+fail:
+	error = errno;
+	fplinux_ui_prefs_close(copy);
+	errno = error;
+	return NULL;
+}
+
 void fplinux_ui_prefs_close(struct fplinux_ui_prefs *prefs)
 {
 	if (!prefs)
@@ -384,6 +454,21 @@ long long fplinux_ui_prefs_get_int(const struct fplinux_ui_prefs *prefs,
 	return value;
 }
 
+long long fplinux_ui_prefs_get_int_range(const struct fplinux_ui_prefs *prefs,
+					 const char *key, long long fallback,
+					 long long minimum, long long maximum)
+{
+	long long value = fplinux_ui_prefs_get_int(prefs, key, fallback);
+
+	return value >= minimum && value <= maximum ? value : fallback;
+}
+
+bool fplinux_ui_prefs_get_bool(const struct fplinux_ui_prefs *prefs,
+			       const char *key, bool fallback)
+{
+	return fplinux_ui_prefs_get_int_range(prefs, key, fallback, 0, 1) == 1;
+}
+
 bool fplinux_ui_prefs_set(struct fplinux_ui_prefs *prefs, const char *key,
 			  const char *value)
 {
@@ -412,6 +497,12 @@ bool fplinux_ui_prefs_set_int(struct fplinux_ui_prefs *prefs, const char *key,
 
 	snprintf(text, sizeof(text), "%lld", value);
 	return fplinux_ui_prefs_set(prefs, key, text);
+}
+
+bool fplinux_ui_prefs_set_bool(struct fplinux_ui_prefs *prefs, const char *key,
+			       bool value)
+{
+	return fplinux_ui_prefs_set(prefs, key, value ? "1" : "0");
 }
 
 /* Removing a key that is not there succeeds. */

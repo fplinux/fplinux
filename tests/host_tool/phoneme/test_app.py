@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import errno
+import json
 import os
 import zipfile
 from pathlib import Path
@@ -59,6 +60,7 @@ def phoneme_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 "-Wl,--wrap=statfs",
                 "-Wl,--wrap=fplinux_ui_state_dir",
                 "-Wl,--wrap=fplinux_ui_prefs_open",
+                "-Wl,--wrap=fplinux_ui_program_prefs_open",
                 "-lz",
                 "-lmbedcrypto",
                 "-ljson-c",
@@ -522,6 +524,51 @@ def test_program_vm_override_can_be_reset_from_recent(phoneme_app: Path, tmp_pat
     assert launched_vm_mode(phoneme_app, jar, tmp_path, "vm-settings-reopen") == "Interpreter"
     assert launched_vm_mode(phoneme_app, jar, tmp_path, "vm-settings-recent-default") == "JIT"
     assert "jit=1" in (tmp_path / "preferences").read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize("scope", ["global", "program", "recent"])
+@pytest.mark.parametrize(
+    ("fault", "decision", "expected"),
+    [
+        ("file", "cancel", "Interpreter"),
+        ("file", "retry", "JIT"),
+        ("directory", "close", "JIT"),
+        ("directory", "retry", "JIT"),
+    ],
+)
+def test_vm_mode_save_resolves_before_and_after_publication(
+    phoneme_app: Path, tmp_path: Path, scope: str, fault: str, decision: str, expected: str
+) -> None:
+    jar = tmp_path / "game.jar"
+    write_suite(jar)
+    launched = jar
+    if scope == "recent":
+        descriptor = tmp_path / "game.jad"
+        write_descriptor(descriptor, jar)
+        recent = json.dumps([{"path": str(descriptor), "title": "Example suite"}])
+        (tmp_path / "preferences").write_text(f"recent-documents={recent}\n", encoding="utf-8")
+        launched = tmp_path / "other.jar"
+        write_suite(launched, suite_name="Another suite")
+
+    result = run_process(
+        [str(phoneme_app)],
+        name=f"phoneME VM settings in {scope}: {decision} after {fault} sync fails",
+        env=os.environ
+        | {
+            "HOME": str(tmp_path),
+            "FPLINUX_PM_TEST_SCENARIO": f"vm-settings-fault-{scope}",
+            "FPLINUX_PM_TEST_JAR": str(launched),
+            "FPLINUX_PM_TEST_ROOT": str(tmp_path),
+            "FPLINUX_PM_TEST_SAVE_FAULT": fault,
+            "FPLINUX_PM_TEST_SAVE_DECISION": decision,
+        },
+        timeout=10,
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    mode_during_edit = expected if scope == "global" else "Interpreter"
+    assert f"VM mode {mode_during_edit}" in result.stdout.splitlines()
+    assert launched_vm_mode(phoneme_app, jar, tmp_path, "vm-settings-reopen") == expected
 
 
 def test_chooser_rms_failure_clears_busy_and_reports_error(

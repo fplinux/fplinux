@@ -130,8 +130,10 @@ struct files_app {
 	int error;
 	struct fplinux_files_job job;
 	struct fplinux_volume_snapshot volumes;
+	const char *home_detail;
 	/* The rows in the current Places list, including while it is covered. */
 	struct fplinux_volume_snapshot places_volumes;
+	const char *places_home_detail;
 	/* Files' outstanding storage request when the picker joined it. */
 	uint32_t picker_joined_request;
 	/* Results arriving during a transfer are delivered when its picker resumes. */
@@ -1574,11 +1576,8 @@ static const char *home_detail(const struct fplinux_volume_snapshot *snapshot)
 {
 	if (!snapshot->home_persistent)
 		return _("Temporary: lost after reboot");
-	for (size_t i = 0; i < snapshot->count; i++) {
-		if (snapshot->volumes[i].protection ==
-		    FPLINUX_VOLUME_SYSTEM_ROOT)
-			return _("On the memory card");
-	}
+	if (fplinux_volumes_have_system_card(snapshot))
+		return _("On the memory card");
 	return _("Home directory");
 }
 
@@ -1761,8 +1760,7 @@ static void fill_places(struct files_app *app, struct fplinux_ui_screen *screen)
 {
 	size_t row = 1;
 
-	set_place(app, screen, 0, _("My files"), home_detail(&app->volumes),
-		  "folder");
+	set_place(app, screen, 0, _("My files"), app->home_detail, "folder");
 	for (size_t i = 0; i < app->volumes.count; i++) {
 		const struct fplinux_volume *volume = &app->volumes.volumes[i];
 
@@ -1775,6 +1773,7 @@ static void fill_places(struct files_app *app, struct fplinux_ui_screen *screen)
 	while (fplinux_ui_list_size(screen) > row)
 		fplinux_ui_list_delete(screen, row);
 	app->places_volumes = app->volumes;
+	app->places_home_detail = app->home_detail;
 }
 
 static struct fplinux_ui_screen *new_places(struct files_app *app)
@@ -1836,8 +1835,7 @@ static void show_places(struct files_app *app)
 
 static bool places_unchanged(struct files_app *app)
 {
-	if (strcmp(home_detail(&app->places_volumes),
-		   home_detail(&app->volumes)))
+	if (strcmp(app->places_home_detail, app->home_detail))
 		return false;
 	for (size_t row = 1;; row++) {
 		const struct fplinux_volume *old = volume_at(app, row);
@@ -1924,7 +1922,8 @@ static void storage_result(struct fplinux_ui *ui,
 		if (joined)
 			app->picker_joined_request = 0;
 		if (app->job.active || app->waiting) {
-			if (joined || result->request_id != app->storage_request) {
+			if (joined ||
+			    result->request_id != app->storage_request) {
 				app->picker_deferred_request = *result;
 				app->picker_has_deferred_request = true;
 			}
@@ -1939,6 +1938,8 @@ static void storage_result(struct fplinux_ui *ui,
 		return;
 	app->storage_request = 0;
 	app->volumes = result->snapshot;
+	if (!result->error)
+		app->home_detail = home_detail(&result->snapshot);
 	if (app->read_storage_waiting) {
 		app->read_storage_waiting = false;
 		end_wait(app, show_read_error);
@@ -2288,7 +2289,7 @@ static void app_event(struct fplinux_ui *ui,
 
 int main(int argc, char **argv)
 {
-	struct files_app app = { 0 };
+	struct files_app app = { .home_detail = "" };
 	struct fplinux_cli cli = {
 		.program = "fplinux-files",
 		.description =

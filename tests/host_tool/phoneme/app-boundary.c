@@ -73,6 +73,7 @@ static int vm_exit_status;
 static unsigned int starts, destroys, hide_events, show_events, replies;
 static unsigned int busy_notifications, quit_requests, back_requests;
 static bool busy, fail_file_sync, fail_directory_sync;
+static unsigned int directory_syncs;
 static unsigned int resize_notifications;
 static int navigation_error;
 static struct fplinux_ui_document_result reply;
@@ -92,6 +93,8 @@ int __wrap_fsync(int fd)
 	struct stat status;
 
 	assert(fstat(fd, &status) == 0);
+	if (S_ISDIR(status.st_mode))
+		++directory_syncs;
 	if ((fail_file_sync && S_ISREG(status.st_mode)) ||
 	    (fail_directory_sync && S_ISDIR(status.st_mode))) {
 		errno = EIO;
@@ -145,6 +148,18 @@ struct fplinux_ui_prefs *__wrap_fplinux_ui_prefs_open(const char *id)
 	return __wrap_fplinux_ui_state_dir(id, path, sizeof(path)) ?
 		       fplinux_ui_prefs_open_directory(path) :
 		       NULL;
+}
+
+struct fplinux_ui_prefs *
+__wrap_fplinux_ui_program_prefs_open(const char *id, const char *identity_key)
+{
+	const char *root = getenv("FPLINUX_PM_TEST_ROOT");
+	char path[4096];
+
+	assert(root && !strcmp(id, "org.fplinux.phoneme"));
+	assert(snprintf(path, sizeof(path), "%s/programs/%s", root,
+			identity_key) < (int)sizeof(path));
+	return fplinux_ui_prefs_open_directory(path);
 }
 
 void fplinux_ui_set_storage_handler(struct fplinux_ui *ui,
@@ -954,6 +969,47 @@ static void open_global_settings(void)
 	assert(!strcmp(fplinux_ui_current(&runtime)->title, "All programs"));
 }
 
+static void resolve_vm_save_fault(struct fplinux_ui *ui, bool program,
+				  bool running)
+{
+	const char *fault = getenv("FPLINUX_PM_TEST_SAVE_FAULT");
+	const char *decision = getenv("FPLINUX_PM_TEST_SAVE_DECISION");
+	struct fplinux_ui_screen *screen;
+	bool published, retry;
+	unsigned int syncs_before;
+
+	assert(fault && decision);
+	published = !strcmp(fault, "directory");
+	retry = !strcmp(decision, "retry");
+	fail_file_sync = !published;
+	fail_directory_sync = published;
+	choose_vm_mode(program ? "Use default" : "Interpreter",
+		       "JIT (experimental)");
+	screen = fplinux_ui_current(ui);
+	assert(screen->alert);
+	assert(!strcmp(screen->title,
+		       published ? "Saving not confirmed" : "Cannot save"));
+	assert(!strcmp(screen->text, "Storage input/output error"));
+	/* A post-publication retry must never write another temporary file. */
+	fail_file_sync = published;
+	fail_directory_sync = false;
+	syncs_before = directory_syncs;
+	command(retry ? FPLINUX_UI_COMMAND_OK : FPLINUX_UI_COMMAND_CANCEL);
+	fail_file_sync = false;
+	if (retry && published)
+		assert(directory_syncs > syncs_before);
+	screen = fplinux_ui_current(ui);
+	if (running && retry) {
+		assert(screen->alert &&
+		       !strcmp(screen->title, "Restart program"));
+	} else {
+		assert(!screen->alert);
+		if (running)
+			assert(!strcmp(screen->details[named_row("JIT")],
+				       published ? "On" : "Use default"));
+	}
+}
+
 static bool peer_alive(struct fplinux_ui_screen *screen, int serial)
 {
 	fplinux_pm_test_parameters[0] = (jint)(intptr_t)screen;
@@ -1092,6 +1148,22 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		assert(fplinux_ui_current(ui) == screen && !starts);
 		command(FPLINUX_UI_COMMAND_BACK);
 	}
+	if (!strcmp(scenario, "vm-settings-fault-global")) {
+		select_row(named_row("Settings"));
+		select_row(named_row("JIT"));
+		resolve_vm_save_fault(ui, false, false);
+		command(FPLINUX_UI_COMMAND_BACK);
+	}
+	if (!strcmp(scenario, "vm-settings-fault-recent")) {
+		select_row(named_row("Recent"));
+		screen = fplinux_ui_current(ui);
+		assert(screen->row_count == 1);
+		screen->focused = 0;
+		named_screen_command("VM mode");
+		resolve_vm_save_fault(ui, true, false);
+		assert(fplinux_ui_current(ui) == screen && !starts);
+		command(FPLINUX_UI_COMMAND_BACK);
+	}
 	result = document(17, jar);
 	if (!strcmp(scenario, "invalid")) {
 		assert(result.status == FPLINUX_UI_DOCUMENT_ERROR &&
@@ -1209,6 +1281,12 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		screen = fplinux_ui_current(ui);
 		assert(screen->alert &&
 		       !strcmp(screen->title, "Restart program"));
+		assert(starts == 1 && !destroys);
+	}
+	if (!strcmp(scenario, "vm-settings-fault-program")) {
+		open_program_settings(ui);
+		select_row(named_row("JIT"));
+		resolve_vm_save_fault(ui, true, true);
 		assert(starts == 1 && !destroys);
 	}
 	if (!strcmp(scenario, "heap-settings-program")) {

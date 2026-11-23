@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 
 static struct fplinux_ui *application;
 static lv_obj_t *canvas_area;
@@ -492,11 +493,7 @@ bool __wrap_fplinux_ui_form_set_string(struct fplinux_ui_screen *form,
 	return changed;
 }
 
-struct fplinux_storage_result
-__real_fplinux_ui_prefs_save(struct fplinux_ui_prefs *prefs);
-
-struct fplinux_storage_result
-__wrap_fplinux_ui_prefs_save(struct fplinux_ui_prefs *prefs)
+static int storage_failure_mode(void)
 {
 	const char *path = getenv("FPLINUX_APIDEMO_SAVE_FAILURE");
 	FILE *gate = path ? fopen(path, "r") : NULL;
@@ -506,21 +503,42 @@ __wrap_fplinux_ui_prefs_save(struct fplinux_ui_prefs *prefs)
 		mode = fgetc(gate);
 		assert(!fclose(gate));
 	}
-	if (mode == 'f')
-		return (struct fplinux_storage_result){
-			.state = FPLINUX_STORAGE_UNPUBLISHED, .error = ENOSPC
-		};
-	if (mode == 'u') {
-		struct fplinux_storage_result result =
-			__real_fplinux_ui_prefs_save(prefs);
+	return mode;
+}
 
-		assert(result.state == FPLINUX_STORAGE_DURABLE);
-		return (struct fplinux_storage_result){
-			.state = FPLINUX_STORAGE_PUBLISHED_UNSYNCED,
-			.error = EIO
-		};
+bool __real_fplinux_ui_prefs_set_int(struct fplinux_ui_prefs *prefs,
+				     const char *key, long long value);
+
+bool __wrap_fplinux_ui_prefs_set_int(struct fplinux_ui_prefs *prefs,
+				     const char *key, long long value)
+{
+	if (storage_failure_mode() == 'p' && !strcmp(key, "locale.count")) {
+		errno = ENOMEM;
+		return false;
 	}
-	return __real_fplinux_ui_prefs_save(prefs);
+	return __real_fplinux_ui_prefs_set_int(prefs, key, value);
+}
+
+int __real_fsync(int fd);
+
+/* Let the real save publish the file before failing directory sync. */
+int __wrap_fsync(int fd)
+{
+	int mode = storage_failure_mode();
+	struct stat status;
+
+	if (mode == 'f' || mode == 'u') {
+		assert(!fstat(fd, &status));
+		if (mode == 'f' && S_ISREG(status.st_mode)) {
+			errno = ENOSPC;
+			return -1;
+		}
+		if (mode == 'u' && S_ISDIR(status.st_mode)) {
+			errno = EIO;
+			return -1;
+		}
+	}
+	return __real_fsync(fd);
 }
 
 struct fplinux_ui_screen *

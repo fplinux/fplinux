@@ -79,14 +79,62 @@ static void check_view(struct fplinux_ui_prefs *prefs)
 	assert(fplinux_ui_view_settings_load(&loaded, prefs, &global));
 	assert(loaded.scale == FPLINUX_RGB565_INTEGER);
 	assert(loaded.rotation == FPLINUX_RGB565_ROTATE_270);
-	assert(fplinux_ui_prefs_set(prefs, "view-settings",
-				    "{\"scale\":\"unknown\"}"));
-	assert(!fplinux_ui_view_settings_load(&loaded, prefs, &global));
+	assert(fplinux_ui_prefs_set(
+		prefs, "view-settings",
+		"{\"scale\":\"unknown\",\"rotation\":\"270\"}"));
+	assert(fplinux_ui_view_settings_load(&loaded, prefs, &global));
+	assert(loaded.scale == FPLINUX_RGB565_INTEGER);
 	assert(loaded.rotation == FPLINUX_RGB565_ROTATE_270);
+	assert(fplinux_ui_prefs_set(
+		prefs, "view-settings",
+		"{\"scale\":\"one-to-one\",\"rotation\":90}"));
+	assert(fplinux_ui_view_settings_load(&loaded, prefs, &global));
+	assert(loaded.scale == FPLINUX_RGB565_ONE_TO_ONE);
+	assert(loaded.rotation == FPLINUX_RGB565_ROTATE_90);
+	assert(fplinux_ui_prefs_set(prefs, "view-settings", "[]"));
+	assert(!fplinux_ui_view_settings_load(&loaded, prefs, &global));
+	assert(errno == EINVAL && loaded.scale == FPLINUX_RGB565_INTEGER);
+	assert(fplinux_ui_prefs_set(
+		prefs, "view-settings",
+		"{\"scale\":\"one-to-one\",\"rotation\":\"270\"}"));
+	assert(fplinux_ui_view_settings_reset_one(prefs,
+						  FPLINUX_UI_VIEW_SCALE));
+	assert(!strcmp(fplinux_ui_prefs_get(prefs, "view-settings", ""),
+		       "{\"rotation\":\"270\"}"));
+	global.scale = FPLINUX_RGB565_FIT;
+	assert(fplinux_ui_view_settings_load(&loaded, prefs, &global));
+	assert(loaded.scale == FPLINUX_RGB565_FIT);
+	assert(loaded.rotation == FPLINUX_RGB565_ROTATE_270);
+	assert(fplinux_ui_view_settings_reset_one(prefs,
+						  FPLINUX_UI_VIEW_ROTATION));
+	assert(!fplinux_ui_prefs_get(prefs, "view-settings", NULL));
 	assert(fplinux_ui_view_settings_reset(prefs));
 	assert(fplinux_ui_view_settings_load(&loaded, prefs, &global));
 	assert(loaded.scale == global.scale &&
 	       loaded.rotation == global.rotation);
+}
+
+static void check_program_preferences(const char *state)
+{
+	const char *app_id = "org.fplinux.test";
+	const char *key = "0123456789abcdef0123456789abcdef"
+			  "0123456789abcdef0123456789abcdef";
+	struct fplinux_ui_prefs *prefs;
+	char directory[4096];
+
+	assert(setenv("XDG_STATE_HOME", state, 1) == 0);
+	assert(snprintf(directory, sizeof(directory), "%s/fplinux/%s", state,
+			app_id) < (int)sizeof(directory));
+	prefs = fplinux_ui_program_prefs_open(app_id, key);
+	assert(prefs);
+	assert(access(directory, F_OK) < 0 && errno == ENOENT);
+	assert(fplinux_ui_prefs_set(prefs, "test-value", "kept"));
+	assert(fplinux_ui_prefs_save(prefs).state == FPLINUX_STORAGE_DURABLE);
+	fplinux_ui_prefs_close(prefs);
+	prefs = fplinux_ui_program_prefs_open(app_id, key);
+	assert(prefs);
+	assert(!strcmp(fplinux_ui_prefs_get(prefs, "test-value", ""), "kept"));
+	fplinux_ui_prefs_close(prefs);
 }
 
 int main(int argc, char **argv)
@@ -147,6 +195,7 @@ int main(int argc, char **argv)
 	result = fplinux_ui_prefs_save(prefs);
 	assert(result.state == FPLINUX_STORAGE_DURABLE && !result.error);
 	fplinux_ui_prefs_close(prefs);
+	check_program_preferences(argv[1]);
 	puts("runtime-preferences: ok");
 	return 0;
 }

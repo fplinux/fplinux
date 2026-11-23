@@ -31,7 +31,7 @@ ui_host_build_application -I"$common" -I"$apidemo" \
 	-Wl,--wrap=fplinux_ui_form_new -Wl,--wrap=fplinux_ui_alert_new \
 	-Wl,--wrap=fplinux_ui_text_box_new \
 	-Wl,--wrap=fplinux_ui_form_append_string -Wl,--wrap=fplinux_ui_form_set_string \
-	-Wl,--wrap=fplinux_ui_prefs_save \
+	-Wl,--wrap=fplinux_ui_prefs_set_int -Wl,--wrap=fsync \
 	-Wl,--wrap=open -Wl,--wrap=fplinux_ui_session_send \
 	-Wl,--wrap=fplinux_ui_canvas_new -o "$work/apidemo"
 

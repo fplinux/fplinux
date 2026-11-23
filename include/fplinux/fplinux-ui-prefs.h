@@ -22,6 +22,12 @@ bool fplinux_ui_state_dir(const char *app_id, char *path, size_t capacity);
 /* A missing file opens empty; NULL with errno on an unreadable file. */
 struct fplinux_ui_prefs *fplinux_ui_prefs_open(const char *app_id);
 /*
+ * Open per-program preferences by the runtime's lowercase SHA-256 identity.
+ * Directories are created only on save.
+ */
+struct fplinux_ui_prefs *
+fplinux_ui_program_prefs_open(const char *app_id, const char *identity_key);
+/*
  * Opens "preferences" in an explicit private directory without the UI runtime.
  * A missing directory opens empty without creating it. An existing directory
  * must belong to the effective user and allow no group or other access.
@@ -29,6 +35,14 @@ struct fplinux_ui_prefs *fplinux_ui_prefs_open(const char *app_id);
  * directory and serializes writers, just as with fplinux_ui_prefs_open().
  */
 struct fplinux_ui_prefs *fplinux_ui_prefs_open_directory(const char *directory);
+/*
+ * Creates an owned candidate for editing several keys as one action, or
+ * returns NULL with errno. The copy keeps changes and pending synchronization.
+ * The owner keeps one writer for the file and replaces its original object
+ * only after all edits to the candidate succeed.
+ */
+struct fplinux_ui_prefs *
+fplinux_ui_prefs_copy(const struct fplinux_ui_prefs *prefs);
 /* Frees the preferences without saving. NULL is accepted. */
 void fplinux_ui_prefs_close(struct fplinux_ui_prefs *prefs);
 
@@ -37,10 +51,19 @@ const char *fplinux_ui_prefs_get(const struct fplinux_ui_prefs *prefs,
 				 const char *key, const char *fallback);
 long long fplinux_ui_prefs_get_int(const struct fplinux_ui_prefs *prefs,
 				   const char *key, long long fallback);
+/* Missing, invalid and out-of-range values read as fallback. Bounds inclusive. */
+long long fplinux_ui_prefs_get_int_range(const struct fplinux_ui_prefs *prefs,
+					 const char *key, long long fallback,
+					 long long minimum, long long maximum);
+/* Booleans are stored as decimal 0 or 1. */
+bool fplinux_ui_prefs_get_bool(const struct fplinux_ui_prefs *prefs,
+			       const char *key, bool fallback);
 bool fplinux_ui_prefs_set(struct fplinux_ui_prefs *prefs, const char *key,
 			  const char *value);
 bool fplinux_ui_prefs_set_int(struct fplinux_ui_prefs *prefs, const char *key,
 			      long long value);
+bool fplinux_ui_prefs_set_bool(struct fplinux_ui_prefs *prefs, const char *key,
+			       bool value);
 bool fplinux_ui_prefs_remove(struct fplinux_ui_prefs *prefs, const char *key);
 
 /*

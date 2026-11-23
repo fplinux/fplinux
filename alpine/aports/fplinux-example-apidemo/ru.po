@@ -1206,6 +1206,9 @@ msgstr "Убрать"
 msgid "Preferences"
 msgstr "Настройки"
 
+msgid "Preparing preferences"
+msgstr "Подготовка настроек"
+
 msgid "Preparing…"
 msgstr "Подготовка…"
 
@@ -1275,9 +1278,6 @@ msgstr "Только чтение"
 msgid "Relabel a command"
 msgstr "Смена подписи"
 
-msgid "Remove"
-msgstr "Удалить"
-
 msgid "Remove detail"
 msgstr "Убрать деталь"
 
@@ -1308,6 +1308,9 @@ msgstr "Сброс"
 msgid "Reset duration"
 msgstr "Сбросить длительность"
 
+msgid "Reset error examples"
+msgstr "Сбросить показ ошибок"
+
 msgid "Resize drawing when display mode changes"
 msgstr "Меняйте рисунок при смене режима экрана"
 
@@ -1316,6 +1319,9 @@ msgstr "Результат"
 
 msgid "Resume animation"
 msgstr "Продолжить анимацию"
+
+msgid "Retry"
+msgstr "Повторить"
 
 msgid "Return to the Home view? The application stays open in background."
 msgstr "Вернуться на главный экран? Приложение останется открытым в фоне."
@@ -1420,6 +1426,9 @@ msgstr "Откройте и прокрутите сообщение"
 
 msgid "Show hidden"
 msgstr "Показать скрытые"
+
+msgid "Show number format errors"
+msgstr "Показывать ошибки формата чисел"
 
 msgid "Show the focus"
 msgstr "Показать фокус"

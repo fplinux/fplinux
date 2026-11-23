@@ -46,9 +46,8 @@ struct apidemo {
 	bool visible;
 };
 
-/* Saves memory values; background failures update status without an alert. */
-struct fplinux_storage_result apidemo_save_prefs(struct apidemo *app,
-						 bool interactive);
+/* Saves a prepared snapshot; background failures update status without an alert. */
+void apidemo_save_prefs(struct apidemo *app, bool interactive);
 
 struct apidemo_entry;
 

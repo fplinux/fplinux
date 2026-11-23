@@ -78,6 +78,7 @@ enum editor_keys {
 };
 
 enum { AUX_RECENT = 1, AUX_SETTINGS };
+enum { SETTING_POINTER = 2 };
 
 struct app {
 	struct fplinux_ui *ui;
@@ -95,6 +96,7 @@ struct app {
 	uint32_t open_request;
 	uint32_t storage_request;
 	bool program_settings, prefs_error, program_prefs_error;
+	int prefs_read_error, view_read_error, program_prefs_read_error;
 	bool picker_requested;
 	bool pointer_default, global_pointer_default;
 	bool starting_guest;
@@ -443,6 +445,15 @@ static void fill_home(struct app *app, struct fplinux_ui_screen *screen)
 	append_home_row(app, screen, _("Settings"), "settings");
 }
 
+static bool has_preferences_error(const struct app *app, bool program)
+{
+	if (program)
+		return app->program_prefs_error ||
+		       app->program_prefs_read_error;
+	return app->prefs_error || app->prefs_read_error ||
+	       app->view_read_error;
+}
+
 static void show_idle(struct app *app)
 {
 	struct fplinux_ui_screen *screen;
@@ -458,7 +469,8 @@ static void show_idle(struct app *app)
 		return;
 	}
 	fill_home(app, screen);
-	if (app->prefs_error || app->program_prefs_error)
+	if (has_preferences_error(app, false) ||
+	    has_preferences_error(app, true))
 		fplinux_ui_screen_set_header_status(screen, _("Unsaved"), NULL);
 	add_command(app, screen, CMD_BACK, FPLINUX_UI_COMMAND_BACK, NULL, 0,
 		    NULL);
@@ -488,12 +500,13 @@ static void notice(struct app *app, const char *title, const char *message)
 }
 
 static bool save_preferences(struct app *app, struct fplinux_ui_prefs *prefs,
-			     bool prepared, bool program)
+			     int error, bool program)
 {
 	struct fplinux_storage_result result = { FPLINUX_STORAGE_UNPUBLISHED,
-						 errno ? errno : EIO };
+						 error ? error : EIO };
 	bool failed;
-	if (prepared)
+
+	if (!error && prefs)
 		result = fplinux_ui_prefs_save(prefs);
 	failed = result.state != FPLINUX_STORAGE_DURABLE;
 	if (program)
@@ -503,15 +516,15 @@ static bool save_preferences(struct app *app, struct fplinux_ui_prefs *prefs,
 	if (app->home)
 		fplinux_ui_screen_set_header_status(
 			app->home,
-			app->prefs_error || app->program_prefs_error ?
+			has_preferences_error(app, false) ||
+					has_preferences_error(app, true) ?
 				_("Unsaved") :
 				NULL,
 			NULL);
 	if (app->auxiliary && app->auxiliary_kind == AUX_SETTINGS)
 		fplinux_ui_screen_set_header_status(
 			app->auxiliary,
-			(app->program_settings ? app->program_prefs_error :
-						 app->prefs_error) ?
+			has_preferences_error(app, app->program_settings) ?
 				_("Unsaved") :
 				NULL,
 			NULL);
@@ -649,7 +662,7 @@ static void show_settings(struct app *app, bool program)
 	add_command(app, screen, CMD_BACK, FPLINUX_UI_COMMAND_BACK, NULL, 0,
 		    NULL);
 	fplinux_ui_screen_set_listener(screen, screen_command, NULL, app);
-	if (program ? app->program_prefs_error : app->prefs_error)
+	if (has_preferences_error(app, program))
 		fplinux_ui_screen_set_header_status(screen, _("Unsaved"), NULL);
 	if (replacing)
 		fplinux_ui_list_set_focused(screen, app->setting_row);
@@ -678,65 +691,80 @@ static void show_settings_scope(struct app *app)
 	fplinux_ui_push(app->ui, screen);
 }
 
-static void save_settings(struct app *app, bool reset, size_t selected)
+static void load_settings(struct app *app)
 {
-	struct fplinux_ui_view_settings settings =
-		app->program_settings ? app->settings : app->defaults;
-	struct fplinux_ui_prefs *prefs =
-		app->program_settings ? app->program_prefs : app->prefs;
-	bool pointer = app->program_settings ? app->pointer_default :
-					       app->global_pointer_default;
-	bool ok = prefs != NULL;
+	app->defaults = fplinux_ui_view_settings_defaults();
+	if (app->prefs)
+		app->view_read_error =
+			fplinux_ui_view_settings_load(
+				&app->defaults, app->prefs, &app->defaults) ?
+				0 :
+				errno;
+	app->settings = app->defaults;
+	if (app->program_prefs)
+		app->program_prefs_read_error =
+			fplinux_ui_view_settings_load(&app->settings,
+						      app->program_prefs,
+						      &app->defaults) ?
+				0 :
+				errno;
+	app->global_pointer_default =
+		fplinux_ui_prefs_get_bool(app->prefs, "pointer-mode", false);
+	app->pointer_default =
+		fplinux_ui_prefs_get_bool(app->program_prefs, "pointer-mode",
+					  app->global_pointer_default);
+}
 
-	if (!ok)
-		errno = EIO;
-	if (reset) {
-		settings = app->defaults;
-		pointer = app->global_pointer_default;
-		ok = ok && fplinux_ui_view_settings_reset(prefs) &&
-		     fplinux_ui_prefs_remove(prefs, "pointer-mode");
-	} else {
-		if (app->setting_row == FPLINUX_UI_VIEW_SCALE)
-			settings.scale = selected;
-		else if (app->setting_row == FPLINUX_UI_VIEW_ROTATION)
-			settings.rotation = selected;
-		else
-			pointer = selected == 1;
-		if (!app->program_settings)
-			ok = ok &&
-			     fplinux_ui_view_settings_store(&settings, prefs);
-		else if (app->setting_row < 2)
-			ok = ok && fplinux_ui_view_settings_store_one(
-					   prefs, app->setting_row, selected);
-		if (!app->program_settings || app->setting_row == 2)
-			ok = ok && fplinux_ui_prefs_set_int(
-					   prefs, "pointer-mode", pointer);
+static bool store_settings(struct app *app, struct fplinux_ui_prefs *prefs,
+			   bool reset_all, size_t selected)
+{
+	if (reset_all)
+		return fplinux_ui_view_settings_reset(prefs) &&
+		       fplinux_ui_prefs_remove(prefs, "pointer-mode");
+	if (app->setting_row == SETTING_POINTER) {
+		if (selected == 2)
+			return fplinux_ui_prefs_remove(prefs, "pointer-mode");
+		return fplinux_ui_prefs_set_bool(prefs, "pointer-mode",
+						 selected == 1);
 	}
-	if (ok) {
-		app->pointer_default = pointer;
-		if (app->program_settings)
-			app->settings = settings;
-		else {
-			app->defaults = settings;
-			app->global_pointer_default = pointer;
-			app->settings = settings;
-			if (app->program_prefs) {
-				fplinux_ui_view_settings_load(
-					&app->settings, app->program_prefs,
-					&app->defaults);
-				app->pointer_default =
-					fplinux_ui_prefs_get_int(
-						app->program_prefs,
-						"pointer-mode",
-						app->global_pointer_default) ==
-					1;
+	if (selected == 3)
+		return fplinux_ui_view_settings_reset_one(prefs,
+							  app->setting_row);
+	return fplinux_ui_view_settings_store_one(prefs, app->setting_row,
+						  selected);
+}
+
+static void save_settings(struct app *app, bool reset_all, size_t selected)
+{
+	bool program = app->program_settings;
+	struct fplinux_ui_prefs **target = program ? &app->program_prefs :
+						     &app->prefs;
+	int error = 0;
+
+	if (*target) {
+		struct fplinux_ui_prefs *candidate =
+			reset_all ? fplinux_ui_prefs_copy(*target) : *target;
+
+		if (candidate &&
+		    store_settings(app, candidate, reset_all, selected)) {
+			if (reset_all) {
+				fplinux_ui_prefs_close(*target);
+				*target = candidate;
 			}
+			load_settings(app);
+			app->pointer_mode = app->pointer_available &&
+					    app->pointer_default;
+		} else {
+			error = errno ? errno : EIO;
+			if (reset_all)
+				fplinux_ui_prefs_close(candidate);
 		}
-		app->pointer_mode = app->pointer_available &&
-				    app->pointer_default;
+	} else {
+		error = program ? app->program_prefs_read_error :
+				  app->prefs_read_error;
 	}
-	show_settings(app, app->program_settings);
-	save_preferences(app, prefs, ok, app->program_settings);
+	show_settings(app, program);
+	save_preferences(app, *target, error, program);
 }
 
 static void settings_changed(struct fplinux_ui *ui,
@@ -744,9 +772,10 @@ static void settings_changed(struct fplinux_ui *ui,
 			     void *context)
 {
 	struct app *app = context;
+	size_t choices = app->setting_row == SETTING_POINTER ? 2 : 3;
 
 	if (list != app->settings_choice ||
-	    selected >= (app->setting_row == 2 ? 2U : 3U))
+	    selected >= choices + app->program_settings)
 		return;
 	app->settings_choice = NULL;
 	fplinux_ui_pop(ui);
@@ -760,10 +789,10 @@ static void open_settings_choice(struct app *app)
 	struct fplinux_ui_screen *list;
 
 	app->setting_row = fplinux_ui_list_get_focused(app->auxiliary);
-	if (app->setting_row < 2)
+	if (app->setting_row < SETTING_POINTER)
 		list = fplinux_ui_view_settings_choice_new(
 			app->ui, app->setting_row, &shown);
-	else if (app->setting_row == 2) {
+	else if (app->setting_row == SETTING_POINTER) {
 		bool pointer = app->program_settings ?
 				       app->pointer_default :
 				       app->global_pointer_default;
@@ -780,6 +809,8 @@ static void open_settings_choice(struct app *app)
 		return;
 	if (!list)
 		return;
+	if (app->program_settings)
+		fplinux_ui_list_append(list, _("Use default"), NULL);
 	add_command(app, list, CMD_BACK, FPLINUX_UI_COMMAND_BACK, NULL, 0,
 		    NULL);
 	fplinux_ui_screen_set_listener(list, screen_command, settings_changed,
@@ -1927,18 +1958,8 @@ static void start_engine_document(struct app *app)
 	app->program_prefs = fplinux_ui_program_prefs_open(
 		UI_ID, app->pending_document.state_key);
 	app->program_prefs_error = false;
-	app->settings = app->defaults;
-	app->pointer_default = app->global_pointer_default;
-	if (!app->program_prefs ||
-	    !fplinux_ui_view_settings_load(&app->settings, app->program_prefs,
-					   &app->defaults))
-		app->program_prefs_error = true;
-	if (app->program_prefs)
-		app->pointer_default =
-			fplinux_ui_prefs_get_int(app->program_prefs,
-						 "pointer-mode",
-						 app->global_pointer_default) ==
-			1;
+	app->program_prefs_read_error = app->program_prefs ? 0 : errno;
+	load_settings(app);
 	snprintf(app->filename, sizeof(app->filename), "%s",
 		 app->pending_document.name);
 	if (!waiting || getrlimit(RLIMIT_NOFILE, &limit) < 0)
@@ -2094,7 +2115,8 @@ static void finish_document(struct app *app,
 		}
 	} else if (status == FPLINUX_UI_DOCUMENT_ACCEPTED) {
 		saved.state = FPLINUX_STORAGE_UNPUBLISHED;
-		saved.error = EIO;
+		saved.error = app->prefs_read_error ? app->prefs_read_error :
+						      EIO;
 		app->prefs_error = true;
 	}
 	app->document_id = 0;
@@ -2216,13 +2238,22 @@ document_received(struct fplinux_ui *ui,
 	(void)ui;
 	if (app->document_id)
 		return result;
-	if (app->state_root_fd < 0) {
-		result.error = EIO;
-		return result;
-	}
 	if (!mre_document_prepare(&app->pending_document, request->path)) {
 		result.error = errno;
 		return result;
+	}
+	if (app->state_root_fd < 0) {
+		char state_path[PATH_MAX];
+
+		if (fplinux_ui_state_dir(UI_ID, state_path, sizeof(state_path)))
+			app->state_root_fd = open(
+				state_path, O_RDONLY | O_DIRECTORY |
+						    O_NOFOLLOW | O_CLOEXEC);
+		if (app->state_root_fd < 0) {
+			result.error = errno ? errno : EIO;
+			mre_document_release(&app->pending_document);
+			return result;
+		}
 	}
 	struct mre_vfs *preflight = mre_vfs_create(
 		app->pending_document.directory_fd, app->state_root_fd,
@@ -2474,11 +2505,11 @@ static void screen_command(struct fplinux_ui *ui,
 				if (!app->recent.count)
 					fplinux_ui_screen_remove_command(
 						screen, CMD_REMOVE);
-				save_preferences(
-					app, app->prefs,
-					fplinux_ui_recent_store(&app->recent,
-								app->prefs),
-					false);
+				bool stored = fplinux_ui_recent_store(
+					&app->recent, app->prefs);
+
+				save_preferences(app, app->prefs,
+						 stored ? 0 : errno, false);
 			}
 		} else if (app->auxiliary_kind == AUX_SETTINGS &&
 			   id == FPLINUX_UI_SELECT_COMMAND) {
@@ -2621,7 +2652,6 @@ int main(int argc, char **argv)
 		.description = "Open and run VXP programs.",
 	};
 	int result = fplinux_cli_parse(&cli, argc, argv);
-	char state_path[PATH_MAX];
 
 	if (result != FPLINUX_CLI_READY)
 		return result;
@@ -2636,23 +2666,10 @@ int main(int argc, char **argv)
 	fplinux_ui_set_close_handler(app.ui, prepare_close, &app);
 	fplinux_ui_set_storage_handler(app.ui, storage_result, &app);
 	app.ui_visible = fplinux_ui_is_visible(app.ui);
-	app.defaults = fplinux_ui_view_settings_defaults();
-	app.settings = app.defaults;
 	app.prefs = fplinux_ui_prefs_open(UI_ID);
-	if (app.prefs) {
-		if (!fplinux_ui_view_settings_load(&app.defaults, app.prefs,
-						   &app.settings))
-			app.prefs_error = true;
-		if (!fplinux_ui_recent_load(&app.recent, app.prefs))
-			app.prefs_error = true;
-		app.settings = app.defaults;
-		app.global_pointer_default =
-			fplinux_ui_prefs_get_int(app.prefs, "pointer-mode",
-						 0) == 1;
-		app.pointer_default = app.global_pointer_default;
-	} else {
-		app.prefs_error = true;
-	}
+	if (!app.prefs || !fplinux_ui_recent_load(&app.recent, app.prefs))
+		app.prefs_read_error = errno;
+	load_settings(&app);
 	const char *home = getenv("HOME");
 	if (!home || home[0] != '/' ||
 	    snprintf(app.home_path, sizeof(app.home_path), "%s/Files", home) >=
@@ -2660,13 +2677,9 @@ int main(int argc, char **argv)
 		result = -1;
 		goto cleanup;
 	}
-	if (fplinux_ui_state_dir(UI_ID, state_path, sizeof(state_path)))
-		app.state_root_fd =
-			open(state_path,
-			     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
 	app.tick = lv_timer_create(child_tick, 25, &app);
 	update_tick(&app);
-	if (!app.tick || app.state_root_fd < 0) {
+	if (!app.tick) {
 		result = -1;
 		goto cleanup;
 	}

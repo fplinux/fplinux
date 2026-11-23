@@ -177,6 +177,9 @@ msgstr "Выкл."
 msgid "Settings not saved"
 msgstr "Настройки не сохранены"
 
+msgid "Saving not confirmed"
+msgstr "Сохранение не подтверждено"
+
 msgid "Settings could not be loaded"
 msgstr "Не удалось загрузить настройки"
 

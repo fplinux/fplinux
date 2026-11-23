@@ -5,14 +5,16 @@
 #include <stdio.h>
 
 static const unsigned int cycle_values[] = { 1, 2, 3, 5, 10, 0 };
+static const unsigned int all_effects = SHOWCASE_EFFECT_SCREEN |
+					SHOWCASE_EFFECT_KEYPAD |
+					SHOWCASE_EFFECT_VIBRATION;
 
 static struct showcase_config defaults(void)
 {
 	return (struct showcase_config){
 		.renderer = ARMADA_RENDER_AUTO,
 		.cycles = 1,
-		.effects = SHOWCASE_EFFECT_SCREEN | SHOWCASE_EFFECT_KEYPAD |
-			   SHOWCASE_EFFECT_VIBRATION,
+		.effects = all_effects,
 		.fullscreen = true,
 	};
 }
@@ -36,20 +38,11 @@ const char *showcase_effect_name(unsigned int flag)
 	}
 }
 
-static long long preference(struct showcase_app *app, const char *key,
-			    long long fallback, long long minimum,
-			    long long maximum)
-{
-	long long value;
-
-	value = fplinux_ui_prefs_get_int(app->prefs, key, fallback);
-	return value >= minimum && value <= maximum ? value : fallback;
-}
-
 static unsigned int cycles_preference(struct showcase_app *app,
 				      unsigned int fallback)
 {
-	long long value = preference(app, "cycles", fallback, 0, 10);
+	long long value =
+		fplinux_ui_prefs_get_int(app->prefs, "cycles", fallback);
 
 	for (size_t index = 0;
 	     index < sizeof(cycle_values) / sizeof(cycle_values[0]); ++index)
@@ -66,30 +59,74 @@ void showcase_setup_load(struct showcase_app *app)
 	if (!app->prefs)
 		app->prefs_error = errno;
 	*config = defaults();
-	config->renderer = (enum armada_render_mode)preference(
-		app, "renderer", config->renderer, ARMADA_RENDER_AUTO,
-		ARMADA_RENDER_GPU);
-	config->fullscreen = preference(app, "fullscreen", 1, 0, 1);
-	config->effects =
-		(unsigned int)preference(app, "effects", config->effects, 0, 7);
+	config->renderer =
+		(enum armada_render_mode)fplinux_ui_prefs_get_int_range(
+			app->prefs, "renderer", config->renderer,
+			ARMADA_RENDER_AUTO, ARMADA_RENDER_GPU);
+	config->fullscreen = fplinux_ui_prefs_get_bool(app->prefs, "fullscreen",
+						       config->fullscreen);
+	config->effects = (unsigned int)fplinux_ui_prefs_get_int_range(
+		app->prefs, "effects", config->effects, 0, all_effects);
 	config->cycles = cycles_preference(app, config->cycles);
 }
 
-static void save(struct showcase_app *app)
+static bool prepare_preferences(struct showcase_app *app, bool reset)
 {
 	const struct showcase_config *config = &app->draft;
-	bool updated = app->prefs &&
-		       fplinux_ui_prefs_set_int(app->prefs, "renderer",
-						config->renderer) &&
-		       fplinux_ui_prefs_set_int(app->prefs, "fullscreen",
-						config->fullscreen) &&
-		       fplinux_ui_prefs_set_int(app->prefs, "cycles",
-						config->cycles) &&
-		       fplinux_ui_prefs_set_int(app->prefs, "effects",
-						config->effects);
+	struct fplinux_ui_prefs *candidate;
+	bool updated;
+	int error;
+
+	if (reset) {
+		if (!fplinux_ui_prefs_get(app->prefs, "renderer", NULL) &&
+		    !fplinux_ui_prefs_get(app->prefs, "fullscreen", NULL) &&
+		    !fplinux_ui_prefs_get(app->prefs, "cycles", NULL) &&
+		    !fplinux_ui_prefs_get(app->prefs, "effects", NULL))
+			return true;
+	} else if (fplinux_ui_prefs_get_int(app->prefs, "renderer", -1) ==
+			   config->renderer &&
+		   fplinux_ui_prefs_get_bool(app->prefs, "fullscreen",
+					     !config->fullscreen) ==
+			   config->fullscreen &&
+		   fplinux_ui_prefs_get_int(app->prefs, "cycles", -1) ==
+			   config->cycles &&
+		   fplinux_ui_prefs_get_int(app->prefs, "effects", -1) ==
+			   config->effects) {
+		return true;
+	}
+	candidate = fplinux_ui_prefs_copy(app->prefs);
+	if (!candidate)
+		return false;
+	if (reset)
+		updated = fplinux_ui_prefs_remove(candidate, "renderer") &&
+			  fplinux_ui_prefs_remove(candidate, "fullscreen") &&
+			  fplinux_ui_prefs_remove(candidate, "cycles") &&
+			  fplinux_ui_prefs_remove(candidate, "effects");
+	else
+		updated = fplinux_ui_prefs_set_int(candidate, "renderer",
+						   config->renderer) &&
+			  fplinux_ui_prefs_set_bool(candidate, "fullscreen",
+						    config->fullscreen) &&
+			  fplinux_ui_prefs_set_int(candidate, "cycles",
+						   config->cycles) &&
+			  fplinux_ui_prefs_set_int(candidate, "effects",
+						   config->effects);
+	if (!updated) {
+		error = errno;
+		fplinux_ui_prefs_close(candidate);
+		errno = error;
+		return false;
+	}
+	fplinux_ui_prefs_close(app->prefs);
+	app->prefs = candidate;
+	return true;
+}
+
+static void save(struct showcase_app *app, bool reset)
+{
 	struct fplinux_storage_result result;
 
-	result = updated ?
+	result = app->prefs && prepare_preferences(app, reset) ?
 			 fplinux_ui_prefs_save(app->prefs) :
 			 (struct fplinux_storage_result){
 				 .state = FPLINUX_STORAGE_UNPUBLISHED,
@@ -101,6 +138,12 @@ static void save(struct showcase_app *app)
 		char text[768];
 
 		app->save_warning = true;
+		if (result.state == FPLINUX_STORAGE_PUBLISHED_UNSYNCED) {
+			showcase_show_alert(app, FPLINUX_UI_ALERT_WARNING,
+					    _("Saving not confirmed"),
+					    fplinux_ui_storage_error(result));
+			return;
+		}
 		snprintf(text, sizeof(text),
 			 _("These settings apply for this session only.\n\n%s"),
 			 fplinux_ui_storage_error(result));
@@ -135,7 +178,7 @@ static void effects_changed(struct fplinux_ui *ui,
 	else
 		config->effects &= ~flag;
 	showcase_setup_refresh(app, false);
-	save(app);
+	save(app, false);
 }
 
 static void set_glyph(struct showcase_app *app, struct fplinux_ui_screen *list,
@@ -212,7 +255,7 @@ static void choice_changed(struct fplinux_ui *ui,
 	}
 	showcase_setup_refresh(app, false);
 	fplinux_ui_go_back(ui);
-	save(app);
+	save(app, false);
 }
 
 static void open_choice(struct showcase_app *app, size_t item)
@@ -279,7 +322,7 @@ static void command(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 	} else if (command_id == SHOWCASE_RESET) {
 		*config = defaults();
 		showcase_setup_refresh(app, true);
-		save(app);
+		save(app, true);
 	} else if (command_id == SHOWCASE_LAST_RESULT) {
 		showcase_show_result(app);
 	} else if (command_id == SHOWCASE_EFFECTS) {
@@ -396,6 +439,6 @@ bool showcase_setup_create(struct showcase_app *app)
 	if (!fplinux_ui_push(app->ui, app->setup))
 		return false;
 	if (app->prefs_error)
-		save(app);
+		save(app, false);
 	return true;
 }

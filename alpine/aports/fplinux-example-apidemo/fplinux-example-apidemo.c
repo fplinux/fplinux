@@ -545,7 +545,7 @@ static void handle_event(struct fplinux_ui *ui,
 		for (size_t i = 0; i < APIDEMO_COUNT(categories); i++)
 			if (categories[i]->visibility)
 				categories[i]->visibility(app, event->visible);
-		/* A hidden application may never be shown again: save. */
+		/* A hidden application may never be shown again: retry pending saves. */
 		if (!event->visible && app->prefs)
 			apidemo_save_prefs(app, false);
 		break;

@@ -45,6 +45,19 @@ struct fplinux_volume_snapshot {
 	struct fplinux_volume volumes[FPLINUX_VOLUME_MAX];
 };
 
+static inline bool
+fplinux_volumes_have_system_card(const struct fplinux_volume_snapshot *snapshot)
+{
+	for (size_t i = 0; i < snapshot->count; ++i) {
+		const struct fplinux_volume *volume = &snapshot->volumes[i];
+
+		if (volume->protection == FPLINUX_VOLUME_SYSTEM_ROOT ||
+		    volume->shared_system_files)
+			return true;
+	}
+	return false;
+}
+
 enum fplinux_volume_operation {
 	FPLINUX_VOLUME_REFRESH,
 	FPLINUX_VOLUME_CONNECT,

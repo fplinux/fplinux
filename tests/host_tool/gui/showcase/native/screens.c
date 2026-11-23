@@ -1114,6 +1114,29 @@ static void default_settings(struct capture *capture)
 	assert(capture->observed.rows == 4 && capture->observed.created == 0);
 }
 
+static void invalid_settings(struct capture *capture)
+{
+	expect_choice(capture, 1, 1);
+	expect_choice(capture, 2, 1);
+	expect_choice(capture, 3, 0);
+	focus_row(capture, 4);
+	press(capture, KEY_ENTER);
+	assert(capture->observed.rows == 3 && capture->observed.chosen == 7);
+	press(capture, KEY_F14);
+	wait_setup(capture);
+}
+
+static void reset_settings(struct capture *capture)
+{
+	expect_choice(capture, 1, 1);
+	assert(!strcmp(capture->left, "Options"));
+	press(capture, KEY_F13);
+	wait_action(capture, false, "Select");
+	press(capture, KEY_ENTER);
+	wait_setup(capture);
+	default_settings(capture);
+}
+
 static void activation_navigation(struct capture *capture)
 {
 	unsigned int created;
@@ -1209,6 +1232,10 @@ int main(int argc, char **argv)
 		restored_settings(&capture);
 	else if (!strcmp(scenario, "default-settings"))
 		default_settings(&capture);
+	else if (!strcmp(scenario, "invalid-effects"))
+		invalid_settings(&capture);
+	else if (!strcmp(scenario, "reset-settings"))
+		reset_settings(&capture);
 	else if (!strcmp(scenario, "activation"))
 		activation_navigation(&capture);
 	else if (!strcmp(scenario, "restored-effects"))

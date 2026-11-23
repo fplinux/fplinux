@@ -49,6 +49,7 @@ struct fplinux_ui_file_picker {
 	struct picker_folder *pending;
 	struct fplinux_volume_snapshot volumes;
 	struct fplinux_volume_snapshot shown_volumes;
+	const char *home_detail;
 	fplinux_ui_file_picker_cb callback;
 	void *context;
 	enum fplinux_ui_file_picker_mode mode;
@@ -547,11 +548,8 @@ static const char *home_detail(const struct fplinux_volume_snapshot *snapshot)
 {
 	if (!snapshot->home_persistent)
 		return _("Temporary: lost after reboot");
-	for (size_t i = 0; i < snapshot->count; i++) {
-		if (snapshot->volumes[i].protection ==
-		    FPLINUX_VOLUME_SYSTEM_ROOT)
-			return _("On the memory card");
-	}
+	if (fplinux_volumes_have_system_card(snapshot))
+		return _("On the memory card");
 	return _("Home directory");
 }
 
@@ -563,14 +561,14 @@ static void fill_places(struct fplinux_ui_file_picker *picker)
 
 	if (!fplinux_ui_list_size(screen)) {
 		fplinux_ui_list_append(screen, _("My files"),
-				       home_detail(&picker->volumes));
+				       picker->home_detail);
 		fplinux_ui_list_set_icon(screen, 0,
 					 fplinux_ui_glyph(picker->ui, "folder",
 							  FPLINUX_UI_GLYPH_ROW),
 					 FPLINUX_UI_LIST_ICON_IMAGE);
 	} else {
 		fplinux_ui_list_set(screen, 0, _("My files"),
-				    home_detail(&picker->volumes));
+				    picker->home_detail);
 	}
 	for (row = 1; (volume = place_volume(picker, &picker->volumes, row));
 	     row++) {
@@ -784,6 +782,9 @@ void fplinux_ui_file_picker_storage_result(
 	if (own)
 		picker->storage_request = 0;
 	picker->volumes = result->snapshot;
+	/* A failed scan can leave the same snapshot as a RAM home. */
+	if (!result->error)
+		picker->home_detail = home_detail(&result->snapshot);
 	if (own && picker->card_read_failed) {
 		picker->card_read_failed = false;
 		if (picker->folder && picker->folder->volume_id &&

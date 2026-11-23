@@ -796,6 +796,92 @@ static void test_pending_sync_saves_latest_values(void)
 	fplinux_ui_prefs_close(prefs);
 }
 
+static void test_typed_preferences_and_reset(void)
+{
+	struct fplinux_ui_prefs *first, *second;
+	char directory[PATH_MAX];
+
+	assert(setenv("XDG_STATE_HOME", root, 1) == 0);
+	first = fplinux_ui_prefs_open("org.fplinux.first");
+	second = fplinux_ui_prefs_open("org.fplinux.second");
+	assert(first && second);
+	assert(fplinux_ui_prefs_get_bool(first, "visible", true));
+	assert(!fplinux_ui_prefs_get_bool(second, "visible", false));
+	assert(fplinux_ui_prefs_get_int_range(first, "count", 8, 2, 10) == 8);
+	assert(snprintf(directory, sizeof(directory), "%s/fplinux", root) <
+	       (int)sizeof(directory));
+	assert(access(directory, F_OK) == -1 && errno == ENOENT);
+
+	assert(fplinux_ui_prefs_set_bool(first, "visible", false));
+	assert(fplinux_ui_prefs_set_int(first, "count", 2));
+	assert(fplinux_ui_prefs_set_bool(second, "visible", true));
+	assert(fplinux_ui_prefs_set_int(second, "count", 10));
+	assert_durable(first);
+	assert_durable(second);
+	fplinux_ui_prefs_close(first);
+	fplinux_ui_prefs_close(second);
+
+	first = fplinux_ui_prefs_open("org.fplinux.first");
+	second = fplinux_ui_prefs_open("org.fplinux.second");
+	assert(first && second);
+	assert(!fplinux_ui_prefs_get_bool(first, "visible", true));
+	assert(!strcmp(fplinux_ui_prefs_get(first, "visible", ""), "0"));
+	assert(fplinux_ui_prefs_get_bool(second, "visible", false));
+	assert(fplinux_ui_prefs_get_int_range(first, "count", 8, 2, 10) == 2);
+	assert(fplinux_ui_prefs_get_int_range(second, "count", 8, 2, 10) == 10);
+	assert(fplinux_ui_prefs_get_int_range(second, "count", 8, 2, 9) == 8);
+	assert(fplinux_ui_prefs_remove(first, "visible"));
+	assert_durable(first);
+	fplinux_ui_prefs_close(first);
+	first = fplinux_ui_prefs_open("org.fplinux.first");
+	assert(first);
+	assert(fplinux_ui_prefs_get(first, "visible", NULL) == NULL);
+	assert(fplinux_ui_prefs_get_bool(first, "visible", true));
+	assert(fplinux_ui_prefs_get_int_range(first, "count", 8, 2, 10) == 2);
+	assert(fplinux_ui_prefs_set_int(first, "visible", 2));
+	assert(!fplinux_ui_prefs_get_bool(first, "visible", false));
+	assert(fplinux_ui_prefs_set(first, "count", "eight"));
+	assert(fplinux_ui_prefs_get_int_range(first, "count", 8, 2, 10) == 8);
+	fplinux_ui_prefs_close(first);
+	fplinux_ui_prefs_close(second);
+}
+
+static void test_preference_candidates_keep_pending_sync(void)
+{
+	struct fplinux_ui_prefs *prefs = prepare_saved_preferences();
+	struct fplinux_ui_prefs *candidate;
+	char buffer[32];
+	ino_t original, published;
+
+	original = file_inode();
+	candidate = fplinux_ui_prefs_copy(prefs);
+	assert(candidate);
+	assert(fplinux_ui_prefs_set(candidate, "value", "unused"));
+	assert(!fplinux_ui_prefs_set(candidate, "invalid key", "ignored"));
+	fplinux_ui_prefs_close(candidate);
+	assert_durable(prefs);
+	assert(file_inode() == original);
+	assert(read_file(buffer, sizeof(buffer)) > 0);
+	assert(!strcmp(buffer, "value=old\n"));
+
+	assert(fplinux_ui_prefs_set(prefs, "value", "new"));
+	sync_failure = SYNC_DIRECTORY_FAILS;
+	assert_save_error(prefs, FPLINUX_STORAGE_PUBLISHED_UNSYNCED, EIO);
+	published = file_inode();
+	candidate = fplinux_ui_prefs_copy(prefs);
+	assert(candidate);
+	fplinux_ui_prefs_close(prefs);
+	assert_save_error(candidate, FPLINUX_STORAGE_PUBLISHED_UNSYNCED, EIO);
+	assert(file_inode() == published);
+	sync_failure = SYNC_SUCCEEDS;
+	assert_durable(candidate);
+	assert(file_inode() == published);
+	assert(read_file(buffer, sizeof(buffer)) > 0);
+	assert(!strcmp(buffer, "value=new\n"));
+	assert_no_temporary();
+	fplinux_ui_prefs_close(candidate);
+}
+
 static bool run_scenario(const char *scenario)
 {
 	if (!strcmp(scenario, "read-only-mkdir"))
@@ -826,6 +912,10 @@ static bool run_scenario(const char *scenario)
 		test_new_directory_sync_retains_parent_retry();
 	else if (!strcmp(scenario, "pending-sync-latest"))
 		test_pending_sync_saves_latest_values();
+	else if (!strcmp(scenario, "typed-reset"))
+		test_typed_preferences_and_reset();
+	else if (!strcmp(scenario, "candidate-sync"))
+		test_preference_candidates_keep_pending_sync();
 	else
 		return false;
 	return true;

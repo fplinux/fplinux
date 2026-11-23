@@ -21,6 +21,7 @@ typedef struct lv_layer {
 	int unused;
 } lv_layer_t;
 typedef struct lv_draw_buf lv_draw_buf_t;
+typedef struct lv_image_dsc lv_image_dsc_t;
 typedef struct lv_obj lv_obj_t;
 typedef struct lv_event lv_event_t;
 typedef struct lv_timer lv_timer_t;

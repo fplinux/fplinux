@@ -50,6 +50,7 @@ struct capture {
 	/* A refresh held until the scenario chooses its result and delivery. */
 	bool hold_refresh;
 	uint32_t refresh_serial;
+	bool expect_unknown_home;
 	const char *picker_pending_operation;
 	bool hold_eject;
 	uint32_t eject_serial;
@@ -156,6 +157,13 @@ static void pump(struct capture *capture)
 			     sizeof(observation), MSG_DONTWAIT)) > 0) {
 		assert(bytes == (ssize_t)sizeof(observation));
 		capture->observed = observation;
+		if (capture->expect_unknown_home &&
+		    has_label(capture, "My files")) {
+			assert(!has_label(capture,
+					  "Temporary: lost after reboot"));
+			assert(!has_label(capture, "Home directory"));
+			assert(!has_label(capture, "On the memory card"));
+		}
 		if (capture->recording)
 			record_frame(capture);
 	}
@@ -960,18 +968,12 @@ static void shared_card(struct capture *capture, bool picker)
 	const char *shared = word(capture, "Shared files", "Общие файлы");
 	const char *connected = word(capture, "Connected",
 				     picker ? "Подключено" : "Подключены");
-	struct fplinux_volume *volume = &capture->volumes.volumes[1];
+	struct fplinux_volume *volume = &capture->volumes.volumes[0];
 
 	capture->volumes = (struct fplinux_volume_snapshot){
-		.count = 2,
+		.count = 1,
 		.home_persistent = true,
 		.volumes = {
-			{
-				.id = 7,
-				.state = FPLINUX_VOLUME_PROTECTED,
-				.protection = FPLINUX_VOLUME_SYSTEM_ROOT,
-				.label = "FPLROOT",
-			},
 			{
 				.id = 11,
 				.shared_system_files = true,
@@ -1048,6 +1050,41 @@ static void wait_refresh_request(struct capture *capture)
 	while (!capture->refresh_serial && fplinux_ui_frame_now_ms() < deadline)
 		pump(capture);
 	assert(capture->refresh_serial);
+}
+
+static void home_storage_detail(struct capture *capture, const char *storage)
+{
+	const char *detail = "Temporary: lost after reboot";
+	size_t rows = 1;
+
+	wait_refresh_request(capture);
+	assert(has_label(capture, "My files"));
+	assert(capture->observed.count == 1 && capture->observed.focused == 0);
+	assert(!strcmp(capture->centre, "Open"));
+	if (!strcmp(storage, "storage-home-system")) {
+		capture->volumes = (struct fplinux_volume_snapshot){
+			.count = 1,
+			.home_persistent = true,
+			.volumes = { { .id = 7,
+				       .state = FPLINUX_VOLUME_AVAILABLE,
+				       .shared_system_files = true,
+				       .label = "FPLBOOT" } },
+		};
+		detail = "On the memory card";
+		rows = 2;
+	} else if (!strcmp(storage, "storage-home-persistent")) {
+		capture->volumes.home_persistent = true;
+		detail = "Home directory";
+	} else {
+		assert(!strcmp(storage, "storage-home-ram"));
+	}
+	capture->expect_unknown_home = false;
+	deliver_refresh(capture);
+	wait_conflict_list(capture, detail, rows, 0);
+	if (rows == 2)
+		assert(has_label(capture, "Shared files"));
+	close_and_reap(capture);
+	puts("places-home: the first storage reply supplies the My files detail");
 }
 
 static void copy_conflict_keeps_refresh(struct capture *capture)
@@ -1554,8 +1591,11 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[9], "picker-refresh-join"))
 			capture.picker_pending_operation = "refresh";
 		capture.gate_copy = !strcmp(argv[9], "conflict-refresh");
+		capture.expect_unknown_home = !strncmp(
+			argv[9], "storage-home-", sizeof("storage-home-") - 1);
 		capture.hold_refresh = capture.picker_pending_operation ||
-				       capture.gate_copy;
+				       capture.gate_copy ||
+				       capture.expect_unknown_home;
 	}
 	capture.slow_reads = argc == 10 && (!strcmp(argv[9], "slow") ||
 					    !strcmp(argv[9], "picker-slow"));
@@ -1566,8 +1606,10 @@ int main(int argc, char **argv)
 		assert(pipe(capture.copy_gate) == 0);
 	start(&capture, argv);
 	if (argc == 10) {
-		if (!strcmp(argv[9], "shared-card") ||
-		    !strcmp(argv[9], "picker-shared-card"))
+		if (capture.expect_unknown_home)
+			home_storage_detail(&capture, argv[9]);
+		else if (!strcmp(argv[9], "shared-card") ||
+			 !strcmp(argv[9], "picker-shared-card"))
 			shared_card(&capture,
 				    !strcmp(argv[9], "picker-shared-card"));
 		else if (!strcmp(argv[9], "picker-error"))
@@ -1698,7 +1740,8 @@ int main(int argc, char **argv)
 	press(&capture, KEY_ENTER);
 	wait_label(&capture, "b-dir", false);
 	assert(capture.observed.count == 2);
-	assert(!strcmp(capture.left, word(&capture, "Copy here", "Копировать")));
+	assert(!strcmp(capture.left,
+		       word(&capture, "Copy here", "Копировать")));
 	assert(!strcmp(capture.centre, word(&capture, "Open", "Открыть")));
 	save_frame(&capture, "files-destination");
 	move_to(&capture, 1);

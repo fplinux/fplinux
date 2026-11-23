@@ -10,6 +10,7 @@ typedef uint32_t lv_color_t;
 typedef uint8_t lv_opa_t;
 typedef int lv_border_side_t;
 typedef struct lv_draw_buf lv_draw_buf_t;
+typedef struct lv_image_dsc lv_image_dsc_t;
 typedef struct lv_font {
 	int line_height;
 } lv_font_t;

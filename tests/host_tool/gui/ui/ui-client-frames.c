@@ -281,17 +281,19 @@ static void expect_dotted_legend(lv_obj_t *label, const char *legend)
 	assert(legend_width(longer) > lv_obj_get_content_width(label));
 }
 
-static void expect_softkey_slots(lv_obj_t *bar)
+static void expect_softkey_slots(lv_obj_t *bar, bool has_centre)
 {
 	/* The 240x320 profile has 8-pixel margins and gaps. */
-	static const struct {
-		int left, right;
-		lv_text_align_t align;
-	} slots[] = {
-		{ 8, 76, LV_TEXT_ALIGN_LEFT },
-		{ 85, 154, LV_TEXT_ALIGN_CENTER },
-		{ 163, 231, LV_TEXT_ALIGN_RIGHT },
+	static const int thirds[3][2] = { { 8, 69 }, { 85, 70 }, { 163, 69 } };
+	static const int halves[3][2] = { { 8, 108 },
+					  { 120, 0 },
+					  { 124, 108 } };
+	static const lv_text_align_t aligns[] = {
+		LV_TEXT_ALIGN_LEFT,
+		LV_TEXT_ALIGN_CENTER,
+		LV_TEXT_ALIGN_RIGHT,
 	};
+	const int (*slots)[2] = has_centre ? thirds : halves;
 	lv_area_t bar_area;
 
 	lv_obj_update_layout(bar);
@@ -303,9 +305,10 @@ static void expect_softkey_slots(lv_obj_t *bar)
 		lv_area_t area;
 
 		lv_obj_get_coords(label, &area);
-		assert(area.x1 == slots[i].left && area.x2 == slots[i].right);
+		assert(area.x1 == slots[i][0]);
+		assert(lv_obj_get_width(label) == slots[i][1]);
 		assert(abs(area.y1 + area.y2 - bar_area.y1 - bar_area.y2) <= 1);
-		assert(lv_obj_get_style_text_align(label, 0) == slots[i].align);
+		assert(lv_obj_get_style_text_align(label, 0) == aligns[i]);
 	}
 }
 
@@ -314,36 +317,51 @@ static void create_softkeys(struct fplinux_ui *ui,
 {
 	const char *long_legends[] = { "Tasks and windows",
 				       "Applications and settings",
-				       "Information panel" };
+				       "Information and help panel" };
 	const char *legends[] = { "Tasks", "Menu", "Back" };
 	struct fplinux_ui_screen *canvas = fplinux_ui_canvas_new(ui, NULL);
 	lv_obj_t *bar;
 
 	assert(canvas);
 	fplinux_ui_push(ui, canvas);
-	bar = fplinux_ui_softkey_bar_create(ui, fplinux_ui_canvas_object(canvas));
+	bar = fplinux_ui_softkey_bar_create(ui,
+					    fplinux_ui_canvas_object(canvas));
 	assert(bar);
 	application->softkeys = bar;
-	assert(fplinux_ui_softkey_bar_set(ui, bar, long_legends[0], "Menu", ""));
-	expect_softkey_slots(bar);
+	assert(fplinux_ui_softkey_bar_set(ui, bar, long_legends[0], "Menu",
+					  ""));
+	expect_softkey_slots(bar, true);
 	expect_dotted_legend(lv_obj_get_child(bar, 0), long_legends[0]);
 	assert(!strcmp(lv_label_get_text(lv_obj_get_child(bar, 1)), "Menu"));
 	assert(!lv_label_get_text(lv_obj_get_child(bar, 2))[0]);
 
 	assert(fplinux_ui_softkey_bar_set(ui, bar, long_legends[0],
 					  long_legends[1], long_legends[2]));
-	expect_softkey_slots(bar);
+	expect_softkey_slots(bar, true);
 	for (int i = 0; i < 3; ++i)
 		expect_dotted_legend(lv_obj_get_child(bar, i), long_legends[i]);
 
-	assert(fplinux_ui_softkey_bar_set(ui, bar, "", NULL, ""));
-	expect_softkey_slots(bar);
+	assert(fplinux_ui_softkey_bar_set(ui, bar, "Move here", NULL,
+					  long_legends[2]));
+	expect_softkey_slots(bar, false);
+	assert(!strcmp(lv_label_get_text(lv_obj_get_child(bar, 0)),
+		       "Move here"));
+	assert(!lv_label_get_text(lv_obj_get_child(bar, 1))[0]);
+	expect_dotted_legend(lv_obj_get_child(bar, 2), long_legends[2]);
+
+	assert(fplinux_ui_softkey_bar_set(ui, bar, "Move here", "Menu",
+					  long_legends[2]));
+	expect_softkey_slots(bar, true);
+	expect_dotted_legend(lv_obj_get_child(bar, 2), long_legends[2]);
+
+	assert(fplinux_ui_softkey_bar_set(ui, bar, "", "", ""));
+	expect_softkey_slots(bar, false);
 	for (int i = 0; i < 3; ++i)
 		assert(!lv_label_get_text(lv_obj_get_child(bar, i))[0]);
 
 	assert(fplinux_ui_softkey_bar_set(ui, bar, legends[0], legends[1],
 					  legends[2]));
-	expect_softkey_slots(bar);
+	expect_softkey_slots(bar, true);
 	for (int i = 0; i < 3; ++i)
 		assert(!strcmp(lv_label_get_text(lv_obj_get_child(bar, i)),
 			       legends[i]));

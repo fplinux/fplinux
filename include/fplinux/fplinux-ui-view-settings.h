@@ -6,8 +6,8 @@
 #include <stddef.h>
 
 #include "fplinux-rgb565.h"
+#include "fplinux-ui-prefs.h"
 
-struct fplinux_ui_prefs;
 struct fplinux_ui;
 struct fplinux_ui_screen;
 
@@ -22,7 +22,8 @@ enum fplinux_ui_view_setting {
 };
 
 struct fplinux_ui_view_settings fplinux_ui_view_settings_defaults(void);
-/* Missing fields inherit defaults. Invalid stored settings return false. */
+/* Missing or invalid fields inherit defaults independently. An invalid
+ * view-settings object returns false with defaults in settings. */
 bool fplinux_ui_view_settings_load(
 	struct fplinux_ui_view_settings *settings,
 	const struct fplinux_ui_prefs *prefs,
@@ -35,6 +36,8 @@ bool fplinux_ui_view_settings_store(
 bool fplinux_ui_view_settings_store_one(struct fplinux_ui_prefs *prefs,
 					enum fplinux_ui_view_setting setting,
 					size_t selected);
+bool fplinux_ui_view_settings_reset_one(struct fplinux_ui_prefs *prefs,
+					enum fplinux_ui_view_setting setting);
 bool fplinux_ui_view_settings_reset(struct fplinux_ui_prefs *prefs);
 
 /* The first two rows are indexed by fplinux_ui_view_setting. */
@@ -44,9 +47,5 @@ struct fplinux_ui_screen *fplinux_ui_view_settings_list_new(
 struct fplinux_ui_screen *fplinux_ui_view_settings_choice_new(
 	struct fplinux_ui *ui, enum fplinux_ui_view_setting setting,
 	const struct fplinux_ui_view_settings *settings);
-
-/* identity_key is the runtime's lowercase SHA-256 program identity. */
-struct fplinux_ui_prefs *
-fplinux_ui_program_prefs_open(const char *app_id, const char *identity_key);
 
 #endif

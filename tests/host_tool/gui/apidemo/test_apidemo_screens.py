@@ -362,6 +362,7 @@ def test_actual_softkey_preview_draws_its_bar_only_in_full_screen_and_back_leave
         # No bar of its own: only the hint's viewport and the hint are shown.
         assert len(objects) == 2, (name, objects)
         assert tuple(objects[hint["parent"]]["bounds"]) == canvas, name
+        assert frame["legend_bar"] == [0, 0, 0, 0], name
     end = phase("end")
     hint = next(item for item in end["canvas_objects"] if item["text"] == hint_text)
     viewport = end["canvas_objects"][hint["parent"]]["content"]
@@ -381,12 +382,18 @@ def test_actual_softkey_preview_draws_its_bar_only_in_full_screen_and_back_leave
     assert full[:3] == [0, canvas[1], screen[0]]
     bar_x, bar_top, bar_width, bar_height = fullscreen["legend_bar"]
     assert (bar_x, bar_width) == (0, screen[0])
+    assert bar_height > 0
     assert bar_top + bar_height == screen[1]
     assert bar_top == full[1] + full[3]
     objects = fullscreen["canvas_objects"]
-    assert fullscreen["legends"] == (
-        ["Опции", "Вернуть", "Назад"] if russian else ["Options", "Restore", "Back"]
-    )
+    # The native peer checks the full command labels sent by the app.
+    # The rendered centre label has to fit its fixed slot.
+    if russian:
+        centre = {128: "Верн...", 176: "Верну..."}.get(screen[0], "Вернуть")
+        assert fullscreen["legends"] == ["Опции", centre, "Назад"]
+    else:
+        centre = "Rest..." if screen[0] == 128 else "Restore"
+        assert fullscreen["legends"] == ["Options", centre, "Back"]
     assert fullscreen["legends_fit"]
     hint = next(item for item in objects if item["text"] == hint_text)
     assert objects[hint["parent"]]["bounds"] == full
@@ -518,11 +525,48 @@ def test_actual_apidemo_preferences_distinguish_memory_file_and_confirmed_save(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.endswith(
-        "apidemo-storage: memory differs from file after ENOSPC; autosave has no modal spam; "
-        "published sync failure remains unconfirmed; retry reopens 2\n"
+        "apidemo-storage: failed preparation preserved the file through hide and close; "
+        "retry confirmed the published file without replacing it\n"
     )
     preferences = tmp_path / "state/fplinux/org.fplinux.example.apidemo/preferences"
-    assert "locale.count=2\n" in preferences.read_text(encoding="utf-8")
+    saved = dict(
+        line.split("=", 1) for line in preferences.read_text(encoding="utf-8").splitlines()
+    )
+    assert saved == {"locale.name": "BASE", "locale.count": "2", "locale.format-errors": "1"}
+
+
+def test_actual_apidemo_preferences_cancel_and_reset_preserve_other_values(
+    apidemo_native: Path, tmp_path: Path
+) -> None:
+    preferences = tmp_path / "state/fplinux/org.fplinux.example.apidemo/preferences"
+    preferences.parent.mkdir(mode=0o700, parents=True)
+    preferences.write_text("locale.name=KEPT\nlocale.count=99\nunrelated=keep\n", encoding="utf-8")
+
+    result = run_process(
+        [
+            str(apidemo_native / "apidemo-screens"),
+            "240",
+            "320",
+            str(apidemo_native / "apidemo"),
+            str(SCREENS / "apidemo-keyboard.xkb"),
+            str(tmp_path / "session.sock"),
+            str(tmp_path),
+            "en",
+            "preferences-round-trip",
+        ],
+        name="actual API Demos preferences cancel, restart and key reset",
+        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.endswith(
+        "apidemo-preferences: cancel kept the existing file; count and bool survived restart; "
+        "reset kept the name and count\n"
+    )
+    saved = dict(
+        line.split("=", 1) for line in preferences.read_text(encoding="utf-8").splitlines()
+    )
+    assert saved == {"locale.name": "KEPT", "locale.count": "1", "unrelated": "keep"}
 
 
 @pytest.mark.parametrize(

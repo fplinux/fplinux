@@ -3492,7 +3492,8 @@ bool fplinux_ui_softkey_bar_set(struct fplinux_ui *ui, lv_obj_t *bar,
 	}
 	lv_obj_update_layout(bar);
 	fplinux_softkey_layout(lv_obj_get_width(bar), ui->spec->legend_margin,
-			       ui->spec->legend_gap, boxes);
+			       ui->spec->legend_gap, legends[1][0] != '\0',
+			       boxes);
 	for (int i = 0; i < 3; ++i) {
 		lv_obj_t *label = lv_obj_get_child(bar, i);
 		const char *shown = boxes[i].width ? legends[i] : "";

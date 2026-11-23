@@ -49,13 +49,29 @@ struct snake_app {
 static void refresh(struct snake_app *app);
 static void show_pause(struct snake_app *app);
 
-/* The preferences keep the scores in memory until they are saved. */
 static bool store_scores(struct snake_app *app)
 {
-	return fplinux_ui_prefs_set_int(app->prefs, "last_score",
-					app->played ? app->snake.score :
-						      app->previous_score) &&
-	       fplinux_ui_prefs_set_int(app->prefs, "best", app->snake.best);
+	unsigned int last = app->played ? app->snake.score :
+					  app->previous_score;
+	struct fplinux_ui_prefs *candidate;
+	int error;
+
+	if (fplinux_ui_prefs_get_int(app->prefs, "last_score", -1) == last &&
+	    fplinux_ui_prefs_get_int(app->prefs, "best", -1) == app->snake.best)
+		return true;
+	candidate = fplinux_ui_prefs_copy(app->prefs);
+	if (!candidate)
+		return false;
+	if (!fplinux_ui_prefs_set_int(candidate, "last_score", last) ||
+	    !fplinux_ui_prefs_set_int(candidate, "best", app->snake.best)) {
+		error = errno;
+		fplinux_ui_prefs_close(candidate);
+		errno = error;
+		return false;
+	}
+	fplinux_ui_prefs_close(app->prefs);
+	app->prefs = candidate;
+	return true;
 }
 
 static void save_scores(struct snake_app *app)
@@ -84,14 +100,14 @@ static void save_scores(struct snake_app *app)
 
 static void load_scores(struct snake_app *app)
 {
-	long long score = fplinux_ui_prefs_get_int(app->prefs, "last_score", 0);
-	long long best = fplinux_ui_prefs_get_int(app->prefs, "best", 0);
+	const long long maximum = FPLINUX_SNAKE_MAX_CELLS - 3;
+	long long score = fplinux_ui_prefs_get_int_range(
+		app->prefs, "last_score", 0, 0, maximum);
+	long long best = fplinux_ui_prefs_get_int_range(app->prefs, "best", 0,
+							0, maximum);
 
-	if (score >= 0 && score <= FPLINUX_SNAKE_MAX_CELLS - 3 && best >= 0 &&
-	    best <= FPLINUX_SNAKE_MAX_CELLS - 3) {
-		app->previous_score = (unsigned int)score;
-		app->snake.best = (unsigned int)(best > score ? best : score);
-	}
+	app->previous_score = (unsigned int)score;
+	app->snake.best = (unsigned int)(best > score ? best : score);
 }
 
 /*

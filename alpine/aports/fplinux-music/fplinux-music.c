@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <libintl.h>
+#include <limits.h>
 #include <linux/input-event-codes.h>
 #include <poll.h>
 #include <stdio.h>
@@ -720,27 +721,61 @@ static void redraw(struct music_app *app)
 	app->commands_ready = true;
 }
 
+static bool prepare_preferences(struct music_app *app)
+{
+	const char *track = file_name(app->path);
+	struct fplinux_ui_prefs *candidate;
+	long long position;
+	int error;
+
+	if (app->position_ms > LLONG_MAX) {
+		errno = ERANGE;
+		return false;
+	}
+	position = (long long)app->position_ms;
+	if (!strcmp(fplinux_ui_prefs_get(app->prefs, "source", ""),
+		    app->source) &&
+	    !strcmp(fplinux_ui_prefs_get(app->prefs, "track", ""), track) &&
+	    fplinux_ui_prefs_get_bool(app->prefs, "folder",
+				      !app->source_folder) ==
+		    app->source_folder &&
+	    fplinux_ui_prefs_get_int(app->prefs, "position_ms", -1) ==
+		    position &&
+	    fplinux_ui_prefs_get_int(app->prefs, "repeat", -1) == app->repeat)
+		return true;
+	candidate = fplinux_ui_prefs_copy(app->prefs);
+	if (!candidate)
+		return false;
+	if (!fplinux_ui_prefs_set(candidate, "source", app->source) ||
+	    !fplinux_ui_prefs_set(candidate, "track", track) ||
+	    !fplinux_ui_prefs_set_bool(candidate, "folder",
+				       app->source_folder) ||
+	    !fplinux_ui_prefs_set_int(candidate, "position_ms", position) ||
+	    !fplinux_ui_prefs_set_int(candidate, "repeat", app->repeat)) {
+		error = errno;
+		fplinux_ui_prefs_close(candidate);
+		errno = error;
+		return false;
+	}
+	fplinux_ui_prefs_close(app->prefs);
+	app->prefs = candidate;
+	return true;
+}
+
 static void save(struct music_app *app)
 {
+	struct fplinux_storage_result result;
+
 	if (!app->prefs)
 		return;
 	app->last_save_ms = fplinux_ui_now_ms();
 	app->position_ms = played_ms(app);
-	bool updated =
-		fplinux_ui_prefs_set(app->prefs, "source", app->source) &&
-		fplinux_ui_prefs_set(app->prefs, "track",
-				     file_name(app->path)) &&
-		fplinux_ui_prefs_set_int(app->prefs, "folder",
-					 app->source_folder) &&
-		fplinux_ui_prefs_set_int(app->prefs, "position_ms",
-					 (long long)app->position_ms) &&
-		fplinux_ui_prefs_set_int(app->prefs, "repeat", app->repeat);
-	struct fplinux_storage_result result =
-		updated ? fplinux_ui_prefs_save(app->prefs) :
-			  (struct fplinux_storage_result){
-				  .state = FPLINUX_STORAGE_UNPUBLISHED,
-				  .error = errno
-			  };
+	result = prepare_preferences(app) ?
+			 fplinux_ui_prefs_save(app->prefs) :
+			 (struct fplinux_storage_result){
+				 .state = FPLINUX_STORAGE_UNPUBLISHED,
+				 .error = errno
+			 };
 	if (result.state == FPLINUX_STORAGE_DURABLE)
 		app->save_warning = false;
 	if (result.state != FPLINUX_STORAGE_DURABLE && !app->closing &&
@@ -748,7 +783,9 @@ static void save(struct music_app *app)
 		app->save_warning = true;
 		struct fplinux_ui_screen *alert = fplinux_ui_alert_new(
 			app->ui, FPLINUX_UI_ALERT_WARNING,
-			_("Settings not saved"),
+			result.state == FPLINUX_STORAGE_PUBLISHED_UNSYNCED ?
+				_("Saving not confirmed") :
+				_("Settings not saved"),
 			fplinux_ui_storage_error(result), 0);
 		if (alert)
 			fplinux_ui_push(app->ui, alert);
@@ -1157,18 +1194,18 @@ int main(int argc, char **argv)
 		goto fail;
 	app.prefs = fplinux_ui_prefs_open(APP_ID);
 	if (app.prefs) {
-		long long repeat =
-			fplinux_ui_prefs_get_int(app.prefs, "repeat", 0);
-		if (repeat >= MUSIC_REPEAT_OFF && repeat <= MUSIC_REPEAT_ONE)
-			app.repeat = (enum music_repeat)repeat;
 		const char *source =
 			fplinux_ui_prefs_get(app.prefs, "source", "");
-		long long position =
-			fplinux_ui_prefs_get_int(app.prefs, "position_ms", 0);
+		long long position = fplinux_ui_prefs_get_int_range(
+			app.prefs, "position_ms", 0, 0, LLONG_MAX);
 		const char *track =
 			fplinux_ui_prefs_get(app.prefs, "track", "");
 		bool folder =
-			fplinux_ui_prefs_get_int(app.prefs, "folder", 0) != 0;
+			fplinux_ui_prefs_get_bool(app.prefs, "folder", false);
+
+		app.repeat = (enum music_repeat)fplinux_ui_prefs_get_int_range(
+			app.prefs, "repeat", MUSIC_REPEAT_OFF, MUSIC_REPEAT_OFF,
+			MUSIC_REPEAT_ONE);
 		if (source[0] && strlen(source) < sizeof(app.source)) {
 			strcpy(app.source, source);
 			app.source_folder = folder;
@@ -1181,7 +1218,7 @@ int main(int argc, char **argv)
 			} else {
 				strcpy(app.path, source);
 			}
-			app.position_ms = position > 0 ? (uint64_t)position : 0;
+			app.position_ms = (uint64_t)position;
 			begin_open(&app, source, folder, track, app.position_ms,
 				   false, MUSIC_REPLACE_QUEUE);
 		}

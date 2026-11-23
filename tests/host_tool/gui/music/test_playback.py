@@ -96,7 +96,9 @@ def test_music_worker_folder_queue_seek_and_file_lifetime(
 
 @pytest.fixture(scope="module")
 def music_application(
-    tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path, music_app_decoder_args: list[str]
+    tmp_path_factory: pytest.TempPathFactory,
+    ui_host_inputs: Path,
+    music_app_decoder_args: list[str],
 ) -> Iterator[Path]:
     with c_build_directory(tmp_path_factory, "music-state") as directory:
         run_process(
@@ -190,3 +192,45 @@ def test_music_document_accepts_midi_and_rejects_invalid_smf(
             timeout=12,
             check=True,
         )
+
+
+def test_music_restores_a_file_when_the_stored_folder_flag_is_invalid(
+    music_application: Path, tmp_path: Path
+) -> None:
+    track = tmp_path / "resume.wav"
+    with wave.open(str(track), "wb") as audio:
+        audio.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
+        audio.writeframes(b"\0" * 32000)
+    state = tmp_path / "state"
+    preferences = state / "fplinux/org.fplinux.music/preferences"
+    preferences.parent.mkdir(mode=0o700, parents=True)
+    preferences.write_text(
+        f"source={track}\ntrack=resume.wav\nfolder=-1\nposition_ms=1250\nrepeat=0\n",
+        encoding="utf-8",
+    )
+    keypad = ROOT / "tests/host_tool/gui/screens/keypad.xkb"
+    with TemporaryDirectory(prefix="fpmusic-") as temporary:
+        run_process(
+            [
+                str(music_application / "music-state-peer"),
+                str(music_application / "music"),
+                str(Path(temporary) / "session.sock"),
+                str(keypad),
+                "-",
+                "-",
+                "restore-file",
+            ],
+            name="restore a single Music file with a malformed folder flag",
+            env=os.environ | {"HOME": str(tmp_path), "XDG_STATE_HOME": str(state)},
+            timeout=12,
+            check=True,
+        )
+    assert dict(
+        line.split("=", 1) for line in preferences.read_text(encoding="utf-8").splitlines()
+    ) == {
+        "source": str(track),
+        "track": "resume.wav",
+        "folder": "0",
+        "position_ms": "1250",
+        "repeat": "0",
+    }

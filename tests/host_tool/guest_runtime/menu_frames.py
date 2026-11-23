@@ -169,7 +169,32 @@ def check_settings_roundtrip(
     root = directory / f"state/fplinux/org.fplinux.{application}"
     third = "pointer-mode" if application == "mre" else "canvas-size"
     global_third = "1" if application == "mre" else "3"
-    for scenario in ("roundtrip-write", "roundtrip-reset", "roundtrip-inherit"):
+    root.mkdir(parents=True, mode=0o700)
+    preferences = root / "preferences"
+    earlier_title = "Previously opened program"
+    earlier = json.dumps([{"path": "/media/card/earlier", "title": earlier_title}])
+    preferences.write_text(f"recent-documents={earlier}\n", encoding="utf-8")
+    saved_recent = ""
+    for scenario in (
+        "roundtrip-write",
+        "roundtrip-reset-one",
+        "roundtrip-reset",
+        "roundtrip-inherit",
+        "roundtrip-invalid",
+        "roundtrip-read-error",
+    ):
+        if scenario == "roundtrip-invalid":
+            (program,) = (root / "programs").glob("*/preferences")
+            invalid = "2" if application == "mre" else "99"
+            program.write_text(
+                f'view-settings={{"scale":"unknown","rotation":"270"}}\n{third}={invalid}\n',
+                encoding="utf-8",
+            )
+        if scenario == "roundtrip-read-error":
+            preferences.write_text(
+                f"view-settings=[]\n{third}={global_third}\nrecent-documents={saved_recent}\n",
+                encoding="utf-8",
+            )
         capture_menu_frames(
             native,
             directory,
@@ -180,7 +205,16 @@ def check_settings_roundtrip(
             document=document,
             scenario=scenario,
         )
-        global_values = preference_values(root / "preferences")
+        global_values = preference_values(preferences)
+        recent = global_values.pop("recent-documents")
+        if scenario == "roundtrip-write":
+            assert earlier_title in recent
+            saved_recent = recent
+        else:
+            assert recent == saved_recent
+        if scenario == "roundtrip-read-error":
+            assert global_values == {"view-settings": "[]", third: "0"}
+            continue
         assert json.loads(global_values["view-settings"]) == {"scale": "integer", "rotation": "90"}
         assert global_values[third] == global_third
         programs = list((root / "programs").glob("*/preferences"))
@@ -192,6 +226,15 @@ def check_settings_roundtrip(
                 "rotation": "270",
             }
             assert program_values[third] == "0"
+        elif scenario == "roundtrip-reset-one":
+            assert json.loads(program_values["view-settings"]) == {"rotation": "270"}
+            assert third not in program_values
+        elif scenario == "roundtrip-invalid":
+            assert json.loads(program_values["view-settings"]) == {
+                "scale": "unknown",
+                "rotation": "270",
+            }
+            assert program_values[third] == invalid
         else:
             assert "view-settings" not in program_values
             assert third not in program_values

@@ -236,6 +236,22 @@ def run_scenario(
     return result.stdout
 
 
+@pytest.mark.parametrize("app", ["files", "picker-app"])
+@pytest.mark.parametrize("storage", ["system", "persistent", "ram"])
+def test_places_wait_for_storage_reply_before_showing_home_detail(
+    files_native: Path, tmp_path: Path, app: str, storage: str
+) -> None:
+    (tmp_path / "Files").mkdir()
+    report = run_scenario(
+        files_native,
+        tmp_path,
+        f"storage-home-{storage}",
+        name=f"actual {app} home detail with {storage} storage",
+        app=app,
+    )
+    assert report == "places-home: the first storage reply supplies the My files detail\n"
+
+
 def test_files_folder_changes_show_one_screen_and_keep_focus(
     files_native: Path, populated_home: Path
 ) -> None:

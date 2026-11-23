@@ -70,6 +70,9 @@ msgstr "Закрыть запущенный мидлет?"
 msgid "Cannot save"
 msgstr "Не удалось сохранить"
 
+msgid "Retry"
+msgstr "Повторить"
+
 msgid "Cannot start"
 msgstr "Не удалось запустить"
 

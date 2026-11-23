@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Host UI, drawing, timer and in-memory preferences double for the app. */
+/* Host UI, drawing and timer doubles; application scores use real files. */
 #include <fplinux/fplinux-ui.h>
 #include <fplinux/fplinux-ui-prefs.h>
 #include <fplinux/fplinux-ui-screen.h>
@@ -52,16 +52,10 @@ struct fplinux_ui_screen {
 	char title[64];
 };
 
-struct fplinux_ui_prefs {
-	long long last;
-	long long best;
-	long long saved_last;
-	long long saved_best;
-	bool closed;
-};
-
 static struct fplinux_ui ui;
-static struct fplinux_ui_prefs prefs = { 17, 20, 17, 20, false };
+static const char *preferences_directory;
+static struct fplinux_ui_prefs *retry_preferences;
+static unsigned int save_attempts;
 static struct fplinux_ui_metrics metrics;
 static const lv_font_t font = { .line_height = 12 };
 static const struct fplinux_ui_theme theme = {
@@ -91,6 +85,17 @@ static bool back_requested;
 static bool preferences_opened;
 
 int fplinux_snake_app_main(int argc, char **argv);
+
+static void expect_scores(long long last, long long best)
+{
+	struct fplinux_ui_prefs *prefs =
+		fplinux_ui_prefs_open_directory(preferences_directory);
+
+	assert(prefs);
+	assert(fplinux_ui_prefs_get_int(prefs, "last_score", -1) == last);
+	assert(fplinux_ui_prefs_get_int(prefs, "best", -1) == best);
+	fplinux_ui_prefs_close(prefs);
+}
 
 lv_obj_t *lv_obj_create(lv_obj_t *parent)
 {
@@ -256,10 +261,9 @@ struct fplinux_ui *fplinux_ui_open(const char *id, fplinux_ui_event_cb callback,
 			.type = FPLINUX_UI_EVENT_CLOSE,
 		};
 
-		prefs.saved_last = -1;
-		prefs.saved_best = -1;
 		callback(&ui, &close, context);
-		assert(prefs.saved_last == 17 && prefs.saved_best == 20);
+		assert(save_attempts == 1);
+		expect_scores(17, 20);
 		assert(!object_count && !game_timer.callback && !ui.kept_on);
 	}
 	return &ui;
@@ -457,52 +461,31 @@ bool fplinux_ui_is_softkey(const struct fplinux_ui_key *key, bool left)
 	       key->code == (left ? KEY_F13 : KEY_F14);
 }
 
-struct fplinux_ui_prefs *fplinux_ui_prefs_open(const char *id)
+struct fplinux_ui_prefs *__wrap_fplinux_ui_prefs_open(const char *id)
 {
 	assert(strcmp(id, "org.fplinux.snake") == 0);
 	preferences_opened = true;
-	return &prefs;
-}
-
-void fplinux_ui_prefs_close(struct fplinux_ui_prefs *instance)
-{
-	instance->closed = true;
-}
-
-long long fplinux_ui_prefs_get_int(const struct fplinux_ui_prefs *instance,
-				   const char *key, long long fallback)
-{
-	(void)fallback;
-	assert(instance == &prefs);
-	return strcmp(key, "last_score") == 0 ? prefs.last : prefs.best;
-}
-
-bool fplinux_ui_prefs_set_int(struct fplinux_ui_prefs *instance,
-			      const char *key, long long value)
-{
-	assert(instance == &prefs);
-	if (strcmp(key, "last_score") == 0)
-		prefs.last = value;
-	else {
-		assert(strcmp(key, "best") == 0);
-		prefs.best = value;
-	}
-	return true;
+	return fplinux_ui_prefs_open_directory(preferences_directory);
 }
 
 struct fplinux_storage_result
-fplinux_ui_prefs_save(struct fplinux_ui_prefs *instance)
+__real_fplinux_ui_prefs_save(struct fplinux_ui_prefs *prefs);
+
+struct fplinux_storage_result
+__wrap_fplinux_ui_prefs_save(struct fplinux_ui_prefs *prefs)
 {
-	if (!strcmp(scenario, "save-failure")) {
+	++save_attempts;
+	if (!strcmp(scenario, "save-failure") && save_attempts == 1) {
+		retry_preferences = prefs;
 		return (struct fplinux_storage_result){
 			.state = FPLINUX_STORAGE_UNPUBLISHED, .error = ENOSPC
 		};
 	}
-	instance->saved_last = instance->last;
-	instance->saved_best = instance->best;
-	return (struct fplinux_storage_result){
-		.state = FPLINUX_STORAGE_DURABLE
-	};
+	if (retry_preferences) {
+		assert(prefs == retry_preferences);
+		retry_preferences = NULL;
+	}
+	return __real_fplinux_ui_prefs_save(prefs);
 }
 
 const char *fplinux_ui_storage_error(struct fplinux_storage_result result)
@@ -577,10 +560,10 @@ static void test_listener(void)
 	assert(drawn_cells == 4 || drawn_cells == 5);
 	played_score = drawn_cells == 5 ? 1 : 0;
 	/* A running tick does not persist a new score. */
-	assert(prefs.saved_last == 17 && prefs.saved_best == 20);
+	expect_scores(17, 20);
 	send_event(FPLINUX_UI_EVENT_VISIBILITY, false, 0, false);
 	assert(game_timer.paused && !ui.kept_on);
-	assert(prefs.saved_last == played_score && prefs.saved_best == 20);
+	expect_scores(played_score, 20);
 	paused_head = head;
 	paused_cells = drawn_cells;
 	pulse();
@@ -597,7 +580,7 @@ static void test_listener(void)
 	key(KEY_F14);
 	assert(back_requested);
 	assert(game_timer.paused && !ui.kept_on);
-	assert(prefs.saved_last == played_score && prefs.saved_best == 20);
+	expect_scores(played_score, 20);
 }
 
 static void activate(enum fplinux_ui_activation activation)
@@ -634,7 +617,7 @@ static void test_activation(void)
 	pulse();
 	assert(!memcmp(&head, &running_head, sizeof(head)));
 	assert(drawn_cells == running_cells);
-	assert(prefs.saved_last == 17 && prefs.saved_best == 20);
+	expect_scores(17, 20);
 	key(KEY_OK);
 	assert(!game_timer.paused);
 	for (unsigned int index = 0; index < 40 && !game_timer.paused; ++index)
@@ -658,7 +641,7 @@ int fplinux_ui_run(struct fplinux_ui *instance)
 	if (!strcmp(scenario, "close-during-open")) {
 		assert(instance == &ui && !board && !ui.current);
 		assert(!game_timer.callback && !ui.kept_on);
-		assert(prefs.saved_last == 17 && prefs.saved_best == 20);
+		expect_scores(17, 20);
 		return 0;
 	}
 	assert(instance == &ui && board);
@@ -678,17 +661,15 @@ int fplinux_ui_run(struct fplinux_ui *instance)
 	else if (strcmp(scenario, "close-playing") == 0) {
 		key(KEY_OK);
 		assert(!game_timer.paused && ui.kept_on);
-		prefs.saved_last = -1;
-		prefs.saved_best = -1;
 		send_event(FPLINUX_UI_EVENT_CLOSE, false, 0, false);
 		assert(game_timer.paused && !ui.kept_on);
-		assert(prefs.saved_last == 0 && prefs.saved_best == 20);
+		expect_scores(0, 20);
 	} else if (!strcmp(scenario, "save-failure")) {
 		key(KEY_OK);
 		assert(!game_timer.paused);
 		key(KEY_HOME);
 		assert(home_requested && game_timer.paused && !ui.closed);
-		assert(prefs.saved_last == 17 && prefs.saved_best == 20);
+		expect_scores(17, 20);
 		send_event(FPLINUX_UI_EVENT_VISIBILITY, true, 0, false);
 		assert(ui.current != &canvas &&
 		       strstr(ui.current->text, "Scores not saved"));
@@ -696,10 +677,14 @@ int fplinux_ui_run(struct fplinux_ui *instance)
 		assert(!game_timer.paused && ui.kept_on);
 		key(KEY_F14);
 		assert(back_requested && game_timer.paused);
+		expect_scores(0, 20);
+	} else if (!strcmp(scenario, "scores")) {
+		assert(ui.current != &canvas && !strcmp(centre_key, "Play"));
+		send_event(FPLINUX_UI_EVENT_CLOSE, false, 0, false);
 	} else {
 		assert(strcmp(scenario, "geometry") == 0);
 		send_event(FPLINUX_UI_EVENT_CLOSE, false, 0, false);
-		assert(prefs.saved_last == 17 && prefs.saved_best == 20);
+		expect_scores(17, 20);
 	}
 	return 0;
 }
@@ -714,7 +699,7 @@ int main(int argc, char **argv)
 		assert(!preferences_opened && !ui.callback);
 		return result;
 	}
-	assert(argc == 10);
+	assert(argc == 11);
 	scenario = argv[1];
 	ui.width = atoi(argv[2]);
 	ui.height = atoi(argv[3]);
@@ -726,8 +711,9 @@ int main(int argc, char **argv)
 	expected_y = atoi(argv[7]);
 	expected_width = atoi(argv[8]);
 	expected_height = atoi(argv[9]);
+	preferences_directory = argv[10];
 	assert(fplinux_snake_app_main(1, application_argv) == 0);
-	assert(ui.closed && prefs.closed);
+	assert(ui.closed);
 	assert(game_timer.deleted ==
 	       (strcmp(scenario, "close-during-open") != 0));
 	puts("snake-app-listener: all checks passed");

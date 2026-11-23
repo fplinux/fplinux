@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -634,6 +635,79 @@ static void wait_preference(struct capture *capture, const char *label,
 	assert(strstr(observation.text, expected));
 }
 
+static void preferences_path(const struct capture *capture, char *path,
+			     size_t size)
+{
+	assert(snprintf(
+		       path, size,
+		       "%s/state/fplinux/org.fplinux.example.apidemo/preferences",
+		       capture->directory) < (int)size);
+}
+
+static ino_t preferences_inode(const char *path)
+{
+	struct stat status;
+
+	assert(!stat(path, &status));
+	return status.st_ino;
+}
+
+static void preference_round_trip(struct capture *capture)
+{
+	char path[512];
+	ino_t original;
+
+	preferences_path(capture, path, sizeof(path));
+	original = preferences_inode(path);
+	open_search(capture, "PREFERENCES", "Preferences", APIDEMO_FORM);
+	wait_preference(capture, "Stored",
+			"locale.name = \"KEPT\"\nlocale.count = 0\n"
+			"locale.format-errors = 1");
+	wait_preference(capture, "Save result", "No save attempted");
+	assert(preferences_inode(path) == original);
+	press(capture, 1, KEY_DOWN);
+	press(capture, 1, KEY_RIGHT);
+	press(capture, 1, KEY_F14);
+	close_and_reap(capture);
+	assert(preferences_inode(path) == original);
+
+	open_search(capture, "PREFERENCES", "Preferences", APIDEMO_FORM);
+	wait_preference(capture, "Stored", "locale.count = 0");
+	wait_preference(capture, "Save result", "No save attempted");
+	press(capture, 1, KEY_DOWN);
+	press(capture, 1, KEY_RIGHT);
+	press(capture, 1, KEY_DOWN);
+	press(capture, 1, KEY_OK);
+	wait_observation(capture, APIDEMO_LIST, "Show number format errors");
+	press(capture, 1, KEY_UP);
+	press(capture, 1, KEY_OK);
+	press(capture, 1, KEY_UP);
+	send_press(capture, 1, KEY_OK);
+	wait_preference(capture, "Stored",
+			"locale.name = \"KEPT\"\nlocale.count = 1\n"
+			"locale.format-errors = 0");
+	wait_preference(capture, "Save result", "FPLINUX_STORAGE_DURABLE");
+	close_and_reap(capture);
+
+	open_search(capture, "PREFERENCES", "Preferences", APIDEMO_FORM);
+	wait_preference(capture, "Stored",
+			"locale.count = 1\nlocale.format-errors = 0");
+	wait_preference(capture, "Save result", "No save attempted");
+	press(capture, 1, KEY_DOWN);
+	press(capture, 1, KEY_RIGHT);
+	press(capture, 1, KEY_F13);
+	redraw(capture);
+	assert(capture->frame.menu_count == 1);
+	assert(!strcmp(capture->frame.menu[0].text, "Reset error examples"));
+	send_press(capture, 1, KEY_OK);
+	wait_preference(capture, "Stored",
+			"locale.name = \"KEPT\"\nlocale.count = 1\n"
+			"locale.format-errors = 1");
+	wait_preference(capture, "Save result", "FPLINUX_STORAGE_DURABLE");
+	close_and_reap(capture);
+	puts("apidemo-preferences: cancel kept the existing file; count and bool survived restart; reset kept the name and count");
+}
+
 static void set_save_failure(const char *path, char mode)
 {
 	FILE *file = fopen(path, "w");
@@ -644,21 +718,53 @@ static void set_save_failure(const char *path, char mode)
 static void preference_storage_failure(struct capture *capture)
 {
 	char failure_path[512];
+	char path[512];
+	ino_t original, published;
+	struct apidemo_observation alert;
 	struct fplinux_ui_session_message visibility = {
 		.type = FPLINUX_UI_SESSION_VISIBILITY,
 	};
 
 	assert(snprintf(failure_path, sizeof(failure_path), "%s/save-failure",
 			capture->directory) < (int)sizeof(failure_path));
+	preferences_path(capture, path, sizeof(path));
 	open_search(capture, "PREFERENCES", "Preferences", APIDEMO_FORM);
 	wait_preference(capture, "Stored", "locale.count = 0");
+	wait_preference(capture, "Save result", "No save attempted");
+	assert(access(path, F_OK) < 0 && errno == ENOENT);
+	type_query(capture, "BASE");
 	press(capture, 1, KEY_DOWN);
 	press(capture, 1, KEY_RIGHT);
 	send_press(capture, 1, KEY_OK);
 	wait_preference(capture, "In memory", "locale.count = 1");
-	wait_preference(capture, "Stored", "locale.count = 1");
+	wait_preference(capture, "Stored",
+			"locale.name = \"BASE\"\nlocale.count = 1");
 	wait_preference(capture, "Save result", "FPLINUX_STORAGE_DURABLE");
+	original = preferences_inode(path);
+
+	set_save_failure(failure_path, 'p');
+	press(capture, 1, KEY_UP);
+	type_query(capture, "X");
+	press(capture, 1, KEY_DOWN);
+	press(capture, 1, KEY_RIGHT);
+	send_press(capture, 1, KEY_OK);
+	alert = wait_observation(capture, APIDEMO_ALERT, "");
+	assert(strstr(alert.text, "Preparing preferences failed: ENOMEM"));
+	press(capture, 1, KEY_F14);
+	assert(fplinux_ui_session_send(capture->session, &visibility));
+	visibility.visible = true;
+	assert(fplinux_ui_session_send(capture->session, &visibility));
+	redraw(capture);
+	assert(preferences_inode(path) == original);
+	close_and_reap(capture);
+	assert(preferences_inode(path) == original);
+
+	open_search(capture, "PREFERENCES", "Preferences", APIDEMO_FORM);
+	wait_preference(capture, "Stored",
+			"locale.name = \"BASE\"\nlocale.count = 1");
+	wait_preference(capture, "Save result", "No save attempted");
 	set_save_failure(failure_path, 'f');
+	press(capture, 1, KEY_DOWN);
 	press(capture, 1, KEY_RIGHT);
 	send_press(capture, 1, KEY_OK);
 	wait_preference(capture, "In memory", "locale.count = 2");
@@ -688,19 +794,33 @@ static void preference_storage_failure(struct capture *capture)
 	wait_preference(capture, "Stored", "locale.count = 2");
 	wait_preference(capture, "Save result",
 			"FPLINUX_STORAGE_PUBLISHED_UNSYNCED, EIO");
+	published = preferences_inode(path);
+	assert(published != original);
 	assert(capture->alerts == 2);
 	press(capture, 1, KEY_F14);
+	redraw(capture);
+	assert(!strcmp(capture->centre, "Retry"));
+	press(capture, 1, KEY_F14);
+	press(capture, 1, KEY_OK);
+	wait_observation(capture, APIDEMO_FORM, "Preferences");
+	wait_preference(capture, "In memory", "locale.count = 2");
+	wait_preference(capture, "Stored", "locale.count = 2");
+	wait_preference(capture, "Save result",
+			"FPLINUX_STORAGE_PUBLISHED_UNSYNCED, EIO");
+	redraw(capture);
+	assert(!strcmp(capture->centre, "Retry"));
 	assert(unlink(failure_path) == 0);
 	send_press(capture, 1, KEY_OK);
 	wait_preference(capture, "In memory", "locale.count = 2");
 	wait_preference(capture, "Stored", "locale.count = 2");
 	wait_preference(capture, "Save result", "FPLINUX_STORAGE_DURABLE");
+	assert(preferences_inode(path) == published);
 	assert(capture->alerts == 2);
 	close_and_reap(capture);
 	open_search(capture, "PREFERENCES", "Preferences", APIDEMO_FORM);
 	wait_preference(capture, "Stored", "locale.count = 2");
 	close_and_reap(capture);
-	puts("apidemo-storage: memory differs from file after ENOSPC; autosave has no modal spam; published sync failure remains unconfirmed; retry reopens 2");
+	puts("apidemo-storage: failed preparation preserved the file through hide and close; retry confirmed the published file without replacing it");
 }
 
 static void profile_metrics(struct capture *capture)
@@ -1508,6 +1628,10 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(argv[8], "storage-failure")) {
 		preference_storage_failure(&capture);
+		return 0;
+	}
+	if (!strcmp(argv[8], "preferences-round-trip")) {
+		preference_round_trip(&capture);
 		return 0;
 	}
 	if (!strcmp(argv[8], "duration")) {

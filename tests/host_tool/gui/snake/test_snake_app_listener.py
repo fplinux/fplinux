@@ -22,7 +22,7 @@ PEERS = ROOT / "tests/host_tool/gui/snake"
 
 @pytest.fixture(scope="module")
 def snake_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    """Link the app normally; replace only external UI and preferences APIs."""
+    """Link the app and preferences library with host UI and storage fault doubles."""
     with c_build_directory(tmp_path_factory, "snake-app-listener") as directory:
         application = directory / "snake-app.o"
         flags = [
@@ -51,11 +51,36 @@ def snake_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 str(application),
                 str(APORT / "snake.c"),
                 str(ROOT / "lib/fplinux-shared/fplinux-cli.c"),
+                str(ROOT / "lib/fplinux/fplinux-ui-prefs.c"),
+                str(ROOT / "lib/fplinux/fplinux-utf8.c"),
+                "-Wl,--wrap=fplinux_ui_prefs_open",
+                "-Wl,--wrap=fplinux_ui_prefs_save",
                 *gettext_link_flags(),
             ],
             name="link Snake app listener harness",
         )
         yield executable
+
+
+@pytest.fixture
+def snake_state(tmp_path: Path) -> Path:
+    (tmp_path / "preferences").write_text("last_score=17\nbest=20\n", encoding="utf-8")
+    return tmp_path
+
+
+def run_scenario(
+    executable: Path,
+    state: Path,
+    scenario: str,
+    geometry: tuple[int, ...] = (128, 160, 16, 16, 1, 17, 126, 126),
+) -> None:
+    result = run_process(
+        [str(executable), scenario, *map(str, geometry), str(state)],
+        name=f"run Snake app listener harness ({scenario})",
+        timeout=10,
+        check=True,
+    )
+    assert result.stdout == "snake-app-listener: all checks passed\n"
 
 
 @pytest.mark.parametrize(
@@ -79,63 +104,58 @@ def snake_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 )
 def test_board_uses_independent_runtime_dimensions(
     snake_app: Path,
+    snake_state: Path,
     screen: tuple[int, int],
     bars: tuple[int, int],
     board: tuple[int, int, int, int],
 ) -> None:
     """Actual app creation yields a contained board with literal extents."""
-    result = run_process(
-        [str(snake_app), "geometry", *(str(value) for value in (*screen, *bars, *board))],
-        name="run Snake app geometry harness",
-        timeout=10,
-        check=True,
-    )
-    assert result.stdout == "snake-app-listener: all checks passed\n"
+    run_scenario(snake_app, snake_state, "geometry", (*screen, *bars, *board))
 
 
 @pytest.mark.parametrize("scenario", ["listener", "close-playing"])
-def test_hidden_home_and_close_pause_and_save_scores(snake_app: Path, scenario: str) -> None:
+def test_hidden_home_and_close_pause_and_save_scores(
+    snake_app: Path, snake_state: Path, scenario: str
+) -> None:
     """Events stop movement and save scores at the app's lifecycle boundary."""
-    result = run_process(
-        [str(snake_app), scenario, "128", "160", "16", "16", "1", "17", "126", "126"],
-        name="run Snake app listener harness",
-        timeout=10,
-        check=True,
-    )
-    assert result.stdout == "snake-app-listener: all checks passed\n"
+    run_scenario(snake_app, snake_state, scenario)
 
 
-def test_close_during_ui_open_creates_neither_view_nor_timer(snake_app: Path) -> None:
+def test_close_during_ui_open_creates_neither_view_nor_timer(
+    snake_app: Path, snake_state: Path
+) -> None:
     """A synchronous CLOSE saves scores and stops initialization before the view and timer."""
-    result = run_process(
-        [str(snake_app), "close-during-open", "128", "160", "16", "16", "1", "17", "126", "126"],
-        name="run Snake close during UI open harness",
-        timeout=10,
-        check=True,
-    )
-    assert result.stdout == "snake-app-listener: all checks passed\n"
+    run_scenario(snake_app, snake_state, "close-during-open")
 
 
 def test_open_pauses_the_current_board_and_preserves_game_over_while_resume_keeps_state(
-    snake_app: Path,
+    snake_app: Path, snake_state: Path
 ) -> None:
-    result = run_process(
-        [str(snake_app), "activation", "128", "160", "16", "16", "1", "17", "126", "126"],
-        name="run Snake activation listener harness",
-        timeout=10,
-        check=True,
-    )
-    assert result.stdout == "snake-app-listener: all checks passed\n"
+    run_scenario(snake_app, snake_state, "activation")
 
 
-def test_score_write_failure_is_visible_and_keeps_play_and_back_available(snake_app: Path) -> None:
-    result = run_process(
-        [str(snake_app), "save-failure", "128", "160", "16", "16", "1", "17", "126", "126"],
-        name="run Snake failed score save listener harness",
-        timeout=10,
-        check=True,
-    )
-    assert result.stdout == "snake-app-listener: all checks passed\n"
+def test_score_write_failure_is_visible_and_close_retries_the_same_scores(
+    snake_app: Path, snake_state: Path
+) -> None:
+    run_scenario(snake_app, snake_state, "save-failure")
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ("last_score=510\nbest=20\n", "last_score=0\nbest=20\n"),
+        ("last_score=17\nbest=-1\n", "last_score=17\nbest=17\n"),
+    ],
+)
+def test_reopening_repairs_an_invalid_score_without_losing_the_valid_neighbor(
+    snake_app: Path, tmp_path: Path, stored: str, expected: str
+) -> None:
+    preferences = tmp_path / "preferences"
+    preferences.write_text(stored, encoding="utf-8")
+    run_scenario(snake_app, tmp_path, "scores")
+    assert preferences.read_text(encoding="utf-8") == expected
+    run_scenario(snake_app, tmp_path, "scores")
+    assert preferences.read_text(encoding="utf-8") == expected
 
 
 @pytest.mark.parametrize("arguments", [["-h"], ["--help"], ["--unknown", "--help"]])

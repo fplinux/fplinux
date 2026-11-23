@@ -1,13 +1,11 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "fplinux-ui-view-settings.h"
-#include "fplinux-ui-prefs.h"
 #include "fplinux-ui-screen-model.h"
 #include "fplinux-ui-screen.h"
 
 #include <errno.h>
 #include <json-c/json.h>
 #include <libintl.h>
-#include <linux/limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -29,26 +27,22 @@ struct fplinux_ui_view_settings fplinux_ui_view_settings_defaults(void)
 						  FPLINUX_RGB565_ROTATE_0 };
 }
 
-static bool read_field(struct json_object *object, const char *name,
-		       const char *const *values, int *destination)
+static int read_field(struct json_object *object, const char *name,
+		      const char *const *values, int fallback)
 {
 	struct json_object *field;
 	const char *text;
 
-	if (!json_object_object_get_ex(object, name, &field))
-		return true;
-	if (!json_object_is_type(field, json_type_string))
-		return false;
+	if (!json_object_object_get_ex(object, name, &field) ||
+	    !json_object_is_type(field, json_type_string))
+		return fallback;
 	text = json_object_get_string(field);
 	if (strlen(text) != (size_t)json_object_get_string_len(field))
-		return false;
-	for (int i = 0; i < 3; ++i) {
-		if (!strcmp(text, values[i])) {
-			*destination = i;
-			return true;
-		}
-	}
-	return false;
+		return fallback;
+	for (int i = 0; i < 3; ++i)
+		if (!strcmp(text, values[i]))
+			return i;
+	return fallback;
 }
 
 static struct json_object *parse_settings(const char *text)
@@ -77,37 +71,25 @@ bool fplinux_ui_view_settings_load(
 	const struct fplinux_ui_prefs *prefs,
 	const struct fplinux_ui_view_settings *defaults)
 {
-	struct fplinux_ui_view_settings loaded;
 	struct json_object *object;
 	const char *text;
-	int scale, rotation;
-	bool ok;
 
 	if (!settings || !prefs || !valid(defaults)) {
 		errno = EINVAL;
 		return false;
 	}
-	loaded = *defaults;
+	*settings = *defaults;
 	text = fplinux_ui_prefs_get(prefs, VIEW_KEY, NULL);
-	if (!text) {
-		*settings = loaded;
+	if (!text)
 		return true;
-	}
 	object = parse_settings(text);
 	if (!object)
 		return false;
-	scale = loaded.scale;
-	rotation = loaded.rotation;
-	ok = read_field(object, "scale", scale_values, &scale) &&
-	     read_field(object, "rotation", rotation_values, &rotation);
+	settings->scale =
+		read_field(object, "scale", scale_values, settings->scale);
+	settings->rotation = read_field(object, "rotation", rotation_values,
+					settings->rotation);
 	json_object_put(object);
-	if (!ok) {
-		errno = EINVAL;
-		return false;
-	}
-	loaded.scale = scale;
-	loaded.rotation = rotation;
-	*settings = loaded;
 	return true;
 }
 
@@ -117,6 +99,8 @@ static bool store_fields(struct fplinux_ui_prefs *prefs, int scale,
 {
 	char value[80];
 
+	if (scale < 0 && rotation < 0)
+		return fplinux_ui_prefs_remove(prefs, VIEW_KEY);
 	if (scale < 0)
 		snprintf(value, sizeof(value), "{\"rotation\":\"%s\"}",
 			 rotation_values[rotation]);
@@ -141,16 +125,14 @@ bool fplinux_ui_view_settings_store(
 	return store_fields(prefs, settings->scale, settings->rotation);
 }
 
-bool fplinux_ui_view_settings_store_one(struct fplinux_ui_prefs *prefs,
-					enum fplinux_ui_view_setting setting,
-					size_t selected)
+static bool store_one(struct fplinux_ui_prefs *prefs,
+		      enum fplinux_ui_view_setting setting, int value)
 {
 	struct json_object *object = NULL;
 	const char *text;
 	int scale = -1, rotation = -1;
 
-	if (!prefs || (unsigned int)setting > FPLINUX_UI_VIEW_ROTATION ||
-	    selected >= 3) {
+	if (!prefs || (unsigned int)setting > FPLINUX_UI_VIEW_ROTATION) {
 		errno = EINVAL;
 		return false;
 	}
@@ -162,17 +144,34 @@ bool fplinux_ui_view_settings_store_one(struct fplinux_ui_prefs *prefs,
 			return false;
 	}
 	if (setting == FPLINUX_UI_VIEW_SCALE) {
-		scale = selected;
+		scale = value;
 		if (object)
-			read_field(object, "rotation", rotation_values,
-				   &rotation);
+			rotation = read_field(object, "rotation",
+					      rotation_values, -1);
 	} else {
-		rotation = selected;
+		rotation = value;
 		if (object)
-			read_field(object, "scale", scale_values, &scale);
+			scale = read_field(object, "scale", scale_values, -1);
 	}
 	json_object_put(object);
 	return store_fields(prefs, scale, rotation);
+}
+
+bool fplinux_ui_view_settings_store_one(struct fplinux_ui_prefs *prefs,
+					enum fplinux_ui_view_setting setting,
+					size_t selected)
+{
+	if (selected >= 3) {
+		errno = EINVAL;
+		return false;
+	}
+	return store_one(prefs, setting, selected);
+}
+
+bool fplinux_ui_view_settings_reset_one(struct fplinux_ui_prefs *prefs,
+					enum fplinux_ui_view_setting setting)
+{
+	return store_one(prefs, setting, -1);
 }
 
 bool fplinux_ui_view_settings_reset(struct fplinux_ui_prefs *prefs)
@@ -260,34 +259,4 @@ struct fplinux_ui_screen *fplinux_ui_view_settings_choice_new(
 	fplinux_ui_list_set_selected(list, current, true);
 	fplinux_ui_list_set_focused(list, current);
 	return list;
-}
-
-struct fplinux_ui_prefs *fplinux_ui_program_prefs_open(const char *app_id,
-						       const char *identity_key)
-{
-	char directory[PATH_MAX];
-	size_t length;
-
-	if (!identity_key || strlen(identity_key) != 64) {
-		errno = EINVAL;
-		return NULL;
-	}
-	for (size_t i = 0; i < 64; ++i) {
-		char c = identity_key[i];
-
-		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
-			errno = EINVAL;
-			return NULL;
-		}
-	}
-	if (!fplinux_ui_state_dir(app_id, directory, sizeof(directory)))
-		return NULL;
-	length = strlen(directory);
-	if (snprintf(directory + length, sizeof(directory) - length,
-		     "/programs/%s",
-		     identity_key) >= (int)(sizeof(directory) - length)) {
-		errno = ENAMETOOLONG;
-		return NULL;
-	}
-	return fplinux_ui_prefs_open_directory(directory);
 }

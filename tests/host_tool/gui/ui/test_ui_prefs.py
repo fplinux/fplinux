@@ -64,6 +64,19 @@ def test_preferences_round_trip_validation_and_durable_save(
     assert reported == [2, 3, 4, 5, 6, 7, 11]
 
 
+@pytest.mark.parametrize("scenario", ["typed-reset", "candidate-sync"])
+def test_preferences_typed_reset_and_candidate_retry(
+    tmp_path: Path, preferences_executable: Path, scenario: str
+) -> None:
+    result = run_process(
+        [str(preferences_executable), str(tmp_path), scenario],
+        name=f"run UI preferences {scenario}",
+        timeout=10,
+        check=True,
+    )
+    assert result.stdout == "fplinux-ui-prefs: OK\n"
+
+
 @pytest.mark.parametrize("operation", ["mkdir", "fchmod"])
 def test_preferences_read_existing_store_without_metadata_writes(
     tmp_path: Path, preferences_executable: Path, operation: str

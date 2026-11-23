@@ -196,6 +196,34 @@ def test_obsolete_prefixed_preferences_do_not_change_the_single_configuration_de
     run_native(showcase_native, tmp_path, (128, 160), scenario="default-settings")
 
 
+def test_invalid_preferences_use_field_defaults_without_rewriting_on_open(
+    showcase_native: Path, tmp_path: Path
+) -> None:
+    preferences = tmp_path / "state/fplinux/org.fplinux.showcase/preferences"
+    preferences.parent.mkdir(parents=True, mode=0o700)
+    stored = "renderer=1\nfullscreen=2\ncycles=4\neffects=8\n"
+    preferences.write_text(stored, encoding="utf-8")
+
+    run_native(showcase_native, tmp_path, (128, 160), scenario="invalid-effects")
+
+    assert preferences.read_text(encoding="utf-8") == stored
+
+
+def test_reset_removes_the_configuration_and_preserves_other_keys(
+    showcase_native: Path, tmp_path: Path
+) -> None:
+    preferences = tmp_path / "state/fplinux/org.fplinux.showcase/preferences"
+    preferences.parent.mkdir(parents=True, mode=0o700)
+    preferences.write_text(
+        "renderer=1\nfullscreen=0\ncycles=10\neffects=0\nother=kept\n", encoding="utf-8"
+    )
+
+    run_native(showcase_native, tmp_path, (128, 160), scenario="reset-settings")
+
+    assert preferences.read_text(encoding="utf-8") == "other=kept\n"
+    run_native(showcase_native, tmp_path, (128, 160), scenario="default-settings")
+
+
 def run_native(  # noqa: PLR0913 -- independent display, language and scenario controls.
     directory: Path,
     work: Path,
