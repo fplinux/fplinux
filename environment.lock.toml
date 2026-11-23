@@ -176,9 +176,9 @@ bootstrap_apks = [
   "environment:apk:x86_64:libstdc++-dev-15.2.0-r5.apk",
   "environment:apk:x86_64:libunistring-1.4.2-r0.apk",
   "environment:apk:x86_64:libuv-1.52.1-r0.apk",
-  "environment:apk:x86_64:libxml2-2.13.9-r2.apk",
-  "environment:apk:x86_64:libxml2-dev-2.13.9-r2.apk",
-  "environment:apk:x86_64:libxml2-utils-2.13.9-r2.apk",
+  "environment:apk:x86_64:libxml2-2.13.9-r3.apk",
+  "environment:apk:x86_64:libxml2-dev-2.13.9-r3.apk",
+  "environment:apk:x86_64:libxml2-utils-2.13.9-r3.apk",
   "environment:apk:x86_64:linux-headers-7.0.0-r1.apk",
   "environment:apk:x86_64:lld22-22.1.3-r0.apk",
   "environment:apk:x86_64:lld22-libs-22.1.3-r0.apk",
@@ -1970,29 +1970,29 @@ purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:libxml2-2.13.9-r2.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxml2-2.13.9-r2.apk"
-sha256 = "4b2f986159c659f014b942fe8a5d70c67af475153ca826c3dd53389eea46a300"
-bytes = 495342
-destination = "downloads/environment/apk/main/x86_64/libxml2-2.13.9-r2.apk"
+key = "environment:apk:x86_64:libxml2-2.13.9-r3.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxml2-2.13.9-r3.apk"
+sha256 = "8b37229c4761cf0eef5089045283526ef43bf335073050515010d34a313186ed"
+bytes = 495394
+destination = "downloads/environment/apk/main/x86_64/libxml2-2.13.9-r3.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:libxml2-dev-2.13.9-r2.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxml2-dev-2.13.9-r2.apk"
-sha256 = "02137d27a68f7cdc4ae7d25fe8cdff4b4557037cd58c590a962ce4932d4ad91c"
-bytes = 87415
-destination = "downloads/environment/apk/main/x86_64/libxml2-dev-2.13.9-r2.apk"
+key = "environment:apk:x86_64:libxml2-dev-2.13.9-r3.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxml2-dev-2.13.9-r3.apk"
+sha256 = "0ceca5b8c757dc08b2d9e443e3907f247fecf900a0d281e3f820fe0416b1b815"
+bytes = 87404
+destination = "downloads/environment/apk/main/x86_64/libxml2-dev-2.13.9-r3.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:libxml2-utils-2.13.9-r2.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxml2-utils-2.13.9-r2.apk"
-sha256 = "4c45089cd1999f300cf244c8f4c2c2673844c0a7e27d05e5484c8ac8cf6ea8df"
-bytes = 28097
-destination = "downloads/environment/apk/main/x86_64/libxml2-utils-2.13.9-r2.apk"
+key = "environment:apk:x86_64:libxml2-utils-2.13.9-r3.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libxml2-utils-2.13.9-r3.apk"
+sha256 = "3eeda221b4b34444db26777a0558e94bfc2dd8d6bdcb6b9ade476bd29f4f88cf"
+bytes = 28096
+destination = "downloads/environment/apk/main/x86_64/libxml2-utils-2.13.9-r3.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
