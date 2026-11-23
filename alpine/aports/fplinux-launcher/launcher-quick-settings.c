@@ -1,22 +1,22 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "launcher-quick-settings.h"
-#include "fplinux-bluez-adapter.h"
 #include "fplinux-settings-values.h"
 #include "fplinux-ui-system.h"
 
+#include <errno.h>
 #include <libintl.h>
 #include <linux/input-event-codes.h>
 #include <stdio.h>
 #include <string.h>
 
 #define _(text) gettext(text)
-#define BLUETOOTH_TIMEOUT_MS 10000
 
 enum quick_command {
 	QUICK_COMMAND_BACK = 300,
 	QUICK_COMMAND_SAVE,
 	QUICK_COMMAND_CANCEL,
 	QUICK_COMMAND_CLOSE,
+	QUICK_COMMAND_RETRY_BLUETOOTH,
 };
 
 struct row_descriptor {
@@ -72,11 +72,18 @@ static bool send_setting(struct fplinux_launcher_quick_settings *quick,
 	return fplinux_ui_send(quick->ui, &message);
 }
 
-static bool
-bluetooth_present(const struct fplinux_launcher_quick_settings *quick)
+static bool can_toggle_wifi(const struct fplinux_launcher_quick_settings *quick)
 {
-	return quick->bluetooth &&
-	       fplinux_bluez_adapter_present(quick->bluetooth);
+	return !quick->wifi_pending &&
+	       (quick->wifi_status.power == FPLINUX_UI_WIFI_OFF ||
+		quick->wifi_status.power == FPLINUX_UI_WIFI_ON);
+}
+
+static bool
+can_toggle_bluetooth(const struct fplinux_launcher_quick_settings *quick)
+{
+	return quick->bluetooth_power.available && !quick->bluetooth_pending &&
+	       quick->bluetooth_power.phase == FPLINUX_UI_BLUETOOTH_POWER_IDLE;
 }
 
 static enum fplinux_launcher_quick_setting
@@ -92,23 +99,33 @@ focused_row(const struct fplinux_launcher_quick_settings *quick)
 static void show_action(struct fplinux_launcher_quick_settings *quick)
 {
 	enum fplinux_launcher_quick_setting row = focused_row(quick);
+	const struct fplinux_ui_bluetooth_power_status *bluetooth =
+		&quick->bluetooth_power;
 	const char *action = "";
 
 	if (!quick->list)
 		return;
 	if (!quick->editing && row == FPLINUX_LAUNCHER_QUICK_SETTING_WIFI &&
-	    quick->wifi_status.power != FPLINUX_UI_WIFI_UNAVAILABLE &&
-	    !quick->wifi_pending)
+	    can_toggle_wifi(quick))
 		action = quick->wifi_status.power == FPLINUX_UI_WIFI_ON ?
 				 _("Turn off") :
 				 _("Turn on");
 	if (!quick->editing &&
 	    row == FPLINUX_LAUNCHER_QUICK_SETTING_BLUETOOTH &&
-	    bluetooth_present(quick) &&
-	    !fplinux_bluez_adapter_pending(quick->bluetooth))
-		action = fplinux_bluez_adapter_powered(quick->bluetooth) ?
-				 _("Turn off") :
-				 _("Turn on");
+	    can_toggle_bluetooth(quick))
+		action = bluetooth->powered ? _("Turn off") : _("Turn on");
+	if (*action && row == FPLINUX_LAUNCHER_QUICK_SETTING_BLUETOOTH &&
+	    bluetooth->error && bluetooth->requested == bluetooth->powered)
+		fplinux_ui_screen_add_command(
+			quick->list,
+			&(const struct fplinux_ui_command){
+				.id = QUICK_COMMAND_RETRY_BLUETOOTH,
+				.type = FPLINUX_UI_COMMAND_SCREEN,
+				.label = _("Retry"),
+			});
+	else
+		fplinux_ui_screen_remove_command(quick->list,
+						 QUICK_COMMAND_RETRY_BLUETOOTH);
 	fplinux_ui_list_set_select_label(quick->list, action);
 }
 
@@ -118,6 +135,12 @@ wifi_detail(const struct fplinux_launcher_quick_settings *quick)
 	if (quick->wifi_pending)
 		return quick->wifi_turning_on ? _("Turning on") :
 						_("Turning off");
+	if (quick->wifi_status.power == FPLINUX_UI_WIFI_STARTING)
+		return _("Turning on");
+	if (quick->wifi_status.power == FPLINUX_UI_WIFI_STOPPING)
+		return _("Turning off");
+	if (quick->wifi_status.power_timed_out)
+		return _("Power change timed out");
 	if (quick->wifi_status.power != FPLINUX_UI_WIFI_ON)
 		return NULL;
 	switch (quick->wifi_status.link) {
@@ -135,6 +158,36 @@ wifi_detail(const struct fplinux_launcher_quick_settings *quick)
 	return NULL;
 }
 
+static bool
+bluetooth_unconfirmed(const struct fplinux_ui_bluetooth_power_status *power)
+{
+	return power->error == ETIMEDOUT &&
+	       !(power->requested && power->powered);
+}
+
+static const char *
+bluetooth_detail(const struct fplinux_launcher_quick_settings *quick)
+{
+	const struct fplinux_ui_bluetooth_power_status *power =
+		&quick->bluetooth_power;
+
+	if (quick->bluetooth_pending)
+		return quick->bluetooth_turning_on ? _("Turning on") :
+						     _("Turning off");
+	if (bluetooth_unconfirmed(power))
+		return _("Power unconfirmed");
+	if (power->phase == FPLINUX_UI_BLUETOOTH_POWER_STARTING)
+		return _("Turning on");
+	if (power->phase == FPLINUX_UI_BLUETOOTH_POWER_STOPPING)
+		return _("Turning off");
+	if (!power->error)
+		return NULL;
+	if (power->requested && power->powered)
+		return _("Connections unavailable");
+	return power->requested ? _("Could not turn on") :
+				  _("Could not turn off");
+}
+
 static void show_rows(struct fplinux_launcher_quick_settings *quick)
 {
 	enum fplinux_launcher_quick_setting
@@ -148,7 +201,7 @@ static void show_rows(struct fplinux_launcher_quick_settings *quick)
 	rows[count++] = FPLINUX_LAUNCHER_QUICK_SETTING_VOLUME;
 	if (quick->wifi_status.power != FPLINUX_UI_WIFI_UNAVAILABLE)
 		rows[count++] = FPLINUX_LAUNCHER_QUICK_SETTING_WIFI;
-	if (bluetooth_present(quick))
+	if (quick->bluetooth_power.available)
 		rows[count++] = FPLINUX_LAUNCHER_QUICK_SETTING_BLUETOOTH;
 	if (count != quick->row_count ||
 	    memcmp(rows, quick->rows, count * sizeof(*rows))) {
@@ -179,10 +232,8 @@ static void show_rows(struct fplinux_launcher_quick_settings *quick)
 
 		if (row == FPLINUX_LAUNCHER_QUICK_SETTING_WIFI)
 			detail = wifi_detail(quick);
-		if (row == FPLINUX_LAUNCHER_QUICK_SETTING_BLUETOOTH &&
-		    fplinux_bluez_adapter_pending(quick->bluetooth))
-			detail = quick->bluetooth_turning_on ? _("Turning on") :
-							       _("Turning off");
+		if (row == FPLINUX_LAUNCHER_QUICK_SETTING_BLUETOOTH)
+			detail = bluetooth_detail(quick);
 		fplinux_ui_list_set(quick->list, i, _(descriptor->title),
 				    detail);
 		if (row <= FPLINUX_LAUNCHER_QUICK_SETTING_VOLUME) {
@@ -202,15 +253,25 @@ static void show_rows(struct fplinux_launcher_quick_settings *quick)
 					quick->list, i,
 					level->unavailable ? _("Unavailable") :
 							     _("Loading…"));
-		} else {
-			bool on = row == FPLINUX_LAUNCHER_QUICK_SETTING_WIFI ?
-					  quick->wifi_status.power ==
-						  FPLINUX_UI_WIFI_ON :
-					  fplinux_bluez_adapter_powered(
-						  quick->bluetooth);
+		} else if (row == FPLINUX_LAUNCHER_QUICK_SETTING_WIFI) {
+			enum fplinux_ui_wifi_power power =
+				quick->wifi_status.power;
+			const char *value =
+				power == FPLINUX_UI_WIFI_ON  ? _("On") :
+				power == FPLINUX_UI_WIFI_OFF ? _("Off") :
+							       NULL;
 
-			fplinux_ui_list_set_trailing_value(
-				quick->list, i, on ? _("On") : _("Off"));
+			fplinux_ui_list_set_trailing_value(quick->list, i,
+							   value);
+		} else {
+			const struct fplinux_ui_bluetooth_power_status *power =
+				&quick->bluetooth_power;
+			const char *value = power->powered ? _("On") : _("Off");
+
+			if (bluetooth_unconfirmed(power))
+				value = NULL;
+			fplinux_ui_list_set_trailing_value(quick->list, i,
+							   value);
 		}
 	}
 	show_action(quick);
@@ -407,6 +468,13 @@ bool fplinux_launcher_quick_settings_receive(
 	int value;
 	enum fplinux_ui_setting_kind kind = setting->kind;
 
+	if (message->type == FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS) {
+		if (message->serial == quick->bluetooth_pending)
+			quick->bluetooth_pending = 0;
+		quick->bluetooth_power = message->bluetooth_power;
+		show_rows(quick);
+		return true;
+	}
 	if (message->type == FPLINUX_UI_SESSION_WIFI_STATUS) {
 		quick->wifi_status = message->wifi_status;
 		show_rows(quick);
@@ -429,14 +497,16 @@ bool fplinux_launcher_quick_settings_receive(
 	if (row > FPLINUX_LAUNCHER_QUICK_SETTING_WIFI)
 		return false;
 	if (row == FPLINUX_LAUNCHER_QUICK_SETTING_WIFI) {
+		if (!quick->wifi_pending ||
+		    message->serial != quick->wifi_serial)
+			return true;
 		if (message->type == FPLINUX_UI_SESSION_SETTING &&
-		    setting->operation == FPLINUX_UI_SETTING_RESULT) {
+		    setting->operation == FPLINUX_UI_SETTING_RESULT)
 			quick->wifi_pending = false;
-		} else if (message->type == FPLINUX_UI_SESSION_ERROR) {
-			if (quick->wifi_pending) {
-				quick->wifi_pending = false;
+		else if (message->type == FPLINUX_UI_SESSION_ERROR) {
+			quick->wifi_pending = false;
+			if (strcmp(message->reason, "timeout"))
 				setting_error(quick, descriptor, message);
-			}
 		}
 		show_rows(quick);
 		return true;
@@ -519,55 +589,49 @@ void fplinux_launcher_quick_settings_levels_changed(
 	show_rows(quick);
 }
 
-void fplinux_launcher_quick_settings_bluetooth_changed(
-	struct fplinux_launcher_quick_settings *quick)
+static void set_bluetooth_power(struct fplinux_launcher_quick_settings *quick,
+				bool enabled)
 {
-	show_rows(quick);
-}
+	struct fplinux_ui_session_message message = {
+		.type = FPLINUX_UI_SESSION_BLUETOOTH_POWER,
+		.enabled = enabled,
+	};
 
-void fplinux_launcher_quick_settings_bluetooth_finished(
-	struct fplinux_launcher_quick_settings *quick, bool applied)
-{
-	bool owned = quick->bluetooth_owned;
-
-	quick->bluetooth_owned = false;
-	show_rows(quick);
-	if (!applied && owned)
+	if (!can_toggle_bluetooth(quick))
+		return;
+	if (!++quick->setting_serial)
+		++quick->setting_serial;
+	message.serial = quick->setting_serial;
+	if (fplinux_ui_send(quick->ui, &message)) {
+		quick->bluetooth_pending = message.serial;
+		quick->bluetooth_turning_on = enabled;
+	} else {
 		show_alert(quick, _("Bluetooth"),
-			   quick->bluetooth_turning_on ?
-				   _("Cannot turn Bluetooth on. Try again.") :
-				   _("Cannot turn Bluetooth off. Try again."));
+			   _("The setting was not changed. Try again."));
+	}
+	show_rows(quick);
 }
 
 static void toggle(struct fplinux_launcher_quick_settings *quick,
 		   enum fplinux_launcher_quick_setting row)
 {
 	if (row == FPLINUX_LAUNCHER_QUICK_SETTING_WIFI &&
-	    quick->wifi_status.power != FPLINUX_UI_WIFI_UNAVAILABLE &&
-	    !quick->wifi_pending) {
+	    can_toggle_wifi(quick)) {
 		bool value = quick->wifi_status.power == FPLINUX_UI_WIFI_OFF;
 
 		quick->wifi_turning_on = value;
 		quick->wifi_pending = send_setting(
 			quick, FPLINUX_UI_SETTING_WIFI, FPLINUX_UI_SETTING_SET,
 			(union fplinux_ui_setting_value){ .enabled = value });
+		quick->wifi_serial = quick->setting_serial;
 		if (!quick->wifi_pending)
 			show_alert(
 				quick, _("Wi-Fi"),
 				_("The setting was not changed. Try again."));
-	} else if (row == FPLINUX_LAUNCHER_QUICK_SETTING_BLUETOOTH &&
-		   bluetooth_present(quick) &&
-		   !fplinux_bluez_adapter_pending(quick->bluetooth)) {
-		quick->bluetooth_turning_on =
-			!fplinux_bluez_adapter_powered(quick->bluetooth);
-		quick->bluetooth_owned = true;
-		if (!fplinux_bluez_adapter_set_powered(
-			    quick->bluetooth, quick->bluetooth_turning_on,
-			    BLUETOOTH_TIMEOUT_MS))
-			fplinux_launcher_quick_settings_bluetooth_finished(
-				quick, false);
+		show_rows(quick);
+	} else if (row == FPLINUX_LAUNCHER_QUICK_SETTING_BLUETOOTH) {
+		set_bluetooth_power(quick, !quick->bluetooth_power.powered);
 	}
-	show_rows(quick);
 }
 
 static void list_command(struct fplinux_ui *ui, struct fplinux_ui_screen *list,
@@ -587,8 +651,12 @@ static void list_command(struct fplinux_ui *ui, struct fplinux_ui_screen *list,
 		quick->save_requested = true;
 		editing_commands(quick);
 		send_draft(quick);
-	} else if (command_id == FPLINUX_UI_SELECT_COMMAND && !quick->editing)
+	} else if (command_id == QUICK_COMMAND_RETRY_BLUETOOTH &&
+		   !quick->editing) {
+		set_bluetooth_power(quick, quick->bluetooth_power.requested);
+	} else if (command_id == FPLINUX_UI_SELECT_COMMAND && !quick->editing) {
 		toggle(quick, focused_row(quick));
+	}
 }
 
 static void row_focused(struct fplinux_ui *ui, struct fplinux_ui_screen *list,
@@ -654,12 +722,10 @@ static bool key_filter(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 
 void fplinux_launcher_quick_settings_init(
 	struct fplinux_launcher_quick_settings *quick, struct fplinux_ui *ui,
-	struct fplinux_bluez_adapter *bluetooth,
 	const struct fplinux_launcher_quick_settings_listener *listener)
 {
 	memset(quick, 0, sizeof(*quick));
 	quick->ui = ui;
-	quick->bluetooth = bluetooth;
 	if (listener)
 		quick->listener = *listener;
 }
@@ -688,8 +754,6 @@ void fplinux_launcher_quick_settings_open(
 	show_rows(quick);
 	fplinux_ui_push(quick->ui, quick->list);
 	view_changed(quick);
-	if (quick->bluetooth)
-		fplinux_bluez_adapter_connect(quick->bluetooth);
 }
 
 void fplinux_launcher_quick_settings_close(
@@ -703,8 +767,6 @@ void fplinux_launcher_quick_settings_close(
 	if (quick->alert && fplinux_ui_current(quick->ui) == quick->alert)
 		fplinux_ui_pop(quick->ui);
 	quick->alert = NULL;
-	quick->wifi_pending = false;
-	quick->bluetooth_owned = false;
 	if (fplinux_ui_current(quick->ui) == list)
 		fplinux_ui_pop(quick->ui);
 	quick->list = NULL;

@@ -130,6 +130,8 @@ static const char *const message_names[] = {
 	[FPLINUX_UI_SESSION_BLUETOOTH_ACTION] = "BLUETOOTH_ACTION",
 	[FPLINUX_UI_SESSION_BLUETOOTH_SEND] = "BLUETOOTH_SEND",
 	[FPLINUX_UI_SESSION_BACK_KEEP_RUNNING] = "BACK_KEEP_RUNNING",
+	[FPLINUX_UI_SESSION_BLUETOOTH_POWER] = "BLUETOOTH_POWER",
+	[FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS] = "BLUETOOTH_POWER_STATUS",
 };
 
 static const char *const level_names[] = {
@@ -322,6 +324,7 @@ static const char *const field_names[] = {
 	"light_effect",
 	"wifi",
 	"bluetooth_prompt",
+	"bluetooth_power",
 };
 
 static void add_string(struct json_object *object, const char *name,
@@ -627,7 +630,8 @@ static bool wifi_fields_valid(const struct fplinux_ui_session_message *message)
 	switch (message->type) {
 	case FPLINUX_UI_SESSION_WIFI_STATUS:
 		return !message->serial &&
-		       (unsigned int)status->power <= FPLINUX_UI_WIFI_ON &&
+		       (unsigned int)status->power <=
+			       FPLINUX_UI_WIFI_STOPPING &&
 		       (unsigned int)status->link <=
 			       FPLINUX_UI_WIFI_NO_ADDRESS &&
 		       wifi_text_valid(status->name, sizeof(status->name)) &&
@@ -637,7 +641,7 @@ static bool wifi_fields_valid(const struct fplinux_ui_session_message *message)
 					status->name[0]);
 	case FPLINUX_UI_SESSION_WIFI_STATE:
 		return !message->serial &&
-		       (unsigned int)state->power <= FPLINUX_UI_WIFI_ON &&
+		       (unsigned int)state->power <= FPLINUX_UI_WIFI_STOPPING &&
 		       (unsigned int)state->scan <=
 			       FPLINUX_UI_WIFI_SCAN_FAILED &&
 		       (unsigned int)state->link <=
@@ -681,7 +685,7 @@ static bool wifi_fields_valid(const struct fplinux_ui_session_message *message)
 		return false;
 	case FPLINUX_UI_SESSION_WIFI_RESULT:
 		return message->serial && (unsigned int)message->wifi_result <=
-						  FPLINUX_UI_WIFI_FAILED;
+						  FPLINUX_UI_WIFI_POWER_TIMEOUT;
 	default:
 		return true;
 	}
@@ -785,6 +789,9 @@ static void add_wifi_fields(struct json_object *object,
 	case FPLINUX_UI_SESSION_WIFI_STATUS:
 		add_wifi_u32(wifi, "power", message->wifi_status.power);
 		add_wifi_u32(wifi, "link", message->wifi_status.link);
+		if (message->wifi_status.power_timed_out)
+			json_object_object_add(wifi, "power_timed_out",
+					       json_object_new_boolean(true));
 		json_object_object_add(
 			wifi, "name",
 			json_object_new_string(message->wifi_status.name));
@@ -793,6 +800,9 @@ static void add_wifi_fields(struct json_object *object,
 		add_wifi_u32(wifi, "power", state->power);
 		add_wifi_u32(wifi, "scan", state->scan);
 		add_wifi_u32(wifi, "link", state->link);
+		if (state->power_timed_out)
+			json_object_object_add(wifi, "power_timed_out",
+					       json_object_new_boolean(true));
 		json_object_object_add(
 			wifi, "open_supported",
 			json_object_new_boolean(state->open_supported));
@@ -837,7 +847,8 @@ static bool get_wifi_state(struct json_object *wifi,
 
 	if (!get_wifi_u32(wifi, "power", &power) ||
 	    !get_wifi_u32(wifi, "scan", &scan) ||
-	    !get_wifi_u32(wifi, "link", &link) || power > FPLINUX_UI_WIFI_ON ||
+	    !get_wifi_u32(wifi, "link", &link) ||
+	    power > FPLINUX_UI_WIFI_STOPPING ||
 	    scan > FPLINUX_UI_WIFI_SCAN_FAILED ||
 	    link > FPLINUX_UI_WIFI_NO_ADDRESS)
 		return false;
@@ -849,6 +860,7 @@ static bool get_wifi_state(struct json_object *wifi,
 	     !get_wifi_network(current, &state->current)))
 		return false;
 	return get_bool(wifi, "open_supported", &state->open_supported) &&
+	       get_bool(wifi, "power_timed_out", &state->power_timed_out) &&
 	       get_string(wifi, "address", state->address,
 			  sizeof(state->address)) &&
 	       get_wifi_rows(wifi, "available", state->available,
@@ -861,21 +873,26 @@ static bool get_wifi_fields(struct json_object *object,
 {
 	struct fplinux_ui_wifi_request *request = &message->wifi_request;
 	struct json_object *wifi = NULL;
+	struct json_object *timeout;
 	uint32_t action, security, result, power, link;
 
 	json_object_object_get_ex(object, "wifi", &wifi);
 	switch (message->type) {
 	case FPLINUX_UI_SESSION_WIFI_STATUS:
 		if (!json_object_is_type(wifi, json_type_object) ||
-		    json_object_object_length(wifi) != 3 ||
+		    json_object_object_length(wifi) !=
+			    3 + json_object_object_get_ex(
+					wifi, "power_timed_out", &timeout) ||
 		    !get_wifi_u32(wifi, "power", &power) ||
 		    !get_wifi_u32(wifi, "link", &link) ||
-		    power > FPLINUX_UI_WIFI_ON ||
+		    power > FPLINUX_UI_WIFI_STOPPING ||
 		    link > FPLINUX_UI_WIFI_NO_ADDRESS)
 			return false;
 		message->wifi_status.power = power;
 		message->wifi_status.link = link;
-		return get_string(wifi, "name", message->wifi_status.name,
+		return get_bool(wifi, "power_timed_out",
+				&message->wifi_status.power_timed_out) &&
+		       get_string(wifi, "name", message->wifi_status.name,
 				  sizeof(message->wifi_status.name));
 	case FPLINUX_UI_SESSION_WIFI_STATE:
 		return json_object_is_type(wifi, json_type_object) &&
@@ -899,7 +916,7 @@ static bool get_wifi_fields(struct json_object *object,
 	case FPLINUX_UI_SESSION_WIFI_RESULT:
 		if (!json_object_is_type(wifi, json_type_object) ||
 		    !get_wifi_u32(wifi, "result", &result) ||
-		    result > FPLINUX_UI_WIFI_FAILED)
+		    result > FPLINUX_UI_WIFI_POWER_TIMEOUT)
 			return false;
 		message->wifi_result = result;
 		return true;
@@ -2041,6 +2058,16 @@ static void add_volume_result(struct json_object *object,
 static bool bluetooth_fields_valid(const struct fplinux_ui_session_message *m)
 {
 	const struct fplinux_ui_bluetooth_prompt *prompt = &m->bluetooth_prompt;
+	const struct fplinux_ui_bluetooth_power_status *power =
+		&m->bluetooth_power;
+
+	if (m->type == FPLINUX_UI_SESSION_BLUETOOTH_POWER)
+		return m->serial != 0;
+	if (m->type == FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS)
+		return power->error >= 0 &&
+		       (unsigned int)power->phase <=
+			       FPLINUX_UI_BLUETOOTH_POWER_STOPPING &&
+		       (power->available || (!power->powered && !power->phase));
 
 	if (m->type == FPLINUX_UI_SESSION_BLUETOOTH_ACTION) {
 		static const char *const actions[] = {
@@ -2065,6 +2092,58 @@ static bool bluetooth_fields_valid(const struct fplinux_ui_session_message *m)
 		       sizeof(prompt->peer) &&
 	       (!prompt->can_open ||
 		prompt->phase == FPLINUX_UI_BLUETOOTH_COMPLETE);
+}
+
+static bool get_bluetooth_power(struct json_object *object,
+				struct fplinux_ui_session_message *message)
+{
+	struct fplinux_ui_bluetooth_power_status *power =
+		&message->bluetooth_power;
+	struct json_object *state;
+	struct json_object *field;
+	int phase = 0;
+	bool present =
+		json_object_object_get_ex(object, "bluetooth_power", &state);
+
+	if (message->type == FPLINUX_UI_SESSION_BLUETOOTH_POWER)
+		return !present &&
+		       json_object_object_get_ex(object, "enabled", &field);
+	if (message->type != FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS)
+		return !present;
+	if (!present || !json_object_is_type(state, json_type_object) ||
+	    !json_object_object_get_ex(state, "available", &field) ||
+	    !get_bool(state, "available", &power->available) ||
+	    !json_object_object_get_ex(state, "powered", &field) ||
+	    !get_bool(state, "powered", &power->powered) ||
+	    !json_object_object_get_ex(state, "requested", &field) ||
+	    !get_bool(state, "requested", &power->requested) ||
+	    !json_object_object_get_ex(state, "phase", &field) ||
+	    !get_int(state, "phase", &phase) ||
+	    !get_int(state, "error", &power->error))
+		return false;
+	power->phase = phase;
+	return true;
+}
+
+static void
+add_bluetooth_power(struct json_object *object,
+		    const struct fplinux_ui_session_message *message)
+{
+	const struct fplinux_ui_bluetooth_power_status *power =
+		&message->bluetooth_power;
+	struct json_object *state = json_object_new_object();
+
+	json_object_object_add(state, "available",
+			       json_object_new_boolean(power->available));
+	json_object_object_add(state, "powered",
+			       json_object_new_boolean(power->powered));
+	json_object_object_add(state, "requested",
+			       json_object_new_boolean(power->requested));
+	json_object_object_add(state, "phase",
+			       json_object_new_int(power->phase));
+	json_object_object_add(state, "error",
+			       json_object_new_int(power->error));
+	json_object_object_add(object, "bluetooth_power", state);
 }
 
 static bool get_bluetooth_bytes(struct json_object *object, const char *field,
@@ -2576,6 +2655,8 @@ bool fplinux_ui_session_send(int fd,
 	add_string(object, "type", message_names[message->type]);
 	add_wifi_fields(object, message);
 	add_bluetooth_prompt(object, &message->bluetooth_prompt);
+	if (message->type == FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS)
+		add_bluetooth_power(object, message);
 	if (message->type == FPLINUX_UI_SESSION_SYSTEM_LEVELS)
 		add_system_levels(object, &message->system_levels);
 	if (message->type == FPLINUX_UI_SESSION_STORAGE_REQUEST ||
@@ -2693,6 +2774,8 @@ bool fplinux_ui_session_send(int fd,
 	     message->type == FPLINUX_UI_SESSION_CLOSE_ACK ||
 	     message->type == FPLINUX_UI_SESSION_SETTING ||
 	     message->type == FPLINUX_UI_SESSION_BLUETOOTH_ACTION ||
+	     message->type == FPLINUX_UI_SESSION_BLUETOOTH_POWER ||
+	     message->type == FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS ||
 	     message->type == FPLINUX_UI_SESSION_ERROR ||
 	     message->type == FPLINUX_UI_SESSION_CLOCK ||
 	     message->type == FPLINUX_UI_SESSION_PREPARE_CLOSE ||
@@ -3044,6 +3127,7 @@ int fplinux_ui_session_receive(int fd,
 			wifi_fields_valid(message);
 	if (valid)
 		valid = get_bluetooth_prompt(object, message) &&
+			get_bluetooth_power(object, message) &&
 			bluetooth_fields_valid(message);
 	json_object_put(object);
 	if (valid && (type == FPLINUX_UI_SESSION_ACTIVE_ACK ||

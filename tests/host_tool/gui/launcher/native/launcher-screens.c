@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
-#include "bluez-fake.h"
 #include "fplinux-clock-wire.h"
 #include "launcher-observer.h"
 #include "screen-frame.h"
 #include "ui-frame-peer.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <json-c/json.h>
 #include <linux/input-event-codes.h>
 #include <stdio.h>
@@ -55,14 +55,16 @@ struct capture {
 	char left[FPLINUX_UI_SESSION_TEXT_BYTES];
 	char centre[FPLINUX_UI_SESSION_TEXT_BYTES];
 	char right[FPLINUX_UI_SESSION_TEXT_BYTES];
-	/* Quick settings: the controlled BlueZ and the manager's brightness. */
-	struct bluez_fake *bluez;
+	uint32_t bluetooth_serial;
+	bool bluetooth_enabled;
 	unsigned int brightness;
 	unsigned int volume;
 	int volume_draft;
 	bool volume_preview_active;
 	bool wifi_supported;
 	bool wifi_on;
+	bool wifi_timeout_once;
+	bool wifi_power_timed_out;
 	bool brightness_unavailable;
 	bool hold_volume_save;
 	struct fplinux_ui_session_message held_volume_save;
@@ -71,8 +73,6 @@ struct capture {
 	struct fplinux_ui_setting level_request;
 	unsigned int brightness_requests;
 };
-
-#define HCI0 "/org/bluez/hci0"
 
 static void wait_request(struct capture *capture,
 			 enum fplinux_ui_session_message_type type,
@@ -157,6 +157,7 @@ static void publish_wifi(struct capture *capture,
 			.power = !capture->wifi_supported ? FPLINUX_UI_WIFI_UNAVAILABLE :
 				 capture->wifi_on ? FPLINUX_UI_WIFI_ON : FPLINUX_UI_WIFI_OFF,
 			.link = link,
+			.power_timed_out = capture->wifi_power_timed_out,
 		},
 	};
 
@@ -185,15 +186,25 @@ static void answer_setting(struct capture *capture,
 		kind != FPLINUX_UI_SETTING_VOLUME) ||
 	       operation == FPLINUX_UI_SETTING_SET);
 	if (kind == FPLINUX_UI_SETTING_WIFI) {
-		if (!capture->wifi_supported) {
+		if (capture->wifi_timeout_once) {
+			capture->wifi_timeout_once = false;
+			capture->wifi_power_timed_out = true;
+			reply.type = FPLINUX_UI_SESSION_ERROR;
+			reply.applied = false;
+			reply.storage_state = FPLINUX_STORAGE_UNPUBLISHED;
+			reply.setting = *setting;
+			strcpy(reply.reason, "timeout");
+		} else if (!capture->wifi_supported) {
 			reply.type = FPLINUX_UI_SESSION_ERROR;
 			reply.applied = false;
 			reply.storage_state = FPLINUX_STORAGE_UNPUBLISHED;
 			reply.setting = *setting;
 			strcpy(reply.reason, "unsupported");
 		} else {
-			if (operation == FPLINUX_UI_SETTING_SET)
+			if (operation == FPLINUX_UI_SETTING_SET) {
 				capture->wifi_on = setting->value.enabled;
+				capture->wifi_power_timed_out = false;
+			}
 			reply.setting.value.enabled = capture->wifi_on;
 		}
 		publish_wifi(capture, FPLINUX_UI_WIFI_DISCONNECTED, "");
@@ -317,6 +328,12 @@ static void read_messages(struct capture *capture)
 			assert(capture->quick_open);
 			answer_setting(capture, &message);
 			break;
+		case FPLINUX_UI_SESSION_BLUETOOTH_POWER:
+			assert(capture->quick_open &&
+			       !capture->bluetooth_serial);
+			capture->bluetooth_serial = message.serial;
+			capture->bluetooth_enabled = message.enabled;
+			break;
 		case FPLINUX_UI_SESSION_CLOCK:
 			assert(!capture->has_clock_request);
 			capture->clock_request = message;
@@ -402,8 +419,6 @@ static void pump(struct capture *capture)
 	ssize_t bytes;
 
 	fplinux_ui_frame_pump(&capture->peer);
-	if (capture->bluez)
-		bluez_fake_pump(capture->bluez);
 	read_messages(capture);
 	while ((bytes = recv(capture->observer, &observation,
 			     sizeof(observation), MSG_DONTWAIT)) > 0) {
@@ -904,13 +919,9 @@ static void start(struct capture *capture, char **arguments)
 		assert(setenv("LC_ALL", "en_US.UTF-8", 1) == 0);
 		assert(setenv("TZ", "UTC0", 1) == 0);
 		assert(unsetenv("LANGUAGE") == 0);
-		/* Only Quick settings has a bus, the scenario's own. */
-		if (strcmp(capture->scenario, "quick-settings")) {
-			assert(snprintf(bus, sizeof(bus),
-					"unix:path=%s/absent-bus",
-					arguments[6]) < (int)sizeof(bus));
-			assert(setenv("DBUS_SYSTEM_BUS_ADDRESS", bus, 1) == 0);
-		}
+		assert(snprintf(bus, sizeof(bus), "unix:path=%s/absent-bus",
+				arguments[6]) < (int)sizeof(bus));
+		assert(setenv("DBUS_SYSTEM_BUS_ADDRESS", bus, 1) == 0);
 		execl(arguments[3], arguments[3], (char *)NULL);
 		_exit(127);
 	}
@@ -1693,14 +1704,44 @@ static void wait_no_label(struct capture *capture, const char *text)
 	assert(!find_label(capture, text));
 }
 
-/* The real Quick settings with a controlled manager and BlueZ. */
+static void publish_bluetooth(struct capture *capture, uint32_t serial,
+			      struct fplinux_ui_bluetooth_power_status status)
+{
+	assert(fplinux_ui_session_send(
+		capture->session,
+		&(const struct fplinux_ui_session_message){
+			.type = FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS,
+			.serial = serial,
+			.bluetooth_power = status,
+		}));
+}
+
+static uint32_t wait_bluetooth_request(struct capture *capture, bool enabled)
+{
+	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
+	uint32_t serial;
+
+	while (!capture->bluetooth_serial &&
+	       fplinux_ui_frame_now_ms() < deadline)
+		pump(capture);
+	assert(capture->bluetooth_serial &&
+	       capture->bluetooth_enabled == enabled);
+	serial = capture->bluetooth_serial;
+	capture->bluetooth_serial = 0;
+	return serial;
+}
+
+/* The real Quick settings with a controlled Session peer. */
 static void quick_settings(struct capture *capture)
 {
 	const struct fplinux_ui_session_message home = {
 		.type = FPLINUX_UI_SESSION_HOME,
 	};
+	struct fplinux_ui_bluetooth_power_status status = { .available = true };
+	uint32_t request;
 
 	wait_label(capture, "07:00");
+	publish_bluetooth(capture, 0, status);
 	press(capture, KEY_PICKUP_PHONE);
 	wait_quick_settings(capture, true);
 	wait_label(capture, "Quick settings");
@@ -1713,33 +1754,66 @@ static void quick_settings(struct capture *capture)
 	wait_legends(capture, "", "Turn on", "Back");
 	save_frame(capture, "quick-bluetooth-off");
 
-	/* Another client switches it on; the row follows. */
-	bluez_fake_set_powered(capture->bluez, HCI0, true);
+	/* The same snapshot follows a change requested by another view. */
+	status.requested = true;
+	status.powered = true;
+	publish_bluetooth(capture, 0, status);
 	wait_label(capture, "On");
 	wait_legends(capture, "", "Turn off", "Back");
 	save_frame(capture, "quick-bluetooth-on");
 
 	/* A slow change keeps the panel usable and reports progress in the row. */
-	bluez_fake_answer(capture->bluez, BLUEZ_FAKE_APPLY, 1500);
 	press(capture, KEY_OK);
+	request = wait_bluetooth_request(capture, false);
+	publish_bluetooth(capture, 0, status);
 	wait_label(capture, "Turning off");
 	wait_legends(capture, "", "", "Back");
+	press(capture, KEY_OK);
+	assert(!capture->bluetooth_serial);
+	status.requested = false;
+	status.phase = FPLINUX_UI_BLUETOOTH_POWER_STOPPING;
+	publish_bluetooth(capture, request, status);
 	settle(capture, 100);
 	save_frame(capture, "quick-bluetooth-busy");
+	press(capture, KEY_F14);
+	wait_quick_settings(capture, false);
+	wait_no_label(capture, "Quick settings");
+	press(capture, KEY_PICKUP_PHONE);
+	wait_quick_settings(capture, true);
+	press_frame(capture, KEY_DOWN);
+	press_frame(capture, KEY_DOWN);
+	wait_label(capture, "Turning off");
+	wait_legends(capture, "", "", "Back");
+	status.powered = false;
+	status.phase = FPLINUX_UI_BLUETOOTH_POWER_IDLE;
+	publish_bluetooth(capture, 0, status);
 	wait_legends(capture, "", "Turn on", "Back");
 	wait_label(capture, "Off");
 	wait_no_label(capture, "Turning off");
-	assert(!bluez_fake_powered(capture->bluez, HCI0));
 
-	bluez_fake_answer(capture->bluez, BLUEZ_FAKE_FAIL, 0);
 	press(capture, KEY_OK);
-	wait_label(capture, "Cannot turn Bluetooth on. Try again.");
-	wait_legends(capture, "", "", "Close");
+	request = wait_bluetooth_request(capture, true);
+	status.requested = true;
+	status.error = EIO;
+	publish_bluetooth(capture, request, status);
+	wait_label(capture, "Could not turn on");
+	wait_label(capture, "Off");
+	wait_legends(capture, "", "Turn on", "Back");
 	settle(capture, 100);
 	save_frame(capture, "quick-bluetooth-error");
-	press(capture, KEY_F14);
-	wait_legends(capture, "", "Turn on", "Back");
-	assert(bluez_fake_requests(capture->bluez) == 2);
+	status.error = ETIMEDOUT;
+	status.powered = true;
+	publish_bluetooth(capture, 0, status);
+	wait_label(capture, "Connections unavailable");
+	wait_label(capture, "On");
+	wait_legends(capture, "Options", "Turn off", "Back");
+	press(capture, KEY_F13);
+	wait_label(capture, "Retry");
+	press(capture, KEY_OK);
+	request = wait_bluetooth_request(capture, true);
+	status.error = 0;
+	publish_bluetooth(capture, request, status);
+	wait_legends(capture, "", "Turn off", "Back");
 
 	/* Brightness stays in the list while previewing, cancelling and saving. */
 	press_frame(capture, KEY_UP);
@@ -1901,15 +1975,16 @@ static void quick_settings(struct capture *capture)
 	wait_legends(capture, "", "", "Back");
 	assert(capture->volume == 0);
 
-	/* bluetoothd stops and starts again: the row goes and returns. */
-	bluez_fake_stop(capture->bluez);
-	capture->bluez = NULL;
+	/* Session controls whether the phone has a supported Bluetooth radio. */
+	publish_bluetooth(capture, 0,
+			  (struct fplinux_ui_bluetooth_power_status){ 0 });
 	wait_no_label(capture, "Bluetooth");
 	wait_legends(capture, "", "", "Back");
 	save_frame(capture, "quick-no-bluetooth");
-	capture->bluez = bluez_fake_start();
-	bluez_fake_add_adapter(capture->bluez, HCI0, true);
-	/* The adapter appears asynchronously and its row can be off-screen. */
+	status.error = 0;
+	status.powered = true;
+	publish_bluetooth(capture, 0, status);
+	/* The radio becomes available and its row can be off-screen. */
 	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
 	while (!find_label(capture, "On") &&
 	       fplinux_ui_frame_now_ms() < deadline) {
@@ -1944,6 +2019,23 @@ static void quick_settings(struct capture *capture)
 	wait_label(capture, "← 0 →");
 	press(capture, KEY_DOWN);
 	wait_legends(capture, "", "Turn on", "Back");
+	assert(fplinux_ui_session_send(
+		capture->session,
+		&(const struct fplinux_ui_session_message){
+			.type = FPLINUX_UI_SESSION_WIFI_STATUS,
+			.wifi_status.power = FPLINUX_UI_WIFI_STARTING,
+		}));
+	wait_label(capture, "Turning on");
+	wait_legends(capture, "", "", "Back");
+	press(capture, KEY_OK);
+	assert(!capture->wifi_on);
+	publish_wifi(capture, FPLINUX_UI_WIFI_DISCONNECTED, "");
+	wait_legends(capture, "", "Turn on", "Back");
+	capture->wifi_timeout_once = true;
+	press(capture, KEY_OK);
+	wait_label(capture, "Power change timed out");
+	wait_legends(capture, "", "Turn on", "Back");
+	assert(!capture->wifi_on);
 	press(capture, KEY_OK);
 	wait_legends(capture, "", "Turn off", "Back");
 	assert(capture->wifi_on);
@@ -1991,7 +2083,7 @@ static void quick_settings(struct capture *capture)
 	active_frame(capture, &active);
 	wait_quick_settings(capture, false);
 	wait_label(capture, "Unlock");
-	puts("launcher-quick-settings: inline levels and Bluetooth follow the manager and BlueZ");
+	puts("launcher-quick-settings: inline levels and radio power follow Session");
 }
 
 /*
@@ -2054,11 +2146,8 @@ int main(int argc, char **argv)
 	assert(argc == 11 || argc >= 13);
 	capture.scenario = argc >= 13 ? argv[11] : "navigation";
 	capture.locale = argc >= 13 ? argv[12] : "en";
-	if (!strcmp(capture.scenario, "quick-settings")) {
+	if (!strcmp(capture.scenario, "quick-settings"))
 		capture.volume = 1;
-		capture.bluez = bluez_fake_start();
-		bluez_fake_add_adapter(capture.bluez, HCI0, false);
-	}
 	if (!strcmp(capture.scenario, "battery")) {
 		assert(snprintf(capture.wall_clock, sizeof(capture.wall_clock),
 				"%s/wall-clock",
@@ -2096,7 +2185,5 @@ int main(int argc, char **argv)
 		task_overlay(&capture);
 	}
 	close_and_reap(&capture);
-	if (capture.bluez)
-		bluez_fake_stop(capture.bluez);
 	return 0;
 }

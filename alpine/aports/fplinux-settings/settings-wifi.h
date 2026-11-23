@@ -15,6 +15,8 @@ void fplinux_settings_wifi_foreground(struct fplinux_settings_wifi *wifi);
 bool fplinux_settings_wifi_shown(const struct fplinux_settings_wifi *wifi);
 enum fplinux_ui_wifi_power
 fplinux_settings_wifi_power(const struct fplinux_settings_wifi *wifi);
+const char *
+fplinux_settings_wifi_power_value(const struct fplinux_settings_wifi *wifi);
 void fplinux_settings_wifi_receive(
 	struct fplinux_settings_wifi *wifi,
 	const struct fplinux_ui_session_message *message);

@@ -285,8 +285,20 @@ msgstr "Включение"
 msgid "Turning off"
 msgstr "Выключение"
 
-msgid "Cannot turn Bluetooth on. Try again."
-msgstr "Не удалось включить Bluetooth. Повторите."
+msgid "Power unconfirmed"
+msgstr "Состояние неизвестно"
 
-msgid "Cannot turn Bluetooth off. Try again."
-msgstr "Не удалось выключить Bluetooth. Повторите."
+msgid "Power change timed out"
+msgstr "Время переключения истекло"
+
+msgid "Could not turn on"
+msgstr "Не удалось включить"
+
+msgid "Could not turn off"
+msgstr "Не удалось выключить"
+
+msgid "Connections unavailable"
+msgstr "Подключения недоступны"
+
+msgid "Retry"
+msgstr "Повторить"

@@ -52,6 +52,7 @@ static struct {
 	bool irq_active;
 	int boot_error;
 	int pa_error;
+	int wlan_error;
 } fixture;
 
 unsigned long jiffies;
@@ -468,6 +469,14 @@ marlin2_wlan_register(struct device *dev,
 	return &fixture.wlan;
 }
 
+int marlin2_wlan_start(struct marlin2_wlan *wlan)
+{
+	assert(fixture.populated && fixture.irq_active);
+	if (fixture.wlan_error)
+		return fixture.wlan_error;
+	return marlin2_channel_open(wlan->channel);
+}
+
 void marlin2_wlan_unregister(struct marlin2_wlan *wlan)
 {
 	marlin2_channel_unregister(wlan->channel);
@@ -553,6 +562,34 @@ static struct device_attribute *radio_attribute(const char *name)
 	return NULL;
 }
 
+static void check_wlan_start(void)
+{
+	struct device_attribute *start;
+
+	setup(false, "bq,2830l-radio");
+	start = radio_attribute("wlan_start");
+	assert(start && start->store);
+	assert(start->store(&fixture.pdev.dev, start, "0", 1) == -EINVAL);
+	check_restored(false);
+
+	fixture.boot_error = -ETIMEDOUT;
+	assert(start->store(&fixture.pdev.dev, start, "1", 1) == -ETIMEDOUT);
+	check_restored(false);
+	fixture.boot_error = 0;
+
+	fixture.wlan_error = -EIO;
+	assert(start->store(&fixture.pdev.dev, start, "1", 1) == -EIO);
+	check_restored(false);
+	fixture.wlan_error = 0;
+
+	assert(start->store(&fixture.pdev.dev, start, "1", 1) == 1);
+	assert(fixture.populated && fixture.irq_active);
+	assert(fixture.wcn.enables && fixture.pa.enables);
+	marlin2_channel_close(fixture.wlan.channel);
+	check_restored(false);
+	bq_radio_host_exit();
+}
+
 static void check_bq_shutdown(void)
 {
 	struct device_attribute *start;
@@ -632,6 +669,7 @@ int main(int argc, char **argv)
 		check_shared_lifetime(true);
 		check_failed_boot(false);
 		check_failed_boot(true);
+		check_wlan_start();
 		check_bq_shutdown();
 	} else {
 		assert(argc == 2 && !strcmp(argv[1], "itel-only"));

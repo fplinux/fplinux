@@ -9,7 +9,6 @@
 #include "fplinux-ui-screen.h"
 #include "fplinux-ui-session.h"
 
-struct fplinux_bluez_adapter;
 struct fplinux_ui;
 
 enum fplinux_launcher_quick_setting {
@@ -33,7 +32,6 @@ struct fplinux_launcher_quick_level {
 
 struct fplinux_launcher_quick_settings {
 	struct fplinux_ui *ui;
-	struct fplinux_bluez_adapter *bluetooth;
 	struct fplinux_launcher_quick_settings_listener listener;
 	struct fplinux_ui_screen *list;
 	struct fplinux_ui_screen *alert;
@@ -52,16 +50,17 @@ struct fplinux_launcher_quick_settings {
 	bool save_requested;
 	bool save_pending;
 	struct fplinux_ui_wifi_status wifi_status;
+	uint32_t wifi_serial;
 	bool wifi_pending;
 	bool wifi_turning_on;
+	struct fplinux_ui_bluetooth_power_status bluetooth_power;
+	uint32_t bluetooth_pending;
 	bool bluetooth_turning_on;
-	bool bluetooth_owned;
 	bool blocked;
 };
 
 void fplinux_launcher_quick_settings_init(
 	struct fplinux_launcher_quick_settings *quick, struct fplinux_ui *ui,
-	struct fplinux_bluez_adapter *bluetooth,
 	const struct fplinux_launcher_quick_settings_listener *listener);
 bool fplinux_launcher_quick_settings_is_open(
 	const struct fplinux_launcher_quick_settings *quick);
@@ -74,11 +73,7 @@ void fplinux_launcher_quick_settings_set_blocked(
 bool fplinux_launcher_quick_settings_receive(
 	struct fplinux_launcher_quick_settings *quick,
 	const struct fplinux_ui_session_message *message);
-void fplinux_launcher_quick_settings_bluetooth_changed(
-	struct fplinux_launcher_quick_settings *quick);
 void fplinux_launcher_quick_settings_levels_changed(
 	struct fplinux_launcher_quick_settings *quick);
-void fplinux_launcher_quick_settings_bluetooth_finished(
-	struct fplinux_launcher_quick_settings *quick, bool applied);
 
 #endif

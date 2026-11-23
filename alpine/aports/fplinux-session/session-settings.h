@@ -22,6 +22,8 @@ enum fplinux_session_setting {
 	FPLINUX_SESSION_SETTING_TIME,
 	FPLINUX_SESSION_SETTING_THEME,
 	FPLINUX_SESSION_SETTING_MIDI_SOUNDFONT,
+	FPLINUX_SESSION_SETTING_WIFI_ENABLED,
+	FPLINUX_SESSION_SETTING_BLUETOOTH_ENABLED,
 	FPLINUX_SESSION_SETTING_UNKNOWN,
 };
 
@@ -42,6 +44,8 @@ struct fplinux_session_settings {
 	bool has_alarm_volume;
 	unsigned int alarm_volume;
 	char audio_output[16];
+	bool wifi_enabled;
+	bool bluetooth_enabled;
 	unsigned int screen_off_seconds;
 	int auto_lock_seconds;
 	char locale[FPLINUX_UI_SESSION_LOCALE_BYTES];

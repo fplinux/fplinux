@@ -237,8 +237,12 @@ void wiphy_unregister(struct wiphy *wiphy);
 void wiphy_free(struct wiphy *wiphy);
 struct net_device *alloc_etherdev(size_t bytes);
 int register_netdev(struct net_device *netdev);
+struct netlink_ext_ack;
+int dev_open(struct net_device *netdev, struct netlink_ext_ack *extack);
 void unregister_netdev(struct net_device *netdev);
 void free_netdev(struct net_device *netdev);
+void rtnl_lock(void);
+void rtnl_unlock(void);
 const struct ieee80211_reg_rule *freq_reg_info(struct wiphy *wiphy,
 					       unsigned int khz);
 int register_inetaddr_notifier(struct notifier_block *notifier);

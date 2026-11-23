@@ -19,7 +19,7 @@ enum marlin2_client {
 
 /*
  * acquire() returns the existing board boot's enabled, awake function 1 and
- * packet request input. The last close() stops IRQ delivery and SDIO writes
+ * packet request input. The last reference stops IRQ delivery and SDIO writes
  * before release(). The owner grants no firmware sleep permission.
  */
 struct marlin2_transport_radio_ops {
@@ -46,15 +46,18 @@ struct marlin2_transport *
 marlin2_transport_create(struct device *dev,
 			 const struct marlin2_transport_radio_ops *radio_ops,
 			 void *radio_context);
-/* Every consumer must unregister its channel before the owner is destroyed. */
+/* Release all references and unregister all channels before destroying. */
 void marlin2_transport_destroy(struct marlin2_transport *transport);
+/* Hold the transport without activating a channel. */
+int marlin2_transport_get(struct marlin2_transport *transport);
+void marlin2_transport_put(struct marlin2_transport *transport);
 struct marlin2_channel *
 marlin2_channel_register(struct marlin2_transport *transport,
 			 enum marlin2_client client,
 			 const struct marlin2_channel_ops *ops, void *context);
 void marlin2_channel_unregister(struct marlin2_channel *channel);
 int marlin2_channel_open(struct marlin2_channel *channel);
-/* Requires no active consumers; success includes a new board boot acquisition. */
+/* Requires an idle transport; success includes a new board boot acquisition. */
 int marlin2_channel_open_fresh(struct marlin2_channel *channel);
 void marlin2_channel_close(struct marlin2_channel *channel);
 int marlin2_channel_send(struct marlin2_channel *channel, u8 subtype,

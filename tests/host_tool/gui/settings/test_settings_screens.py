@@ -421,12 +421,12 @@ def test_actual_settings_sections_use_the_same_value_layout_as_the_root(
     ids=["128-128", "128-160", "176-220", "240-320", "320-240"],
 )
 @pytest.mark.parametrize("theme", ["light", "dark"])
-def test_actual_settings_bluetooth_switch_follows_bluez_with_whole_rows(
+def test_actual_settings_bluetooth_switch_follows_session_with_whole_rows(
     settings_native: Path, tmp_path: Path, screen: tuple[int, int], theme: str
 ) -> None:
-    """The real switch against a BlueZ fake: live state, a slow and a refused change.
+    """The switch follows a Session peer through transitions and distinct failures.
 
-    The fake replaces bluetoothd at its D-Bus boundary on a private bus.
+    The fake replaces bluetoothd on a private bus to check adapter disappearance.
     """
     width, height = screen
     with private_bus() as bus:
@@ -461,8 +461,8 @@ def test_actual_settings_bluetooth_switch_follows_bluez_with_whole_rows(
         )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout == (
-        "settings-bluetooth: the switch follows BlueZ, waits for slow changes, reports "
-        "refusals and goes with bluetoothd\n"
+        "settings-bluetooth: Session owns power; progress and errors keep Back available, "
+        "and the row survives BlueZ\n"
     )
     band, pitch, bars = ROOT_ROWS[screen]
     area = ListArea(

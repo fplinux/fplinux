@@ -84,6 +84,22 @@ enum fplinux_ui_session_message_type {
 	FPLINUX_UI_SESSION_BLUETOOTH_ACTION,
 	FPLINUX_UI_SESSION_BLUETOOTH_SEND,
 	FPLINUX_UI_SESSION_BACK_KEEP_RUNNING,
+	FPLINUX_UI_SESSION_BLUETOOTH_POWER,
+	FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS,
+};
+
+enum fplinux_ui_bluetooth_power_phase {
+	FPLINUX_UI_BLUETOOTH_POWER_IDLE,
+	FPLINUX_UI_BLUETOOTH_POWER_STARTING,
+	FPLINUX_UI_BLUETOOTH_POWER_STOPPING,
+};
+
+struct fplinux_ui_bluetooth_power_status {
+	bool available;
+	bool powered;
+	bool requested;
+	enum fplinux_ui_bluetooth_power_phase phase;
+	int error;
 };
 
 enum fplinux_ui_bluetooth_phase {
@@ -114,6 +130,8 @@ enum fplinux_ui_wifi_power {
 	FPLINUX_UI_WIFI_UNAVAILABLE,
 	FPLINUX_UI_WIFI_OFF,
 	FPLINUX_UI_WIFI_ON,
+	FPLINUX_UI_WIFI_STARTING,
+	FPLINUX_UI_WIFI_STOPPING,
 };
 
 enum fplinux_ui_wifi_scan {
@@ -160,6 +178,7 @@ enum fplinux_ui_wifi_result {
 	FPLINUX_UI_WIFI_ADDRESS_FAILED,
 	FPLINUX_UI_WIFI_PROFILE_FAILED,
 	FPLINUX_UI_WIFI_FAILED,
+	FPLINUX_UI_WIFI_POWER_TIMEOUT,
 };
 
 struct fplinux_ui_wifi_network {
@@ -174,6 +193,7 @@ struct fplinux_ui_wifi_state {
 	enum fplinux_ui_wifi_scan scan;
 	enum fplinux_ui_wifi_link link;
 	bool open_supported;
+	bool power_timed_out;
 	struct fplinux_ui_wifi_network current;
 	char address[16];
 	size_t available_count;
@@ -186,6 +206,7 @@ struct fplinux_ui_wifi_state {
 struct fplinux_ui_wifi_status {
 	enum fplinux_ui_wifi_power power;
 	enum fplinux_ui_wifi_link link;
+	bool power_timed_out;
 	char name[FPLINUX_UI_WIFI_DISPLAY_BYTES];
 };
 
@@ -532,6 +553,7 @@ struct fplinux_ui_session_message {
 	struct fplinux_volume_result volume_result;
 	/* SYSTEM_LEVELS: one complete, read-only snapshot owned by Session. */
 	struct fplinux_system_levels system_levels;
+	struct fplinux_ui_bluetooth_power_status bluetooth_power;
 	/*
 	 * Session publishes WIFI_STATE only for qualified station support, using
 	 * UNAVAILABLE when it disappears. State is independent of request

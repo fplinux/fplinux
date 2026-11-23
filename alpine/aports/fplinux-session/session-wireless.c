@@ -132,6 +132,29 @@ static int interface_flags(const struct wireless_interface *interface, bool set,
 	return error;
 }
 
+static int enable_interface(const struct wireless_interface *interface)
+{
+	char path[sizeof("/sys/class/net//device/wlan_start") + IFNAMSIZ];
+	ssize_t written;
+	int fd;
+	int error;
+
+	snprintf(path, sizeof(path), "/sys/class/net/%s/device/wlan_start",
+		 interface->name);
+	fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd < 0) {
+		if (errno == ENOENT)
+			return interface_flags(interface, true, true, NULL);
+		return errno;
+	}
+	do {
+		written = write(fd, "1\n", 2);
+	} while (written < 0 && errno == EINTR);
+	error = written == 2 ? 0 : written < 0 ? errno : EIO;
+	close(fd);
+	return error;
+}
+
 static void snapshot(struct fplinux_session_wireless_state *state,
 		     struct wireless_interface *interface)
 {
@@ -154,7 +177,9 @@ static int operate(bool enabled, struct fplinux_session_wireless_state *state,
 	if (!error && !interface.index)
 		error = ENODEV;
 	if (!error)
-		error = interface_flags(&interface, true, enabled, NULL);
+		error = enabled ?
+				enable_interface(&interface) :
+				interface_flags(&interface, true, false, NULL);
 	snapshot(state, observed);
 	if (error)
 		return error;
@@ -429,6 +454,20 @@ update_wifi(struct wifi_worker *wifi,
 	return reply;
 }
 
+static enum fplinux_ui_wifi_result power_result(int error)
+{
+	switch (error) {
+	case 0:
+		return FPLINUX_UI_WIFI_APPLIED;
+	case EBUSY:
+		return FPLINUX_UI_WIFI_BUSY;
+	case ETIMEDOUT:
+		return FPLINUX_UI_WIFI_POWER_TIMEOUT;
+	default:
+		return FPLINUX_UI_WIFI_FAILED;
+	}
+}
+
 static void *worker(void *context)
 {
 	struct fplinux_session_wireless *wireless = context;
@@ -564,11 +603,7 @@ static void *worker(void *context)
 						FPLINUX_UI_WIFI_SET_POWER ?
 					(struct wifi_result){
 						.ticket = request.ticket,
-						.result =
-							error == EBUSY ?
-								FPLINUX_UI_WIFI_BUSY :
-							error ? FPLINUX_UI_WIFI_FAILED :
-								FPLINUX_UI_WIFI_APPLIED
+						.result = power_result(error),
 					} :
 					request_wifi(&wifi, &request);
 			explicit_bzero(request.action.key,

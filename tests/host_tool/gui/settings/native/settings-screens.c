@@ -39,6 +39,8 @@ struct capture {
 	bool has_request;
 	uint32_t wifi_serial;
 	struct fplinux_ui_wifi_request wifi_request;
+	uint32_t bluetooth_serial;
+	bool bluetooth_enabled;
 	char left[128];
 	char centre[128];
 	char right[128];
@@ -100,6 +102,18 @@ static void send_level(struct capture *capture,
 	capture->system_levels.level[kind].value = value;
 	message.system_levels = capture->system_levels;
 	assert(fplinux_ui_session_send(capture->session, &message));
+}
+
+static void publish_bluetooth(struct capture *capture, uint32_t serial,
+			      struct fplinux_ui_bluetooth_power_status status)
+{
+	assert(fplinux_ui_session_send(
+		capture->session,
+		&(const struct fplinux_ui_session_message){
+			.type = FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS,
+			.serial = serial,
+			.bluetooth_power = status,
+		}));
 }
 
 static void answer_query(struct capture *capture,
@@ -166,6 +180,10 @@ static void read_messages(struct capture *capture)
 			assert(!capture->wifi_serial);
 			capture->wifi_serial = message.serial;
 			capture->wifi_request = message.wifi_request;
+		} else if (message.type == FPLINUX_UI_SESSION_BLUETOOTH_POWER) {
+			assert(!capture->bluetooth_serial);
+			capture->bluetooth_serial = message.serial;
+			capture->bluetooth_enabled = message.enabled;
 		} else if (message.type == FPLINUX_UI_SESSION_REDRAW_ACK) {
 			capture->redraw_ack = message.serial;
 		} else if (message.type == FPLINUX_UI_SESSION_CLOSE_REPLY) {
@@ -1053,7 +1071,22 @@ static void wait_bluetooth(struct capture *capture, const char *value)
 	assert(shows_bluetooth(capture, value));
 }
 
-/* The real Settings against a BlueZ fake on the scenario's private bus. */
+static uint32_t wait_bluetooth_request(struct capture *capture, bool enabled)
+{
+	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
+	uint32_t serial;
+
+	while (!capture->bluetooth_serial &&
+	       fplinux_ui_frame_now_ms() < deadline)
+		pump(capture);
+	assert(capture->bluetooth_serial &&
+	       capture->bluetooth_enabled == enabled);
+	serial = capture->bluetooth_serial;
+	capture->bluetooth_serial = 0;
+	return serial;
+}
+
+/* The real Settings against a Session peer, with BlueZ on a private bus. */
 static void bluetooth_switch(struct capture *capture)
 {
 	bool landscape = atoi(getenv("FPLINUX_SETTINGS_TEST_WIDTH")) >
@@ -1061,9 +1094,11 @@ static void bluetooth_switch(struct capture *capture)
 	static const char *const root_frames[] = {
 		"display", "bluetooth", "language", "input", "about",
 	};
+	struct fplinux_ui_bluetooth_power_status status = { .available = true };
+	uint32_t request;
 	char name[64];
 
-	/* Reveal the adapter row on profiles that show only two root rows. */
+	/* A fitted controller can start even before BlueZ exposes Adapter1. */
 	press(capture, KEY_DOWN);
 	press(capture, KEY_DOWN);
 	wait_bluetooth(capture, "Off");
@@ -1092,55 +1127,91 @@ static void bluetooth_switch(struct capture *capture)
 	wait_label(capture, "Off");
 	wait_label(capture, "Power");
 	save_frame(capture, "settings-bluetooth-off");
+	press(capture, KEY_DOWN);
+	wait_legends(capture, "", "", "Back");
+	press(capture, KEY_OK);
+	wait_label(capture, "Power");
+	press(capture, KEY_UP);
+	wait_legends(capture, "", "Turn on", "Back");
 
-	/* Another client switches it on; the screen follows. */
-	bluez_fake_set_powered(capture->bluez, HCI0, true);
+	/* Another client switches it on and Session reports the operation. */
+	status.requested = true;
+	status.phase = FPLINUX_UI_BLUETOOTH_POWER_STARTING;
+	publish_bluetooth(capture, 0, status);
+	wait_label(capture, "Turning on…");
+	wait_legends(capture, "", "", "Back");
+	bluez_fake_add_adapter(capture->bluez, HCI0, true);
+	status.powered = true;
+	status.phase = FPLINUX_UI_BLUETOOTH_POWER_IDLE;
+	publish_bluetooth(capture, 0, status);
 	wait_label(capture, "On");
 	wait_legends(capture, "", "Turn off", "Back");
 	save_frame(capture, "settings-bluetooth-on");
 
-	/* A slow change covers the screen with a busy alert. */
-	bluez_fake_answer(capture->bluez, BLUEZ_FAKE_APPLY, 1500);
+	/* An older idle snapshot cannot clear progress before the request ACK. */
 	press(capture, KEY_OK);
-	wait_label(capture, "Turning Bluetooth off…");
-	wait_legends(capture, "", "", "");
-	pump_for(capture, 100);
+	request = wait_bluetooth_request(capture, false);
+	publish_bluetooth(capture, 0, status);
+	wait_label(capture, "Turning off…");
+	wait_legends(capture, "", "", "Back");
+	press(capture, KEY_OK);
+	assert(!capture->bluetooth_serial);
 	save_frame(capture, "settings-bluetooth-busy");
-	wait_legends(capture, "", "Turn on", "Back");
-	wait_label(capture, "Off");
-	assert(!has_label(capture, "Turning Bluetooth off…"));
-	assert(bluez_fake_requests(capture->bluez) == 1);
-
-	bluez_fake_answer(capture->bluez, BLUEZ_FAKE_FAIL, 0);
-	press(capture, KEY_OK);
-	wait_label(capture, "Cannot turn Bluetooth on. Try again.");
-	wait_legends(capture, "", "", "Close");
-	pump_for(capture, 100);
-	save_frame(capture, "settings-bluetooth-error");
+	status.requested = false;
+	status.phase = FPLINUX_UI_BLUETOOTH_POWER_STOPPING;
+	publish_bluetooth(capture, request, status);
 	press(capture, KEY_F14);
+	wait_bluetooth(capture, "Turning off…");
+	wait_legends(capture, "", "Open", "Back");
+	press(capture, KEY_OK);
+	wait_label(capture, "Turning off…");
+	wait_legends(capture, "", "", "Back");
+	status.powered = false;
+	status.phase = FPLINUX_UI_BLUETOOTH_POWER_IDLE;
+	publish_bluetooth(capture, 0, status);
 	wait_legends(capture, "", "Turn on", "Back");
 	wait_label(capture, "Off");
-	assert(!bluez_fake_powered(capture->bluez, HCI0));
+	assert(!has_label(capture, "Turning off…"));
 
-	/* bluetoothd stops: the switch is unavailable and the root row goes. */
+	press(capture, KEY_OK);
+	request = wait_bluetooth_request(capture, true);
+	status.requested = true;
+	status.error = ETIMEDOUT;
+	status.phase = FPLINUX_UI_BLUETOOTH_POWER_STARTING;
+	publish_bluetooth(capture, request, status);
+	wait_label(capture, "Power unconfirmed");
+	wait_legends(capture, "", "", "Back");
+	save_frame(capture, "settings-bluetooth-error");
+	status.phase = FPLINUX_UI_BLUETOOTH_POWER_IDLE;
+	publish_bluetooth(capture, 0, status);
+	wait_legends(capture, "", "Turn on", "Back");
+	press(capture, KEY_OK);
+	request = wait_bluetooth_request(capture, true);
+	status.powered = true;
+	publish_bluetooth(capture, request, status);
+	wait_label(capture, "Connections unavailable");
+	wait_label(capture, "On");
+	wait_legends(capture, "Options", "Turn off", "Back");
+	press(capture, KEY_F13);
+	wait_label(capture, "Retry");
+	press(capture, KEY_OK);
+	request = wait_bluetooth_request(capture, true);
+	status.error = 0;
+	publish_bluetooth(capture, request, status);
+	wait_legends(capture, "", "Turn off", "Back");
+	assert(bluez_fake_requests(capture->bluez) == 0);
+
+	/* Losing BlueZ disables its own controls and leaves the power row. */
 	bluez_fake_stop(capture->bluez);
 	capture->bluez = NULL;
 	wait_label(capture, "Unavailable");
+	press(capture, KEY_DOWN);
 	wait_legends(capture, "", "", "Back");
 	save_frame(capture, "settings-bluetooth-unavailable");
 	press(capture, KEY_F14);
 	wait_legends(capture, "", "Open", "Back");
-	pump_for(capture, 100);
-	assert(!capture->observed.bluetooth.found);
-	assert(!has_label(capture, "Bluetooth"));
-
-	/* It starts again with the adapter on: the row returns above the focus. */
-	capture->bluez = bluez_fake_start();
-	bluez_fake_add_adapter(capture->bluez, HCI0, true);
-	pump_for(capture, 200);
-	press(capture, KEY_UP);
 	wait_bluetooth(capture, "On");
-	puts("settings-bluetooth: the switch follows BlueZ, waits for slow changes, reports refusals and goes with bluetoothd");
+	puts("settings-bluetooth: Session owns power; progress and errors keep Back available, and the row survives BlueZ");
 }
 
 static void wait_pairing(struct capture *capture, const char *path)
@@ -1839,8 +1910,13 @@ static void wifi_screens(struct capture *capture)
 	const char *password = ru ? "Пароль" : "Password";
 	const char *properties = ru ? "Свойства" : "Properties";
 	const char *retry = ru ? "Повторить" : "Retry";
+	const char *turn_on = ru ? "Включить" : "Turn on";
+	const char *turn_off = ru ? "Выключить" : "Turn off";
+	const char *open_row = ru ? "Открыть" : "Open";
 	const char *refresh = ru ? "Обновить" : "Refresh";
 	const char *saved = ru ? "Сохранённые сети" : "Saved networks";
+	const char *hidden = ru ? "Добавить скрытую сеть" :
+				  "Add hidden network";
 	const char *once = ru ? "Только один раз" : "Only once";
 	const char *addressing = ru ? "Получение IP…" : "Getting IP address…";
 	const char *wrong = ru ? "Неверный пароль" : "Incorrect password";
@@ -1876,11 +1952,32 @@ static void wifi_screens(struct capture *capture)
 	press(capture, KEY_UP);
 	press(capture, KEY_OK);
 	wait_label(capture, ru ? "Выкл." : "Off");
+	wait_legends(capture, "", turn_on, back);
+	assert(!has_label(capture, refresh) && !has_label(capture, saved) &&
+	       !has_label(capture, hidden));
 	assert(!capture->wifi_serial);
 	press(capture, KEY_OK);
 	serial = wifi_request(capture, FPLINUX_UI_WIFI_SET_POWER, 0, "");
 	assert(capture->wifi_request.enabled);
+	wait_label(capture, ru ? "Включение…" : "Turning on…");
+	wait_legends(capture, "", "", back);
+	state.power = FPLINUX_UI_WIFI_STARTING;
+	wifi_publish(capture, &state);
+	press(capture, KEY_OK);
+	assert(!capture->wifi_serial);
+	wait_label(capture, ru ? "Включение…" : "Turning on…");
+	state.power = FPLINUX_UI_WIFI_OFF;
+	state.power_timed_out = true;
+	wifi_publish(capture, &state);
+	wifi_result(capture, serial, FPLINUX_UI_WIFI_POWER_TIMEOUT);
+	wait_label(capture, ru ? "Время переключения истекло" :
+				 "Power change timed out");
+	wait_legends(capture, "", turn_on, back);
+	press(capture, KEY_OK);
+	serial = wifi_request(capture, FPLINUX_UI_WIFI_SET_POWER, 0, "");
+	assert(capture->wifi_request.enabled);
 	state.power = FPLINUX_UI_WIFI_ON;
+	state.power_timed_out = false;
 	wifi_publish(capture, &state);
 	wifi_result(capture, serial, FPLINUX_UI_WIFI_APPLIED);
 	serial = wifi_request(capture, FPLINUX_UI_WIFI_SCAN, 0, "");
@@ -1888,8 +1985,17 @@ static void wifi_screens(struct capture *capture)
 	save_frame(capture, "wifi-on");
 	wifi_result(capture, serial, FPLINUX_UI_WIFI_BUSY);
 	wait_label(capture, ru ? "Wi-Fi занят" : "Wi-Fi busy");
-	wifi_choose_option(capture, refresh, 0);
+	wait_legends(capture, "", turn_off, back);
+
+	capture->stage = "wifi refresh is a visible list action";
+	press(capture, KEY_DOWN);
+	wait_label(capture, refresh);
+	wait_legends(capture, "", refresh, back);
+	press(capture, KEY_OK);
 	serial = wifi_request(capture, FPLINUX_UI_WIFI_SCAN, 0, "");
+	wait_legends(capture, "", "", back);
+	press(capture, KEY_OK);
+	assert(!capture->wifi_serial);
 	state.available[0] = wpa2;
 	state.available[1] = long_name;
 	state.available[2] = open;
@@ -1897,18 +2003,30 @@ static void wifi_screens(struct capture *capture)
 	state.scan = FPLINUX_UI_WIFI_SCAN_READY;
 	wifi_publish(capture, &state);
 	wifi_result(capture, serial, FPLINUX_UI_WIFI_APPLIED);
+	wait_legends(capture, "", refresh, back);
 
-	capture->stage = "wifi scan preserves the selected network and Options";
+	capture->stage = "wifi hidden network is a visible list action";
 	press(capture, KEY_DOWN);
-	wait_legends(capture, options, connect, back);
 	press(capture, KEY_DOWN);
+	wait_label(capture, hidden);
+	wait_legends(capture, "", open_row, back);
+	press(capture, KEY_OK);
+	wait_label(capture, ru ? "Имя сети" : "Network name");
+	press(capture, KEY_F14);
+	wait_legends(capture, "", open_row, back);
+	assert(!capture->wifi_serial);
+
+	capture->stage = "wifi scan preserves the selected network on reorder";
+	press(capture, KEY_UP);
+	press(capture, KEY_UP);
+	wait_legends(capture, "", refresh, back);
+	press(capture, KEY_OK);
+	serial = wifi_request(capture, FPLINUX_UI_WIFI_SCAN, 0, "");
+	for (unsigned int i = 0; i < 4; ++i)
+		press(capture, KEY_DOWN);
 	wait_label(capture, long_name.name);
 	save_frame(capture, "wifi-available-long");
 	press(capture, KEY_UP);
-	wifi_choose_option(capture, refresh, 0);
-	serial = wifi_request(capture, FPLINUX_UI_WIFI_SCAN, 0, "");
-	press(capture, KEY_F13);
-	wait_label(capture, refresh);
 	state.scan = FPLINUX_UI_WIFI_SCANNING;
 	wifi_publish(capture, &state);
 	state.available[0] = open;
@@ -1916,9 +2034,7 @@ static void wifi_screens(struct capture *capture)
 	state.scan = FPLINUX_UI_WIFI_SCAN_READY;
 	wifi_publish(capture, &state);
 	wifi_result(capture, serial, FPLINUX_UI_WIFI_APPLIED);
-	pump_for(capture, 100);
-	wait_legends(capture, "", ru ? "Выбрать" : "Select", back);
-	press(capture, KEY_F14);
+	wait_legends(capture, "", connect, back);
 	press(capture, KEY_OK);
 	wait_label(capture, password);
 
@@ -1963,7 +2079,7 @@ static void wifi_screens(struct capture *capture)
 	wifi_publish(capture, &state);
 	wifi_result(capture, original, FPLINUX_UI_WIFI_BAD_PASSWORD);
 	wifi_result(capture, serial, FPLINUX_UI_WIFI_APPLIED);
-	wait_legends(capture, options, connect, back);
+	wait_legends(capture, "", connect, back);
 	assert(!has_label(capture, wrong));
 
 	capture->stage = "wifi DHCP retry keeps focus on the active row";
@@ -1994,7 +2110,7 @@ static void wifi_screens(struct capture *capture)
 	wifi_publish(capture, &state);
 	wifi_result(capture, serial, FPLINUX_UI_WIFI_APPLIED);
 	wait_label(capture, ru ? "Подключено" : "Connected");
-	wait_legends(capture, options, properties, back);
+	wait_legends(capture, "", properties, back);
 	press(capture, KEY_OK);
 	wait_label(capture, properties);
 	for (unsigned int i = 0; i < 4 && !has_label(capture, "192.0.2.33");
@@ -2009,9 +2125,22 @@ static void wifi_screens(struct capture *capture)
 	wifi_publish(capture, &state);
 	wifi_result(capture, serial, FPLINUX_UI_WIFI_APPLIED);
 
-	capture->stage = "wifi saved profile outside scan and adapter loss";
-	wifi_choose_option(capture, saved, 1);
+	capture->stage =
+		"wifi saved networks open directly with contextual forget";
+	press(capture, KEY_UP);
+	press(capture, KEY_UP);
+	wait_label(capture, saved);
+	wait_legends(capture, "", open_row, back);
+	press(capture, KEY_OK);
 	wait_label(capture, "Twin");
+	wifi_choose_option(capture, ru ? "Забыть сеть" : "Forget network", 0);
+	wait_label(capture, ru ? "Забыть сохранённую сеть?" :
+				 "Forget this saved network?");
+	press(capture, KEY_F14);
+	wait_legends(capture, options, connect, back);
+	assert(!capture->wifi_serial);
+
+	capture->stage = "wifi saved profile outside scan and adapter loss";
 	press(capture, KEY_OK);
 	serial = wifi_request(capture, FPLINUX_UI_WIFI_CONNECT_SAVED, 1212, "");
 	wifi_result(capture, serial, FPLINUX_UI_WIFI_NETWORK_UNAVAILABLE);
@@ -2065,11 +2194,19 @@ int main(int argc, char **argv)
 					!strcmp(argv[6], "root-sound");
 	if (capture.bluetooth) {
 		capture.bluez = bluez_fake_start();
-		bluez_fake_add_adapter(capture.bluez, HCI0,
-				       strcmp(argv[6], "bluetooth") != 0);
+		if (strcmp(argv[6], "bluetooth"))
+			bluez_fake_add_adapter(capture.bluez, HCI0, true);
 	}
 	start(&capture, argv);
 	if (capture.bluetooth) {
+		bool powered = strcmp(argv[6], "bluetooth") != 0;
+
+		publish_bluetooth(&capture, 0,
+				  (struct fplinux_ui_bluetooth_power_status){
+					  .available = true,
+					  .powered = powered,
+					  .requested = powered,
+				  });
 		if (!strcmp(argv[6], "bluetooth-transfers")) {
 			bluetooth_transfers(&capture);
 			bluez_fake_stop(capture.bluez);
@@ -2082,7 +2219,8 @@ int main(int argc, char **argv)
 		else
 			bluetooth_switch(&capture);
 		close_and_reap(&capture);
-		bluez_fake_stop(capture.bluez);
+		if (capture.bluez)
+			bluez_fake_stop(capture.bluez);
 		return 0;
 	}
 	if (argc == 7) {

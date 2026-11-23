@@ -21,17 +21,20 @@ These procedures apply to supported [UMS9117](/fplinux/platforms/ums9117/) phone
 
 Bluetooth needs firmware taken from the same phone, which is part of its [device data](/fplinux/guides/device-data/). An image built without it boots normally but has no Bluetooth. Do not use firmware copied from another phone.
 
-Bluetooth starts powered off. Keep the USB connection to your computer while you set it up: it stays your way to manage the phone and is independent of Bluetooth.
+Bluetooth starts off on a fresh system. A system card restores its last setting in the background when the phone starts.
 
 Run `fplinux-bluetooth --help` for the list of commands, and add `--help` after a command, such as `fplinux-bluetooth receive --help`, for its syntax.
 
 ## Turn Bluetooth on and off
 
-In the graphical session, open **Settings → Bluetooth**, select **Power** and press **Turn on** or **Turn off**. The [Quick settings](/fplinux/use/session/#quick-settings) on Home have the same switch. Both show the current state, including a change made with `bluetoothctl`, and are listed only while the Bluetooth controller is available. If the change fails, an error asks you to try again.
+In the graphical session, open **Settings → Bluetooth**, select **Power** and press **Turn on** or **Turn off**. The [Quick settings](/fplinux/use/session/#quick-settings) on Home have the same switch. Both show when the radio is starting or stopping. You can leave the screen during this time and return to check the result.
+
+On phones with a Marlin2 radio, Bluetooth and Wi-Fi share the firmware. The radio powers down when its last user turns off. An active FM session can also keep it powered.
 
 In a shell:
 
 ```sh title="Phone"
+fplinux-bluetooth enable
 bluetoothctl power on
 bluetoothctl power off
 ```

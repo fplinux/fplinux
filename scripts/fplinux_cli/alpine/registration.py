@@ -188,7 +188,6 @@ SHARED_APORT_SOURCES = {
         *CLOCK_SOURCES,
         *CLOCK_FACE_SOURCES,
         *CLI_SOURCES,
-        *BLUEZ_ADAPTER_SOURCES,
         *DESKTOP_ENTRY_SOURCES,
         *UI_PROFILE_SOURCES,
         "include/fplinux/fplinux-settings-values.h",
@@ -263,6 +262,7 @@ SHARED_APORT_SOURCES = {
     "fplinux-rotate": (*DRM_SESSION_SOURCES, *CLI_SOURCES),
     "fplinux-text-shaping": UTF8_SOURCES,
     "fplinux-session": (
+        *BLUEZ_ADAPTER_SOURCES,
         *UTF8_SOURCES,
         *CLOCK_SOURCES,
         *AUDIO_CLIENT_SOURCES,

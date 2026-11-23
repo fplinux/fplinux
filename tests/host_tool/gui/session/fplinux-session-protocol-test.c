@@ -1726,7 +1726,7 @@ static void check_light_effects(int sender, int receiver)
 static void check_wifi_status(int sender, int receiver)
 {
 	struct fplinux_ui_session_message response;
-	const struct fplinux_ui_session_message status = {
+	struct fplinux_ui_session_message status = {
 		.type = FPLINUX_UI_SESSION_WIFI_STATUS,
 		.wifi_status = {
 			.power = FPLINUX_UI_WIFI_ON,
@@ -1742,12 +1742,66 @@ static void check_wifi_status(int sender, int receiver)
 		      response.wifi_status.link == FPLINUX_UI_WIFI_CONNECTED &&
 		      !strcmp(response.wifi_status.name, "Локальная сеть"),
 	      "the launcher snapshot retains the confirmed connection name");
+	status.wifi_status = (struct fplinux_ui_wifi_status){
+		.power = FPLINUX_UI_WIFI_STARTING,
+	};
+	check(fplinux_ui_session_send(sender, &status) &&
+		      fplinux_ui_session_receive(receiver, &response) == 1 &&
+		      response.wifi_status.power == FPLINUX_UI_WIFI_STARTING &&
+		      response.wifi_status.link == FPLINUX_UI_WIFI_DISCONNECTED,
+	      "the launcher sees transition separately from a connection");
+	status.wifi_status.power = FPLINUX_UI_WIFI_OFF;
+	status.wifi_status.power_timed_out = true;
+	check(fplinux_ui_session_send(sender, &status) &&
+		      fplinux_ui_session_receive(receiver, &response) == 1 &&
+		      response.wifi_status.power == FPLINUX_UI_WIFI_OFF &&
+		      response.wifi_status.power_timed_out,
+	      "a Wi-Fi power timeout does not hide the observed off state");
 	check(receive_raw(
 		      sender, receiver,
 		      "{\"type\":\"WIFI_STATUS\",\"wifi\":{\"power\":1,\"link\":3,\"name\":\"\"}}",
 		      &response) == -1 &&
 		      errno == EPROTO,
 	      "powered-off Wi-Fi cannot have a current connection");
+}
+
+static void check_bluetooth_power(int sender, int receiver)
+{
+	struct fplinux_ui_session_message received;
+	const struct fplinux_ui_session_message off = {
+		.type = FPLINUX_UI_SESSION_BLUETOOTH_POWER,
+		.serial = 14,
+		.enabled = false,
+	};
+	const struct fplinux_ui_session_message starting = {
+		.type = FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS,
+		.serial = 15,
+		.bluetooth_power = {
+			.available = true,
+			.requested = true,
+			.phase = FPLINUX_UI_BLUETOOTH_POWER_STARTING,
+		},
+	};
+
+	check(fplinux_ui_session_send(sender, &off) &&
+		      fplinux_ui_session_receive(receiver, &received) == 1 &&
+		      received.type == off.type && received.serial == 14 &&
+		      !received.enabled,
+	      "turn off carries an explicit power value and request serial");
+	check(fplinux_ui_session_send(sender, &starting) &&
+		      fplinux_ui_session_receive(receiver, &received) == 1 &&
+		      received.type == starting.type && received.serial == 15 &&
+		      received.bluetooth_power.available &&
+		      received.bluetooth_power.requested &&
+		      !received.bluetooth_power.powered &&
+		      received.bluetooth_power.phase ==
+			      FPLINUX_UI_BLUETOOTH_POWER_STARTING,
+	      "Bluetooth startup has a serial and actual power remains off");
+	check(receive_raw(sender, receiver,
+			  "{\"type\":\"BLUETOOTH_POWER\",\"serial\":14}",
+			  &received) == -1 &&
+		      errno == EPROTO,
+	      "a missing radio power value cannot turn it off");
 }
 
 static void check_bluetooth_handoff(int sender, int receiver)
@@ -1880,6 +1934,7 @@ int main(void)
 	check_volumes(pair[0], pair[1]);
 	check_system_levels(pair[0], pair[1]);
 	check_wifi_status(pair[0], pair[1]);
+	check_bluetooth_power(pair[0], pair[1]);
 	check_bluetooth_handoff(pair[0], pair[1]);
 	check_light_effects(pair[0], pair[1]);
 	check_tasks(pair[0], pair[1]);

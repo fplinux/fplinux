@@ -35,7 +35,8 @@ enum command {
 struct wifi_list {
 	struct fplinux_ui_screen *screen;
 	size_t count;
-	struct fplinux_ui_wifi_network rows[FPLINUX_UI_WIFI_ROW_COUNT + 2];
+	/* Available networks, the current connection and four controls. */
+	struct fplinux_ui_wifi_network rows[FPLINUX_UI_WIFI_ROW_COUNT + 5];
 };
 
 struct fplinux_settings_wifi {
@@ -65,6 +66,7 @@ struct fplinux_settings_wifi {
 	bool attempted_credentials;
 	uint32_t serial;
 	uint32_t pending;
+	bool turning_on;
 	uint32_t cancel_pending;
 	bool result_deferred;
 	enum fplinux_ui_wifi_result deferred_result;
@@ -169,6 +171,8 @@ static bool send_request(struct fplinux_settings_wifi *wifi,
 		}
 		wifi->pending = message.serial;
 		wifi->action = request->action;
+		if (wifi->action == FPLINUX_UI_WIFI_SET_POWER)
+			wifi->turning_on = request->enabled;
 		if (wifi->action == FPLINUX_UI_WIFI_SCAN)
 			wifi->scan_result = FPLINUX_UI_WIFI_APPLIED;
 		refresh_lists(wifi);
@@ -364,48 +368,63 @@ static const char *scan_status(const struct fplinux_settings_wifi *wifi)
 	return NULL;
 }
 
+static bool can_change_power(const struct fplinux_settings_wifi *wifi)
+{
+	return !wifi->pending && (wifi->state.power == FPLINUX_UI_WIFI_OFF ||
+				  wifi->state.power == FPLINUX_UI_WIFI_ON);
+}
+
+const char *
+fplinux_settings_wifi_power_value(const struct fplinux_settings_wifi *wifi)
+{
+	if (!wifi || wifi->state.power == FPLINUX_UI_WIFI_UNAVAILABLE)
+		return _("Unavailable");
+	if (wifi->pending && wifi->action == FPLINUX_UI_WIFI_SET_POWER)
+		return wifi->turning_on ? _("Turning on…") : _("Turning off…");
+	if (wifi->state.power == FPLINUX_UI_WIFI_STARTING)
+		return _("Turning on…");
+	if (wifi->state.power == FPLINUX_UI_WIFI_STOPPING)
+		return _("Turning off…");
+	if (wifi->state.power_timed_out)
+		return _("Power change timed out");
+	return wifi->state.power == FPLINUX_UI_WIFI_ON ? _("On") : _("Off");
+}
+
 static void refresh_root_rows(struct fplinux_settings_wifi *wifi)
 {
 	struct wifi_list *list = &wifi->root;
 	const struct fplinux_ui_wifi_state *state = &wifi->state;
 	bool on = state->power == FPLINUX_UI_WIFI_ON;
-	bool power_pending = wifi->pending &&
-			     wifi->action == FPLINUX_UI_WIFI_SET_POWER;
-	const char *status = power_pending ? _("Applying…") :
-			     on		   ? scan_status(wifi) :
-					     NULL;
+	const char *status = on ? scan_status(wifi) : NULL;
 
 	fplinux_ui_screen_set_header_status(
 		list->screen, status,
 		wifi->scan_on_open ? _("Scanning…") : NULL);
-	if (!on) {
-		fplinux_ui_screen_remove_command(list->screen, COMMAND_REFRESH);
-		fplinux_ui_screen_remove_command(list->screen, COMMAND_SAVED);
-		fplinux_ui_screen_remove_command(list->screen, COMMAND_ADD);
-	}
 	if (state->power == FPLINUX_UI_WIFI_UNAVAILABLE) {
 		add_row(list, NULL, _("Wi-Fi unavailable"), NULL, COMMAND_POWER,
 			NULL);
 		return;
 	}
-	add_row(list, NULL, _("Wi-Fi"), on ? _("On") : _("Off"), COMMAND_POWER,
-		wifi->pending ? NULL :
-		on	      ? _("Turn off") :
-				_("Turn on"));
+	add_row(list, NULL, _("Wi-Fi"), fplinux_settings_wifi_power_value(wifi),
+		COMMAND_POWER,
+		!can_change_power(wifi) ? NULL :
+		on			? _("Turn off") :
+					  _("Turn on"));
 	if (!on)
 		return;
-	add_command(list->screen, COMMAND_REFRESH, FPLINUX_UI_COMMAND_SCREEN,
-		    _("Refresh"));
-	add_command(list->screen, COMMAND_SAVED, FPLINUX_UI_COMMAND_SCREEN,
-		    _("Saved networks"));
-	add_command(list->screen, COMMAND_ADD, FPLINUX_UI_COMMAND_SCREEN,
-		    _("Add hidden network"));
+	add_row(list, NULL, _("Refresh"), NULL, COMMAND_REFRESH,
+		can_scan(wifi) ? _("Refresh") : NULL);
+	add_row(list, NULL, _("Saved networks"), NULL, COMMAND_SAVED,
+		_("Open"));
+	add_row(list, NULL, _("Add hidden network"), NULL, COMMAND_ADD,
+		_("Open"));
 	if (state->link != FPLINUX_UI_WIFI_DISCONNECTED)
 		add_network(wifi, list, &state->current);
 	for (size_t i = 0; i < state->available_count; ++i)
 		if (!is_current(wifi, &state->available[i]))
 			add_network(wifi, list, &state->available[i]);
-	if (!status && list->count == 1)
+	if (!status && state->link == FPLINUX_UI_WIFI_DISCONNECTED &&
+	    !state->available_count)
 		add_row(list, NULL, _("No networks found"), NULL,
 			COMMAND_CONNECT, NULL);
 }
@@ -806,7 +825,8 @@ static void network_command(struct fplinux_ui *ui,
 			wifi->scan_on_open = false;
 		return;
 	case COMMAND_POWER:
-		if (!send_request(wifi,
+		if (can_change_power(wifi) &&
+		    !send_request(wifi,
 				  &(const struct fplinux_ui_wifi_request){
 					  .action = FPLINUX_UI_WIFI_SET_POWER,
 					  .enabled = wifi->state.power ==
@@ -962,6 +982,7 @@ static void receive_result(struct fplinux_settings_wifi *wifi,
 	refresh_lists(wifi);
 	if (!wifi->root.screen || wifi->dialog ||
 	    message->wifi_result == FPLINUX_UI_WIFI_APPLIED ||
+	    message->wifi_result == FPLINUX_UI_WIFI_POWER_TIMEOUT ||
 	    wifi->action == FPLINUX_UI_WIFI_SCAN)
 		return;
 	switch (message->wifi_result) {

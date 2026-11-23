@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
 #include "clock-face.h"
-#include "fplinux-bluez-adapter.h"
 #include "fplinux-cli.h"
 #include "fplinux-ui-locale.h"
 #include "fplinux-ui-menu.h"
@@ -29,7 +28,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/epoll.h>
 #include <sys/inotify.h>
 #include <time.h>
 #include <unistd.h>
@@ -112,8 +110,6 @@ struct launcher {
 	struct fplinux_launcher_clock ringing;
 	bool reported_tasks;
 	bool reported_quick_settings;
-	/* The BlueZ client for Quick settings; NULL without one. */
-	struct fplinux_bluez_adapter *bluetooth;
 	const struct fplinux_ui_theme *theme;
 	/* The display's profile and the surface regions derived from it. */
 	const struct fplinux_ui_profile_spec *spec;
@@ -154,8 +150,6 @@ struct launcher {
 	char marquee_app[FPLINUX_UI_SESSION_ID_BYTES];
 	char marquee_text[FPLINUX_UI_SESSION_TEXT_BYTES];
 	const char *desktop_dir;
-	/* The catalogue watch and the bus client share one polled descriptor. */
-	int events_fd;
 	int inotify_fd;
 	bool watching;
 	lv_timer_t *reload_timer;
@@ -2247,65 +2241,20 @@ static void ui_event(struct fplinux_ui *ui,
 	}
 }
 
-static void catalogue_changed(struct launcher *launcher)
-{
-	char buffer[4096];
-
-	while (read(launcher->inotify_fd, buffer, sizeof(buffer)) > 0)
-		;
-	/* Coalesce a package's desktop entry and icons into one reload. */
-	lv_timer_reset(launcher->reload_timer);
-	lv_timer_resume(launcher->reload_timer);
-}
-
-enum launcher_event_source {
-	LAUNCHER_EVENT_CATALOGUE,
-	LAUNCHER_EVENT_BLUETOOTH,
-};
-
-static void launcher_events(struct fplinux_ui *ui, int fd, short events,
-			    void *context)
+static void catalogue_changed(struct fplinux_ui *ui, int fd, short events,
+			      void *context)
 {
 	struct launcher *launcher = context;
-	struct epoll_event ready[2];
-	int count;
+	char buffer[4096];
 
 	(void)ui;
 	if (!(events & POLLIN))
 		return;
-	count = epoll_wait(fd, ready, 2, 0);
-	for (int i = 0; i < count; ++i)
-		if (ready[i].data.u32 == LAUNCHER_EVENT_CATALOGUE)
-			catalogue_changed(launcher);
-		else
-			fplinux_bluez_adapter_dispatch(launcher->bluetooth);
-}
-
-static bool watch_events(struct launcher *launcher, int fd,
-			 enum launcher_event_source source)
-{
-	struct epoll_event event = {
-		.events = EPOLLIN,
-		.data.u32 = source,
-	};
-
-	return !epoll_ctl(launcher->events_fd, EPOLL_CTL_ADD, fd, &event);
-}
-
-static void quick_settings_bluetooth_changed(void *context)
-{
-	struct launcher *launcher = context;
-
-	fplinux_launcher_quick_settings_bluetooth_changed(
-		&launcher->quick_settings);
-}
-
-static void quick_settings_bluetooth_finished(bool applied, void *context)
-{
-	struct launcher *launcher = context;
-
-	fplinux_launcher_quick_settings_bluetooth_finished(
-		&launcher->quick_settings, applied);
+	while (read(fd, buffer, sizeof(buffer)) > 0)
+		;
+	/* Coalesce a package's desktop entry and icons into one reload. */
+	lv_timer_reset(launcher->reload_timer);
+	lv_timer_resume(launcher->reload_timer);
 }
 
 static void reload_catalogue(lv_timer_t *timer)
@@ -2471,7 +2420,6 @@ int main(int argc, char **argv)
 		.description = "FPLinux keypad home and application catalogue",
 	};
 	struct launcher launcher = {
-		.events_fd = -1,
 		.inotify_fd = -1,
 		.view = FPLINUX_LAUNCHER_VIEW_HOME,
 		.reported_view = FPLINUX_LAUNCHER_VIEW_HOME,
@@ -2530,23 +2478,8 @@ int main(int argc, char **argv)
 		});
 	fplinux_launcher_clock_init(&launcher.ringing, launcher.ui,
 				    clock_view_changed, &launcher);
-	launcher.events_fd = epoll_create1(EPOLL_CLOEXEC);
-	launcher.bluetooth = fplinux_bluez_adapter_open(
-		&(const struct fplinux_bluez_adapter_listener){
-			.changed = quick_settings_bluetooth_changed,
-			.finished = quick_settings_bluetooth_finished,
-			.context = &launcher,
-		});
-	if (launcher.bluetooth &&
-	    (launcher.events_fd < 0 ||
-	     !watch_events(&launcher,
-			   fplinux_bluez_adapter_fd(launcher.bluetooth),
-			   LAUNCHER_EVENT_BLUETOOTH))) {
-		fplinux_bluez_adapter_close(launcher.bluetooth);
-		launcher.bluetooth = NULL;
-	}
 	fplinux_launcher_quick_settings_init(
-		&launcher.quick_settings, launcher.ui, launcher.bluetooth,
+		&launcher.quick_settings, launcher.ui,
 		&(const struct fplinux_launcher_quick_settings_listener){
 			.view_changed = quick_settings_view_changed,
 			.context = &launcher,
@@ -2561,26 +2494,21 @@ int main(int argc, char **argv)
 		lv_timer_pause(launcher.reload_timer);
 	launcher.inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
 	/* Watch before the first scan so that no installed file is missed. */
-	if (launcher.reload_timer && launcher.inotify_fd >= 0 &&
-	    launcher.events_fd >= 0) {
+	if (launcher.reload_timer && launcher.inotify_fd >= 0) {
 		bool desktop = watch_directory(launcher.inotify_fd,
 					       launcher.desktop_dir);
 		bool icons = watch_icon_directories(&launcher);
 
-		launcher.watching = (desktop || icons) &&
-				    watch_events(&launcher, launcher.inotify_fd,
-						 LAUNCHER_EVENT_CATALOGUE) &&
-				    desktop;
+		launcher.watching = desktop;
+		if ((desktop || icons) &&
+		    !fplinux_ui_watch_fd(launcher.ui, launcher.inotify_fd,
+					 POLLIN, catalogue_changed,
+					 &launcher)) {
+			perror("fplinux-launcher: watch catalogue");
+			result = -1;
+			goto done;
+		}
 	}
-	if (launcher.events_fd >= 0 &&
-	    !fplinux_ui_watch_fd(launcher.ui, launcher.events_fd, POLLIN,
-				 launcher_events, &launcher)) {
-		perror("fplinux-launcher: watch events");
-		result = -1;
-		goto done;
-	}
-	if (launcher.bluetooth)
-		fplinux_bluez_adapter_connect(launcher.bluetooth);
 	scan_applications(&launcher);
 	create_view(&launcher);
 	result = fplinux_ui_run(launcher.ui);
@@ -2588,9 +2516,6 @@ done:
 	if (launcher.inotify_fd >= 0)
 		close(launcher.inotify_fd);
 	fplinux_ui_close(launcher.ui);
-	fplinux_bluez_adapter_close(launcher.bluetooth);
-	if (launcher.events_fd >= 0)
-		close(launcher.events_fd);
 	/* Closing the UI deleted every image that borrowed these buffers. */
 	release_icons(&launcher);
 	return result < 0 ? 1 : 0;

@@ -84,10 +84,14 @@ int fplinux_bluez_adapter_fd(const struct fplinux_bluez_adapter *adapter);
  * restarted. A bus that is absent leaves Bluetooth absent until the next call.
  */
 void fplinux_bluez_adapter_connect(struct fplinux_bluez_adapter *adapter);
+bool fplinux_bluez_adapter_connected(
+	const struct fplinux_bluez_adapter *adapter);
 void fplinux_bluez_adapter_dispatch(struct fplinux_bluez_adapter *adapter);
 /* Only while BlueZ reports exactly one adapter. */
 bool fplinux_bluez_adapter_present(const struct fplinux_bluez_adapter *adapter);
 bool fplinux_bluez_adapter_powered(const struct fplinux_bluez_adapter *adapter);
+bool fplinux_bluez_adapter_power_transition(
+	const struct fplinux_bluez_adapter *adapter);
 bool fplinux_bluez_adapter_connectable(
 	const struct fplinux_bluez_adapter *adapter);
 bool fplinux_bluez_adapter_pairable(const struct fplinux_bluez_adapter *adapter);
@@ -105,6 +109,11 @@ bool fplinux_bluez_adapter_pending(const struct fplinux_bluez_adapter *adapter);
  */
 bool fplinux_bluez_adapter_set_powered(struct fplinux_bluez_adapter *adapter,
 				       bool powered, int timeout_ms);
+/* Power and incoming connections may have different deadlines. */
+bool fplinux_bluez_adapter_set_powered_only(
+	struct fplinux_bluez_adapter *adapter, bool powered, int timeout_ms);
+bool fplinux_bluez_adapter_enable_connections(
+	struct fplinux_bluez_adapter *adapter, int timeout_ms);
 
 const char *
 fplinux_bluez_adapter_name(const struct fplinux_bluez_adapter *adapter);

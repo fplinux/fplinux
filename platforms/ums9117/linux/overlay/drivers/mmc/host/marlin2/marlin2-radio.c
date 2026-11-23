@@ -504,6 +504,28 @@ static ssize_t boot_store(struct device *dev, struct device_attribute *attr,
 			  const char *buf, size_t count);
 static DEVICE_ATTR_WO(boot);
 
+#if IS_ENABLED(CONFIG_MARLIN2_WLAN)
+static ssize_t wlan_start_store(struct device *dev,
+				struct device_attribute *attr, const char *buf,
+				size_t count)
+{
+	struct marlin2_radio *radio = dev_get_drvdata(dev);
+	int ret;
+
+	if (!sysfs_streq(buf, "1"))
+		return -EINVAL;
+
+	/* Keep the firmware boot outside the global network lock. */
+	ret = marlin2_transport_get(radio->transport);
+	if (ret)
+		return ret;
+	ret = marlin2_wlan_start(radio->wlan);
+	marlin2_transport_put(radio->transport);
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_WO(wlan_start);
+#endif
+
 #if IS_ENABLED(CONFIG_MARLIN2_BLUETOOTH)
 static ssize_t start_store(struct device *dev, struct device_attribute *attr,
 			   const char *buf, size_t count);
@@ -513,6 +535,9 @@ static DEVICE_ATTR_WO(start);
 static struct attribute *marlin2_radio_attrs[] = {
 	&dev_attr_result.attr,
 	&dev_attr_boot.attr,
+#if IS_ENABLED(CONFIG_MARLIN2_WLAN)
+	&dev_attr_wlan_start.attr,
+#endif
 #if IS_ENABLED(CONFIG_MARLIN2_BLUETOOTH)
 	&dev_attr_start.attr,
 #endif

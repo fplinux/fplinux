@@ -434,8 +434,9 @@ static void test_settings_file(void)
 	      "a saved language that is no longer installed is the default");
 	write_file(path, "theme=dark\n");
 	check(fplinux_session_settings_load(&settings, languages, path) &&
-		      settings.theme == FPLINUX_UI_SESSION_THEME_DARK,
-	      "a saved dark theme is restored");
+		      settings.theme == FPLINUX_UI_SESSION_THEME_DARK &&
+		      !settings.wifi_enabled && !settings.bluetooth_enabled,
+	      "settings without radio keys keep both radios off");
 	write_file(path, "theme=blue\n");
 	check(fplinux_session_settings_load(&settings, languages, path) &&
 		      settings.theme == FPLINUX_UI_SESSION_THEME_LIGHT,
@@ -478,6 +479,8 @@ static void test_settings_file(void)
 	strcpy(settings.locale, "en");
 	strcpy(settings.input_locale, "kk");
 	settings.theme = FPLINUX_UI_SESSION_THEME_DARK;
+	settings.wifi_enabled = true;
+	settings.bluetooth_enabled = true;
 	strcpy(settings.midi_soundfont, "fm1gm");
 	umask(0077);
 	check(fplinux_session_settings_save(&settings, path).state ==
@@ -488,12 +491,15 @@ static void test_settings_file(void)
 			    "locale=en\n"
 			    "input_locale=kk\n"
 			    "theme=dark\n"
+			    "wifi_enabled=1\n"
+			    "bluetooth_enabled=1\n"
 			    "brightness=4\n"
 			    "midi_soundfont=fm1gm\n"),
 	      "the file holds key=value lines");
 	check(stat(path, &status) == 0 && (status.st_mode & 0777) == 0644,
 	      "the file is readable 0644 regardless of umask");
 	check(fplinux_session_settings_load(&loaded, languages, path) &&
+		      loaded.wifi_enabled && loaded.bluetooth_enabled &&
 		      loaded.has_brightness && loaded.brightness == 4 &&
 		      loaded.screen_off_seconds == 120 &&
 		      loaded.auto_lock_seconds ==

@@ -240,31 +240,65 @@ out_unlock:
 	return channel;
 }
 
-static int open_channel(struct marlin2_channel *channel, bool fresh)
+static int get_transport_locked(struct marlin2_transport *transport,
+				struct marlin2_channel *channel)
 {
-	struct marlin2_transport *transport = channel->transport;
-	int ret = 0;
+	int ret;
 
-	mutex_lock(&transport->lifetime_lock);
-	if (channel->active || (fresh && transport->users)) {
-		ret = -EBUSY;
-		goto out_unlock;
-	}
-	if (transport->users && READ_ONCE(transport->io_error)) {
+	if (transport->users) {
 		ret = READ_ONCE(transport->io_error);
-		goto out_unlock;
+		if (ret)
+			return ret;
 	}
 	/* Publish the consumer before first IRQ delivery can begin. */
-	smp_store_release(&channel->active, true);
+	if (channel)
+		smp_store_release(&channel->active, true);
 	if (!transport->users) {
 		ret = start_transport(transport);
 		if (ret) {
-			WRITE_ONCE(channel->active, false);
-			goto out_unlock;
+			if (channel)
+				WRITE_ONCE(channel->active, false);
+			return ret;
 		}
 	}
 	transport->users++;
-out_unlock:
+	return 0;
+}
+
+static void put_transport_locked(struct marlin2_transport *transport)
+{
+	transport->users--;
+	if (!transport->users)
+		stop_transport(transport);
+}
+
+int marlin2_transport_get(struct marlin2_transport *transport)
+{
+	int ret;
+
+	mutex_lock(&transport->lifetime_lock);
+	ret = get_transport_locked(transport, NULL);
+	mutex_unlock(&transport->lifetime_lock);
+	return ret;
+}
+
+void marlin2_transport_put(struct marlin2_transport *transport)
+{
+	mutex_lock(&transport->lifetime_lock);
+	put_transport_locked(transport);
+	mutex_unlock(&transport->lifetime_lock);
+}
+
+static int open_channel(struct marlin2_channel *channel, bool fresh)
+{
+	struct marlin2_transport *transport = channel->transport;
+	int ret;
+
+	mutex_lock(&transport->lifetime_lock);
+	if (channel->active || (fresh && transport->users))
+		ret = -EBUSY;
+	else
+		ret = get_transport_locked(transport, channel);
 	mutex_unlock(&transport->lifetime_lock);
 	return ret;
 }
@@ -286,10 +320,8 @@ static void close_channel_locked(struct marlin2_channel *channel)
 	if (!channel->active)
 		return;
 	WRITE_ONCE(channel->active, false);
-	transport->users--;
-	if (!transport->users)
-		stop_transport(transport);
-	else {
+	put_transport_locked(transport);
+	if (transport->users) {
 		mutex_lock(&channel->callback_lock);
 		mutex_unlock(&channel->callback_lock);
 	}

@@ -35,6 +35,8 @@
 enum operation {
 	OP_NONE,
 	OP_POWER,
+	OP_POWER_ONLY,
+	OP_CONNECTABLE,
 	OP_CHANGE,
 	OP_VISIBILITY,
 	OP_PAIRABLE_OFF,
@@ -49,6 +51,7 @@ struct inventory {
 	char address[18];
 	char name[FPLINUX_BLUEZ_NAME_BYTES];
 	bool powered;
+	bool power_transition;
 	bool connectable;
 	bool pairable;
 	bool discoverable;
@@ -281,6 +284,7 @@ static bool send_call(struct fplinux_bluez_adapter *adapter,
 static int reply_error(const char *name)
 {
 	if (!strcmp(name, DBUS_ERROR_NO_REPLY) ||
+	    !strcmp(name, DBUS_ERROR_TIMEOUT) ||
 	    !strcmp(name, "org.bluez.Error.AuthenticationTimeout"))
 		return ETIMEDOUT;
 	if (!strcmp(name, "org.bluez.Error.NotReady"))
@@ -288,7 +292,8 @@ static int reply_error(const char *name)
 	if (!strcmp(name, "org.bluez.Error.NotSupported") ||
 	    !strcmp(name, "org.bluez.Error.BREDR.ProfileUnavailable"))
 		return EOPNOTSUPP;
-	if (!strcmp(name, "org.bluez.Error.InProgress"))
+	if (!strcmp(name, "org.bluez.Error.InProgress") ||
+	    !strcmp(name, "org.bluez.Error.Busy"))
 		return EBUSY;
 	if (!strcmp(name, "org.bluez.Error.Canceled") ||
 	    !strcmp(name, "org.bluez.Error.AuthenticationCanceled"))
@@ -428,7 +433,7 @@ static void read_properties(DBusMessageIter *properties,
 	for (; dbus_message_iter_get_arg_type(&entry) == DBUS_TYPE_DICT_ENTRY;
 	     dbus_message_iter_next(&entry)) {
 		DBusMessageIter field, value;
-		const char *name;
+		const char *name, *power_state;
 		dbus_bool_t boolean;
 
 		dbus_message_iter_recurse(&entry, &field);
@@ -450,6 +455,12 @@ static void read_properties(DBusMessageIter *properties,
 				 read_basic(&value, DBUS_TYPE_BOOLEAN,
 					    &boolean))
 				state->powered = boolean;
+			else if (!strcmp(name, "PowerState") &&
+				 read_basic(&value, DBUS_TYPE_STRING,
+					    &power_state))
+				state->power_transition =
+					!strcmp(power_state, "off-enabling") ||
+					!strcmp(power_state, "on-disabling");
 			else if (!strcmp(name, "Connectable") &&
 				 read_basic(&value, DBUS_TYPE_BOOLEAN,
 					    &boolean))
@@ -766,7 +777,7 @@ next_mode_change(struct fplinux_bluez_adapter *adapter)
 
 static void connectable_done(DBusPendingCall *call, void *data);
 
-static bool query_connectable(struct fplinux_bluez_adapter *adapter)
+static DBusMessage *connectable_message(struct fplinux_bluez_adapter *adapter)
 {
 	const char *interface = BLUEZ_ADAPTER, *property = "Connectable";
 	DBusMessage *message = dbus_message_new_method_call(
@@ -777,10 +788,9 @@ static bool query_connectable(struct fplinux_bluez_adapter *adapter)
 				      DBUS_TYPE_STRING, &property,
 				      DBUS_TYPE_INVALID)) {
 		dbus_message_unref(message);
-		return false;
+		return NULL;
 	}
-	return send_call(adapter, message, adapter->timeout_ms,
-			 connectable_done, &adapter->mutation);
+	return message;
 }
 
 static void continue_mutation(struct fplinux_bluez_adapter *adapter, int error)
@@ -798,7 +808,11 @@ static void continue_mutation(struct fplinux_bluez_adapter *adapter, int error)
 			 * get stuck behind a completed controller request.
 			 */
 			if (!strcmp(change->name, "Connectable"))
-				queued = query_connectable(adapter);
+				queued = send_call(adapter,
+						   connectable_message(adapter),
+						   adapter->timeout_ms,
+						   connectable_done,
+						   &adapter->mutation);
 			else
 				queued = send_call(
 					adapter, mode_message(adapter, change),
@@ -816,7 +830,8 @@ static void continue_mutation(struct fplinux_bluez_adapter *adapter, int error)
 		if (adapter->operation == OP_DISCOVERY_START)
 			adapter->discovery_owned = true;
 		else if (adapter->operation == OP_DISCOVERY_STOP ||
-			 (adapter->operation == OP_POWER &&
+			 ((adapter->operation == OP_POWER ||
+			   adapter->operation == OP_POWER_ONLY) &&
 			  !adapter->requested))
 			adapter->discovery_owned = false;
 	}
@@ -1491,6 +1506,11 @@ int fplinux_bluez_adapter_fd(const struct fplinux_bluez_adapter *adapter)
 	return adapter->fd;
 }
 
+bool fplinux_bluez_adapter_connected(const struct fplinux_bluez_adapter *adapter)
+{
+	return adapter->connection != NULL;
+}
+
 bool fplinux_bluez_adapter_present(const struct fplinux_bluez_adapter *adapter)
 {
 	return adapter->connection && adapter->state.adapters == 1;
@@ -1499,6 +1519,12 @@ bool fplinux_bluez_adapter_present(const struct fplinux_bluez_adapter *adapter)
 bool fplinux_bluez_adapter_powered(const struct fplinux_bluez_adapter *adapter)
 {
 	return fplinux_bluez_adapter_present(adapter) && adapter->state.powered;
+}
+
+bool fplinux_bluez_adapter_power_transition(
+	const struct fplinux_bluez_adapter *adapter)
+{
+	return adapter->state.power_transition;
 }
 
 bool fplinux_bluez_adapter_connectable(
@@ -1554,7 +1580,9 @@ static bool start_mutation(struct fplinux_bluez_adapter *adapter,
 		adapter->error = EINVAL;
 		return false;
 	}
-	if (!send_call(adapter, message, timeout_ms, mutation_done,
+	if (!send_call(adapter, message, timeout_ms,
+		       operation == OP_CONNECTABLE ? connectable_done :
+						     mutation_done,
 		       &adapter->mutation)) {
 		adapter->error = ENOMEM;
 		return false;
@@ -1567,8 +1595,8 @@ static bool start_mutation(struct fplinux_bluez_adapter *adapter,
 	return true;
 }
 
-bool fplinux_bluez_adapter_set_powered(struct fplinux_bluez_adapter *adapter,
-				       bool powered, int timeout_ms)
+static bool set_powered(struct fplinux_bluez_adapter *adapter, bool powered,
+			enum operation operation, int timeout_ms)
 {
 	dbus_bool_t value = powered;
 
@@ -1580,7 +1608,27 @@ bool fplinux_bluez_adapter_set_powered(struct fplinux_bluez_adapter *adapter,
 			      property_message(adapter, adapter->state.path,
 					       BLUEZ_ADAPTER, "Powered",
 					       DBUS_TYPE_BOOLEAN, &value),
-			      OP_POWER, NULL, timeout_ms);
+			      operation, NULL, timeout_ms);
+}
+
+bool fplinux_bluez_adapter_set_powered(struct fplinux_bluez_adapter *adapter,
+				       bool powered, int timeout_ms)
+{
+	return set_powered(adapter, powered, OP_POWER, timeout_ms);
+}
+
+bool fplinux_bluez_adapter_set_powered_only(
+	struct fplinux_bluez_adapter *adapter, bool powered, int timeout_ms)
+{
+	return set_powered(adapter, powered, OP_POWER_ONLY, timeout_ms);
+}
+
+bool fplinux_bluez_adapter_enable_connections(
+	struct fplinux_bluez_adapter *adapter, int timeout_ms)
+{
+	return can_mutate(adapter, NULL) &&
+	       start_mutation(adapter, connectable_message(adapter),
+			      OP_CONNECTABLE, NULL, timeout_ms);
 }
 
 const char *

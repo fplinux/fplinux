@@ -4714,6 +4714,7 @@ static void test_volume_controls(struct fixture *fixture, const char *scenario)
 static void test_wireless_controls(struct fixture *fixture, bool supported)
 {
 	struct fplinux_ui_session_message response;
+	struct fplinux_session_settings saved;
 	struct peer *launcher = start_launcher(fixture);
 
 	select_launcher_view(fixture, launcher, FPLINUX_UI_LAUNCHER_VIEW_HOME,
@@ -4746,6 +4747,8 @@ static void test_wireless_controls(struct fixture *fixture, bool supported)
 	response = wait_setting(fixture, launcher, FPLINUX_UI_SESSION_SETTING,
 				FPLINUX_UI_SETTING_WIFI);
 	CHECK(response.setting.value.enabled);
+	CHECK(fplinux_session_settings_load(&saved, fixture->languages,
+					    fixture->settings) && saved.wifi_enabled);
 	send_setting(fixture, launcher,
 		     (struct fplinux_ui_setting){
 			     .kind = FPLINUX_UI_SETTING_WIFI,
@@ -4756,16 +4759,20 @@ static void test_wireless_controls(struct fixture *fixture, bool supported)
 				FPLINUX_UI_SETTING_WIFI);
 	CHECK(!response.applied && !response.setting.value.enabled &&
 	      !strcmp(response.reason, "unavailable"));
-	send_setting(fixture, launcher,
-		     (struct fplinux_ui_setting){
-			     .kind = FPLINUX_UI_SETTING_WIFI,
-			     .operation = FPLINUX_UI_SETTING_SET,
-			     .value.enabled = false });
+	issue(fixture, launcher,
+	      &(struct fplinux_ui_session_message){
+		      .type = FPLINUX_UI_SESSION_SETTING,
+		      .serial = 23,
+		      .setting = { .kind = FPLINUX_UI_SETTING_WIFI,
+				   .operation = FPLINUX_UI_SETTING_SET,
+				   .value.enabled = false },
+	      });
 	set_quick_settings_view(fixture, launcher, false);
-	finish_test_wireless(EIO);
-	pump(fixture, 20);
-	CHECK(!take_setting(launcher, FPLINUX_UI_SESSION_ERROR,
-			    FPLINUX_UI_SETTING_WIFI, &response));
+	finish_test_wireless(ETIMEDOUT);
+	response = wait_setting(fixture, launcher, FPLINUX_UI_SESSION_ERROR,
+				FPLINUX_UI_SETTING_WIFI);
+	CHECK(!response.applied && response.serial == 23 &&
+	      !strcmp(response.reason, "timeout"));
 }
 
 static void test_wifi_station_requests(struct fixture *fixture)

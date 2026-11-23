@@ -35,6 +35,7 @@
 #include "session-battery.h"
 #include "session-bluealsa.h"
 #include "session-bluetooth.h"
+#include "session-bluetooth-power.h"
 #include "session-child.h"
 #include "session-clock.h"
 #include "session-power.h"
@@ -2862,18 +2863,46 @@ static void wireless_reply(struct process *process,
 			   bool initialized, int error,
 			   const struct fplinux_ui_session_message *message)
 {
+	const struct fplinux_ui_session_message reply = {
+		.type = FPLINUX_UI_SESSION_SETTING,
+		.serial = message->serial,
+		.applied = true,
+		.setting = { .kind = FPLINUX_UI_SETTING_WIFI,
+			     .operation = FPLINUX_UI_SETTING_RESULT,
+			     .value.enabled = state.enabled },
+	};
+
 	if (!initialized || error || state.error || !state.known) {
-		const char *reason = initialized && !state.error &&
+		const char *reason = error == ETIMEDOUT ? "timeout" :
+				     initialized && !state.error &&
 						     !state.supported ?
-					     "unsupported" :
-					     "unavailable";
+							  "unsupported" :
+							  "unavailable";
 
 		fplinux_session_setting_error(process, message, reason);
 		return;
 	}
-	setting_result(
-		process, FPLINUX_UI_SETTING_WIFI,
-		(union fplinux_ui_setting_value){ .enabled = state.enabled });
+	fplinux_ui_session_send(process->control_fd, &reply);
+}
+
+static void wifi_publish(struct fplinux_session *session,
+			 struct process *process);
+
+static void wifi_begin_power(struct fplinux_session *session, bool enabled)
+{
+	session->wifi_power_timed_out = false;
+	session->wifi_power_transition = enabled ? FPLINUX_UI_WIFI_STARTING :
+						   FPLINUX_UI_WIFI_STOPPING;
+	wifi_publish(session, &session->launcher);
+	wifi_publish(session, task_for_id(session, FPLINUX_SESSION_SETTINGS));
+}
+
+static void wifi_power_applied(struct fplinux_session *session, bool enabled)
+{
+	if (session->settings.wifi_enabled == enabled)
+		return;
+	session->settings.wifi_enabled = enabled;
+	fplinux_session_save_settings(session);
 }
 
 static void wireless_setting(struct fplinux_session *session,
@@ -2894,6 +2923,10 @@ static void wireless_setting(struct fplinux_session *session,
 			       message);
 		return;
 	}
+	if (session->wifi_power_transition) {
+		fplinux_session_setting_error(process, message, "busy");
+		return;
+	}
 	error = fplinux_session_wireless_request(
 		session->wireless, message->setting.value.enabled);
 	if (error) {
@@ -2905,6 +2938,7 @@ static void wireless_setting(struct fplinux_session *session,
 	fplinux_session_remember_setting_request(&session->wireless_request,
 						 process, message);
 	session->wireless_request.level = message->setting.value.enabled;
+	wifi_begin_power(session, message->setting.value.enabled);
 }
 
 static void wifi_state(struct process *process,
@@ -2926,7 +2960,9 @@ static void wifi_status(struct process *launcher,
 {
 	struct fplinux_ui_session_message message = {
 		.type = FPLINUX_UI_SESSION_WIFI_STATUS,
-		.wifi_status = { .power = state->power, .link = state->link },
+		.wifi_status = { .power = state->power,
+				 .link = state->link,
+				 .power_timed_out = state->power_timed_out },
 	};
 
 	if (launcher->control_fd < 0 || !launcher->policy.ready ||
@@ -2936,6 +2972,26 @@ static void wifi_status(struct process *launcher,
 		memcpy(message.wifi_status.name, state->current.name,
 		       sizeof(message.wifi_status.name));
 	fplinux_ui_session_send(launcher->control_fd, &message);
+}
+
+static void wifi_publish(struct fplinux_session *session,
+			 struct process *process)
+{
+	struct fplinux_ui_wifi_state state;
+
+	if (!process)
+		return;
+	if (session->wifi_power_transition)
+		state = (struct fplinux_ui_wifi_state){
+			.power = session->wifi_power_transition,
+		};
+	else
+		fplinux_session_wireless_wifi_state(session->wireless, &state);
+	state.power_timed_out = session->wifi_power_timed_out;
+	if (process == &session->launcher)
+		wifi_status(process, &state);
+	else
+		wifi_state(process, &state);
 }
 
 static bool wifi_connected_to(const struct fplinux_ui_wifi_state *state,
@@ -2973,6 +3029,10 @@ static void wifi_request(struct fplinux_session *session,
 		wifi_result(process, message->serial, FPLINUX_UI_WIFI_FAILED);
 		goto clear;
 	}
+	if (session->wifi_power_transition) {
+		wifi_result(process, message->serial, FPLINUX_UI_WIFI_BUSY);
+		goto clear;
+	}
 	if (request.action == FPLINUX_UI_WIFI_CANCEL) {
 		if (!pending->pending || request.target != pending->serial ||
 		    pending->token != process->policy.token ||
@@ -2998,6 +3058,8 @@ static void wifi_request(struct fplinux_session *session,
 	}
 	session->wifi_ticket = ticket;
 	fplinux_session_remember_setting_request(pending, process, message);
+	if (request.action == FPLINUX_UI_WIFI_SET_POWER)
+		wifi_begin_power(session, request.enabled);
 clear:
 	explicit_bzero(request.key, sizeof(request.key));
 }
@@ -3023,8 +3085,14 @@ static void dispatch_wireless(struct fplinux_session *session)
 		session->wireless, &ticket, &result, &connected);
 	fplinux_session_wireless_wifi_state(session->wireless, &station);
 	status_bar_set_wifi(session, station.power, station.link);
-	wifi_state(task_for_id(session, FPLINUX_SESSION_SETTINGS), &station);
-	wifi_status(&session->launcher, &station);
+	if (session->wifi_restore_pending &&
+	    station.power != FPLINUX_UI_WIFI_UNAVAILABLE) {
+		session->wifi_restore_pending = false;
+		if (station.power == FPLINUX_UI_WIFI_OFF &&
+		    !fplinux_session_wireless_request(session->wireless, true))
+			session->wifi_power_transition =
+				FPLINUX_UI_WIFI_STARTING;
+	}
 	if (session->wifi_notice_deadline_ms &&
 	    !wifi_connected_to(&station, &session->wifi_notice)) {
 		session->wifi_notice_deadline_ms = 0;
@@ -3034,6 +3102,17 @@ static void dispatch_wireless(struct fplinux_session *session)
 	    ticket == session->wifi_ticket) {
 		/* A backgrounded Settings may need to clear a pending request. */
 		const struct setting_request *request = &session->wifi_request;
+
+		if (session->wifi_power_transition &&
+		    !session->wireless_request.pending) {
+			session->wifi_power_transition = 0;
+			session->wifi_power_timed_out =
+				result == FPLINUX_UI_WIFI_POWER_TIMEOUT;
+			if (result == FPLINUX_UI_WIFI_APPLIED)
+				wifi_power_applied(session,
+						   station.power ==
+							   FPLINUX_UI_WIFI_ON);
+		}
 
 		process = process_for_pid(session, request->pid);
 		if (process && process->policy.token == request->token &&
@@ -3052,21 +3131,105 @@ static void dispatch_wireless(struct fplinux_session *session)
 		session->wifi_request.pending = false;
 	}
 	if (fplinux_session_wireless_take_result(session->wireless, &error)) {
-		process = session->wireless_request.pending ?
-				  fplinux_session_setting_requester(
-					  session, &session->wireless_request) :
+		const struct setting_request *request =
+			&session->wireless_request;
+
+		session->wifi_power_transition = 0;
+		session->wifi_power_timed_out = error == ETIMEDOUT;
+		if (request->pending && !error)
+			wifi_power_applied(session, state.enabled);
+		process = request->pending ?
+				  process_for_pid(session, request->pid) :
 				  NULL;
 		session->wireless_request.pending = false;
-		if (process) {
+		if (process && process->policy.token == request->token &&
+		    process->control_fd >= 0) {
+			message.serial = request->serial;
 			message.setting.operation = FPLINUX_UI_SETTING_SET;
-			message.setting.value.enabled =
-				session->wireless_request.level;
+			message.setting.value.enabled = request->level;
 			wireless_reply(process, state, true, error, &message);
 		}
 	} else if (!session->wireless_request.pending &&
 		   fplinux_session_quick_settings_shown(session)) {
 		wireless_reply(&session->launcher, state, true, 0, &message);
 	}
+	wifi_publish(session, task_for_id(session, FPLINUX_SESSION_SETTINGS));
+	wifi_publish(session, &session->launcher);
+}
+
+static void
+bluetooth_power_reply(struct process *process,
+		      struct fplinux_ui_bluetooth_power_status status,
+		      uint32_t serial)
+{
+	struct fplinux_ui_session_message message = {
+		.type = FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS,
+		.serial = serial,
+		.bluetooth_power = status,
+	};
+
+	if (!process || process->control_fd < 0 || !process->policy.ready ||
+	    process->policy.closing)
+		return;
+	fplinux_ui_session_send(process->control_fd, &message);
+}
+
+static void
+publish_bluetooth_power(struct fplinux_session *session,
+			struct fplinux_ui_bluetooth_power_status status)
+{
+	struct fplinux_ui_bluetooth_power_status old =
+		session->bluetooth_power_status;
+
+	if (session->bluetooth_power_user_request &&
+	    status.phase == FPLINUX_UI_BLUETOOTH_POWER_IDLE &&
+	    (status.error != ETIMEDOUT || status.powered == status.requested)) {
+		session->bluetooth_power_user_request = false;
+		if (status.available && status.powered == status.requested &&
+		    session->settings.bluetooth_enabled != status.powered) {
+			session->settings.bluetooth_enabled = status.powered;
+			fplinux_session_save_settings(session);
+		}
+	}
+	if (old.available == status.available &&
+	    old.powered == status.powered &&
+	    old.requested == status.requested && old.phase == status.phase &&
+	    old.error == status.error)
+		return;
+	session->bluetooth_power_status = status;
+	bluetooth_power_reply(&session->launcher, status, 0);
+	bluetooth_power_reply(task_for_id(session, FPLINUX_SESSION_SETTINGS),
+			      status, 0);
+}
+
+static void
+bluetooth_power_request(struct fplinux_session *session,
+			struct process *process,
+			const struct fplinux_ui_session_message *message)
+{
+	bool allowed = process == &session->launcher ?
+			       fplinux_session_quick_settings_shown(session) :
+			       process == session->app &&
+				       app_in_foreground(session) &&
+				       !launcher_on_top(session);
+	struct fplinux_ui_bluetooth_power_status status;
+	int error = allowed ?
+			    fplinux_session_bluetooth_power_request(
+				    session->bluetooth_power, message->enabled,
+				    fplinux_session_now_ms(session)) :
+			    EPERM;
+
+	status =
+		fplinux_session_bluetooth_power_state(session->bluetooth_power);
+	if (!error) {
+		session->bluetooth_power_user_request = true;
+		publish_bluetooth_power(session, status);
+	} else {
+		status.error = error;
+		if (status.phase == FPLINUX_UI_BLUETOOTH_POWER_IDLE)
+			status.requested = message->enabled;
+	}
+	bluetooth_power_reply(process, status, message->serial);
 }
 
 /* A preview ends when Settings leaves the foreground or its process ends. */
@@ -3097,9 +3260,6 @@ static void quick_settings_gone(struct fplinux_session *session)
 	}
 	if (!fplinux_session_quick_settings_shown(session))
 		fplinux_session_volume_end_quick_settings_preview(session);
-	if (!fplinux_session_quick_settings_shown(session) &&
-	    session->wireless_request.pid == session->launcher.policy.pid)
-		session->wireless_request.pid = 0;
 }
 
 /*
@@ -3776,6 +3936,12 @@ static bool receive_message(struct fplinux_session *session, struct peer *peer,
 			return false;
 		wifi_request(session, process, message);
 		break;
+	case FPLINUX_UI_SESSION_BLUETOOTH_POWER:
+		if (process != &session->launcher &&
+		    strcmp(process->policy.app_id, FPLINUX_SESSION_SETTINGS))
+			return false;
+		bluetooth_power_request(session, process, message);
+		break;
 	case FPLINUX_UI_SESSION_STORAGE_REQUEST:
 		if (process == &session->launcher)
 			return false;
@@ -3821,14 +3987,9 @@ static bool receive_message(struct fplinux_session *session, struct peer *peer,
 		send_active(session);
 		if (process == &session->launcher ||
 		    !strcmp(process->policy.app_id, FPLINUX_SESSION_SETTINGS)) {
-			struct fplinux_ui_wifi_state state;
-
-			fplinux_session_wireless_wifi_state(session->wireless,
-							    &state);
-			if (process == &session->launcher)
-				wifi_status(process, &state);
-			else
-				wifi_state(process, &state);
+			wifi_publish(session, process);
+			bluetooth_power_reply(
+				process, session->bluetooth_power_status, 0);
 		}
 		break;
 	case FPLINUX_UI_SESSION_LAUNCH:
@@ -4719,7 +4880,13 @@ static void advance(struct fplinux_session *session)
 	bool needs_tick = false;
 	uint64_t old_clock_event = session->clock.model.active.id;
 	uint64_t old_clock_missed = session->clock.model.missed_total;
+	uint64_t bluetooth_deadline = fplinux_session_bluetooth_power_advance(
+		session->bluetooth_power, time);
 
+	if (bluetooth_deadline)
+		consider(&earliest, bluetooth_deadline);
+	publish_bluetooth_power(session, fplinux_session_bluetooth_power_state(
+						 session->bluetooth_power));
 	fplinux_session_power_advance(&session->power, time);
 	fplinux_session_bluealsa_dispatch(session->bluealsa);
 	fplinux_session_audio_dispatch(&session->audio, time);
@@ -4874,6 +5041,11 @@ void fplinux_session_dispatch(struct fplinux_session *session)
 		    events[event].data.fd ==
 			    fplinux_session_wireless_fd(session->wireless))
 			dispatch_wireless(session);
+		if (session->bluetooth_power &&
+		    events[event].data.fd == fplinux_session_bluetooth_power_fd(
+						     session->bluetooth_power))
+			fplinux_session_bluetooth_power_dispatch(
+				session->bluetooth_power);
 		if (session->bluetooth &&
 		    events[event].data.fd ==
 			    fplinux_session_bluetooth_fd(session->bluetooth)) {
@@ -5080,6 +5252,21 @@ fplinux_session_create(const struct fplinux_session_options *options)
 		fplinux_session_wireless_destroy(session->wireless);
 		session->wireless = NULL;
 	}
+	session->wifi_restore_pending = session->settings.wifi_enabled;
+	session->bluetooth_power = fplinux_session_bluetooth_power_create();
+	if (session->bluetooth_power &&
+	    !add_fd(session, fplinux_session_bluetooth_power_fd(
+				     session->bluetooth_power))) {
+		fplinux_session_bluetooth_power_destroy(
+			session->bluetooth_power);
+		session->bluetooth_power = NULL;
+	}
+	if (session->bluetooth_power && session->settings.bluetooth_enabled)
+		fplinux_session_bluetooth_power_request(
+			session->bluetooth_power, true,
+			fplinux_session_now_ms(session));
+	session->bluetooth_power_status =
+		fplinux_session_bluetooth_power_state(session->bluetooth_power);
 	session->bluetooth = fplinux_session_bluetooth_create(options);
 	if (session->bluetooth &&
 	    !add_fd(session,
@@ -5190,6 +5377,14 @@ void fplinux_session_destroy(struct fplinux_session *session)
 	remove_fd(session, session->clock_signal_fd);
 	remove_fd(session, session->audio_status_fd);
 	fplinux_session_bluealsa_destroy(session->bluealsa);
+	if (session->bluetooth_power) {
+		epoll_ctl(session->epoll_fd, EPOLL_CTL_DEL,
+			  fplinux_session_bluetooth_power_fd(
+				  session->bluetooth_power),
+			  NULL);
+		fplinux_session_bluetooth_power_destroy(
+			session->bluetooth_power);
+	}
 	fplinux_session_bluetooth_destroy(session->bluetooth);
 	if (session->wireless) {
 		epoll_ctl(session->epoll_fd, EPOLL_CTL_DEL,

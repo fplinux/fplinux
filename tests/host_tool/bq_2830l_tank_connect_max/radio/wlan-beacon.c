@@ -25,6 +25,7 @@ static struct {
 	struct net_device *netdev;
 	unsigned int writes, ie_count;
 	u8 ie_payloads[3][6];
+	bool rtnl_held;
 } bench;
 
 struct wiphy *wiphy_new(const struct cfg80211_ops *ops, size_t bytes)
@@ -73,6 +74,30 @@ int register_netdev(struct net_device *netdev)
 {
 	assert(netdev == bench.netdev && netdev->dev == &bench.dev);
 	return 0;
+}
+
+int dev_open(struct net_device *netdev, struct netlink_ext_ack *extack)
+{
+	int ret;
+
+	assert(bench.rtnl_held && netdev == bench.netdev);
+	if (netdev->running)
+		return 0;
+	ret = netdev->netdev_ops->ndo_open(netdev);
+	netdev->running = !ret;
+	return ret;
+}
+
+void rtnl_lock(void)
+{
+	assert(!bench.rtnl_held);
+	bench.rtnl_held = true;
+}
+
+void rtnl_unlock(void)
+{
+	assert(bench.rtnl_held);
+	bench.rtnl_held = false;
 }
 
 void unregister_netdev(struct net_device *netdev)
@@ -234,8 +259,7 @@ static void check_update(const char *scenario)
 	ops = bench.wiphy->ops;
 	assert(!ops->change_virtual_intf(bench.wiphy, bench.netdev,
 					 NL80211_IFTYPE_AP, NULL));
-	assert(!bench.netdev->netdev_ops->ndo_open(bench.netdev));
-	bench.netdev->running = true;
+	assert(!marlin2_wlan_start(wlan));
 	settings.chandef.chan = &bench.wiphy->bands[0]->channels[0];
 	settings.chandef.width = NL80211_CHAN_WIDTH_20_NOHT;
 	if (started)

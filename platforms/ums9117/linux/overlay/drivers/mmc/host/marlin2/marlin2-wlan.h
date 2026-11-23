@@ -20,6 +20,7 @@ struct marlin2_wlan *
 marlin2_wlan_register(struct device *dev,
 		      const struct marlin2_wlan_radio_ops *radio_ops,
 		      void *radio_context, struct marlin2_transport *transport);
+int marlin2_wlan_start(struct marlin2_wlan *wlan);
 void marlin2_wlan_unregister(struct marlin2_wlan *wlan);
 
 #endif

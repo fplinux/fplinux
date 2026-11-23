@@ -1592,21 +1592,6 @@ static void open_about(struct settings_app *app)
 	fplinux_ui_push(app->ui, form);
 }
 
-/* Settings shares one BlueZ client with its Bluetooth controller. */
-
-static bool bluetooth_present(const struct settings_app *app)
-{
-	return app->bluetooth && fplinux_bluez_adapter_present(app->bluetooth);
-}
-
-static const char *bluetooth_state(const struct settings_app *app)
-{
-	if (!bluetooth_present(app))
-		return _("Unavailable");
-	return fplinux_bluez_adapter_powered(app->bluetooth) ? _("On") :
-							       _("Off");
-}
-
 static bool root_has_row(const struct settings_app *app, enum root_row row)
 {
 	if (row == ROOT_BLUETOOTH)
@@ -1634,10 +1619,10 @@ static enum root_row root_row_at(const struct settings_app *app, size_t index)
 	return ROOT_COUNT;
 }
 
-/* The root row comes and goes with the adapter; the focus stays on its row. */
 static void show_root_bluetooth(struct settings_app *app)
 {
-	bool present = bluetooth_present(app);
+	bool present =
+		fplinux_settings_bluetooth_available(app->bluetooth_view);
 	size_t index = root_index(app, ROOT_BLUETOOTH);
 
 	if (!app->root)
@@ -1653,14 +1638,8 @@ static void show_root_bluetooth(struct settings_app *app)
 	app->bluetooth_row = present;
 	if (present)
 		fplinux_ui_list_set(app->root, index, _("Bluetooth"),
-				    bluetooth_state(app));
-}
-
-static const char *wifi_state(const struct settings_app *app)
-{
-	return fplinux_settings_wifi_power(app->wifi) == FPLINUX_UI_WIFI_ON ?
-		       _("On") :
-		       _("Off");
+				    fplinux_settings_bluetooth_power_value(
+					    app->bluetooth_view));
 }
 
 static void show_root_wifi(struct settings_app *app)
@@ -1673,7 +1652,7 @@ static void show_root_wifi(struct settings_app *app)
 		return;
 	if (present && !app->wifi_row) {
 		if (fplinux_ui_list_insert(app->root, index, _("Wi-Fi"),
-					   wifi_state(app)) == SIZE_MAX)
+					   NULL) == SIZE_MAX)
 			return;
 		set_glyph(app, app->root, index, "wifi");
 	} else if (!present && app->wifi_row) {
@@ -1681,8 +1660,9 @@ static void show_root_wifi(struct settings_app *app)
 	}
 	app->wifi_row = present;
 	if (present)
-		fplinux_ui_list_set(app->root, index, _("Wi-Fi"),
-				    wifi_state(app));
+		fplinux_ui_list_set(
+			app->root, index, _("Wi-Fi"),
+			fplinux_settings_wifi_power_value(app->wifi));
 }
 
 static void receive_wifi(struct settings_app *app,
@@ -1700,7 +1680,6 @@ static void bluetooth_finished(bool applied, void *context)
 {
 	struct settings_app *app = context;
 
-	show_root_bluetooth(app);
 	if (app->bluetooth_view)
 		fplinux_settings_bluetooth_finished(app->bluetooth_view,
 						    applied);
@@ -1710,7 +1689,6 @@ static void bluetooth_changed(void *context)
 {
 	struct settings_app *app = context;
 
-	show_root_bluetooth(app);
 	show_sound(app);
 	show_output_choice(app);
 	if (app->bluetooth_view)
@@ -1728,11 +1706,16 @@ static void bluetooth_ready(struct fplinux_ui *ui, int fd, short events,
 		fplinux_bluez_adapter_dispatch(app->bluetooth);
 }
 
-static void open_bluetooth(struct settings_app *app)
+static void ensure_bluetooth_view(struct settings_app *app)
 {
 	if (!app->bluetooth_view)
 		app->bluetooth_view =
 			fplinux_settings_bluetooth_new(app->ui, app->bluetooth);
+}
+
+static void open_bluetooth(struct settings_app *app)
+{
+	ensure_bluetooth_view(app);
 	if (app->bluetooth_view) {
 		fplinux_settings_bluetooth_receive_status(
 			app->bluetooth_view, app->bluetooth_receive_ready);
@@ -1743,9 +1726,7 @@ static void open_bluetooth(struct settings_app *app)
 static struct fplinux_ui_document_result
 send_bluetooth(struct settings_app *app, const char *path)
 {
-	if (!app->bluetooth_view)
-		app->bluetooth_view =
-			fplinux_settings_bluetooth_new(app->ui, app->bluetooth);
+	ensure_bluetooth_view(app);
 	if (app->bluetooth_view &&
 	    fplinux_settings_bluetooth_send(app->bluetooth_view, path)) {
 		fplinux_settings_bluetooth_receive_status(
@@ -1897,16 +1878,20 @@ static struct fplinux_ui_screen *create_root(struct settings_app *app)
 	if (!list)
 		return NULL;
 	fplinux_ui_list_set_value_details(list);
-	app->bluetooth_row = bluetooth_present(app);
+	app->bluetooth_row =
+		fplinux_settings_bluetooth_available(app->bluetooth_view);
 	app->wifi_row = fplinux_settings_wifi_power(app->wifi) !=
 			FPLINUX_UI_WIFI_UNAVAILABLE;
 	fplinux_ui_list_append(list, _("Display"), NULL);
 	fplinux_ui_list_append(list, _("Sound"), NULL);
 	if (app->bluetooth_row)
 		fplinux_ui_list_append(list, _("Bluetooth"),
-				       bluetooth_state(app));
+				       fplinux_settings_bluetooth_power_value(
+					       app->bluetooth_view));
 	if (app->wifi_row)
-		fplinux_ui_list_append(list, _("Wi-Fi"), wifi_state(app));
+		fplinux_ui_list_append(
+			list, _("Wi-Fi"),
+			fplinux_settings_wifi_power_value(app->wifi));
 	fplinux_ui_list_append(list, _("Time & language"), NULL);
 	fplinux_ui_list_append(list, _("Input"), NULL);
 	fplinux_ui_list_append(
@@ -2326,6 +2311,15 @@ static void handle_event(struct fplinux_ui *ui,
 	case FPLINUX_UI_EVENT_SESSION:
 		if (!message)
 			break;
+		if (message->type ==
+		    FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS) {
+			if (message->bluetooth_power.available)
+				ensure_bluetooth_view(app);
+			fplinux_settings_bluetooth_receive_power(
+				app->bluetooth_view, message);
+			show_root_bluetooth(app);
+			break;
+		}
 		if (message->type == FPLINUX_UI_SESSION_BLUETOOTH_READY) {
 			app->bluetooth_receive_ready = message->enabled;
 			fplinux_settings_bluetooth_receive_status(

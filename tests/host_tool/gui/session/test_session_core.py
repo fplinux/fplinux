@@ -37,6 +37,20 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "-Dfplinux_language_load=settings_app_language_load",
         "-Dfplinux_language_list=settings_app_language_list",
         "-Dfplinux_language_english=settings_app_language_english",
+        *(
+            f"-Dfplinux_bluez_adapter_{method}=settings_app_bluez_{method}"
+            for method in (
+                "open",
+                "close",
+                "connect",
+                "dispatch",
+                "fd",
+                "present",
+                "powered",
+                "device_count",
+                "device_at",
+            )
+        ),
     ]
     app_object = executable.with_name("settings-app.o")
     boundary_object = executable.with_name("settings-boundary.o")
@@ -84,6 +98,8 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
             str(Path(__file__).with_name("fplinux-session-core-test.c")),
             str(APORT / "session-core.c"),
             str(APORT / "session-bluetooth.c"),
+            str(APORT / "session-bluetooth-power.c"),
+            str(ROOT / "lib/fplinux-shared/fplinux-bluez-adapter.c"),
             str(APORT / "session-bluealsa.c"),
             str(APORT / "session-child.c"),
             str(APORT / "session-storage.c"),

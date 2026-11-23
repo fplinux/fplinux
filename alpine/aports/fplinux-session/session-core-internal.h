@@ -364,11 +364,17 @@ struct fplinux_session {
 	struct fplinux_session_wireless *wireless;
 	bool wireless_initialized;
 	bool wifi_connected;
+	enum fplinux_ui_wifi_power wifi_power_transition;
+	bool wifi_power_timed_out;
+	bool wifi_restore_pending;
 	struct setting_request wireless_request;
 	struct setting_request wifi_request;
 	uint32_t wifi_ticket;
 	struct fplinux_ui_wifi_network wifi_notice;
 	uint64_t wifi_notice_deadline_ms;
+	struct fplinux_session_bluetooth_power *bluetooth_power;
+	struct fplinux_ui_bluetooth_power_status bluetooth_power_status;
+	bool bluetooth_power_user_request;
 	struct fplinux_session_vibration vibration;
 	struct fplinux_session_vibrator vibrator;
 	bool has_vibrator;

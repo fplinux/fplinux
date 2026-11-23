@@ -2868,6 +2868,7 @@ bool fplinux_ui_send(struct fplinux_ui *ui,
 	    message->type == FPLINUX_UI_SESSION_WIFI_STATE ||
 	    message->type == FPLINUX_UI_SESSION_WIFI_RESULT ||
 	    message->type == FPLINUX_UI_SESSION_WIFI_STATUS ||
+	    message->type == FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS ||
 	    (message->type >= FPLINUX_UI_SESSION_OPEN_FILE &&
 	     message->type <= FPLINUX_UI_SESSION_DOCUMENT_RESULT)) {
 		errno = EINVAL;

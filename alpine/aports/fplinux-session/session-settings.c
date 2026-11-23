@@ -28,6 +28,8 @@ static const char *const setting_names[] = {
 	[FPLINUX_SESSION_SETTING_TIME] = "time",
 	[FPLINUX_SESSION_SETTING_THEME] = "theme",
 	[FPLINUX_SESSION_SETTING_MIDI_SOUNDFONT] = "midi_soundfont",
+	[FPLINUX_SESSION_SETTING_WIFI_ENABLED] = "wifi_enabled",
+	[FPLINUX_SESSION_SETTING_BLUETOOTH_ENABLED] = "bluetooth_enabled",
 };
 
 static const char *const theme_names[] = {
@@ -216,6 +218,15 @@ bool fplinux_session_settings_parse(struct fplinux_session_settings *settings,
 			return false;
 		strcpy(settings->audio_output, value);
 		return true;
+	case FPLINUX_SESSION_SETTING_WIFI_ENABLED:
+	case FPLINUX_SESSION_SETTING_BLUETOOTH_ENABLED:
+		if (strcmp(value, "0") && strcmp(value, "1"))
+			return false;
+		if (setting == FPLINUX_SESSION_SETTING_WIFI_ENABLED)
+			settings->wifi_enabled = value[0] == '1';
+		else
+			settings->bluetooth_enabled = value[0] == '1';
+		return true;
 	case FPLINUX_SESSION_SETTING_SCREEN_OFF:
 		if (!parse_decimal(value, &number))
 			return false;
@@ -376,6 +387,14 @@ bool fplinux_session_settings_format(
 		length = snprintf(value, capacity, "%s",
 				  settings->midi_soundfont);
 		break;
+	case FPLINUX_SESSION_SETTING_WIFI_ENABLED:
+		length =
+			snprintf(value, capacity, "%d", settings->wifi_enabled);
+		break;
+	case FPLINUX_SESSION_SETTING_BLUETOOTH_ENABLED:
+		length = snprintf(value, capacity, "%d",
+				  settings->bluetooth_enabled);
+		break;
 	default:
 		return false;
 	}
@@ -504,9 +523,10 @@ fplinux_session_settings_save(const struct fplinux_session_settings *settings,
 	length = snprintf(
 		text, sizeof(text),
 		"screen_off_seconds=%s\nauto_lock_seconds=%s\nlocale=%s\n"
-		"input_locale=%s\ntheme=%s\n",
+		"input_locale=%s\ntheme=%s\n%s%s",
 		screen_off, auto_lock, settings->locale, settings->input_locale,
-		theme);
+		theme, settings->wifi_enabled ? "wifi_enabled=1\n" : "",
+		settings->bluetooth_enabled ? "bluetooth_enabled=1\n" : "");
 	if (strcmp(settings->audio_output, "AUTO") && length >= 0 &&
 	    (size_t)length < sizeof(text))
 		length += snprintf(text + length, sizeof(text) - length,

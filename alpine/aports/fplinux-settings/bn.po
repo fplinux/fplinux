@@ -54,17 +54,26 @@ msgstr "চালু করুন"
 msgid "Turn off"
 msgstr "বন্ধ করুন"
 
-msgid "Turning Bluetooth on…"
-msgstr "Bluetooth চালু হচ্ছে…"
+msgid "Turning on…"
+msgstr "চালু হচ্ছে…"
 
-msgid "Turning Bluetooth off…"
-msgstr "Bluetooth বন্ধ হচ্ছে…"
+msgid "Turning off…"
+msgstr "বন্ধ হচ্ছে…"
 
-msgid "Cannot turn Bluetooth on. Try again."
-msgstr "Bluetooth চালু করা যায়নি। আবার চেষ্টা করুন।"
+msgid "Power unconfirmed"
+msgstr "অবস্থা নিশ্চিত নয়"
 
-msgid "Cannot turn Bluetooth off. Try again."
-msgstr "Bluetooth বন্ধ করা যায়নি। আবার চেষ্টা করুন।"
+msgid "Power change timed out"
+msgstr "চালু বা বন্ধ করার সময়সীমা শেষ"
+
+msgid "Could not turn on"
+msgstr "চালু করা যায়নি"
+
+msgid "Could not turn off"
+msgstr "বন্ধ করা যায়নি"
+
+msgid "Connections unavailable"
+msgstr "সংযোগ করা যাচ্ছে না"
 
 msgid "Brightness"
 msgstr "উজ্জ্বলতা"

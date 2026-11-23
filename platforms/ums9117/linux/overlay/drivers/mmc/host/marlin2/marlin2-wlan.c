@@ -10,6 +10,7 @@
 #include <linux/jiffies.h>
 #include <linux/mutex.h>
 #include <linux/netdevice.h>
+#include <linux/rtnetlink.h>
 #include <linux/slab.h>
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
@@ -1079,6 +1080,16 @@ static const struct net_device_ops marlin2_wlan_netdev_ops = {
 	.ndo_start_xmit = start_xmit,
 	.ndo_validate_addr = eth_validate_addr,
 };
+
+int marlin2_wlan_start(struct marlin2_wlan *wlan)
+{
+	int ret;
+
+	rtnl_lock();
+	ret = dev_open(wlan->netdev, NULL);
+	rtnl_unlock();
+	return ret;
+}
 
 struct marlin2_wlan *
 marlin2_wlan_register(struct device *dev,
