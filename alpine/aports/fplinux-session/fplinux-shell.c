@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <linux/input-event-codes.h>
 #include <pwd.h>
@@ -83,6 +84,7 @@ struct phone_shell {
 	struct fplinux_launch_frame held_frame;
 	struct launch_surface startup_mark;
 	struct fplinux_launch_frame startup_frame;
+	bool startup_covered;
 	struct launch_surface indicator_surface;
 	struct fplinux_session_indicator_frame indicator_frame;
 	struct fplinux_session_indicator indicator_view;
@@ -432,6 +434,7 @@ static void hold_frame(void *context, bool enabled)
 
 static void hide_startup_surface(struct phone_shell *shell)
 {
+	shell->startup_covered = false;
 	destroy_launch_surface(&shell->startup_mark);
 	fplinux_launch_frame_clear(&shell->startup_frame);
 	if (shell->background && shell->background->view->layer_link.layer ==
@@ -443,7 +446,7 @@ static void hide_startup_surface(struct phone_shell *shell)
 	}
 }
 
-/* The first launcher buffer stays mapped behind this cover until it frames. */
+/* The launcher prepares its first complete scene behind this cover. */
 static void show_startup_surface(struct phone_shell *shell,
 				 struct weston_output *output)
 {
@@ -454,9 +457,7 @@ static void show_startup_surface(struct phone_shell *shell,
 	char path[PATH_MAX];
 	int size;
 
-	hide_startup_surface(shell);
-	if (fplinux_session_is_ready(shell->manager))
-		return;
+	shell->startup_covered = true;
 	if (shell->background)
 		weston_view_move_to_layer(shell->background->view,
 					  &shell->startup_layer.view_list);
@@ -747,6 +748,26 @@ static bool launcher_shown(struct phone_shell *shell)
 	return false;
 }
 
+static bool launcher_view_mapped(const struct phone_shell *shell,
+				 const struct app_surface *surface)
+{
+	const struct weston_layer *layer = surface->view->layer_link.layer;
+
+	return weston_view_is_mapped(surface->view) &&
+	       (layer == &shell->launcher_layer || layer == &shell->lock_layer);
+}
+
+static pid_t startup_launcher_view(struct phone_shell *shell)
+{
+	struct app_surface *surface;
+
+	wl_list_for_each(
+		surface, &shell->surfaces,
+		link) if (launcher_view_mapped(shell,
+					       surface)) return surface->pid;
+	return 0;
+}
+
 static void apply_scene(struct phone_shell *shell, struct weston_output *output)
 {
 	struct app_surface *surface;
@@ -861,6 +882,7 @@ static void show_background(struct phone_shell *shell,
 		.height = output->height,
 	};
 
+	hide_startup_surface(shell);
 	if (shell->background)
 		weston_shell_utils_curtain_destroy(shell->background);
 	shell->background = weston_shell_utils_curtain_create(shell->compositor,
@@ -872,7 +894,8 @@ static void show_background(struct phone_shell *shell,
 					  &shell->background_layer.view_list);
 	}
 	shell->background_theme = theme;
-	show_startup_surface(shell, output);
+	if (fplinux_session_startup_cover_needed(shell->manager, 0))
+		show_startup_surface(shell, output);
 }
 
 /* Runs on every manager wakeup and client commit, and after output frames. */
@@ -890,8 +913,14 @@ static void update_surfaces(void *context)
 	apply_scene(shell, output);
 	update_launch_surface(shell, output);
 	update_indicator_surface(shell, output);
-	if (fplinux_session_is_ready(shell->manager))
+	if (fplinux_session_startup_cover_needed(
+		    shell->manager, startup_launcher_view(shell))) {
+		if (!shell->startup_covered)
+			show_startup_surface(shell, output);
+	} else if (shell->startup_covered) {
+		/* The next repaint swaps the cover for the already mapped scene. */
 		hide_startup_surface(shell);
+	}
 	if (!shell->ready_written && fplinux_session_is_ready(shell->manager)) {
 		int fd = open("/run/fplinux-gui/ready",
 			      O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
@@ -1030,7 +1059,9 @@ static void output_latched(struct wl_listener *listener, void *data)
 	struct weston_output *output = data;
 	struct app_surface *surface;
 	pid_t pids[FPLINUX_UI_SESSION_TASK_MAX + 1];
+	pid_t startup_launcher = 0;
 	size_t count = 0;
+	uint64_t serial = weston_output_get_submission_serial(output);
 
 	wl_list_for_each(surface, &shell->surfaces, link)
 	{
@@ -1039,10 +1070,13 @@ static void output_latched(struct wl_listener *listener, void *data)
 			continue;
 		if (count < sizeof(pids) / sizeof(pids[0]))
 			pids[count++] = surface->pid;
+		if (!shell->startup_covered &&
+		    launcher_view_mapped(shell, surface))
+			startup_launcher = surface->pid;
 	}
-	fplinux_session_output_latched(
-		shell->manager, weston_output_get_submission_serial(output),
-		pids, count);
+	fplinux_session_startup_latched(shell->manager, serial,
+					startup_launcher);
+	fplinux_session_output_latched(shell->manager, serial, pids, count);
 }
 
 static void output_presented(struct wl_listener *listener, void *data)
@@ -1053,6 +1087,12 @@ static void output_presented(struct wl_listener *listener, void *data)
 
 	if (presentation->output != shell->output)
 		return;
+	if (fplinux_session_startup_presented(shell->manager,
+					      presentation->serial))
+		weston_log(
+			"fplinux-session: first launcher scene presented (%" PRIu64
+			")\n",
+			presentation->serial);
 	shell->presented_serial = presentation->serial;
 	if (!shell->frame_idle)
 		shell->frame_idle =
@@ -1134,7 +1174,8 @@ static void filter_key(struct weston_keyboard_grab *grab,
 						       event->key, pressed);
 	}
 	update_surfaces(shell);
-	if (deliver)
+	/* Only the system handles keys while the first scene is still covered. */
+	if (deliver && !fplinux_session_startup_cover_needed(shell->manager, 0))
 		seat->default_interface->key(grab, event);
 }
 

@@ -71,6 +71,8 @@ Remove timers and release application-owned resources before closing the runtime
 
 The desktop entry chooses the initial integrated or fullscreen mode. `fplinux_ui_set_fullscreen()` requests a change while running; do not assume the new dimensions immediately after sending it. On RESIZE, use the current width and height. The runtime has already laid out high-level controls, while the application must reposition raw LVGL objects and redraw Canvas content.
 
+The session owns the system status snapshot. For example, Wi-Fi settings connect through the station API, then the station reports the connection after it gets an address. The launcher places the resulting icon. Alarm, background audio and battery have their own system sources. These states keep updating in fullscreen and are available when the bar returns.
+
 Use the [same adaptive layout](/fplinux/develop/app/design/) for every phone. Display mode does not change the application's permissions or its responsibility to pause work while hidden.
 
 ## Diagnosing a lifecycle problem

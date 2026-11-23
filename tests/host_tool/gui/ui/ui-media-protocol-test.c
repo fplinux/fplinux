@@ -248,7 +248,8 @@ static void check_invalid_packets(int sender, int receiver)
 		"{\"type\":\"CONFIG\",\"vibration\":\"true\"}",
 		"{\"type\":\"CONFIG\",\"pattern\":[]}",
 		"{\"type\":\"CONFIG\",\"repeat\":false}",
-		"{\"type\":\"ACTIVE\",\"audio\":false}",
+		"{\"type\":\"ACTIVE\",\"audio\":false,\"status_bar\":{\"battery\":-1,"
+		"\"charging\":false,\"wifi\":false,\"alarm\":false,\"background_playing\":false}}",
 		"{\"type\":\"HOME\",\"vibration\":false}",
 		"{\"type\":\"READY\",\"pattern\":[]}",
 		"{\"type\":\"HOME\",\"repeat\":false}",

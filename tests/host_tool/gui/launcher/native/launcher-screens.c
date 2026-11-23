@@ -48,6 +48,7 @@ struct capture {
 	const char *theme;
 	const char *locale;
 	const char *scenario;
+	char wall_clock[512];
 	char selected[FPLINUX_UI_SESSION_ID_BYTES];
 	enum fplinux_ui_launcher_view view;
 	enum fplinux_ui_launcher_catalogue presentation;
@@ -684,7 +685,7 @@ home_active(struct capture *capture,
 {
 	struct fplinux_ui_session_message active = {
 		.type = FPLINUX_UI_SESSION_ACTIVE,
-		.battery = 80,
+		.status_bar.battery = 80,
 		.visible = true,
 		.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_HOME,
 		.launcher_catalogue = FPLINUX_UI_LAUNCHER_CATALOGUE_LIST,
@@ -845,7 +846,7 @@ static void start(struct capture *capture, char **arguments)
 	struct fplinux_ui_session_message active = {
 		.type = FPLINUX_UI_SESSION_ACTIVE,
 		.serial = ++capture->serial,
-		.battery = -1,
+		.status_bar.battery = -1,
 		.visible = true,
 		.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_CATALOGUE,
 		.launcher_catalogue = FPLINUX_UI_LAUNCHER_CATALOGUE_LIST,
@@ -890,6 +891,9 @@ static void start(struct capture *capture, char **arguments)
 		assert(setenv("FPLINUX_LAUNCHER_OBSERVER_FD", descriptor, 1) ==
 		       0);
 		assert(setenv("FPLINUX_LAUNCHER_TEST_CLOCK", "1", 1) == 0);
+		if (capture->wall_clock[0])
+			assert(setenv("FPLINUX_LAUNCHER_TEST_WALL_TIME",
+				      capture->wall_clock, 1) == 0);
 		fplinux_ui_frame_client_environment(wayland[1],
 						    capture->session_path);
 		assert(setenv("FPLINUX_UI_DESKTOP_DIR", arguments[7], 1) == 0);
@@ -1109,7 +1113,7 @@ static void task_overlay(struct capture *capture)
 		.title = "App 01",
 		.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_HOME,
 		.launcher_catalogue = FPLINUX_UI_LAUNCHER_CATALOGUE_LIST,
-		.battery = 80,
+		.status_bar.battery = 80,
 	};
 
 	active_frame(capture, &closing);
@@ -1170,7 +1174,7 @@ static void ring_active(struct capture *capture, uint64_t event_id)
 	struct fplinux_ui_session_message active = {
 		.type = FPLINUX_UI_SESSION_ACTIVE,
 		.serial = ++capture->serial,
-		.battery = -1,
+		.status_bar.battery = -1,
 		.visible = true,
 		.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_CATALOGUE,
 		.launcher_catalogue = FPLINUX_UI_LAUNCHER_CATALOGUE_LIST,
@@ -1382,7 +1386,7 @@ static void notice_battery_active(struct capture *capture, const char *notice)
 	struct fplinux_ui_session_message active = {
 		.type = FPLINUX_UI_SESSION_ACTIVE,
 		.serial = ++capture->serial,
-		.battery = 5,
+		.status_bar.battery = 5,
 		.visible = true,
 		.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_HOME,
 		.launcher_catalogue = FPLINUX_UI_LAUNCHER_CATALOGUE_LIST,
@@ -1524,38 +1528,58 @@ static void catalogue_marquee(struct capture *capture)
 	puts("launcher-marquee: one complete pass; idle stays still; new focus restarts; hiding stops");
 }
 
-/* The manager's battery reading in ACTIVE; its ACK means drawn. */
-static void battery_active(struct capture *capture, int percent, bool charging,
-			   bool locked)
+static void set_wall_time(struct capture *capture, long seconds)
 {
-	struct fplinux_ui_session_message active = {
-		.type = FPLINUX_UI_SESSION_ACTIVE,
-		.serial = ++capture->serial,
-		.battery = percent,
-		.charging = charging,
-		.locked = locked,
-		.visible = true,
-		.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_CATALOGUE,
-		.launcher_catalogue = FPLINUX_UI_LAUNCHER_CATALOGUE_LIST,
-		.selected_id = "org.test.app01",
-	};
-	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
+	char pending[sizeof(capture->wall_clock) + sizeof(".next")];
+	FILE *file;
 
-	strcpy(active.locale, capture->locale);
-	strcpy(active.input_locale, capture->locale);
-	active.theme = !strcmp(capture->theme, "dark") ?
-			       FPLINUX_UI_SESSION_THEME_DARK :
-			       FPLINUX_UI_SESSION_THEME_LIGHT;
-	assert(fplinux_ui_session_send(capture->session, &active));
-	while (capture->active_ack != active.serial &&
-	       fplinux_ui_frame_now_ms() < deadline)
-		pump(capture);
-	assert(capture->active_ack == active.serial);
+	assert(snprintf(pending, sizeof(pending), "%s.next",
+			capture->wall_clock) < (int)sizeof(pending));
+	file = fopen(pending, "w");
+	assert(file);
+	assert(fprintf(file, "%ld\n", seconds) > 0);
+	assert(fclose(file) == 0);
+	assert(rename(pending, capture->wall_clock) == 0);
+}
+
+static void lock_states(struct capture *capture,
+			struct fplinux_ui_session_message *active)
+{
+	active->locked = true;
+	active_frame(capture, active);
+	save_observation(capture, "launcher-lock-idle");
+	strcpy(active->reason, "unlock-help");
+	active_frame(capture, active);
+	save_observation(capture, "launcher-lock-help");
+	strcpy(active->reason, "unlock-press-star");
+	active_frame(capture, active);
+	save_observation(capture, "launcher-lock-armed");
+	active->reason[0] = '\0';
+	active_frame(capture, active);
+	save_observation(capture, "launcher-lock-timeout");
+
+	set_wall_time(capture, 1795428000); /* Monday at 10:00 UTC. */
+	active_frame(capture, active);
+	save_observation(capture, "launcher-lock-ten");
+	set_wall_time(capture, 0);
+	active_frame(capture, active);
+	save_observation(capture, "launcher-lock-unknown");
+	set_wall_time(capture, 1795428000);
+
+	active->clock_presentation.analog = true;
+	active_frame(capture, active);
+	save_observation(capture, "launcher-lock-analog-idle");
+	strcpy(active->reason, "unlock-press-star");
+	active_frame(capture, active);
+	save_observation(capture, "launcher-lock-analog-armed");
+	active->locked = false;
+	active->clock_presentation.analog = false;
+	active->reason[0] = '\0';
+	set_wall_time(capture, 1795427940);
 }
 
 /*
- * Every battery icon state, one frame each: launcher-battery-<state>, in the
- * catalogue with the status clock; launcher-status-locked adds the lock glyph.
+ * Capture exact battery states and the status glyph reflow around the clock.
  */
 static void battery_states(struct capture *capture)
 {
@@ -1575,34 +1599,57 @@ static void battery_states(struct capture *capture)
 		{ "charging-steps-3", 60, true },
 		{ "charging-steps-5", 100, true },
 	};
-	char name[64];
-
-	for (size_t i = 0; i < sizeof(states) / sizeof(*states); ++i) {
-		battery_active(capture, states[i].percent, states[i].charging,
-			       false);
-		assert(snprintf(name, sizeof(name), "launcher-battery-%s",
-				states[i].name) < (int)sizeof(name));
-		save_frame(capture, name);
-	}
-	battery_active(capture, 60, false, true);
-	save_frame(capture, "launcher-status-locked");
 	struct fplinux_ui_session_message active = {
 		.type = FPLINUX_UI_SESSION_ACTIVE,
-		.battery = 60,
 		.visible = true,
 		.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_CATALOGUE,
 		.launcher_catalogue = FPLINUX_UI_LAUNCHER_CATALOGUE_LIST,
 		.selected_id = "org.test.app01",
 	};
+	const struct fplinux_ui_session_message home = {
+		.type = FPLINUX_UI_SESSION_HOME,
+	};
+	char name[64];
 
+	for (size_t i = 0; i < sizeof(states) / sizeof(*states); ++i) {
+		active.status_bar.battery = states[i].percent;
+		active.status_bar.charging = states[i].charging;
+		active_frame(capture, &active);
+		assert(snprintf(name, sizeof(name), "launcher-battery-%s",
+				states[i].name) < (int)sizeof(name));
+		save_frame(capture, name);
+	}
+	active.status_bar = (struct fplinux_ui_status_bar){ .battery = 60 };
+	lock_states(capture, &active);
+	active.status_bar.wifi = true;
 	active_frame(capture, &active);
-	save_frame(capture, "launcher-playback-idle");
-	active.background_playing = true;
+	save_frame(capture, "launcher-status-wifi");
+	active.status_bar.wifi = false;
+	active.status_bar.alarm = true;
 	active_frame(capture, &active);
-	save_frame(capture, "launcher-playback-playing");
-	active.locked = true;
+	save_frame(capture, "launcher-status-alarm");
+	active.status_bar.alarm = false;
+	active.status_bar.background_playing = true;
 	active_frame(capture, &active);
-	save_frame(capture, "launcher-playback-locked");
+	save_frame(capture, "launcher-status-playback");
+	active.status_bar.wifi = true;
+	active.status_bar.alarm = true;
+	active_frame(capture, &active);
+	save_frame(capture, "launcher-status-all");
+	active.status_bar.charging = true;
+	active_frame(capture, &active);
+	save_frame(capture, "launcher-status-charging");
+	active.status_bar.battery = -1;
+	active_frame(capture, &active);
+	save_frame(capture, "launcher-status-no-battery");
+	set_wall_time(capture, 0);
+	active_frame(capture, &active);
+	save_observation(capture, "launcher-status-unknown");
+	set_wall_time(capture, 1795427940);
+	active.status_bar.battery = 60;
+	active_frame(capture, &active);
+	assert(fplinux_ui_session_send(capture->session, &home));
+	save_frame(capture, "launcher-status-home");
 	puts("launcher-battery: every level, low and charging state drawn");
 }
 
@@ -1929,6 +1976,21 @@ static void quick_settings(struct capture *capture)
 	assert(fplinux_ui_session_send(capture->session, &home));
 	wait_quick_settings(capture, false);
 	wait_no_label(capture, "Quick settings");
+
+	/* Closing the overlay for a lock redraw crosses the two clock layouts. */
+	struct fplinux_ui_session_message active = {
+		.type = FPLINUX_UI_SESSION_ACTIVE,
+		.status_bar.battery = -1,
+		.visible = true,
+		.locked = true,
+		.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_HOME,
+	};
+
+	press(capture, KEY_PICKUP_PHONE);
+	wait_quick_settings(capture, true);
+	active_frame(capture, &active);
+	wait_quick_settings(capture, false);
+	wait_label(capture, "Unlock");
 	puts("launcher-quick-settings: inline levels and Bluetooth follow the manager and BlueZ");
 }
 
@@ -1943,7 +2005,7 @@ static void application_bars(struct capture *capture, int count, char **legends)
 		struct fplinux_ui_session_message active = {
 			.type = FPLINUX_UI_SESSION_ACTIVE,
 			.serial = ++capture->serial,
-			.battery = -1,
+			.status_bar.battery = -1,
 			.visible = true,
 			.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_CATALOGUE,
 			.launcher_catalogue =
@@ -1996,6 +2058,12 @@ int main(int argc, char **argv)
 		capture.volume = 1;
 		capture.bluez = bluez_fake_start();
 		bluez_fake_add_adapter(capture.bluez, HCI0, false);
+	}
+	if (!strcmp(capture.scenario, "battery")) {
+		assert(snprintf(capture.wall_clock, sizeof(capture.wall_clock),
+				"%s/wall-clock",
+				argv[6]) < (int)sizeof(capture.wall_clock));
+		set_wall_time(&capture, 1795427940); /* Monday at 09:59 UTC. */
 	}
 	start(&capture, argv);
 	if (!strcmp(capture.scenario, "quick-settings")) {

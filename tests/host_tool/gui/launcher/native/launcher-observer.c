@@ -233,13 +233,30 @@ bool __wrap_fplinux_language_load(const char *directory, const char *code,
 
 time_t __real_time(time_t *result);
 
+static time_t fixed_time(void)
+{
+	const char *path = getenv("FPLINUX_LAUNCHER_TEST_WALL_TIME");
+	long seconds;
+	FILE *file;
+
+	if (!path)
+		return 1793084400;
+	file = fopen(path, "r");
+	assert(file && fscanf(file, "%ld", &seconds) == 1);
+	assert(fclose(file) == 0);
+	return (time_t)seconds;
+}
+
 time_t __wrap_time(time_t *result)
 {
+	time_t now;
+
 	if (!getenv("FPLINUX_LAUNCHER_TEST_CLOCK"))
 		return __real_time(result);
+	now = fixed_time();
 	if (result)
-		*result = 1793084400;
-	return 1793084400;
+		*result = now;
+	return now;
 }
 
 int __real_clock_gettime(clockid_t clock, struct timespec *result);
@@ -248,6 +265,6 @@ int __wrap_clock_gettime(clockid_t clock, struct timespec *result)
 {
 	if (clock != CLOCK_REALTIME || !getenv("FPLINUX_LAUNCHER_TEST_CLOCK"))
 		return __real_clock_gettime(clock, result);
-	*result = (struct timespec){ .tv_sec = 1793084400 };
+	*result = (struct timespec){ .tv_sec = fixed_time() };
 	return 0;
 }

@@ -17,6 +17,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#define UNKNOWN_STATUS_BAR                                                  \
+	"\"status_bar\":{\"battery\":-1,\"charging\":false,\"wifi\":false," \
+	"\"alarm\":false,\"background_playing\":false}"
+#define ACTIVE_PACKET "{\"type\":\"ACTIVE\"," UNKNOWN_STATUS_BAR ","
+
 static unsigned int failures;
 
 static void check(bool condition, const char *message)
@@ -74,7 +79,7 @@ static unsigned int open_descriptors(void)
 static void check_launch_frame(int sender, int receiver)
 {
 	static const char *const invalid[] = {
-		"{\"type\":\"ACTIVE\",\"width\":2,\"height\":2}",
+		ACTIVE_PACKET "\"width\":2,\"height\":2}",
 		"{\"type\":\"LAUNCH\",\"width\":0,\"height\":2}",
 		"{\"type\":\"LAUNCH\",\"width\":321,\"height\":2}",
 		"{\"type\":\"LAUNCH\",\"width\":320,\"height\":241}",
@@ -237,7 +242,7 @@ static void check_input_locales(int sender, int receiver)
 		"{\"type\":\"CONFIG\",\"input_locale\":\"ru_RU\"}",
 		"{\"type\":\"CONFIG\",\"input_locale\":\"рус\"}",
 		"{\"type\":\"CONFIG\",\"input_locale\":\"ru\\u0000\"}",
-		"{\"type\":\"ACTIVE\",\"input_locale\":\"abcdefgh\"}",
+		ACTIVE_PACKET "\"input_locale\":\"abcdefgh\"}",
 		"{\"type\":\"KEY\",\"input_locale\":\"ru\"}",
 		"{\"type\":\"SETTING\",\"input_locale\":\"\"}",
 	};
@@ -278,8 +283,8 @@ static void check_input_locales(int sender, int receiver)
 		      "CONFIG and ACTIVE preserve independent languages");
 	}
 	check(receive_raw(sender, receiver,
-			  "{\"type\":\"ACTIVE\",\"locale\":\"ru\","
-			  "\"input_locale\":\"eng\"}",
+			  ACTIVE_PACKET "\"locale\":\"ru\","
+					"\"input_locale\":\"eng\"}",
 			  &received) == 1 &&
 		      !strcmp(received.locale, "ru") &&
 		      !strcmp(received.input_locale, "eng"),
@@ -380,8 +385,7 @@ static void check_state_packets(int sender, int receiver)
 		.locked = true,
 		.visible = true,
 		.enabled = true,
-		.battery = 14,
-		.charging = true,
+		.status_bar = { .battery = 14, .charging = true },
 		.theme = FPLINUX_UI_SESSION_THEME_DARK,
 		.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_CATALOGUE,
 		.launcher_catalogue = FPLINUX_UI_LAUNCHER_CATALOGUE_LIST,
@@ -418,7 +422,8 @@ static void check_state_packets(int sender, int receiver)
 		      received.launcher_catalogue ==
 			      FPLINUX_UI_LAUNCHER_CATALOGUE_LIST &&
 		      !received.name[0] && !received.value[0] &&
-		      received.battery == 14 && received.charging &&
+		      received.status_bar.battery == 14 &&
+		      received.status_bar.charging &&
 		      !strcmp(received.notice, "battery-low") &&
 		      received.theme == FPLINUX_UI_SESSION_THEME_DARK,
 	      "ACTIVE round-trips titles, languages, lock, battery and serial");
@@ -484,14 +489,8 @@ static void check_state_packets(int sender, int receiver)
 			  "{\"type\":\"DISMISS\",\"notice\":\"battery-low\"}",
 			  &received) == 1 &&
 		      received.type == FPLINUX_UI_SESSION_DISMISS &&
-		      !strcmp(received.notice, "battery-low") &&
-		      received.battery == 0 && !received.charging,
+		      !strcmp(received.notice, "battery-low"),
 	      "DISMISS identifies the acknowledged battery notice");
-	check(receive_raw(sender, receiver,
-			  "{\"type\":\"ACTIVE\",\"battery\":-1}",
-			  &received) == 1 &&
-		      received.battery == -1,
-	      "battery -1 means no battery");
 	check(receive_raw(sender, receiver,
 			  "{\"type\":\"SELECT\",\"selected_id\":\"org.a\","
 			  "\"launcher_view\":\"catalogue\"}",
@@ -574,8 +573,7 @@ static void check_tasks_view(int sender, int receiver)
 		      &received) == -1 &&
 		      errno == EPROTO,
 	      "opening Quick settings cannot change the catalogue layout");
-	check(receive_raw(sender, receiver,
-			  "{\"type\":\"ACTIVE\",\"value\":\"home\"}",
+	check(receive_raw(sender, receiver, ACTIVE_PACKET "\"value\":\"home\"}",
 			  &received) == -1 &&
 		      errno == EPROTO,
 	      "ACTIVE rejects the old JSON view field");
@@ -613,8 +611,6 @@ static void check_playback(int sender, int receiver)
 	struct fplinux_ui_session_message message;
 	char packet[512];
 	static const char *const invalid[] = {
-		"{\"type\":\"ACTIVE\",\"background_playing\":1}",
-		"{\"type\":\"TITLE\",\"background_playing\":false}",
 		"{\"type\":\"TASKS\",\"tasks\":[{\"app_id\":\"org.test.music\","
 		"\"title\":\"Music\",\"lifecycle\":\"background\",\"token\":1,\"playback\":\"loud\"}]}",
 	};
@@ -634,37 +630,96 @@ static void check_playback(int sender, int receiver)
 			      message.tasks[0].playback == cases[i].state,
 		      "task playback round-trips independently of lifecycle");
 	}
-	check(receive_raw(sender, receiver,
-			  "{\"type\":\"ACTIVE\",\"background_playing\":true}",
-			  &message) == 1 &&
-		      message.background_playing,
-	      "ACTIVE carries the background playback indicator");
-	check(fplinux_ui_session_send(sender, &message) &&
-		      fplinux_ui_session_receive(receiver, &message) == 1 &&
-		      message.background_playing,
-	      "background playback round-trips through ACTIVE");
-	message.type = FPLINUX_UI_SESSION_TITLE;
-	check(!fplinux_ui_session_send(sender, &message) && errno == EINVAL,
-	      "other messages cannot announce background playback");
 	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
 		check(receive_raw(sender, receiver, invalid[i], &message) < 0,
-		      "invalid or misplaced playback is rejected");
+		      "unknown task playback is rejected");
+}
+
+static void check_status_bar(int sender, int receiver)
+{
+	static const char *const invalid[] = {
+		"{\"type\":\"ACTIVE\"}",
+		"{\"type\":\"ACTIVE\",\"status_bar\":[]}",
+		"{\"type\":\"ACTIVE\",\"status_bar\":null}",
+		"{\"type\":\"ACTIVE\",\"status_bar\":{\"battery\":50,\"charging\":true,\"wifi\":true,\"alarm\":false}}",
+		"{\"type\":\"ACTIVE\",\"status_bar\":{\"battery\":50,\"charging\":true,\"wifi\":true,\"alarm\":false,\"background_playing\":true,\"extra\":true}}",
+		"{\"type\":\"ACTIVE\",\"status_bar\":{\"battery\":50,\"charging\":true,\"wifi\":true,\"alarm\":false,\"extra\":true}}",
+		"{\"type\":\"ACTIVE\",\"status_bar\":{\"battery\":101,\"charging\":true,\"wifi\":true,\"alarm\":false,\"background_playing\":true}}",
+		"{\"type\":\"ACTIVE\",\"status_bar\":{\"battery\":-2,\"charging\":true,\"wifi\":true,\"alarm\":false,\"background_playing\":true}}",
+		"{\"type\":\"ACTIVE\",\"status_bar\":{\"battery\":\"50\",\"charging\":true,\"wifi\":true,\"alarm\":false,\"background_playing\":true}}",
+		"{\"type\":\"ACTIVE\",\"status_bar\":{\"battery\":50,\"charging\":1,\"wifi\":true,\"alarm\":false,\"background_playing\":true}}",
+		"{\"type\":\"ACTIVE\",\"status_bar\":{\"battery\":50,\"charging\":true,\"wifi\":null,\"alarm\":false,\"background_playing\":true}}",
+		"{\"type\":\"ACTIVE\",\"status_bar\":{\"battery\":50,\"charging\":true,\"wifi\":true,\"alarm\":\"true\",\"background_playing\":true}}",
+		"{\"type\":\"ACTIVE\",\"status_bar\":{\"battery\":50,\"charging\":true,\"wifi\":true,\"alarm\":false,\"background_playing\":1}}",
+		"{\"type\":\"TITLE\"," UNKNOWN_STATUS_BAR "}",
+		ACTIVE_PACKET "\"battery\":50}",
+		ACTIVE_PACKET "\"charging\":true}",
+		ACTIVE_PACKET "\"background_playing\":true}",
+	};
+	struct fplinux_ui_session_message message;
+	struct fplinux_ui_session_message sent = {
+		.type = FPLINUX_UI_SESSION_ACTIVE,
+		.status_bar = {
+			.battery = 100,
+			.charging = true,
+			.wifi = true,
+			.alarm = true,
+			.background_playing = true,
+		},
+	};
+
+	check(fplinux_ui_session_send(sender, &sent) &&
+		      fplinux_ui_session_receive(receiver, &message) == 1 &&
+		      message.type == FPLINUX_UI_SESSION_ACTIVE &&
+		      message.status_bar.battery == 100 &&
+		      message.status_bar.charging && message.status_bar.wifi &&
+		      message.status_bar.alarm &&
+		      message.status_bar.background_playing,
+	      "ACTIVE carries all status indicators in one snapshot");
+	check(receive_raw(sender, receiver,
+			  "{\"type\":\"ACTIVE\"," UNKNOWN_STATUS_BAR "}",
+			  &message) == 1 &&
+		      message.status_bar.battery == -1 &&
+		      !message.status_bar.charging &&
+		      !message.status_bar.wifi && !message.status_bar.alarm &&
+		      !message.status_bar.background_playing,
+	      "literal snapshot clears all status indicators");
+
+	sent.status_bar.battery = 101;
+	check(!fplinux_ui_session_send(sender, &sent) && errno == EINVAL,
+	      "a sender cannot publish an out-of-range battery level");
+	sent.status_bar.battery = 0;
+	sent.type = FPLINUX_UI_SESSION_TITLE;
+	check(!fplinux_ui_session_send(sender, &sent) && errno == EINVAL,
+	      "only ACTIVE can publish status indicators");
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+		check(receive_raw(sender, receiver, invalid[i], &message) ==
+				      -1 &&
+			      errno == EPROTO,
+		      "malformed or misplaced status snapshots are rejected");
 }
 
 static void check_clock_presentation(int sender, int receiver)
 {
 	static const char *const invalid[] = {
 		"{\"type\":\"HOME\",\"clock_presentation\":{}}",
-		"{\"type\":\"ACTIVE\",\"clock_presentation\":[]}",
-		"{\"type\":\"ACTIVE\",\"clock_presentation\":{\"analog\":1}}",
-		"{\"type\":\"ACTIVE\",\"clock_presentation\":{\"timer_deadline_ms\":1000}}",
-		"{\"type\":\"ACTIVE\",\"clock_presentation\":{\"timer_deadline_ms\":\"-1\"}}",
-		"{\"type\":\"ACTIVE\",\"clock_presentation\":{\"missed_total\":\"18446744073709551616\"}}",
-		"{\"type\":\"ACTIVE\",\"clock_presentation\":{\"alarm_utc\":\"9223372036854775808\"}}",
-		"{\"type\":\"ACTIVE\",\"clock_presentation\":{\"alarm_label\":\"orphan\"}}",
-		"{\"type\":\"ACTIVE\",\"clock_presentation\":{\"alarm_utc\":\"1735689660\",\"snooze_deadline_ms\":\"1000\"}}",
-		"{\"type\":\"ACTIVE\",\"clock_presentation\":{\"timer_deadline_ms\":\"1000\",\"timer_remaining_ms\":\"500\"}}",
-		"{\"type\":\"ACTIVE\",\"clock_presentation\":{\"stopwatch\":true}}",
+		ACTIVE_PACKET "\"clock_presentation\":[]}",
+		ACTIVE_PACKET "\"clock_presentation\":{\"analog\":1}}",
+		ACTIVE_PACKET
+		"\"clock_presentation\":{\"timer_deadline_ms\":1000}}",
+		ACTIVE_PACKET
+		"\"clock_presentation\":{\"timer_deadline_ms\":\"-1\"}}",
+		ACTIVE_PACKET
+		"\"clock_presentation\":{\"missed_total\":\"18446744073709551616\"}}",
+		ACTIVE_PACKET
+		"\"clock_presentation\":{\"alarm_utc\":\"9223372036854775808\"}}",
+		ACTIVE_PACKET
+		"\"clock_presentation\":{\"alarm_label\":\"orphan\"}}",
+		ACTIVE_PACKET
+		"\"clock_presentation\":{\"alarm_utc\":\"1735689660\",\"snooze_deadline_ms\":\"1000\"}}",
+		ACTIVE_PACKET
+		"\"clock_presentation\":{\"timer_deadline_ms\":\"1000\",\"timer_remaining_ms\":\"500\"}}",
+		ACTIVE_PACKET "\"clock_presentation\":{\"stopwatch\":true}}",
 	};
 	struct fplinux_ui_session_message received;
 	struct fplinux_ui_session_message sent = {
@@ -680,7 +735,8 @@ static void check_clock_presentation(int sender, int receiver)
 
 	check(receive_raw(
 		      sender, receiver,
-		      "{\"type\":\"ACTIVE\",\"clock_presentation\":{\"analog\":true,\"alarm_utc\":\"1735689660\",\"alarm_label\":\"Утро\",\"timer_deadline_ms\":\"9223372036854775817\",\"missed_total\":\"18446744073709551615\"}}",
+		      ACTIVE_PACKET
+		      "\"clock_presentation\":{\"analog\":true,\"alarm_utc\":\"1735689660\",\"alarm_label\":\"Утро\",\"timer_deadline_ms\":\"9223372036854775817\",\"missed_total\":\"18446744073709551615\"}}",
 		      &received) == 1 &&
 		      received.clock_presentation.analog &&
 		      received.clock_presentation.alarm_utc == 1735689660 &&
@@ -701,10 +757,10 @@ static void check_clock_presentation(int sender, int receiver)
 		      received.clock_presentation.timer_remaining_ms == 1500 &&
 		      received.clock_presentation.missed_total == UINT64_MAX,
 	      "snoozed alarms and paused timers retain their independent states");
-	check(receive_raw(
-		      sender, receiver,
-		      "{\"type\":\"ACTIVE\",\"clock_presentation\":{\"analog\":false}}",
-		      &received) == 1 &&
+	check(receive_raw(sender, receiver,
+			  ACTIVE_PACKET
+			  "\"clock_presentation\":{\"analog\":false}}",
+			  &received) == 1 &&
 		      !received.clock_presentation.analog &&
 		      !received.clock_presentation.alarm_utc &&
 		      !received.clock_presentation.snooze_deadline_ms &&
@@ -737,7 +793,7 @@ static void check_clock_packets(int sender, int receiver)
 	};
 	static const char *const invalid_packets[] = {
 		"{\"type\":\"clock\",\"clock\":\"{}\"}",
-		"{\"type\":\"ACTIVE\",\"clock\":[]}",
+		ACTIVE_PACKET "\"clock\":[]}",
 		"{\"type\":\"clock\",\"clock\":null}",
 		"{\"type\":\"clock\",\"clock\":7}",
 		"{\"type\":\"clock\",\"clock\":true}",
@@ -777,8 +833,8 @@ static void check_clock_packets(int sender, int receiver)
 		      !strcmp(received.clock_data, data),
 	      "clock object preserves duplicate keys and overflowing numbers for its owner");
 	check(receive_raw(sender, receiver,
-			  "{\"type\":\"ACTIVE\",\"\\u0063lock\":{\"id\":7},"
-			  "\"serial\":17,\"title\":\"Clock\"}",
+			  ACTIVE_PACKET "\"\\u0063lock\":{\"id\":7},"
+					"\"serial\":17,\"title\":\"Clock\"}",
 			  &received) == 1 &&
 		      received.type == FPLINUX_UI_SESSION_ACTIVE &&
 		      received.serial == 17 &&
@@ -914,7 +970,7 @@ static void check_tasks(int sender, int receiver)
 		"\"title\":\"Notes\",\"lifecycle\":\"hidden\",\"token\":1}]}",
 		"{\"type\":\"TASKS\",\"tasks\":[{\"app_id\":\"org.example.notes\","
 		"\"title\":\"Notes\",\"lifecycle\":\"background\",\"token\":0}]}",
-		"{\"type\":\"ACTIVE\",\"tasks\":[]}",
+		ACTIVE_PACKET "\"tasks\":[]}",
 		"{\"type\":\"ACTIVATE\",\"app_id\":\"org.example.notes\"}",
 		"{\"type\":\"ACTIVATE\",\"app_id\":\"org.example.notes\",\"token\":-1}",
 		"{\"type\":\"ACTIVATE\",\"app_id\":\"org.example.notes\",\"token\":4294967296}",
@@ -1589,8 +1645,7 @@ static void check_system_levels(int sender, int receiver)
 			  &received) == -1 &&
 		      errno == EPROTO,
 	      "an empty snapshot cannot erase all controls");
-	check(receive_raw(sender, receiver,
-			  "{\"type\":\"ACTIVE\",\"levels\":{}}",
+	check(receive_raw(sender, receiver, ACTIVE_PACKET "\"levels\":{}}",
 			  &received) == -1 &&
 		      errno == EPROTO,
 	      "level state is restricted to its own message type");
@@ -1605,8 +1660,9 @@ static void check_light_effects(int sender, int receiver)
 		"{\"type\":\"CONFIG\",\"light_effects\":4}",
 		"{\"type\":\"CONFIG\",\"light_effects\":-1}",
 		"{\"type\":\"CONFIG\",\"light_effects\":true}",
-		"{\"type\":\"ACTIVE\",\"light_effects\":0}",
-		"{\"type\":\"ACTIVE\",\"light_effect\":{\"resources\":0,\"display_level\":0,\"keypad_on\":false}}",
+		ACTIVE_PACKET "\"light_effects\":0}",
+		ACTIVE_PACKET
+		"\"light_effect\":{\"resources\":0,\"display_level\":0,\"keypad_on\":false}}",
 		"{\"type\":\"LIGHT_EFFECT\",\"serial\":1}",
 		"{\"type\":\"LIGHT_EFFECT\",\"serial\":0,\"light_effect\":{\"resources\":0,\"display_level\":0,\"keypad_on\":false}}",
 		"{\"type\":\"LIGHT_EFFECT\",\"light_effect\":{\"resources\":0,\"display_level\":0,\"keypad_on\":false}}",
@@ -1750,12 +1806,12 @@ static void check_bluetooth_handoff(int sender, int receiver)
 int main(void)
 {
 	static const char *const invalid[] = {
-		"{\"type\":\"ACTIVE\",\"colour\":\"red\"}",
-		"{\"type\":\"ACTIVE\",\"display\":\"bright\"}",
-		"{\"type\":\"ACTIVE\",\"display\":1}",
-		"{\"type\":\"ACTIVE\",\"locked\":\"yes\"}",
-		"{\"type\":\"ACTIVE\",\"tasks_view\":null}",
-		"{\"type\":\"ACTIVE\",\"tasks_view\":\"true\"}",
+		ACTIVE_PACKET "\"colour\":\"red\"}",
+		ACTIVE_PACKET "\"display\":\"bright\"}",
+		ACTIVE_PACKET "\"display\":1}",
+		ACTIVE_PACKET "\"locked\":\"yes\"}",
+		ACTIVE_PACKET "\"tasks_view\":null}",
+		ACTIVE_PACKET "\"tasks_view\":\"true\"}",
 		"{\"type\":\"TITLE\",\"tasks_view\":false}",
 		"{\"type\":\"ACTIVE_ACK\"}",
 		"{\"type\":\"ACTIVE_ACK\",\"serial\":0}",
@@ -1776,21 +1832,17 @@ int main(void)
 		"{\"type\":\"TITLE\",\"title\":\"a\\u000bb\"}",
 		"{\"type\":\"SOFTKEYS\",\"left\":\"a\\u007fb\"}",
 		"{\"type\":\"SLEEP\"}",
-		"{\"type\":\"ACTIVE\",\"battery\":101}",
-		"{\"type\":\"ACTIVE\",\"battery\":-2}",
-		"{\"type\":\"ACTIVE\",\"battery\":\"50\"}",
-		"{\"type\":\"ACTIVE\",\"charging\":1}",
 		"{\"type\":\"MODE\",\"mode\":\"windowed\"}",
 		"{\"display\":\"on\"}",
 		"[\"ACTIVE\"]",
 		"{\"type\":\"HELLO\"}{}",
 		"{\"type\":\"control\",\"name\":\"volume\"}",
-		"{\"type\":\"ACTIVE\",\"control_centre\":false}",
+		ACTIVE_PACKET "\"control_centre\":false}",
 		"{\"type\":\"CONFIG\",\"audio\":\"false\"}",
 		"{\"type\":\"CONFIG\",\"background_audio\":\"false\"}",
-		"{\"type\":\"ACTIVE\",\"background_audio\":true}",
+		ACTIVE_PACKET "\"background_audio\":true}",
 		"{\"type\":\"CONFIG\",\"vibration\":null}",
-		"{\"type\":\"ACTIVE\",\"pattern\":[]}",
+		ACTIVE_PACKET "\"pattern\":[]}",
 	};
 	struct fplinux_ui_session_message received;
 	int pair[2];
@@ -1814,6 +1866,7 @@ int main(void)
 		      received.audio && !received.background_audio,
 	      "CONFIG can revoke a background audio grant");
 	check_tasks_view(pair[0], pair[1]);
+	check_status_bar(pair[0], pair[1]);
 	check_playback(pair[0], pair[1]);
 	check_simple_packets(pair[0], pair[1]);
 	check_clock_packets(pair[0], pair[1]);

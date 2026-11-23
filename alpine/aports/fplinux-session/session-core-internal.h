@@ -251,6 +251,10 @@ struct fplinux_session {
 	/* So does Quick settings, which may preview and save the brightness. */
 	bool launcher_quick_settings_view;
 	bool ready;
+	bool startup_presented;
+	uint32_t startup_commit_serial;
+	uint32_t startup_ack_serial;
+	uint64_t startup_submission;
 	bool destroying;
 	bool owns_socket;
 	struct fplinux_session_settings settings;
@@ -288,8 +292,6 @@ struct fplinux_session {
 	enum fplinux_ui_session_display active_display;
 	bool active_locked;
 	enum fplinux_session_notice active_notice;
-	int active_battery;
-	bool active_charging;
 	enum fplinux_session_battery_alert active_battery_notice;
 	struct fplinux_brightness_client brightness;
 	unsigned int user_level;
@@ -357,6 +359,7 @@ struct fplinux_session {
 	bool audio_capabilities_known;
 	struct fplinux_session_wireless *wireless;
 	bool wireless_initialized;
+	bool wifi_connected;
 	struct setting_request wireless_request;
 	struct setting_request wifi_request;
 	uint32_t wifi_ticket;

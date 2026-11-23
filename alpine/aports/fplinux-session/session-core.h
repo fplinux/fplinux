@@ -138,6 +138,18 @@ fplinux_session_find_process(struct fplinux_session *session, pid_t pid);
 /* The surface that owns keyboard focus: the launcher while it is on top. */
 pid_t fplinux_session_focused_pid(struct fplinux_session *session);
 bool fplinux_session_is_ready(struct fplinux_session *session);
+/*
+ * The startup cover can leave once the mapped launcher has committed and
+ * acknowledged the current full scene. A zero launcher means no mapped view.
+ */
+bool fplinux_session_startup_cover_needed(const struct fplinux_session *session,
+					  pid_t launcher);
+/* The uncovered launcher view at the output latch, or zero for any other scene. */
+void fplinux_session_startup_latched(struct fplinux_session *session,
+				     uint64_t serial, pid_t launcher);
+/* Confirms the first presentation once, without changing the scene. */
+bool fplinux_session_startup_presented(struct fplinux_session *session,
+				       uint64_t serial);
 /* The keyguard is engaged. */
 bool fplinux_session_is_locked(struct fplinux_session *session);
 /*
@@ -163,9 +175,9 @@ void fplinux_session_surface_box(struct fplinux_session *session,
 				 enum fplinux_ui_session_mode mode, int *x,
 				 int *y, int *width, int *height);
 /*
- * The output changed size: placement follows it. Running clients keep the
- * size and display profile, which is not sent again; the shell
- * configures no toplevel for the new size until its mode changes.
+ * The output changed size: placement follows it. Before the startup scene
+ * has presented, the launcher restarts to receive the new size and profile.
+ * Other running clients keep theirs until their mode changes.
  */
 void fplinux_session_output_resized(struct fplinux_session *session, int width,
 				    int height);

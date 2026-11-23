@@ -430,6 +430,25 @@ static bool is_running(const struct process *process)
 	return process->policy.pid && !process->policy.closing;
 }
 
+static pid_t startup_launcher(const struct fplinux_session *session)
+{
+	const struct process *launcher = &session->launcher;
+	const struct fplinux_ui_session_message *active = &session->last_active;
+
+	if (!is_running(launcher) || launcher->control_fd < 0 ||
+	    !launcher->policy.ready || !session->last_active_sent ||
+	    session->startup_commit_serial != active->serial ||
+	    session->startup_ack_serial != active->serial ||
+	    active->display == FPLINUX_UI_SESSION_DISPLAY_OFF ||
+	    active->display != session->power.display ||
+	    active->locked != session->power.locked ||
+	    (!active->locked &&
+	     (active->active_id[0] ||
+	      active->launcher_view != FPLINUX_UI_LAUNCHER_VIEW_HOME)))
+		return 0;
+	return launcher->policy.pid;
+}
+
 static bool launch_in_progress(const struct fplinux_session *session)
 {
 	return session->launch_starting || session->app_busy ||
@@ -791,6 +810,8 @@ static bool start_process(struct fplinux_session *session,
 		session->launcher_ack_serial = 0;
 		session->launcher_draws_app = false;
 		session->last_active_sent = false;
+		session->startup_commit_serial = 0;
+		session->startup_ack_serial = 0;
 	}
 	setpgid(pid, pid);
 	process->pid_fd = syscall(SYS_pidfd_open, pid, 0);
@@ -927,6 +948,30 @@ battery_notice_code(enum fplinux_session_battery_alert notice)
 	}
 }
 
+static void status_bar_set_wifi(struct fplinux_session *session,
+				enum fplinux_ui_wifi_power power,
+				enum fplinux_ui_wifi_link link)
+{
+	session->wifi_connected = power == FPLINUX_UI_WIFI_ON &&
+				  link == FPLINUX_UI_WIFI_CONNECTED;
+}
+
+static void
+status_bar_snapshot(const struct fplinux_session *session,
+		    const struct fplinux_ui_session_clock_presentation *clock,
+		    struct fplinux_ui_status_bar *status)
+{
+	memset(status, 0, sizeof(*status));
+	status->battery = -1;
+	if (session->battery.known)
+		status->battery =
+			fplinux_session_battery_percent(&session->battery);
+	status->charging = session->charger_online;
+	status->wifi = session->wifi_connected;
+	status->alarm = clock->alarm_utc || clock->snooze_deadline_ms;
+	status->background_playing = background_playing(session);
+}
+
 static void send_active(struct fplinux_session *session)
 {
 	struct fplinux_ui_session_message message;
@@ -942,12 +987,6 @@ static void send_active(struct fplinux_session *session)
 	message.type = FPLINUX_UI_SESSION_ACTIVE;
 	message.display = session->power.display;
 	message.locked = session->power.locked;
-	message.battery =
-		session->battery.known ?
-			fplinux_session_battery_percent(&session->battery) :
-			-1;
-	message.charging = session->charger_online;
-	message.background_playing = background_playing(session);
 	message.theme = session->settings.theme;
 	clock_wire_ring_from_model(&session->clock.model, &ring);
 	if (clock_wire_ring_encode(&ring, message.clock_data,
@@ -955,6 +994,8 @@ static void send_active(struct fplinux_session *session)
 		event_id = ring.event.id;
 	fplinux_session_clock_presentation(&session->clock,
 					   &message.clock_presentation);
+	status_bar_snapshot(session, &message.clock_presentation,
+			    &message.status_bar);
 	if (bluetooth_due(session))
 		message.bluetooth_prompt = session->bluetooth_prompt;
 	fplinux_session_copy_value(
@@ -1036,8 +1077,6 @@ static void send_active(struct fplinux_session *session)
 	session->active_display = session->power.display;
 	session->active_locked = session->power.locked;
 	session->active_notice = session->power.notice;
-	session->active_battery = message.battery;
-	session->active_charging = message.charging;
 	session->active_battery_notice = session->battery_notice;
 	if (!session->power.locked)
 		session->error[0] = '\0';
@@ -2963,6 +3002,7 @@ static void dispatch_wireless(struct fplinux_session *session)
 	has_wifi_result = fplinux_session_wireless_take_wifi_result(
 		session->wireless, &ticket, &result, &connected);
 	fplinux_session_wireless_wifi_state(session->wireless, &station);
+	status_bar_set_wifi(session, station.power, station.link);
 	wifi_state(task_for_id(session, FPLINUX_SESSION_SETTINGS), &station);
 	wifi_status(&session->launcher, &station);
 	if (session->wifi_notice_deadline_ms &&
@@ -3690,6 +3730,9 @@ static bool receive_message(struct fplinux_session *session, struct peer *peer,
 		if (message->serial &&
 		    message->serial == session->last_active.serial) {
 			session->launcher_ack_serial = message->serial;
+			if (!session->startup_presented)
+				session->startup_ack_serial =
+					session->startup_commit_serial;
 			session->bluetooth_drawn_id =
 				session->last_active.bluetooth_prompt.id;
 			session->bluetooth_drawn_phase =
@@ -4203,11 +4246,20 @@ static void manage_processes(struct fplinux_session *session, uint64_t time,
 
 	for (i = 0; i <= FPLINUX_UI_SESSION_TASK_MAX; ++i) {
 		struct process *process = process_at(session, i);
+		bool startup_scene_missing;
 
 		reap_process(session, process);
 		if (!process->policy.pid)
 			continue;
-		if (!process->policy.ready || !process->policy.framed) {
+		startup_scene_missing =
+			process == &session->launcher &&
+			!session->startup_presented &&
+			!session->startup_submission &&
+			session->power.display !=
+				FPLINUX_UI_SESSION_DISPLAY_OFF &&
+			!startup_launcher(session);
+		if (!process->policy.ready || !process->policy.framed ||
+		    startup_scene_missing) {
 			*needs_tick = true;
 			uint64_t started =
 				process == session->app &&
@@ -4223,10 +4275,11 @@ static void manage_processes(struct fplinux_session *session, uint64_t time,
 			    !(process == session->app &&
 			      session->launch_retained)) {
 				fprintf(stderr,
-					"fplinux-session: startup timed out for %s ready=%d frame=%d\n",
+					"fplinux-session: startup timed out for %s ready=%d frame=%d scene_missing=%d\n",
 					process->policy.app_id,
 					process->policy.ready,
-					process->policy.framed);
+					process->policy.framed,
+					startup_scene_missing);
 				process->failed = true;
 				request_close(session, process);
 			}
@@ -4409,7 +4462,8 @@ static void manage_processes(struct fplinux_session *session, uint64_t time,
 	}
 	if (is_running(&session->launcher) && session->launcher.policy.ready &&
 	    session->launcher.policy.framed) {
-		session->launcher_failures = 0;
+		if (session->startup_presented)
+			session->launcher_failures = 0;
 		if (!session->ready) {
 			session->ready = true;
 			changed(session);
@@ -4496,6 +4550,7 @@ static void advance(struct fplinux_session *session)
 {
 	struct itimerspec timer = { 0 };
 	struct fplinux_ui_session_clock_presentation clock_presentation;
+	struct fplinux_ui_status_bar status_bar;
 	uint64_t time = fplinux_session_now_ms(session);
 	uint64_t earliest = 0;
 	bool needs_tick = false;
@@ -4547,12 +4602,12 @@ static void advance(struct fplinux_session *session)
 	    session->power.display != FPLINUX_UI_SESSION_DISPLAY_OFF) {
 		/* Clients redraw before the backlight comes back. */
 		session->light_pending = true;
-		fplinux_session_output_reset(session);
+		session->wake_submission = (struct wake_submission){ 0 };
 	}
 	session->lit_display = session->power.display;
 	if (session->power.display == FPLINUX_UI_SESSION_DISPLAY_OFF) {
 		session->light_pending = false;
-		fplinux_session_output_reset(session);
+		session->wake_submission = (struct wake_submission){ 0 };
 	}
 	if (session->was_locked != session->power.locked) {
 		session->was_locked = session->power.locked;
@@ -4572,6 +4627,7 @@ static void advance(struct fplinux_session *session)
 		session->launch_shown = launch_is_shown(session);
 		changed(session);
 	}
+	status_bar_snapshot(session, &clock_presentation, &status_bar);
 	if (old_clock_event != session->clock.model.active.id ||
 	    old_clock_missed != session->clock.model.missed_total ||
 	    memcmp(&clock_presentation,
@@ -4584,13 +4640,8 @@ static void advance(struct fplinux_session *session)
 	    session->active_battery_notice != session->battery_notice ||
 	    (bluetooth_due(session) ? session->bluetooth_prompt.id : 0) !=
 		    session->last_active.bluetooth_prompt.id ||
-	    session->active_charging != session->charger_online ||
-	    session->last_active.background_playing !=
-		    background_playing(session) ||
-	    session->active_battery != (session->battery.known ?
-						fplinux_session_battery_percent(
-							&session->battery) :
-						-1))
+	    memcmp(&status_bar, &session->last_active.status_bar,
+		   sizeof(status_bar)))
 		send_active(session);
 	apply_lights(session);
 	publish_system_levels(session);
@@ -5026,6 +5077,34 @@ bool fplinux_session_is_ready(struct fplinux_session *session)
 	return session->ready;
 }
 
+bool fplinux_session_startup_cover_needed(const struct fplinux_session *session,
+					  pid_t launcher)
+{
+	return !session->startup_presented && !session->startup_submission &&
+	       (!launcher || launcher != startup_launcher(session));
+}
+
+void fplinux_session_startup_latched(struct fplinux_session *session,
+				     uint64_t serial, pid_t launcher)
+{
+	if (!session->startup_presented)
+		session->startup_submission =
+			launcher && launcher == startup_launcher(session) ?
+				serial :
+				0;
+}
+
+bool fplinux_session_startup_presented(struct fplinux_session *session,
+				       uint64_t serial)
+{
+	if (!serial || serial != session->startup_submission)
+		return false;
+	session->startup_submission = 0;
+	session->startup_presented = true;
+	session->launcher_failures = 0;
+	return true;
+}
+
 void fplinux_session_get_launch(struct fplinux_session *session,
 				struct fplinux_session_launch *state)
 {
@@ -5093,14 +5172,20 @@ void fplinux_session_output_resized(struct fplinux_session *session, int width,
 	    (width == session->output_width &&
 	     height == session->output_height))
 		return;
-	fprintf(stderr,
-		"fplinux-session: output resized to %dx%d; running clients keep their size\n",
-		width, height);
+	fprintf(stderr, "fplinux-session: output resized to %dx%d\n", width,
+		height);
 	session->output_width = width;
 	session->output_height = height;
 	clear_held_scene(session);
 	session->profile = fplinux_ui_profile_spec(
 		fplinux_ui_profile_for_screen(width, height));
+	if (!session->startup_presented) {
+		session->startup_commit_serial = 0;
+		session->startup_ack_serial = 0;
+		session->startup_submission = 0;
+		/* CONFIG sets the display metrics for the lifetime of the UI. */
+		request_close(session, &session->launcher);
+	}
 	send_active(session);
 }
 
@@ -5162,6 +5247,12 @@ void fplinux_session_surface_committed(struct fplinux_session *session,
 	/* A late buffer cannot reappear or finish a replacement launch. */
 	if (!process || process->policy.closing || process->leaving)
 		return;
+	if (process == &session->launcher && !session->startup_presented)
+		session->startup_commit_serial =
+			width == session->output_width &&
+					height == session->output_height ?
+				session->last_active.serial :
+				0;
 	bool placed = process == session->app &&
 		      place_app(session, width, height);
 	bool busy_finished = process == session->app && process->policy.ready &&
@@ -5260,13 +5351,14 @@ void fplinux_session_output_presented(struct fplinux_session *session,
 		    (launcher ? session->last_active.serial : 0))
 		return;
 	session->light_pending = false;
-	fplinux_session_output_reset(session);
+	session->wake_submission = (struct wake_submission){ 0 };
 	advance(session);
 }
 
 void fplinux_session_output_reset(struct fplinux_session *session)
 {
-	memset(&session->wake_submission, 0, sizeof(session->wake_submission));
+	session->wake_submission = (struct wake_submission){ 0 };
+	session->startup_submission = 0;
 }
 
 bool fplinux_session_wake_pending(const struct fplinux_session *session)

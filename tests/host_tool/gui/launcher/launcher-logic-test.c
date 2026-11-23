@@ -284,8 +284,8 @@ static void check_status_items(const struct fplinux_ui_profile_spec *spec,
 		.width = width,
 		.height = status_height - spec->divider_width,
 	};
-	struct fplinux_launcher_rect glyph =
-		fplinux_launcher_status_glyph(spec);
+	struct fplinux_launcher_rect glyph = fplinux_launcher_status_glyph(
+		spec, (width - spec->status_icon_size) / 2);
 	struct fplinux_launcher_rect body;
 	struct fplinux_launcher_rect *bars = battery.bars;
 	struct fplinux_launcher_rect inner;
@@ -310,7 +310,7 @@ static void check_status_items(const struct fplinux_ui_profile_spec *spec,
 	      "the cap ends the icon at the right margin");
 	check(centred_y_odd_below(body, status),
 	      "the body is centred in the status rows");
-	check(centred_y_odd_below(glyph, status),
+	check(centred_x(glyph, status) && centred_y_odd_below(glyph, status),
 	      "the lock glyph is centred in the status rows");
 	check(centred_y(battery.cap, body), "the cap is centred on the body");
 	check(bars[0].x - inner.x == 1 && right(inner) - right(bars[last]) == 1,

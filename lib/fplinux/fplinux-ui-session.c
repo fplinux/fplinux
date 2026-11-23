@@ -278,7 +278,7 @@ static const char *const field_names[] = {
 	"visible",
 	"enabled",
 	"tasks_view",
-	"background_playing",
+	"status_bar",
 	"locale",
 	"input_locale",
 	"name",
@@ -286,8 +286,6 @@ static const char *const field_names[] = {
 	"setting",
 	"launcher_view",
 	"launcher_catalogue",
-	"battery",
-	"charging",
 	"notice",
 	"screen_width",
 	"screen_height",
@@ -1592,6 +1590,67 @@ static bool required_int(struct json_object *object, const char *key,
 	       get_int(object, key, value);
 }
 
+static bool status_bar_valid(const struct fplinux_ui_session_message *message)
+{
+	const struct fplinux_ui_status_bar *status = &message->status_bar;
+
+	if (message->type == FPLINUX_UI_SESSION_ACTIVE)
+		return status->battery >= -1 && status->battery <= 100;
+	return !status->battery && !status->charging && !status->wifi &&
+	       !status->alarm && !status->background_playing;
+}
+
+static bool add_status_bar(struct json_object *object,
+			   const struct fplinux_ui_status_bar *status)
+{
+	struct json_object *state = json_object_new_object();
+
+	if (!state)
+		return false;
+	if (json_object_object_add(object, "status_bar", state) < 0) {
+		json_object_put(state);
+		return false;
+	}
+	json_object_object_add(state, "battery",
+			       json_object_new_int(status->battery));
+	json_object_object_add(state, "charging",
+			       json_object_new_boolean(status->charging));
+	json_object_object_add(state, "wifi",
+			       json_object_new_boolean(status->wifi));
+	json_object_object_add(state, "alarm",
+			       json_object_new_boolean(status->alarm));
+	json_object_object_add(
+		state, "background_playing",
+		json_object_new_boolean(status->background_playing));
+	return true;
+}
+
+static bool get_status_bar(struct json_object *object, unsigned int type,
+			   struct fplinux_ui_status_bar *status)
+{
+	static const char *const fields[] = {
+		"battery", "charging", "wifi", "alarm", "background_playing",
+	};
+	struct json_object *state;
+	struct json_object *field;
+
+	if (!json_object_object_get_ex(object, "status_bar", &state))
+		return type != FPLINUX_UI_SESSION_ACTIVE;
+	if (type != FPLINUX_UI_SESSION_ACTIVE ||
+	    !json_object_is_type(state, json_type_object) ||
+	    json_object_object_length(state) != (int)ARRAY_SIZE(fields))
+		return false;
+	for (size_t i = 0; i < ARRAY_SIZE(fields); ++i)
+		if (!json_object_object_get_ex(state, fields[i], &field))
+			return false;
+	return get_int(state, "battery", &status->battery) &&
+	       get_bool(state, "charging", &status->charging) &&
+	       get_bool(state, "wifi", &status->wifi) &&
+	       get_bool(state, "alarm", &status->alarm) &&
+	       get_bool(state, "background_playing",
+			&status->background_playing);
+}
+
 static bool get_setting_routes(struct json_object *entry, unsigned int *routes)
 {
 	struct json_object *field;
@@ -2416,7 +2475,7 @@ bool fplinux_ui_session_send(int fd,
 	    (unsigned int)message->theme >= ARRAY_SIZE(theme_names) ||
 	    !input_locale_valid(message->input_locale) ||
 	    !clock_data_valid(message->clock_data) ||
-	    !clock_presentation_valid(message) ||
+	    !clock_presentation_valid(message) || !status_bar_valid(message) ||
 	    !storage_result_valid(message) || !document_fields_valid(message) ||
 	    !volume_fields_valid(message) || !system_levels_valid(message) ||
 	    !light_fields_valid(message) || !wifi_fields_valid(message) ||
@@ -2431,8 +2490,6 @@ bool fplinux_ui_session_send(int fd,
 	      (launcher_view > FPLINUX_UI_LAUNCHER_VIEW_CATALOGUE &&
 	       (launcher_catalogue || message->selected_id[0])))) ||
 	    (message->tasks_view &&
-	     message->type != FPLINUX_UI_SESSION_ACTIVE) ||
-	    (message->background_playing &&
 	     message->type != FPLINUX_UI_SESSION_ACTIVE) ||
 	    ((message->audio || message->background_audio ||
 	      message->vibration) &&
@@ -2486,8 +2543,13 @@ bool fplinux_ui_session_send(int fd,
 		json_object_put(object);
 		return false;
 	}
-	if (message->type == FPLINUX_UI_SESSION_ACTIVE)
+	if (message->type == FPLINUX_UI_SESSION_ACTIVE) {
+		if (!add_status_bar(object, &message->status_bar)) {
+			json_object_put(object);
+			return false;
+		}
 		add_clock_presentation(object, &message->clock_presentation);
+	}
 	add_string(object, "type", message_names[message->type]);
 	add_wifi_fields(object, message);
 	add_bluetooth_prompt(object, &message->bluetooth_prompt);
@@ -2700,14 +2762,6 @@ bool fplinux_ui_session_send(int fd,
 		json_object_object_add(
 			object, "tasks_view",
 			json_object_new_boolean(message->tasks_view));
-	if (message->type == FPLINUX_UI_SESSION_ACTIVE)
-		json_object_object_add(
-			object, "background_playing",
-			json_object_new_boolean(message->background_playing));
-	json_object_object_add(object, "battery",
-			       json_object_new_int(message->battery));
-	json_object_object_add(object, "charging",
-			       json_object_new_boolean(message->charging));
 	packet = json_object_to_json_string_ext(object, JSON_C_TO_STRING_PLAIN);
 	length = strlen(packet);
 	/* The receiver rejects a packet that fills its buffer; fail here instead. */
@@ -2910,18 +2964,11 @@ int fplinux_ui_session_receive(int fd,
 		get_bool(object, "visible", &message->visible) &&
 		get_bool(object, "enabled", &message->enabled) &&
 		get_bool(object, "tasks_view", &message->tasks_view) &&
-		get_bool(object, "background_playing",
-			 &message->background_playing) &&
-		get_int(object, "battery", &message->battery) &&
-		message->battery >= -1 && message->battery <= 100 &&
-		get_bool(object, "charging", &message->charging);
+		get_status_bar(object, type, &message->status_bar);
 	if (valid && json_object_object_get_ex(object, "input_locale", &field))
 		valid = type == FPLINUX_UI_SESSION_CONFIG ||
 			type == FPLINUX_UI_SESSION_ACTIVE;
 	if (valid && json_object_object_get_ex(object, "tasks_view", &field))
-		valid = type == FPLINUX_UI_SESSION_ACTIVE;
-	if (valid &&
-	    json_object_object_get_ex(object, "background_playing", &field))
 		valid = type == FPLINUX_UI_SESSION_ACTIVE;
 	if (valid)
 		valid = get_task_fields(object, type, message);
@@ -2959,7 +3006,8 @@ int fplinux_ui_session_receive(int fd,
 	message->display = display;
 	message->theme = theme;
 	if (valid)
-		valid = clock_presentation_valid(message);
+		valid = clock_presentation_valid(message) &&
+			status_bar_valid(message);
 	if (type == FPLINUX_UI_SESSION_STORAGE_RESULT)
 		message->volume_result.request_id = message->serial;
 	if (valid)

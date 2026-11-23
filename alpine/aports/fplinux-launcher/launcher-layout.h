@@ -90,9 +90,15 @@ void fplinux_launcher_battery_layout(const struct fplinux_ui_profile_spec *spec,
 				     int width,
 				     struct fplinux_launcher_battery *battery);
 
-/* The lock glyph's square in the status bar's left slot, a status-bar item. */
+/* A status glyph's square at x, centred above the divider. */
 struct fplinux_launcher_rect
-fplinux_launcher_status_glyph(const struct fplinux_ui_profile_spec *spec);
+fplinux_launcher_status_glyph(const struct fplinux_ui_profile_spec *spec,
+			      int x);
+
+/* Places one glyph inside [left, *right), reserving a gap before the next. */
+bool fplinux_launcher_pack_status_glyph(
+	const struct fplinux_ui_profile_spec *spec, int left, int *right,
+	struct fplinux_launcher_rect *glyph);
 
 /* The grid's columns, at least one. */
 size_t fplinux_launcher_columns(const struct fplinux_ui_profile_spec *spec);
@@ -203,8 +209,8 @@ void fplinux_launcher_grid_cell(const struct fplinux_ui_profile_spec *spec,
 				struct fplinux_launcher_cell *cell);
 
 /*
- * Home and the lock screen: the heights of the clock, the date and
- * the hint, 0 for one not shown, stacked with home_gap between the shown
+ * Home: the heights of the clock, the date and the events,
+ * 0 for one not shown, stacked with home_gap between the shown
  * ones and centred in the body. The tops are in body coordinates; a part
  * not shown gets the top of the next one.
  */
@@ -228,6 +234,22 @@ void fplinux_launcher_home_layout(const struct fplinux_ui_profile_spec *spec,
 int fplinux_launcher_home_dial(const struct fplinux_ui_profile_spec *spec,
 			       int width, int body_height, int date_height,
 			       int hint_height);
+
+/*
+ * Lock screen areas in body coordinates. The clock can use the entire
+ * upper area and the hint has room for two lines above the soft keys.
+ */
+struct fplinux_launcher_lock {
+	struct fplinux_launcher_rect clock;
+	struct fplinux_launcher_rect date;
+	struct fplinux_launcher_rect hint;
+	int dial_size;
+};
+
+void fplinux_launcher_lock_layout(const struct fplinux_ui_profile_spec *spec,
+				  const struct fplinux_launcher_frame *frame,
+				  int line_height,
+				  struct fplinux_launcher_lock *lock);
 
 /* Width of a text box centred with margin on both sides. */
 int fplinux_launcher_text_width(const struct fplinux_ui_profile_spec *spec,

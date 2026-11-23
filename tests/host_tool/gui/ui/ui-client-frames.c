@@ -3782,7 +3782,7 @@ static void check_ack(struct fplinux_ui_frame_peer *compositor, int session,
 		strcpy(update.input_locale, "en");
 		update.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_HOME;
 		update.launcher_catalogue = FPLINUX_UI_LAUNCHER_CATALOGUE_GRID;
-		update.battery = -1;
+		update.status_bar.battery = -1;
 		expected = FPLINUX_UI_SESSION_ACTIVE_ACK;
 	} else if (!strcmp(scenario, "activation-open") ||
 		   !strcmp(scenario, "activation-resume")) {

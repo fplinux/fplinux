@@ -780,7 +780,7 @@ def capture_status_bar(  # noqa: PLR0913, PLR0917 -- independent native boundary
     screen: tuple[int, int],
     theme: str,
 ) -> None:
-    """Capture every battery state with the status clock, then the locked status bar."""
+    """Capture the catalogue, status states and lock screen with fixed time."""
     applications, icons = catalogue
     width, height = screen
     result = run_process(
@@ -797,10 +797,15 @@ def capture_status_bar(  # noqa: PLR0913, PLR0917 -- independent native boundary
             theme,
             "1",
             "battery",
-            "en",
+            "ru" if theme == "light" else "en",
         ],
         name=f"actual Launcher status bar at {width}x{height} ({theme})",
-        env=os.environ | {"FPLINUX_NATIVE_GLYPHS": str(glyphs / "usr/share/fplinux/glyphs")},
+        env=os.environ
+        | {
+            "FPLINUX_NATIVE_GLYPHS": str(glyphs / "usr/share/fplinux/glyphs"),
+            "FPLINUX_UI_LOCALE_DIRECTORY": str(launcher_native / "locale"),
+            "FPLINUX_LAUNCHER_LANGUAGE_DIRECTORY": str(ROOT / "alpine/aports/fplinux-language"),
+        },
         timeout=30,
     )
     (directory / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -894,36 +899,197 @@ def test_actual_status_bar_items_are_centred_above_the_divider(
         "clock digits": ("steps-3", range(width // 2 - 20, width // 2 + 20)),
         "battery": ("steps-3", range(battery_left, width)),
         "bolt": ("charging-steps-3", range(icon.bolt_origin[0], battery_left)),
-        "lock": ("status-locked", range(width // 4)),
+        "lock": ("launcher-lock-idle", range(width // 2 - 12, width // 2 + 12)),
     }
     for item, (state, columns) in items.items():
-        name = state if state == "status-locked" else f"battery-{state}"
-        frame = (capture / f"launcher-{name}.rgb565").read_bytes()
+        name = state if item == "lock" else f"launcher-battery-{state}"
+        frame = (capture / f"{name}.rgb565").read_bytes()
         ink = ink_rows(frame, width, columns, rows, bar)
         assert ink, f"{item} is not drawn"
         above, below = ink[0], rows - 1 - ink[-1]
         assert below - above in (0, 1), f"{item}: {above} rows above, {below} below"
-    idle = (capture / "launcher-playback-idle.rgb565").read_bytes()
-    playing = (capture / "launcher-playback-playing.rgb565").read_bytes()
-    locked = (capture / "launcher-status-locked.rgb565").read_bytes()
-    locked_playing = (capture / "launcher-playback-locked.rgb565").read_bytes()
-    ink_colour = rgb565(STATUS_COLOURS[theme]["ink"])
-    for before, after in ((idle, playing), (locked, locked_playing)):
-        changed = [
+    locked = (capture / "launcher-lock-idle.rgb565").read_bytes()
+    columns = [
+        x
+        for x in range(width // 2 - 12, width // 2 + 12)
+        if ink_rows(locked, width, range(x, x + 1), rows, bar)
+    ]
+    assert abs(columns[0] + columns[-1] + 1 - width) <= 1
+    assert not ink_rows(locked, width, range(width // 2 - 12), rows, bar)
+
+
+# Glyph width and left edges in display order from the battery towards the centre.
+# The catalogue protects its small clock. Home frees that space without a new ACTIVE.
+STATUS_GLYPH_SLOTS = {
+    (128, 128): (12, (85,), (112, 98, 84), (85, 71)),
+    (128, 160): (12, (85,), (112, 98, 84), (85, 71)),
+    (176, 220): (16, (118,), (154, 135, 116), (118, 99)),
+    (240, 320): (16, (177, 157), (216, 196, 176), (177, 157, 137)),
+    (320, 240): (16, (261, 242, 223), (298, 279, 260), (261, 242, 223)),
+}
+
+
+def status_ink(frame: bytes, width: int, rows: int, bar: int) -> dict[tuple[int, int], int]:
+    """Keep the coloured pixels above the divider in physical coordinates."""
+    return {
+        (x, y): colour
+        for y in range(rows)
+        for x in range(width)
+        if (colour := pixel(frame, width, x, y)) != bar
+    }
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize(
+    "screen", list(STATUS_GLYPH_SLOTS), ids=lambda screen: "x".join(map(str, screen))
+)
+def test_actual_status_glyphs_pack_by_priority_and_reappear_with_more_room(
+    status_bar_capture: Callable[[tuple[int, int], str], Path],
+    screen: tuple[int, int],
+    theme: str,
+) -> None:
+    capture = status_bar_capture(screen, theme)
+    width, _ = screen
+    rows = STATUS_ROWS[screen]
+    colours = {name: rgb565(value) for name, value in STATUS_COLOURS[theme].items()}
+    icon = BATTERY_PIXELS[screen]
+    size, with_battery, without_battery, home = STATUS_GLYPH_SLOTS[screen]
+
+    def ink(name: str) -> dict[tuple[int, int], int]:
+        frame = (capture / f"launcher-{name}.rgb565").read_bytes()
+        return status_ink(frame, width, rows, colours["bar"])
+
+    clock = ink("battery-absent")
+    assert all(width // 2 - 20 <= x < width // 2 + 20 for x, _ in clock)
+    battery = expected_battery(icon, "steps-3", colours)
+    charging = expected_battery(icon, "charging-steps-3", colours)
+    baseline = clock | battery
+    first = with_battery[0]
+    masks: list[dict[tuple[int, int], int]] = []
+    for name in ("wifi", "alarm", "playback"):
+        pixels = ink(f"status-{name}")
+        mask = {point: colour for point, colour in pixels.items() if point not in baseline}
+        assert pixels == baseline | mask
+        assert colours["ink"] in mask.values(), f"{name} has no fully coloured pixels"
+        assert all(first <= x < first + size for x, _ in mask)
+        masks.append({(x - first, y): colour for (x, y), colour in mask.items()})
+    assert len({frozenset(mask) for mask in masks}) == len(masks)
+
+    def placed(left_edges: tuple[int, ...]) -> dict[tuple[int, int], int]:
+        return {
+            (left + x, y): value
+            for left, mask in zip(left_edges, masks, strict=False)
+            for (x, y), value in mask.items()
+        }
+
+    assert ink("status-all") == baseline | placed(with_battery)
+    assert ink("status-charging") == clock | charging | placed(with_battery)
+    assert ink("status-home") == charging | placed(home)
+    restored = placed(without_battery)
+    assert ink("status-no-battery") == clock | restored
+    unknown = ink("status-unknown")
+    first_restored = min(without_battery)
+    assert {
+        point: value for point, value in unknown.items() if point[0] >= first_restored
+    } == restored
+    assert "--:--" in {
+        label["text"] for label in observed_frame(capture, "launcher-status-unknown")["labels"]
+    }
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("screen", list(HOME_BODY), ids=lambda screen: "x".join(map(str, screen)))
+def test_actual_lock_clock_date_and_hints_keep_their_areas(
+    status_bar_capture: Callable[[tuple[int, int], str], Path],
+    screen: tuple[int, int],
+    theme: str,
+) -> None:
+    capture = status_bar_capture(screen, theme)
+    width, _ = screen
+    body_top, body_bottom, gap = HOME_BODY[screen]
+    colours = {name: rgb565(colour) for name, colour in HOME_COLOURS[theme].items()}
+    russian = theme == "light"
+    help_text = "«Разблокировать», затем *" if russian else "Press Unlock, then *"
+    armed_text = "Теперь нажмите *" if russian else "Now press *"
+    date_text = "Понедельник, 23 ноября" if russian else "Monday, November 23"
+    if screen == (128, 128):
+        date_text = "23.11.2026" if russian else "11/23/2026"
+    states = ("idle", "help", "armed", "timeout", "ten", "unknown", "analog-idle", "analog-armed")
+    frames = {state: (capture / f"launcher-lock-{state}.rgb565").read_bytes() for state in states}
+    labels = {
+        state: observed_frame(capture, f"launcher-lock-{state}")["labels"] for state in states
+    }
+
+    def label(state: str, text: str) -> LabelObservation:
+        return next(item for item in labels[state] if item["text"].replace("\n", " ") == text)
+
+    hint = label("help", help_text)
+    armed = label("armed", armed_text)
+    assert hint["bounds"] == armed["bounds"] == label("analog-armed", armed_text)["bounds"]
+    hint_left, hint_top, hint_width, hint_height = hint["bounds"]
+    assert hint_top + hint_height == body_bottom - gap
+    for state, item in (("help", hint), ("armed", armed)):
+        item_width, item_height = item["text_size"]
+        assert item_width <= hint_width and item_height <= hint_height
+        columns = range(hint_left, hint_left + hint_width)
+        painted = ink_rows(
+            frames[state], width, columns, hint_top + hint_height, colours["background"]
+        )
+        assert any(hint_top <= y < hint_top + item_height for y in painted)
+        if item_height == hint_height:
+            assert any(y >= hint_top + hint_height // 2 for y in painted)
+    if russian and width == 128:
+        assert hint["text_size"][1] == hint_height
+        assert armed["text_size"][1] == hint_height // 2
+    assert frames["idle"] == frames["timeout"]
+    hint_start = 2 * width * hint_top
+    assert (
+        frames["idle"][:hint_start] == frames["help"][:hint_start] == frames["armed"][:hint_start]
+    )
+    assert frames["analog-idle"][:hint_start] == frames["analog-armed"][:hint_start]
+
+    date = label("idle", date_text)
+    assert date["text_size"][0] <= date["bounds"][2]
+    assert date["text_size"][1] <= date["bounds"][3]
+    _, date_top, _, date_height = date["bounds"]
+    for state in ("help", "armed", "timeout", "ten"):
+        assert label(state, date_text)["bounds"] == date["bounds"]
+    assert label("analog-idle", date_text)["bounds"] == label("analog-armed", date_text)["bounds"]
+    assert not any(
+        y >= date_top
+        for y in ink_rows(
+            frames["unknown"], width, range(width), date_top + date_height, colours["background"]
+        )
+    )
+
+    clock_bounds: list[list[tuple[int, ...]]] = []
+    for state, expected in (("idle", "09:59"), ("ten", "10:00"), ("unknown", "--:--")):
+        cells = {
+            tuple(item["bounds"]): item["text"]
+            for item in labels[state]
+            if item["text"] and len(item["text"]) == 1 and item["bounds"][1] < date_top
+        }
+        assert "".join(cells[bounds] for bounds in sorted(cells)) == expected
+        clock_bounds.append(sorted(cells))
+    assert clock_bounds[0] == clock_bounds[1] == clock_bounds[2]
+    assert date_top == clock_bounds[0][0][1] + clock_bounds[0][0][3] + gap
+
+    def colon(frame: bytes) -> set[tuple[int, int]]:
+        return {
             (x, y)
-            for y in range(rows)
             for x in range(width)
-            if pixel(before, width, x, y) != pixel(after, width, x, y)
-        ]
-        assert changed, "background playback has no visible status indicator"
-        assert all(x < width // 4 for x, _ in changed), "playback moved the clock or battery"
-        assert all(pixel(before, width, x, y) == bar for x, y in changed)
-        painted = {pixel(after, width, x, y) for x, y in changed}
-        assert ink_colour in painted, "playback glyph does not use the status ink"
-        # The alpha mask's edge pixels blend the existing bar and status ink.
-        for shift, mask in ((11, 31), (5, 63), (0, 31)):
-            low, high = sorted(((bar >> shift) & mask, (ink_colour >> shift) & mask))
-            assert all(low <= (colour >> shift) & mask <= high for colour in painted)
+            for y in range(body_top, date_top)
+            if pixel(frame, width, x, y) == colours["second"]
+        }
+
+    assert colon(frames["idle"]) == colon(frames["ten"]) == colon(frames["unknown"])
+    assert colon(frames["idle"])
+
+    frame = frames["analog-idle"]
+    dial = measure_dial(frame, width, body_top, colours["background"], colours["second"])
+    analog_date_top = label("analog-idle", date_text)["bounds"][1]
+    assert dial.centre_x2 == width and dial.bottom < analog_date_top
+    assert_hands_pivot_on_centre(frame, width, dial, colours["ink"])
 
 
 @pytest.mark.parametrize("locale", ["en", "ru"])
@@ -1199,8 +1365,7 @@ def test_actual_quick_settings_follow_manager_and_bluez_with_whole_rows(  # noqa
         (tmp_path / f"quick-wifi-{name}.rgb565").read_bytes()[:bar_size]
         for name in ("no-address", "connected", "disconnected")
     )
-    assert no_address == disconnected
-    assert connected != disconnected
+    assert no_address == connected == disconnected
 
 
 # The soft-key legends of the Settings Bluetooth screens, as left|centre|right.

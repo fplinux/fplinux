@@ -146,16 +146,29 @@ void fplinux_launcher_battery_layout(const struct fplinux_ui_profile_spec *spec,
 }
 
 struct fplinux_launcher_rect
-fplinux_launcher_status_glyph(const struct fplinux_ui_profile_spec *spec)
+fplinux_launcher_status_glyph(const struct fplinux_ui_profile_spec *spec, int x)
 {
 	int size = spec->status_icon_size;
 
 	return (struct fplinux_launcher_rect){
-		.x = spec->margin,
+		.x = x,
 		.y = fplinux_launcher_status_y(spec, size),
 		.width = size,
 		.height = size,
 	};
+}
+
+bool fplinux_launcher_pack_status_glyph(
+	const struct fplinux_ui_profile_spec *spec, int left, int *right,
+	struct fplinux_launcher_rect *glyph)
+{
+	int x = *right - spec->status_icon_size;
+
+	if (x < left)
+		return false;
+	*glyph = fplinux_launcher_status_glyph(spec, x);
+	*right = x - spec->gap_small;
+	return true;
 }
 
 size_t fplinux_launcher_columns(const struct fplinux_ui_profile_spec *spec)
@@ -392,6 +405,28 @@ int fplinux_launcher_home_dial(const struct fplinux_ui_profile_spec *spec,
 	if (dial > text)
 		dial = text;
 	return at_least(dial / 2 * 2, 0);
+}
+
+void fplinux_launcher_lock_layout(const struct fplinux_ui_profile_spec *spec,
+				  const struct fplinux_launcher_frame *frame,
+				  int line_height,
+				  struct fplinux_launcher_lock *lock)
+{
+	int width = fplinux_launcher_text_width(spec, frame->width);
+	int gap = spec->home_gap;
+	int hint_height = 2 * line_height;
+	int date_height = frame->height <= 128 ? line_height : 2 * line_height;
+	int hint_y = frame->body_height - gap - hint_height;
+	int date_y = hint_y - gap - date_height;
+	int clock_height = at_least(date_y - 2 * gap, 0);
+	int dial = clock_height < width ? clock_height : width;
+
+	*lock = (struct fplinux_launcher_lock){
+		.clock = { spec->margin, gap, width, clock_height },
+		.date = { spec->margin, date_y, width, date_height },
+		.hint = { spec->margin, hint_y, width, hint_height },
+		.dial_size = dial / 2 * 2,
+	};
 }
 
 int fplinux_launcher_text_width(const struct fplinux_ui_profile_spec *spec,

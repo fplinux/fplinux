@@ -1256,21 +1256,11 @@ static struct peer *start_launcher(struct fixture *fixture)
 		active_for(fixture, launcher, "");
 
 	acknowledge(fixture, launcher, &active);
+	CHECK(!fplinux_session_startup_cover_needed(fixture->session,
+						    launcher->pid));
+	fplinux_session_startup_latched(fixture->session, 1, launcher->pid);
+	CHECK(fplinux_session_startup_presented(fixture->session, 1));
 	return launcher;
-}
-
-static void test_startup_frame_before_ready(struct fixture *fixture)
-{
-	struct peer *launcher = wait_peer(fixture, TEST_LAUNCHER);
-
-	authenticate(fixture, launcher, NULL);
-	CHECK(!fplinux_session_is_ready(fixture->session));
-	fplinux_session_surface_committed(fixture->session, launcher->pid,
-					  fixture->width, fixture->height);
-	fplinux_session_frame(fixture->session, launcher->pid);
-	CHECK(!fplinux_session_is_ready(fixture->session));
-	send_type(fixture, launcher, FPLINUX_UI_SESSION_READY);
-	CHECK(fplinux_session_is_ready(fixture->session));
 }
 
 static struct peer *launch_app(struct fixture *fixture, struct peer *launcher,
@@ -1343,6 +1333,147 @@ static void wait_reaped(struct fixture *fixture, pid_t pid)
 	CHECK(!fplinux_session_find_process(fixture->session, pid));
 	errno = 0;
 	CHECK(waitpid(pid, NULL, WNOHANG) == -1 && errno == ECHILD);
+}
+
+static void test_startup_current_scene(struct fixture *fixture, bool locked)
+{
+	struct fplinux_session *session = fixture->session;
+	struct peer *launcher = wait_peer(fixture, TEST_LAUNCHER);
+	struct fplinux_ui_session_message before, active;
+
+	authenticate(fixture, launcher, NULL);
+	before = active_for(fixture, launcher, "");
+	CHECK(before.launcher_view == FPLINUX_UI_LAUNCHER_VIEW_HOME);
+	CHECK(!before.locked);
+	CHECK(!fplinux_session_is_ready(session));
+	if (locked) {
+		send_type(fixture, launcher, FPLINUX_UI_SESSION_READY);
+		CHECK(!fplinux_session_is_ready(session));
+	}
+	fplinux_session_surface_committed(session, launcher->pid,
+					  fixture->width, fixture->height);
+	fplinux_session_frame(session, launcher->pid);
+	if (!locked) {
+		CHECK(!fplinux_session_is_ready(session));
+		send_type(fixture, launcher, FPLINUX_UI_SESSION_READY);
+	}
+	CHECK(fplinux_session_is_ready(session));
+	/* A full-size buffer may be blank while Launcher starts. */
+	CHECK(fplinux_session_startup_cover_needed(session, launcher->pid));
+	fplinux_session_startup_latched(session, 10, 0);
+	CHECK(!fplinux_session_startup_presented(session, 10));
+
+	if (locked) {
+		uint64_t now = fixture->now_ms;
+
+		fplinux_session_key(session, FPLINUX_KEY_POWER, true, now);
+		fplinux_session_key(session, FPLINUX_KEY_POWER, false, now + 1);
+		CHECK(fplinux_session_is_locked(session));
+		fplinux_session_key(session, FPLINUX_KEY_2, true, now + 2);
+		fplinux_session_key(session, FPLINUX_KEY_2, false, now + 3);
+		do {
+			active = active_for(fixture, launcher, "");
+		} while (!active.locked ||
+			 active.display != FPLINUX_UI_SESSION_DISPLAY_ON);
+	} else {
+		struct fplinux_ui_session_message title = {
+			.type = FPLINUX_UI_SESSION_TITLE,
+			.title = "Phone",
+		};
+
+		issue(fixture, launcher, &title);
+		do {
+			active = active_for(fixture, launcher, "");
+		} while (strcmp(active.title, "Phone"));
+		CHECK(active.launcher_view == FPLINUX_UI_LAUNCHER_VIEW_HOME);
+		CHECK(!active.locked);
+	}
+
+	fplinux_session_surface_committed(session, launcher->pid,
+					  fixture->width - 1, fixture->height);
+	acknowledge(fixture, launcher, &active);
+	CHECK(fplinux_session_startup_cover_needed(session, launcher->pid));
+	fplinux_session_surface_committed(session, launcher->pid,
+					  fixture->width, fixture->height);
+	acknowledge(fixture, launcher, &before);
+	CHECK(fplinux_session_startup_cover_needed(session, launcher->pid));
+	acknowledge(fixture, launcher, &active);
+	CHECK(!fplinux_session_startup_cover_needed(session, launcher->pid));
+
+	/* Only the latch of the uncovered scene can finish the handoff. */
+	fplinux_session_startup_latched(session, 11, 0);
+	CHECK(!fplinux_session_startup_presented(session, 11));
+	CHECK(fplinux_session_startup_cover_needed(session, 0));
+	fplinux_session_startup_latched(session, 12, launcher->pid);
+	CHECK(!fplinux_session_startup_presented(session, 11));
+	CHECK(fplinux_session_startup_presented(session, 12));
+	CHECK(!fplinux_session_startup_presented(session, 12));
+
+	struct command crash = { .type = COMMAND_CRASH };
+	pid_t pid = launcher->pid;
+
+	send_command(launcher->fd, &crash);
+	wait_reaped(fixture, pid);
+	launcher = wait_peer(fixture, TEST_LAUNCHER);
+	authenticate(fixture, launcher, NULL);
+	CHECK(!fplinux_session_startup_cover_needed(session, 0));
+}
+
+static void test_startup_resize_before_presentation(struct fixture *fixture)
+{
+	struct fplinux_session *session = fixture->session;
+	struct peer *launcher = wait_peer(fixture, TEST_LAUNCHER);
+	struct fplinux_ui_session_message active;
+	struct fplinux_ui_session_message config;
+	int width = 128;
+	int height = 160;
+	pid_t pid = launcher->pid;
+
+	authenticate(fixture, launcher, NULL);
+	send_type(fixture, launcher, FPLINUX_UI_SESSION_READY);
+	active = active_for(fixture, launcher, "");
+	fplinux_session_surface_committed(session, pid, fixture->width,
+					  fixture->height);
+	acknowledge(fixture, launcher, &active);
+	CHECK(!fplinux_session_startup_cover_needed(session, pid));
+	fplinux_session_startup_latched(session, 20, pid);
+
+	fplinux_session_output_resized(session, width, height);
+	CHECK(!fplinux_session_startup_presented(session, 20));
+	CHECK(fplinux_session_startup_cover_needed(session, pid));
+	wait_reaped(fixture, pid);
+	launcher = wait_peer(fixture, TEST_LAUNCHER);
+	config = authenticate(fixture, launcher, NULL);
+	CHECK(config.screen_width == width && config.screen_height == height);
+	send_type(fixture, launcher, FPLINUX_UI_SESSION_READY);
+	active = active_for(fixture, launcher, "");
+	fplinux_session_surface_committed(session, launcher->pid, width,
+					  height);
+	acknowledge(fixture, launcher, &active);
+	CHECK(!fplinux_session_startup_cover_needed(session, launcher->pid));
+	fplinux_session_startup_latched(session, 21, launcher->pid);
+	CHECK(!fplinux_session_startup_presented(session, 20));
+	CHECK(fplinux_session_startup_presented(session, 21));
+}
+
+static void test_startup_restarts_launcher_without_ack(struct fixture *fixture)
+{
+	struct fplinux_session *session = fixture->session;
+	struct peer *launcher = wait_peer(fixture, TEST_LAUNCHER);
+	pid_t pid = launcher->pid;
+
+	authenticate(fixture, launcher, NULL);
+	send_type(fixture, launcher, FPLINUX_UI_SESSION_READY);
+	fplinux_session_surface_committed(session, pid, fixture->width,
+					  fixture->height);
+	fplinux_session_frame(session, pid);
+	CHECK(fplinux_session_is_ready(session));
+	CHECK(fplinux_session_startup_cover_needed(session, pid));
+
+	fixture->now_ms += 11000;
+	wait_reaped(fixture, pid);
+	launcher = wait_peer(fixture, TEST_LAUNCHER);
+	CHECK(fplinux_session_startup_cover_needed(session, launcher->pid));
 }
 
 static void expect_file(const char *path, const char *expected)
@@ -4643,6 +4774,7 @@ static void test_wifi_station_requests(struct fixture *fixture)
 	struct peer *settings;
 	struct fplinux_ui_session_message response;
 	struct fplinux_session_indicator wifi_indicator;
+	uint32_t ticket;
 	const struct fplinux_ui_session_message connect = {
 		.type = FPLINUX_UI_SESSION_WIFI_REQUEST,
 		.serial = 17,
@@ -4702,17 +4834,25 @@ static void test_wifi_station_requests(struct fixture *fixture)
 	      response.wifi_result == FPLINUX_UI_WIFI_APPLIED);
 	wifi_indicator = indicator(fixture);
 	CHECK(!wifi_indicator.wifi_name[0]);
-	while (take_message(launcher, FPLINUX_UI_SESSION_WIFI_STATUS, NULL,
-			    &response))
-		;
+	clear_messages(fixture, launcher);
 	issue(fixture, settings, &connect);
-	test_wireless->wifi_ready = test_wireless->wifi_request;
+	ticket = test_wireless->wifi_request;
 	test_wireless->wifi_request = 0;
 	test_wireless->wifi_connected = (struct fplinux_ui_wifi_network){
 		.id = 8,
 		.name = "Hidden fixture",
 		.security = FPLINUX_UI_WIFI_WPA2,
 	};
+	test_wireless->wifi_link = FPLINUX_UI_WIFI_ADDRESSING;
+	wireless_notify(test_wireless);
+	do {
+		response = wait_message(fixture, launcher,
+					FPLINUX_UI_SESSION_WIFI_STATUS, NULL);
+	} while (response.wifi_status.link != FPLINUX_UI_WIFI_ADDRESSING);
+	CHECK(!take_message(launcher, FPLINUX_UI_SESSION_ACTIVE, NULL,
+			    &response));
+
+	test_wireless->wifi_ready = ticket;
 	test_wireless->wifi_link = FPLINUX_UI_WIFI_CONNECTED;
 	wireless_notify(test_wireless);
 	response = wait_message(fixture, settings,
@@ -4723,6 +4863,9 @@ static void test_wifi_station_requests(struct fixture *fixture)
 					FPLINUX_UI_SESSION_WIFI_STATUS, NULL);
 	} while (response.wifi_status.link != FPLINUX_UI_WIFI_CONNECTED);
 	CHECK(!strcmp(response.wifi_status.name, "Hidden fixture"));
+	response = active_for(fixture, launcher, TEST_SETTINGS);
+	CHECK(response.status_bar.wifi);
+	acknowledge(fixture, launcher, &response);
 	wifi_indicator = indicator(fixture);
 	CHECK(wifi_indicator.visible &&
 	      !strcmp(wifi_indicator.wifi_name, "Hidden fixture"));
@@ -4731,10 +4874,23 @@ static void test_wifi_station_requests(struct fixture *fixture)
 	wireless_notify(test_wireless);
 	pump(fixture, 16);
 	CHECK(indicator(fixture).visible);
+	CHECK(!take_message(launcher, FPLINUX_UI_SESSION_ACTIVE, NULL,
+			    &response));
 	fixture->now_ms += 1001;
 	pump(fixture, 16);
 	wifi_indicator = indicator(fixture);
 	CHECK(!wifi_indicator.visible && !wifi_indicator.wifi_name[0]);
+	test_wireless->wifi_link = FPLINUX_UI_WIFI_NO_ADDRESS;
+	wireless_notify(test_wireless);
+	response = active_for(fixture, launcher, TEST_SETTINGS);
+	CHECK(!response.status_bar.wifi);
+	acknowledge(fixture, launcher, &response);
+
+	test_wireless->wifi_link = FPLINUX_UI_WIFI_CONNECTED;
+	wireless_notify(test_wireless);
+	response = active_for(fixture, launcher, TEST_SETTINGS);
+	CHECK(response.status_bar.wifi);
+	acknowledge(fixture, launcher, &response);
 	fplinux_session_home(fixture->session);
 	response = active_for(fixture, launcher, "");
 	acknowledge(fixture, launcher, &response);
@@ -5732,13 +5888,15 @@ static void test_battery_charger_wake(struct fixture *fixture,
 	fixture->now_ms += 2000;
 	active = wait_message(fixture, launcher, FPLINUX_UI_SESSION_ACTIVE,
 			      NULL);
-	CHECK(active.charging && active.battery == 3 && !active.notice[0]);
+	CHECK(active.status_bar.charging && active.status_bar.battery == 3 &&
+	      !active.notice[0]);
 	clear_messages(fixture, launcher);
 	fixture->now_ms += 30000;
 	active = wait_message(fixture, launcher, FPLINUX_UI_SESSION_ACTIVE,
 			      NULL);
 	CHECK(active.display == FPLINUX_UI_SESSION_DISPLAY_OFF);
-	CHECK(active.charging && active.battery == 3 && !active.notice[0]);
+	CHECK(active.status_bar.charging && active.status_bar.battery == 3 &&
+	      !active.notice[0]);
 	clear_messages(fixture, launcher);
 	write_file(fixture->battery_capacity, capacity);
 	fixture->now_ms += 2000;
@@ -5755,7 +5913,8 @@ static void test_battery_charger_wake(struct fixture *fixture,
 	while (take_message(launcher, FPLINUX_UI_SESSION_ACTIVE, NULL, &next))
 		active = next;
 	CHECK(active.display == FPLINUX_UI_SESSION_DISPLAY_ON);
-	CHECK(!active.charging && active.battery == percent);
+	CHECK(!active.status_bar.charging &&
+	      active.status_bar.battery == percent);
 	CHECK(!strcmp(active.notice, notice));
 }
 
@@ -5826,7 +5985,7 @@ static void test_levels_battery_notice_priority(struct fixture *fixture)
 			       NULL);
 	while (take_message(launcher, FPLINUX_UI_SESSION_ACTIVE, NULL, &next))
 		current = next;
-	CHECK(current.charging && !current.notice[0] &&
+	CHECK(current.status_bar.charging && !current.notice[0] &&
 	      !indicator(fixture).visible);
 	CHECK(!fplinux_session_launcher_on_top(fixture->session));
 	fplinux_session_set_launcher_shown(fixture->session, false);
@@ -6039,7 +6198,7 @@ static void test_clock_home_presentation(struct fixture *fixture)
 		      "{\"op\":\"set-view\",\"view\":1}", 1);
 	active = wait_message(fixture, launcher, FPLINUX_UI_SESSION_ACTIVE,
 			      NULL);
-	CHECK(active.clock_presentation.analog);
+	CHECK(active.clock_presentation.analog && !active.status_bar.alarm);
 	acknowledge(fixture, launcher, &active);
 	clock_request(
 		fixture, clocks, "alarm-add",
@@ -6048,7 +6207,8 @@ static void test_clock_home_presentation(struct fixture *fixture)
 		2);
 	active = wait_message(fixture, launcher, FPLINUX_UI_SESSION_ACTIVE,
 			      NULL);
-	CHECK(active.clock_presentation.alarm_utc == 1735690200);
+	CHECK(active.clock_presentation.alarm_utc == 1735690200 &&
+	      active.status_bar.alarm);
 	CHECK(!strcmp(active.clock_presentation.alarm_label, "Later"));
 	acknowledge(fixture, launcher, &active);
 	clock_request(
@@ -6106,7 +6266,8 @@ static void test_clock_home_presentation(struct fixture *fixture)
 	active = wait_message(fixture, launcher, FPLINUX_UI_SESSION_ACTIVE,
 			      NULL);
 	CHECK(!active.clock_presentation.alarm_utc);
-	CHECK(active.clock_presentation.snooze_deadline_ms == 181000);
+	CHECK(active.clock_presentation.snooze_deadline_ms == 181000 &&
+	      active.status_bar.alarm);
 	CHECK(!strcmp(active.clock_presentation.alarm_label, "Near"));
 	CHECK(active.clock_presentation.timer_deadline_ms == 121000);
 	acknowledge(fixture, launcher, &active);
@@ -6135,15 +6296,21 @@ static void test_clock_realtime_alarm(struct fixture *fixture)
 	struct peer *launcher = start_launcher(fixture);
 	struct peer *clocks = show_app(fixture, launcher, TEST_CLOCK);
 	struct fplinux_ui_session_message active;
+	struct fplinux_ui_session_message reply;
 	struct clock_model model;
 	struct clock_ring ring;
 	unsigned int armed;
 
 	clock_request(fixture, clocks, "timer-set",
 		      "{\"op\":\"timer-set\",\"seconds\":10}", 1);
+	clear_messages(fixture, launcher);
 	clock_request(fixture, clocks, "timer-start",
 		      "{\"op\":\"timer-start\"}", 2);
-	clear_messages(fixture, launcher);
+	active = wait_message(fixture, launcher, FPLINUX_UI_SESSION_ACTIVE,
+			      NULL);
+	CHECK(active.clock_presentation.timer_deadline_ms == 11000 &&
+	      !active.status_bar.alarm);
+	acknowledge(fixture, launcher, &active);
 	clock_request(
 		fixture, clocks, "alarm-add",
 		"{\"op\":\"alarm-add\",\"alarm\":{\"label\":\"Wake\",\"schedule\":0,"
@@ -6151,6 +6318,7 @@ static void test_clock_realtime_alarm(struct fixture *fixture)
 		3);
 	active = wait_message(fixture, launcher, FPLINUX_UI_SESSION_ACTIVE,
 			      NULL);
+	CHECK(active.status_bar.alarm);
 	acknowledge(fixture, launcher, &active);
 	CHECK(alarm_timer_fd >= 0);
 	CHECK(fcntl(alarm_timer_fd, F_GETFD) & FD_CLOEXEC);
@@ -6197,8 +6365,24 @@ static void test_clock_realtime_alarm(struct fixture *fixture)
 	CHECK(ring.event.id == 1 && ring.event.due_wall_utc == 1735689660);
 	CHECK(!alarm_timer.it_value.tv_sec && !alarm_timer.it_value.tv_nsec);
 	CHECK(active.clock_presentation.timer_deadline_ms == 11000);
-	CHECK(!active.clock_presentation.alarm_utc);
+	CHECK(!active.clock_presentation.alarm_utc && !active.status_bar.alarm);
 	acknowledge(fixture, launcher, &active);
+	reply = clock_request(
+		fixture, launcher, "snooze",
+		"{\"op\":\"snooze\",\"event_id\":1,\"minutes\":1}", 5);
+	CHECK(!reply.reason[0]);
+	active = wait_message(fixture, launcher, FPLINUX_UI_SESSION_ACTIVE,
+			      NULL);
+	CHECK(active.status_bar.alarm &&
+	      active.clock_presentation.snooze_deadline_ms == 61000);
+	acknowledge(fixture, launcher, &active);
+	reply = clock_request(fixture, clocks, "alarm-cancel-snooze",
+			      "{\"op\":\"alarm-cancel-snooze\",\"id\":1}", 6);
+	CHECK(!reply.reason[0]);
+	active = wait_message(fixture, launcher, FPLINUX_UI_SESSION_ACTIVE,
+			      NULL);
+	CHECK(!active.status_bar.alarm &&
+	      !active.clock_presentation.snooze_deadline_ms);
 	int descriptor = alarm_timer_fd;
 
 	fplinux_session_destroy(fixture->session);
@@ -6959,7 +7143,7 @@ static void test_media_activity(struct fixture *fixture)
 	clear_messages(fixture, launcher);
 	fplinux_session_home(fixture->session);
 	active = active_for(fixture, launcher, "");
-	CHECK(active.background_playing);
+	CHECK(active.status_bar.background_playing);
 	acknowledge(fixture, launcher, &active);
 	for (size_t i = 0; i < sizeof(held) / sizeof(held[0]); ++i) {
 		audio_activity(fixture, app->pid, getuid(), held[i].state);
@@ -6970,14 +7154,14 @@ static void test_media_activity(struct fixture *fixture)
 			      TEST_APP));
 		if (!i) {
 			active = active_for(fixture, launcher, "");
-			CHECK(!active.background_playing);
+			CHECK(!active.status_bar.background_playing);
 			acknowledge(fixture, launcher, &active);
 		}
 	}
 	audio_activity(fixture, app->pid, getuid(),
 		       FPLINUX_AUDIO_ACTIVITY_PLAYING);
 	active = active_for(fixture, launcher, "");
-	CHECK(active.background_playing);
+	CHECK(active.status_bar.background_playing);
 	acknowledge(fixture, launcher, &active);
 	task_action(fixture, launcher, FPLINUX_UI_SESSION_CLOSE_TASK, TEST_APP,
 		    token);
@@ -8331,7 +8515,13 @@ int main(int argc, char **argv)
 	else if (!strcmp(argv[1], "clock-save-current-model"))
 		test_clock_save_checkpoints_current_model_without_edit(fixture);
 	else if (!strcmp(argv[1], "startup-frame-before-ready"))
-		test_startup_frame_before_ready(fixture);
+		test_startup_current_scene(fixture, false);
+	else if (!strcmp(argv[1], "startup-ready-before-lock-frame"))
+		test_startup_current_scene(fixture, true);
+	else if (!strcmp(argv[1], "startup-resize-before-presentation"))
+		test_startup_resize_before_presentation(fixture);
+	else if (!strcmp(argv[1], "startup-timeout-without-ack"))
+		test_startup_restarts_launcher_without_ack(fixture);
 	else if (!strcmp(argv[1], "home-retains-exit-saves"))
 		test_home_retains_exit_saves(fixture);
 	else if (!strcmp(argv[1], "background-mode-resume"))

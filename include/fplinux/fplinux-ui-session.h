@@ -353,6 +353,15 @@ struct fplinux_ui_session_clock_presentation {
 	uint64_t missed_total;
 };
 
+/* The complete system status bar snapshot carried by ACTIVE. */
+struct fplinux_ui_status_bar {
+	int battery; /* 0..100, or -1 when unknown. */
+	bool charging; /* External power is connected. */
+	bool wifi; /* The station is connected and has an address. */
+	bool alarm; /* A confirmed alarm or snooze is scheduled. */
+	bool background_playing; /* The audio service confirms playback. */
+};
+
 /*
  * HELLO identifies the launched app_id; the manager verifies the peer PID.
  * CONFIG supplies the assigned mode and the whole display's screen_width and
@@ -362,7 +371,7 @@ struct fplinux_ui_session_clock_presentation {
  *
  * READY follows the first submitted frame. ACTIVE names an application only
  * after that frame, and supplies the launcher's title, three softkey labels,
- * launcher_view, launcher_catalogue, theme, display, lock and battery state.
+ * launcher_view, launcher_catalogue, theme, display, lock and status_bar.
  * A nonzero ACTIVE serial is acknowledged after the launcher commits its new
  * view and receives the following Wayland sync reply. ACTIVE_ACK carries that
  * serial; the manager may finish the handoff after 500 ms without an answer.
@@ -407,14 +416,15 @@ struct fplinux_ui_session_clock_presentation {
  * Applied theme/locale replies, including save-failed errors, carry a nonzero
  * serial. REDRAW_ACK acknowledges the complete view drawn for that reply after
  * its Wayland commit and following server sync. Queries carry no redraw serial.
- * ACTIVE.battery is 0..100 or -1 without a battery. notice is empty,
- * battery-low or battery-critical; DISMISS(notice) acknowledges that notice.
+ * ACTIVE.notice is empty, battery-low or battery-critical; DISMISS(notice)
+ * acknowledges that notice.
  *
  * TASKS without a tasks array is a launcher-only query. The manager supplies
  * the complete bounded snapshot, including [] when no tasks remain. Each
  * task has an app_id, title, lifecycle and nonzero instance token. playback
  * reports the audio service's current media state independently of lifecycle.
- * ACTIVE.background_playing reports actual playback by a background task.
+ * ACTIVE.status_bar.background_playing reports actual playback by a
+ * background task.
  * Launcher ACTIVATE and CLOSE_TASK carry app_id and token together, so a stale action
  * cannot affect a restarted application. CLOSE_TASK starts PREPARE_CLOSE;
  * a waiting background task becomes visible to present its decision.
@@ -457,8 +467,6 @@ struct fplinux_ui_session_message {
 	bool enabled;
 	/* ACTIVE: manager-owned Tasks subview covers the base launcher view. */
 	bool tasks_view;
-	/* ACTIVE: the audio service is playing a background media task. */
-	bool background_playing;
 	char locale[FPLINUX_UI_SESSION_LOCALE_BYTES];
 	char input_locale[FPLINUX_UI_SESSION_LOCALE_BYTES];
 	/* Generic message fields. For an unknown setting, name holds its key. */
@@ -468,8 +476,7 @@ struct fplinux_ui_session_message {
 	enum fplinux_ui_launcher_view launcher_view;
 	enum fplinux_ui_launcher_catalogue launcher_catalogue;
 	enum fplinux_ui_session_close_response close_response;
-	int battery;
-	bool charging;
+	struct fplinux_ui_status_bar status_bar;
 	char notice[FPLINUX_UI_SESSION_NAME_BYTES];
 	/* ACTIVE/ACK, ACTIVATION/ACK, CLOCK, settings/ACK or close preparation. */
 	uint32_t serial;

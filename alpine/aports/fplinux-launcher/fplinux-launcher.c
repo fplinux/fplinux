@@ -70,6 +70,14 @@ enum launcher_screen {
 	SCREEN_CATALOGUE,
 };
 
+/* Status glyphs in placement order from the battery towards the centre. */
+enum status_glyph {
+	STATUS_WIFI,
+	STATUS_ALARM,
+	STATUS_PLAYBACK,
+	STATUS_GLYPH_COUNT,
+};
+
 struct battery_icon {
 	lv_obj_t *bolt_rows[FPLINUX_LAUNCHER_BOLT_ROWS_MAX];
 	lv_obj_t *edges[4];
@@ -124,15 +132,17 @@ struct launcher {
 	enum fplinux_launcher_view presentation;
 	lv_obj_t *status_clock;
 	lv_obj_t *lock_glyph;
-	lv_obj_t *playback_glyph;
-	lv_obj_t *wifi_glyph;
-	bool background_playing;
+	lv_obj_t *status_glyphs[STATUS_GLYPH_COUNT];
+	int status_clock_width;
+	struct fplinux_ui_status_bar status_bar;
 	struct battery_icon battery_icon;
 	lv_obj_t *body;
 	lv_obj_t *softkeys;
 	lv_obj_t *clock;
+	enum launcher_screen clock_screen;
 	lv_obj_t *date;
-	lv_obj_t *hint;
+	lv_obj_t *lock_digits[sizeof("00:00") - 1];
+	struct fplinux_launcher_lock lock_layout;
 	lv_obj_t *events;
 	lv_obj_t *alarm;
 	lv_obj_t *timer;
@@ -179,9 +189,6 @@ struct launcher {
 	/* The view and selection the manager last learned about. */
 	enum fplinux_launcher_view reported_view;
 	char reported_selection[FPLINUX_UI_SESSION_ID_BYTES];
-	/* The manager's battery level in percent, -1 without a battery. */
-	int battery;
-	bool charging;
 };
 
 enum launcher_command {
@@ -456,7 +463,6 @@ static void clear_view(struct launcher *launcher)
 	lv_obj_clean(launcher->body);
 	launcher->clock = NULL;
 	launcher->date = NULL;
-	launcher->hint = NULL;
 	launcher->events = NULL;
 	launcher->alarm = NULL;
 	launcher->timer = NULL;
@@ -535,16 +541,6 @@ static enum launcher_screen current_screen(const struct launcher *launcher)
 							      SCREEN_CATALOGUE;
 }
 
-static void update_wifi_glyph(struct launcher *launcher)
-{
-	if (launcher->wifi_glyph)
-		lv_obj_set_hidden(
-			launcher->wifi_glyph,
-			!launcher->session_known ||
-				launcher->quick_settings.wifi_status.link !=
-					FPLINUX_UI_WIFI_CONNECTED);
-}
-
 /*
  * The dialog to show: the manager's battery notice, also above an
  * application where the manager raises the launcher for it, then an
@@ -592,11 +588,11 @@ static void create_battery_icon(struct launcher *launcher, lv_obj_t *bar)
 static void update_battery_icon(struct launcher *launcher)
 {
 	struct battery_icon *icon = &launcher->battery_icon;
-	bool shown = launcher->battery >= 0;
-	int percent = launcher->battery;
+	int percent = launcher->status_bar.battery;
+	bool shown = percent >= 0;
 	int steps = shown ? fplinux_launcher_battery_steps(percent) : 0;
 	bool low = shown && percent < FPLINUX_LAUNCHER_BATTERY_LOW_PERCENT;
-	bool charging = shown && launcher->charging;
+	bool charging = shown && launcher->status_bar.charging;
 	lv_color_t ink = low ? launcher->theme->danger :
 			       launcher->theme->bar_text;
 
@@ -626,7 +622,7 @@ static void update_battery_icon(struct launcher *launcher)
  * The long date on one line when it fits the text width, else split after
  * the weekday when both lines fit, else the short date.
  */
-static void format_home_date(struct launcher *launcher, time_t now, char *date,
+static void format_long_date(struct launcher *launcher, time_t now, char *date,
 			     size_t capacity)
 {
 	const lv_font_t *font = launcher->theme->font;
@@ -671,10 +667,7 @@ static int place_home(struct launcher *launcher)
 			   text_height(lv_label_get_text(launcher->date),
 				       theme->font, width) :
 			   0;
-	int hint = launcher->hint ?
-			   text_height(lv_label_get_text(launcher->hint),
-				       theme->font, width) :
-			   event_height(launcher);
+	int events = event_height(launcher);
 	struct fplinux_launcher_home home;
 	bool analog = launcher->face.dial != NULL;
 
@@ -682,7 +675,7 @@ static int place_home(struct launcher *launcher)
 		clock = fplinux_launcher_home_dial(launcher->spec,
 						   launcher->frame.width,
 						   launcher->frame.body_height,
-						   date, hint);
+						   date, events);
 		lv_obj_set_size(launcher->clock, clock, clock);
 		lv_obj_set_x(launcher->clock,
 			     fplinux_launcher_centre(launcher->frame.width,
@@ -694,15 +687,13 @@ static int place_home(struct launcher *launcher)
 
 	fplinux_launcher_home_layout(launcher->spec,
 				     launcher->frame.body_height, clock, date,
-				     hint, &home);
+				     events, &home);
 	lv_obj_set_y(launcher->clock, home.clock_y);
 	if (launcher->date)
 		lv_obj_set_y(launcher->date, home.date_y);
-	if (launcher->hint)
-		lv_obj_set_y(launcher->hint, home.hint_y);
 	if (launcher->events) {
 		lv_obj_set_y(launcher->events, home.hint_y);
-		lv_obj_set_height(launcher->events, hint);
+		lv_obj_set_height(launcher->events, events);
 	}
 	return clock;
 }
@@ -780,39 +771,79 @@ static void update_home_events(struct launcher *launcher)
 	}
 }
 
-/* The clock in the status bar, centred on the full width at its own width. */
-static void set_status_clock(struct launcher *launcher, const char *text)
+static void update_status_bar(struct launcher *launcher,
+			      enum launcher_screen screen, const char *text)
 {
+	const struct fplinux_ui_profile_spec *spec = launcher->spec;
+	const struct fplinux_ui_status_bar *status = &launcher->status_bar;
+	const bool shown[STATUS_GLYPH_COUNT] = {
+		[STATUS_WIFI] = status->wifi,
+		[STATUS_ALARM] = status->alarm,
+		[STATUS_PLAYBACK] = status->background_playing,
+	};
+	int screen_width = launcher->frame.width;
 	int width = text_width(text, launcher->theme->font);
+	bool locked = screen == SCREEN_LOCK;
+	int centre = locked ? spec->status_icon_size : 0;
+	int right = status->battery >= 0 ?
+			    launcher->battery_layout.bolt.x - spec->gap_small :
+			    screen_width - spec->margin;
+	int left;
 
+	if (width)
+		centre = width > launcher->status_clock_width ?
+				 width :
+				 launcher->status_clock_width;
+	left = centre ? fplinux_launcher_centre(screen_width, centre) + centre +
+				spec->gap_small :
+			screen_width - screen_width / 2;
 	set_label(launcher->status_clock, text);
 	lv_obj_set_x(launcher->status_clock,
-		     fplinux_launcher_centre(launcher->frame.width, width));
+		     fplinux_launcher_centre(screen_width, width));
 	lv_obj_set_width(launcher->status_clock, width);
 	lv_obj_set_hidden(launcher->status_clock, !width);
+	if (launcher->lock_glyph)
+		lv_obj_set_hidden(launcher->lock_glyph, !locked);
+	for (int i = 0; i < STATUS_GLYPH_COUNT; ++i) {
+		lv_obj_t *object = launcher->status_glyphs[i];
+		struct fplinux_launcher_rect box;
+		bool visible;
+
+		if (!object)
+			continue;
+		visible = shown[i] && fplinux_launcher_pack_status_glyph(
+					      spec, left, &right, &box);
+		if (visible)
+			lv_obj_set_x(object, box.x);
+		lv_obj_set_hidden(object, !visible);
+	}
+	update_battery_icon(launcher);
 }
 
 /* Tasks and Quick settings cover Home's large clock: the status clock shows. */
 static void update_clock(struct launcher *launcher)
 {
 	enum launcher_screen screen = current_screen(launcher);
-	bool status_clock = screen == SCREEN_APPLICATION ||
-			    screen == SCREEN_CATALOGUE ||
-			    fplinux_launcher_tasks_is_open(&launcher->tasks) ||
-			    fplinux_launcher_quick_settings_is_open(
-				    &launcher->quick_settings);
+	bool locked = screen == SCREEN_LOCK;
+	bool status_clock =
+		screen == SCREEN_APPLICATION || screen == SCREEN_CATALOGUE ||
+		(screen == SCREEN_HOME &&
+		 (fplinux_launcher_tasks_is_open(&launcher->tasks) ||
+		  fplinux_launcher_quick_settings_is_open(
+			  &launcher->quick_settings)));
 	time_t now = time(NULL);
 	bool clock_ready = fplinux_launcher_clock_is_ready(now);
-	char clock_text[16] = "--:--";
+	char clock_text[32] = "--:--";
 	char date[128] = "";
 	int clock_height;
 
 	if (clock_ready &&
 	    !fplinux_ui_format_date(launcher->ui, now, FPLINUX_UI_DATE_CLOCK,
 				    clock_text, sizeof(clock_text)))
-		clock_text[0] = '\0';
-	set_status_clock(launcher, status_clock ? clock_text : "");
-	if (!launcher->clock)
+		strcpy(clock_text, "--:--");
+	update_status_bar(launcher, screen, status_clock ? clock_text : "");
+	/* Closing an overlay can call back before render replaces the body. */
+	if (!launcher->clock || launcher->clock_screen != screen)
 		return;
 	if (fplinux_ui_current(launcher->ui) != launcher->canvas)
 		return;
@@ -821,7 +852,13 @@ static void update_clock(struct launcher *launcher)
 		render(launcher);
 		return;
 	}
-	if (!launcher->face.dial) {
+	if (!launcher->face.dial && locked) {
+		for (size_t i = 0; i < sizeof("00:00") - 1; ++i) {
+			char character[] = { clock_text[i], '\0' };
+
+			set_label(launcher->lock_digits[i], character);
+		}
+	} else if (!launcher->face.dial) {
 		set_label(launcher->clock, clock_text);
 		fplinux_clock_digits_refresh(
 			&launcher->clock_digits, launcher->clock, clock_text,
@@ -832,12 +869,24 @@ static void update_clock(struct launcher *launcher)
 			launcher->theme);
 	}
 	if (launcher->date) {
-		if (clock_ready)
-			format_home_date(launcher, now, date, sizeof(date));
+		if (clock_ready) {
+			int line_height =
+				lv_font_get_line_height(launcher->theme->font);
+
+			if (locked &&
+			    launcher->lock_layout.date.height == line_height)
+				fplinux_ui_format_date(launcher->ui, now,
+						       FPLINUX_UI_DATE_SHORT,
+						       date, sizeof(date));
+			else
+				format_long_date(launcher, now, date,
+						 sizeof(date));
+		}
 		set_label(launcher->date, date);
 	}
 	update_home_events(launcher);
-	clock_height = place_home(launcher);
+	clock_height = locked ? launcher->lock_layout.dial_size :
+				place_home(launcher);
 	if (launcher->face.dial) {
 		struct tm local;
 
@@ -972,56 +1021,48 @@ static lv_obj_t *home_event(struct launcher *launcher, int *y)
 	return object;
 }
 
-/* The smallest profile gives the date's space to events or the unlock hint. */
-static void draw_clock_face(struct launcher *launcher)
+static const lv_font_t *clock_font(const struct fplinux_ui_theme *theme)
+{
+	return theme->font_clock ? theme->font_clock : theme->font_large;
+}
+
+static void draw_home(struct launcher *launcher)
 {
 	const struct fplinux_ui_theme *theme = launcher->theme;
-	const lv_font_t *clock_font = theme->font_clock ? theme->font_clock :
-							  theme->font_large;
+	const lv_font_t *font = clock_font(theme);
 	struct fplinux_launcher_rect text = {
 		.x = launcher->spec->margin,
 		.width = fplinux_launcher_text_width(launcher->spec,
 						     launcher->frame.width),
 	};
-	enum fplinux_launcher_notice hint = launcher->hint_notice;
-	bool hinted = current_screen(launcher) == SCREEN_LOCK &&
-		      hint != FPLINUX_LAUNCHER_NOTICE_NONE;
 	const struct fplinux_ui_session_clock_presentation *clock =
 		&launcher->clock_presentation;
-	bool events = current_screen(launcher) == SCREEN_HOME &&
-		      (clock->alarm_utc || clock->snooze_deadline_ms ||
-		       clock->timer_deadline_ms || clock->timer_remaining_ms ||
-		       clock->missed_total);
+	bool events = clock->alarm_utc || clock->snooze_deadline_ms ||
+		      clock->timer_deadline_ms || clock->timer_remaining_ms ||
+		      clock->missed_total;
 
+	launcher->clock_screen = SCREEN_HOME;
 	if (clock->analog && fplinux_launcher_clock_is_ready(time(NULL))) {
 		fplinux_clock_face_refresh(&launcher->face, launcher->body,
 					   launcher->ui, 8, 0, 0, 0);
 		launcher->clock = launcher->face.dial;
 	} else {
-		launcher->clock = label(
-			launcher->body,
-			(struct fplinux_launcher_rect){
-				.x = text.x,
-				.width = text.width,
-				.height = lv_font_get_line_height(clock_font),
-			},
-			clock_font, theme->foreground, "");
+		launcher->clock =
+			label(launcher->body,
+			      (struct fplinux_launcher_rect){
+				      .x = text.x,
+				      .width = text.width,
+				      .height = lv_font_get_line_height(font),
+			      },
+			      font, theme->foreground, "");
 		lv_obj_set_style_text_align(launcher->clock,
 					    LV_TEXT_ALIGN_CENTER, 0);
 	}
-	if (!(hinted || events) || !launcher->spec->home_hint_replaces_date) {
+	if (!events || !launcher->spec->home_hint_replaces_date) {
 		launcher->date = label(launcher->body, text, theme->font,
 				       theme->foreground, "");
 		lv_label_set_long_mode(launcher->date, LV_LABEL_LONG_MODE_WRAP);
 		lv_obj_set_style_text_align(launcher->date,
-					    LV_TEXT_ALIGN_CENTER, 0);
-	}
-	if (hinted) {
-		launcher->hint = label(launcher->body, text, theme->font,
-				       theme->muted,
-				       _(fplinux_launcher_notice_body(hint)));
-		lv_label_set_long_mode(launcher->hint, LV_LABEL_LONG_MODE_WRAP);
-		lv_obj_set_style_text_align(launcher->hint,
 					    LV_TEXT_ALIGN_CENTER, 0);
 	}
 	if (events) {
@@ -1036,6 +1077,85 @@ static void draw_clock_face(struct launcher *launcher)
 			launcher->missed = home_event(launcher, &y);
 	}
 	place_home(launcher);
+}
+
+static int draw_lock_digits(struct launcher *launcher,
+			    struct fplinux_launcher_rect box)
+{
+	const struct fplinux_ui_theme *theme = launcher->theme;
+	const lv_font_t *font = clock_font(theme);
+	int digit = lv_font_get_glyph_width(font, '0', 0);
+	int dash = lv_font_get_glyph_width(font, '-', 0);
+	int colon = lv_font_get_glyph_width(font, ':', 0);
+	int cell = digit > dash ? digit : dash;
+	int line = lv_font_get_line_height(font);
+	struct fplinux_launcher_rect text = {
+		.x = fplinux_launcher_centre(box.width, 4 * cell + colon),
+		.y = fplinux_launcher_centre(box.height, line),
+		.height = line,
+	};
+
+	launcher->clock = plain(launcher->body, box);
+	for (size_t i = 0; i < sizeof("00:00") - 1; ++i) {
+		lv_obj_t *character;
+
+		text.width = i == 2 ? colon : cell;
+		character = label(launcher->clock, text, font,
+				  theme->foreground, i == 2 ? ":" : "");
+		lv_label_set_long_mode(character, LV_LABEL_LONG_MODE_CLIP);
+		lv_obj_set_style_text_align(character, LV_TEXT_ALIGN_CENTER, 0);
+		launcher->lock_digits[i] = character;
+		text.x += text.width;
+	}
+	fplinux_clock_digits_refresh(&launcher->clock_digits,
+				     launcher->lock_digits[2], ":", font, colon,
+				     theme);
+	return box.y + text.y + line;
+}
+
+static void draw_lock(struct launcher *launcher)
+{
+	const struct fplinux_ui_theme *theme = launcher->theme;
+	struct fplinux_launcher_lock *lock = &launcher->lock_layout;
+	enum fplinux_launcher_notice notice = launcher->hint_notice;
+	const char *hint_text =
+		fplinux_launcher_notice_is_unlock_hint(notice) ?
+			_(fplinux_launcher_notice_body(notice)) :
+			"";
+	lv_obj_t *hint;
+
+	launcher->clock_screen = SCREEN_LOCK;
+	fplinux_launcher_lock_layout(launcher->spec, &launcher->frame,
+				     lv_font_get_line_height(theme->font),
+				     lock);
+	if (launcher->clock_presentation.analog &&
+	    fplinux_launcher_clock_is_ready(time(NULL))) {
+		int dial = lock->dial_size;
+
+		fplinux_clock_face_refresh(&launcher->face, launcher->body,
+					   launcher->ui, dial / 2, 0, 0, 0);
+		launcher->clock = launcher->face.dial;
+		lv_obj_set_pos(launcher->clock,
+			       lock->clock.x + fplinux_launcher_centre(
+						       lock->clock.width, dial),
+			       lock->clock.y +
+				       fplinux_launcher_centre(
+					       lock->clock.height, dial));
+	} else {
+		int clock_bottom = draw_lock_digits(launcher, lock->clock);
+		int date_y = clock_bottom + launcher->spec->home_gap;
+
+		if (!launcher->clock_presentation.analog &&
+		    date_y < lock->date.y)
+			lock->date.y = date_y;
+	}
+	launcher->date = label(launcher->body, lock->date, theme->font,
+			       theme->foreground, "");
+	lv_obj_set_style_text_align(launcher->date, LV_TEXT_ALIGN_CENTER, 0);
+	hint = label(launcher->body, lock->hint, theme->font, theme->muted,
+		     hint_text);
+	lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+	lv_obj_set_hidden(hint, !hint_text[0]);
 }
 
 static void draw_band(struct launcher *launcher, const char *title,
@@ -1674,18 +1794,11 @@ static void render(struct launcher *launcher)
 	if (base_ready)
 		sync_catalogue(launcher);
 	clear_view(launcher);
-	if (launcher->lock_glyph)
-		lv_obj_set_hidden(launcher->lock_glyph, screen != SCREEN_LOCK);
-	if (launcher->playback_glyph)
-		lv_obj_set_hidden(launcher->playback_glyph,
-				  !launcher->background_playing ||
-					  screen == SCREEN_BLANK);
-	update_wifi_glyph(launcher);
 	switch (screen) {
 	case SCREEN_BLANK:
 		break;
 	case SCREEN_LOCK:
-		draw_clock_face(launcher);
+		draw_lock(launcher);
 		legends[FPLINUX_LAUNCHER_LEGEND_CENTRE] = _("Unlock");
 		break;
 	case SCREEN_APPLICATION:
@@ -1695,7 +1808,7 @@ static void render(struct launcher *launcher)
 		legends[FPLINUX_LAUNCHER_LEGEND_RIGHT] = launcher->active_right;
 		break;
 	case SCREEN_HOME:
-		draw_clock_face(launcher);
+		draw_home(launcher);
 		legends[FPLINUX_LAUNCHER_LEGEND_LEFT] = _("Tasks");
 		legends[FPLINUX_LAUNCHER_LEGEND_CENTRE] = _("Menu");
 		if (clock_application(launcher) != SIZE_MAX)
@@ -1980,18 +2093,17 @@ static void receive_reason(struct launcher *launcher, const char *reason)
 }
 
 /*
- * The manager reports the battery and its notice in every ACTIVE. A notice
+ * The manager reports the battery notice in every ACTIVE. A notice
  * closed here stays closed until the manager has seen DISMISS, that is until
  * an ACTIVE carries another notice or none.
  */
-static void receive_battery(struct launcher *launcher,
-			    const struct fplinux_ui_session_message *message)
+static void
+receive_battery_notice(struct launcher *launcher,
+		       const struct fplinux_ui_session_message *message)
 {
 	enum fplinux_launcher_notice notice =
 		fplinux_launcher_notice_from_code(message->notice);
 
-	launcher->battery = message->battery;
-	launcher->charging = message->charging;
 	if (notice != FPLINUX_LAUNCHER_NOTICE_BATTERY_LOW &&
 	    notice != FPLINUX_LAUNCHER_NOTICE_BATTERY_CRITICAL)
 		notice = FPLINUX_LAUNCHER_NOTICE_NONE;
@@ -2001,7 +2113,6 @@ static void receive_battery(struct launcher *launcher,
 	else
 		launcher->dismissed_notice = FPLINUX_LAUNCHER_NOTICE_NONE;
 	launcher->battery_notice = notice;
-	update_battery_icon(launcher);
 }
 
 static void receive_active(struct launcher *launcher,
@@ -2014,7 +2125,7 @@ static void receive_active(struct launcher *launcher,
 	launcher->session_known = true;
 	launcher->active = message->active_id[0] != '\0';
 	launcher->locked = message->locked;
-	launcher->background_playing = message->background_playing;
+	launcher->status_bar = message->status_bar;
 	launcher->clock_presentation = message->clock_presentation;
 	launcher->bluetooth_prompt = message->bluetooth_prompt;
 	copy_message_text(launcher->active_title, message->title);
@@ -2023,7 +2134,7 @@ static void receive_active(struct launcher *launcher,
 	copy_message_text(launcher->active_centre, message->centre);
 	copy_message_text(launcher->active_right, message->right);
 	receive_reason(launcher, message->reason);
-	receive_battery(launcher, message);
+	receive_battery_notice(launcher, message);
 	if (!fplinux_launcher_clock_update(&launcher->ringing,
 					   message->clock_data))
 		fprintf(stderr, "fplinux-launcher: invalid clock ring\n");
@@ -2121,8 +2232,6 @@ static void ui_event(struct fplinux_ui *ui,
 		return;
 	} else if (fplinux_launcher_quick_settings_receive(
 			   &launcher->quick_settings, message)) {
-		if (message->type == FPLINUX_UI_SESSION_WIFI_STATUS)
-			update_wifi_glyph(launcher);
 		return;
 	} else if (fplinux_launcher_tasks_receive(&launcher->tasks, message)) {
 		return;
@@ -2263,16 +2372,21 @@ static struct fplinux_launcher_rect status_clock_line(struct launcher *launcher)
 
 static void create_view(struct launcher *launcher)
 {
+	static const char *const status_names[STATUS_GLYPH_COUNT] = {
+		[STATUS_WIFI] = "wifi",
+		[STATUS_ALARM] = "alarm",
+		[STATUS_PLAYBACK] = "music",
+	};
 	lv_obj_t *screen = fplinux_ui_canvas_object(launcher->canvas);
 	const struct fplinux_ui_theme *theme = launcher->theme;
 	const struct fplinux_ui_profile_spec *spec = launcher->spec;
 	const struct fplinux_launcher_frame *frame = &launcher->frame;
 	const void *lock =
 		fplinux_ui_glyph(launcher->ui, "lock", FPLINUX_UI_GLYPH_STATUS);
-	const void *music = fplinux_ui_glyph(launcher->ui, "music",
-					     FPLINUX_UI_GLYPH_STATUS);
-	const void *wifi =
-		fplinux_ui_glyph(launcher->ui, "wifi", FPLINUX_UI_GLYPH_STATUS);
+	int lock_x =
+		fplinux_launcher_centre(frame->width, spec->status_icon_size);
+	int time_width = text_width("00:00", theme->font);
+	int unknown_width = text_width("--:--", theme->font);
 	lv_obj_t *status_bar = fill(screen,
 				    (struct fplinux_launcher_rect){
 					    .width = frame->width,
@@ -2292,28 +2406,24 @@ static void create_view(struct launcher *launcher)
 				 FPLINUX_LAUNCHER_MARQUEE_PAUSE_MS);
 	lv_anim_set_repeat_count(&launcher->title_animation, 1);
 
-	/* The left slot shows the lock glyph while locked. */
-	if (lock)
-		launcher->lock_glyph = glyph(
-			status_bar, lock, fplinux_launcher_status_glyph(spec),
-			theme->bar_text);
-	if (music) {
-		struct fplinux_launcher_rect box =
-			fplinux_launcher_status_glyph(spec);
+	launcher->lock_glyph =
+		lock ? glyph(status_bar, lock,
+			     fplinux_launcher_status_glyph(spec, lock_x),
+			     theme->bar_text) :
+		       NULL;
+	for (int i = 0; i < STATUS_GLYPH_COUNT; ++i) {
+		const void *mask = fplinux_ui_glyph(
+			launcher->ui, status_names[i], FPLINUX_UI_GLYPH_STATUS);
 
-		box.x += spec->status_icon_size + spec->gap_small;
-		launcher->playback_glyph =
-			glyph(status_bar, music, box, theme->bar_text);
+		launcher->status_glyphs[i] =
+			mask ? glyph(status_bar, mask,
+				     fplinux_launcher_status_glyph(spec, 0),
+				     theme->bar_text) :
+			       NULL;
 	}
-	if (wifi) {
-		struct fplinux_launcher_rect box =
-			fplinux_launcher_status_glyph(spec);
-
-		box.x += 2 * (spec->status_icon_size + spec->gap_small);
-		launcher->wifi_glyph =
-			glyph(status_bar, wifi, box, theme->bar_text);
-		update_wifi_glyph(launcher);
-	}
+	/* Tabular digits and an unready clock reserve the same space. */
+	launcher->status_clock_width =
+		time_width > unknown_width ? time_width : unknown_width;
 	launcher->status_clock = label(status_bar, status_clock_line(launcher),
 				       theme->font, theme->bar_text, "");
 	lv_label_set_long_mode(launcher->status_clock, LV_LABEL_LONG_MODE_CLIP);
@@ -2336,8 +2446,6 @@ static void create_view(struct launcher *launcher)
 	schedule_clock(launcher);
 	if (launcher->paused)
 		lv_timer_pause(launcher->clock_timer);
-	/* No battery icon until the manager reports the level in ACTIVE. */
-	update_battery_icon(launcher);
 	render(launcher);
 }
 
@@ -2347,9 +2455,6 @@ static void resize_view(struct launcher *launcher)
 	lv_timer_delete(launcher->clock_timer);
 	lv_obj_clean(fplinux_ui_canvas_object(launcher->canvas));
 	launcher->body = NULL;
-	launcher->lock_glyph = NULL;
-	launcher->playback_glyph = NULL;
-	launcher->wifi_glyph = NULL;
 	memset(&launcher->battery_icon, 0, sizeof(launcher->battery_icon));
 	fplinux_launcher_frame(launcher->spec, fplinux_ui_width(launcher->ui),
 			       fplinux_ui_height(launcher->ui),
@@ -2372,7 +2477,7 @@ int main(int argc, char **argv)
 		.reported_view = FPLINUX_LAUNCHER_VIEW_HOME,
 		.visible = true,
 		.display = FPLINUX_UI_SESSION_DISPLAY_ON,
-		.battery = -1,
+		.status_bar.battery = -1,
 	};
 	enum fplinux_cli_result parsed = fplinux_cli_parse(&cli, argc, argv);
 	int result;
