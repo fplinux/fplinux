@@ -428,7 +428,7 @@ list took about 25 KB for its first 256.
    BufferedFile::Fast jar_buffer = buffered_file();
 -  const bool use_entry_cache = CacheJarEntries && enable_entry_cache();
 -
--  if (use_entry_cache && match_name != NULL && 
+-  if (use_entry_cache && match_name != NULL &&
 -      find_entry_from_cache(match_name)) {
 -    return true;
 -  }
@@ -467,7 +467,7 @@ list took about 25 KB for its first 256.
 +    const bool read_name = found_name_len == match_name_len;
  
      // Number of bytes to skip over the current entry
-     int skip_bytes = (int) (CENHDRSIZ + found_name_len + CENEXT(cenp) + 
+     int skip_bytes = (int) (CENHDRSIZ + found_name_len + CENEXT(cenp) +
 @@ -1252,28 +1331,8 @@
              != found_name_len) { // I/O error
            return false;
@@ -489,7 +489,7 @@ list took about 25 KB for its first 256.
 -        // iteration.
 -        cenp = (unsigned char *)raw_current_entry()->centralHeader;
 -
--        // we do length check again to handle caching case 
+-        // we do length check again to handle caching case
 -        if (found_name_len == match_name_len) {
 -          if (jvm_memcmp(found_name, match_name, match_name_len) == 0) {
 -            found = true;
@@ -506,14 +506,14 @@ list took about 25 KB for its first 256.
 -    NamedField id("entry_cache", true);
 -    visitor->do_oop(&id, entry_cache_offset(), true);
 -  }
--  { 
+-  {
 -    NamedField id("entry_cache_count", true);
 -    visitor->do_int(&id, entry_cache_count_offset(), true);
 +    NamedField id("entry_index", true);
 +    visitor->do_oop(&id, entry_index_offset(), true);
    }
  #endif
-   { 
+   {
 --- a/cldc/src/vm/share/utilities/Globals.hpp
 +++ b/cldc/src/vm/share/utilities/Globals.hpp
 @@ -328,8 +328,8 @@

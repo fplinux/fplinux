@@ -49,10 +49,10 @@ loaded at start-up alone took 1.4 percent fewer.
 +  }
 +
    void check_handler_target(Method *method, int target_bci JVM_TRAPS) {
-     check_stackmap_match(method, target_bci, SM_CHECK | SM_EXIST, 
+     check_stackmap_match(method, target_bci, SM_CHECK | SM_EXIST,
                           ve_target_bad_type JVM_NO_CHECK_AT_BOTTOM);
 @@ -112,6 +128,11 @@
-   void check_stackmap_match(Method *method, int target_bci, int flags, 
+   void check_stackmap_match(Method *method, int target_bci, int flags,
                              ErrorMsgTag err JVM_TRAPS);
  
 +  // The part of check_stackmap_match() that follows the search for the stack
