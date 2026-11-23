@@ -33,6 +33,7 @@ source="
 	fplinux-ui-lights.h
 	org.fplinux.files.desktop
 	ru.po
+	bn.po
 "
 builddir="$srcdir"
 
@@ -45,15 +46,19 @@ build() {
 		files-preview-catalog.c fplinux-desktop-entry.c fplinux-cli.c \
 		$(pkg-config --libs fplinux-ui) $LDFLAGS \
 		-Wl,--gc-sections -o fplinux-files
-	msgfmt --check --output-file=ru.mo ru.po
+	for _lang in ru bn; do
+		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
+	done
 }
 
 package() {
 	install -Dm755 "$builddir/fplinux-files" "$pkgdir/usr/bin/fplinux-files"
 	install -Dm644 "$srcdir/org.fplinux.files.desktop" \
 		"$pkgdir/usr/share/applications/org.fplinux.files.desktop"
-	install -Dm644 "$builddir/ru.mo" \
-		"$pkgdir/usr/share/locale/ru/LC_MESSAGES/org.fplinux.files.mo"
+	for _lang in ru bn; do
+		install -Dm644 "$builddir/$_lang.mo" \
+			"$pkgdir/usr/share/locale/$_lang/LC_MESSAGES/org.fplinux.files.mo"
+	done
 }
 
 sha512sums="
@@ -77,6 +82,7 @@ f306b2d14c6f47dc3c3c63ff7cd17e90bb6fec9f8b1a6f4cdf5a0fd7d12ce911653ba8bcf9f62153
 e3dc7972ad5068f253e8d25b40da0cb542750318bfe77b63b2eb37cac2f1717f0168c23c63000956dc5d09be3d0b5954b1509c9d6f864381dde2aade75b39ffa  fplinux-volumes.h
 fb71d098944d301398925f41659bd758c1ec616af5dc5fc080173191b4fd7f12f711caa1763e1b576cc52bd3cb3d41801c557acb8fde7f51cf76eb6e95338e1c  fplinux-ui-vibration.h
 13123de01cdb077ea9bed30daf64bf74ea9f129e640595df0560d5b6f5272fa80f857cd933aa10815d5f6b0367d73860a63cc1454e183032eb407edfaf302371  fplinux-ui-lights.h
-82242d24937f7d87a48c087a77670b4892d170e1f5b26ab074cb5c248cb4020a8ad664b0de8db38485ee8d1bd198b38f64ed68560f21592a578db97b11d2ece2  org.fplinux.files.desktop
+9274bdbd38c7f488a975d4dc55463cc57d7d8ef07b98d157d1165ddc8fadfc73353612a7764145ae26057c6d54fff0e5374926216585b74a65cb0e1c719c0391  org.fplinux.files.desktop
 ee309b8a96baf128c2c3cf5bb99868374560671d89a6a89bb511dad66933e6501bde1215ab51f0dd0445d3fb053fa232a7168a44d3d6decbeb7715cd1f31c351  ru.po
+0f48c031383c6a7e762d6b2672fa57d7ad8af5ad51de83e9626dd2eaf59d230f6a186ea953a49d8be42056be169bacf59e56971ded05ee50cf39a799492765cb  bn.po
 "

@@ -1,6 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "fplinux-status-screen.h"
 
+#ifdef FPLINUX_TEXT_SHAPING
+#include <fplinux/fplinux-text-shaping.h>
+
+#include "fplinux-utf8.h"
+#endif
+
 struct painter {
 	const struct fplinux_status_canvas *canvas;
 	uint16_t background;
@@ -114,6 +120,73 @@ static unsigned int advance(const struct fplinux_status_font *font,
 	return value > 0 ? (unsigned int)(value + 8) >> 4 : 0;
 }
 
+#ifdef FPLINUX_TEXT_SHAPING
+static bool shape_run(const struct fplinux_status_font *font, const char *first,
+		      const char *end, struct fplinux_text_run *run)
+{
+	const unsigned char *cursor = (const unsigned char *)first;
+	const unsigned char *limit = (const unsigned char *)end;
+	const unsigned char *before;
+	uint32_t letter;
+
+	if (cursor == limit || *cursor < 0x80 ||
+	    !fplinux_utf8_next(&cursor, limit, &letter) ||
+	    !fplinux_text_is_shaped(letter))
+		return false;
+	do {
+		before = cursor;
+	} while (fplinux_utf8_next(&cursor, limit, &letter) &&
+		 fplinux_text_is_run_char(letter));
+	return fplinux_text_shape_utf8(first,
+				       (size_t)((const char *)before - first),
+				       fplinux_text_size(font->line_height),
+				       run);
+}
+
+struct shaped_paint {
+	const struct painter *painter;
+	int x, baseline, left, top, right, bottom;
+	uint16_t colour;
+};
+
+static void draw_shaped_glyph(const struct fplinux_text_bitmap *bitmap,
+			      void *context)
+{
+	const struct shaped_paint *draw = context;
+	int x = draw->x + bitmap->left;
+	int y = draw->baseline - bitmap->top;
+
+	for (unsigned int row = 0; row < bitmap->rows; ++row) {
+		int py = y + (int)row;
+
+		if (py < draw->top || py >= draw->bottom)
+			continue;
+		for (unsigned int col = 0; col < bitmap->width; ++col) {
+			int px = x + (int)col;
+			uint8_t alpha =
+				bitmap->pixels[row * bitmap->stride + col];
+
+			if (alpha && px >= draw->left && px < draw->right) {
+				const struct fplinux_status_canvas *canvas =
+					draw->painter->canvas;
+				uint16_t background =
+					canvas->pixel ?
+						canvas->pixel(canvas->context,
+							      (uint32_t)px,
+							      (uint32_t)py) :
+						draw->painter->background;
+
+				fill(draw->painter, (uint32_t)px, (uint32_t)py,
+				     1, 1,
+				     fplinux_status_blend(draw->colour,
+							  background, alpha,
+							  255));
+			}
+		}
+	}
+}
+#endif
+
 static unsigned int span_width(const struct fplinux_status_font *font,
 			       const char *first, const char *end)
 {
@@ -121,6 +194,16 @@ static unsigned int span_width(const struct fplinux_status_font *font,
 	const char *s = first;
 
 	while (s < end) {
+#ifdef FPLINUX_TEXT_SHAPING
+		struct fplinux_text_run run;
+
+		if (shape_run(font, s, end, &run)) {
+			width += (unsigned int)run.advance;
+			s += run.length;
+			fplinux_text_run_release(&run);
+			continue;
+		}
+#endif
 		unsigned int glyph = next_glyph(font, &s);
 		const char *next = s;
 		unsigned int following = s < end ? next_glyph(font, &next) :
@@ -139,6 +222,35 @@ static void draw_span(const struct painter *p,
 	const char *s = first;
 
 	while (s < end) {
+#ifdef FPLINUX_TEXT_SHAPING
+		struct fplinux_text_run run;
+
+		if (shape_run(font, s, end, &run)) {
+			struct shaped_paint draw = {
+				.painter = p,
+				.left = left,
+				.top = top,
+				.right = right,
+				.bottom = bottom,
+				.colour = colour,
+			};
+			int baseline = y + (int)fplinux_text_baseline(
+						   font->line_height,
+						   font->line_height -
+							   font->base_line);
+
+			for (size_t i = 0; i < run.count; ++i) {
+				draw.x = x + run.glyphs[i].x;
+				draw.baseline = baseline - run.glyphs[i].y;
+				fplinux_text_bitmap(&run, run.glyphs[i].id,
+						    draw_shaped_glyph, &draw);
+			}
+			x += run.advance;
+			s += run.length;
+			fplinux_text_run_release(&run);
+			continue;
+		}
+#endif
 		unsigned int index = next_glyph(font, &s);
 		const struct fplinux_status_glyph *glyph = &font->glyphs[index];
 		int gx = x + glyph->ofs_x;
@@ -179,6 +291,63 @@ unsigned int fplinux_status_text_width(const struct fplinux_status_font *font,
 	while (*end)
 		++end;
 	return span_width(font, text, end);
+}
+
+size_t
+fplinux_status_text_previous_break(const struct fplinux_status_font *font,
+				   const char *text, size_t length)
+{
+	size_t cut = length;
+
+	while (cut && ((unsigned char)text[--cut] & 0xc0) == 0x80)
+		;
+#ifdef FPLINUX_TEXT_SHAPING
+	size_t start = cut;
+
+	while (start) {
+		size_t previous = start;
+		const unsigned char *cursor;
+		uint32_t letter;
+
+		do {
+			--previous;
+		} while (previous &&
+			 ((unsigned char)text[previous] & 0xc0) == 0x80);
+		cursor = (const unsigned char *)text + previous;
+		if (!fplinux_utf8_next(&cursor,
+				       (const unsigned char *)text + start,
+				       &letter) ||
+		    !fplinux_text_is_run_char(letter))
+			break;
+		start = previous;
+	}
+
+	while (start < length) {
+		struct fplinux_text_run run;
+		size_t boundary = start;
+
+		if (!shape_run(font, text + start, text + length, &run))
+			break;
+		if (run.length <= cut - start) {
+			start += run.length;
+			fplinux_text_run_release(&run);
+			continue;
+		}
+		for (size_t i = 1; i < run.count; ++i) {
+			if (start + run.glyphs[i].cluster > cut)
+				break;
+			if (run.glyphs[i].cluster !=
+				    run.glyphs[i - 1].cluster &&
+			    !run.glyphs[i].unsafe)
+				boundary = start + run.glyphs[i].cluster;
+		}
+		fplinux_text_run_release(&run);
+		return boundary;
+	}
+#else
+	(void)font;
+#endif
+	return cut;
 }
 
 void fplinux_status_text_draw(const struct fplinux_status_canvas *canvas,
@@ -418,6 +587,16 @@ static void surface_fill(void *context, uint32_t x, uint32_t y, uint32_t width,
 	}
 }
 
+static uint16_t surface_pixel(void *context, uint32_t x, uint32_t y)
+{
+	const struct fplinux_status_surface *surface = context;
+	const uint16_t *pixels =
+		(const uint16_t *)((const uint8_t *)surface->pixels +
+				   (size_t)y * surface->stride_bytes);
+
+	return pixels[x];
+}
+
 int fplinux_status_surface_canvas(struct fplinux_status_canvas *canvas,
 				  struct fplinux_status_surface *surface)
 {
@@ -433,6 +612,7 @@ int fplinux_status_surface_canvas(struct fplinux_status_canvas *canvas,
 	canvas->context = surface;
 	canvas->fill = surface_fill;
 	canvas->present = NULL;
+	canvas->pixel = surface_pixel;
 	return 0;
 }
 

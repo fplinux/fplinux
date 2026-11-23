@@ -2,6 +2,7 @@
 Type=Application
 Name=Notes
 Name[ru]=Заметки
+Name[bn]=নোট
 Exec=/usr/bin/fplinux-notes
 Icon=org.fplinux.notes
 Categories=Utility;TextEditor;

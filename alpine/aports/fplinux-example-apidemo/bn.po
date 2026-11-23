@@ -1,0 +1,1842 @@
+# Bangla translation of the FPLinux example-apidemo.
+msgid ""
+msgstr ""
+"Project-Id-Version: fplinux-example-apidemo\n"
+"Last-Translator: FPLinux contributors <fplinux@example.invalid>\n"
+"PO-Revision-Date: 2026-11-23 09:01+0500\n"
+"Language-Team: Bangla\n"
+"Language: bn\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#. TRANSLATORS: %1$s is a C function, %2$s an errno name and %3$s
+#. * its English description.
+#, c-format
+msgid "%1$s failed: %2$s (%3$s)."
+msgstr "%1$s করা যায়নি: %2$s (%3$s)।"
+
+#. TRANSLATORS: %1$s is a field of the theme, %2$d pixels.
+#, c-format
+msgid "%1$s, lines of %2$d px"
+msgstr "%1$s, প্রতি লাইন %2$d পিক্সেল"
+
+#, c-format
+msgid "%1$s: the text does not suit %2$s. Clear it and try again."
+msgstr "%1$s: লেখাটি %2$s-এর উপযোগী নয়। মুছে আবার চেষ্টা করুন।"
+
+#, c-format
+msgid ""
+"%1$u character:\n"
+"%2$s"
+msgid_plural ""
+"%1$u characters:\n"
+"%2$s"
+msgstr[0] "%1$uটি অক্ষর:\n%2$s"
+msgstr[1] "%1$uটি অক্ষর:\n%2$s"
+
+#, c-format
+msgid "%d command"
+msgid_plural "%d commands"
+msgstr[0] "%dটি কমান্ড"
+msgstr[1] "%dটি কমান্ড"
+
+#, c-format
+msgid "%d file"
+msgid_plural "%d files"
+msgstr[0] "%dটি ফাইল"
+msgstr[1] "%dটি ফাইল"
+
+#. TRANSLATORS: a size in pixels.
+#, c-format
+msgid "%d px"
+msgstr "%d পিক্সেল"
+
+#. TRANSLATORS: width x height in pixels.
+#, c-format
+msgid "%d × %d px"
+msgstr "%d × %d পিক্সেল"
+
+#, c-format
+msgid "%ld ms"
+msgstr "%ld মিলিসেকেন্ড"
+
+#, c-format
+msgid "%s has no number to call."
+msgstr "%s-এর কোনো ফোন নম্বর নেই।"
+
+#, c-format
+msgid "%s: “%s”"
+msgstr "%s: “%s”"
+
+#, c-format
+msgid "%u Hz"
+msgstr "%u Hz"
+
+#, c-format
+msgid "%zu row is marked."
+msgid_plural "%zu rows are marked."
+msgstr[0] "%zuটি সারিতে চিহ্ন দেওয়া হয়েছে।"
+msgstr[1] "%zuটি সারিতে চিহ্ন দেওয়া হয়েছে।"
+
+#, c-format
+msgid "%zu: %s"
+msgstr "%zu: %s"
+
+#, c-format
+msgid "%zu: %s, hidden"
+msgstr "%zu: %s, লুকানো"
+
+msgid "0–10, step 1"
+msgstr "0–10, ধাপ 1"
+
+msgid "0–1000, step 50"
+msgstr "0–1000, ধাপ 50"
+
+msgid "1 s pulse"
+msgstr "1 সেকেন্ডের স্পন্দন"
+
+msgid "10 new messages"
+msgstr "10টি নতুন বার্তা"
+
+msgid "100 ms pulse"
+msgstr "100 মিলিসেকেন্ডের স্পন্দন"
+
+msgid "30 August 2026, 14:05:"
+msgstr "30 আগস্ট 2026, 14:05:"
+
+msgid "A HELP command always goes to the options menu, so the left soft key shows Options even though Help is the only command there."
+msgstr "HELP কমান্ড সব সময় বিকল্প মেনুতে থাকে। তাই সেখানে শুধু সহায়তা থাকলেও বাঁ পাশের বোতামে ‘বিকল্প’ দেখা যায়।"
+
+msgid "A HELP command opens the application's own help, such as this alert."
+msgstr "HELP কমান্ড অ্যাপের নিজস্ব সহায়তা খোলে, যেমন এই বার্তাটি।"
+
+msgid "A NULL label shows the type's word in the system language. ITEM and SCREEN commands need their own."
+msgstr "লেবেল NULL হলে কমান্ডের ধরনের নাম সিস্টেমের ভাষায় দেখা যায়। ITEM ও SCREEN কমান্ডের জন্য নিজস্ব লেবেল দিতে হয়।"
+
+msgid "A colour photo"
+msgstr "রঙিন ছবি"
+
+msgid "A label alone"
+msgstr "শুধু লেবেল"
+
+#, c-format
+msgid "A message to %s."
+msgstr "%s-এর জন্য একটি বার্তা।"
+
+msgid "A profile this demo does not know"
+msgstr "এই নমুনায় অপরিচিত একটি প্রোফাইল"
+
+msgid ""
+"A read-only text box shows a long text, such as a licence or a message, without a caret, a mode or a counter.\n"
+"\n"
+"Up and Down scroll it by a line, Left and Right by a page. The scroll indicator at the right shows where you are.\n"
+"\n"
+"The right soft key stays Back: there is no Clear, because nothing can be typed. OK starts no new line.\n"
+"\n"
+"The application can still replace the text with fplinux_ui_text_box_set(), for example when a new message arrives.\n"
+"\n"
+"Give the box FPLINUX_UI_TEXT_UNEDITABLE with fplinux_ui_text_box_set_constraint(), added with | to any type.\n"
+"\n"
+"This is the end of the text."
+msgstr "কেবল পড়ার লেখার ঘরে লাইসেন্স বা বার্তার মতো দীর্ঘ লেখা দেখা যায়। এতে কার্সর, লেখার মোড বা অক্ষরের হিসাব থাকে না।\n\nওপর ও নিচের বোতামে এক লাইন, বাঁ ও ডান বোতামে এক পৃষ্ঠা করে সরুন। ডানের সূচকটি লেখার মধ্যে আপনার অবস্থান দেখায়।\n\nডান পাশের বোতামে ‘ফিরুন’ থাকে। কিছু লেখা যায় না বলে ‘মুছুন’ নেই এবং OK নতুন লাইন শুরু করে না।\n\nনতুন বার্তা এলে অ্যাপ fplinux_ui_text_box_set() দিয়ে লেখা বদলাতে পারে।\n\nfplinux_ui_text_box_set_constraint() ব্যবহার করে যেকোনো ধরনের সঙ্গে | দিয়ে FPLINUX_UI_TEXT_UNEDITABLE যোগ করুন।\n\nলেখা শেষ।"
+
+msgid "A string item shows a label above its text."
+msgstr "একটি লেখার আইটেম তার লেখার ওপর লেবেল দেখায়।"
+
+msgid "A string item wraps its text onto as many lines as it needs. When the form is taller than the screen, Up and Down scroll it by a line, since no item here takes the focus. Nothing is cut and nothing moves."
+msgstr "লেখার আইটেমটি প্রয়োজনমতো কয়েক লাইনে ভাগ হয়। ফর্মটি পর্দার চেয়ে লম্বা হলে ওপর ও নিচের বোতামে এক লাইন করে সরবে, কারণ এখানে কোনো আইটেম ফোকাস নেয় না। লেখা কাটা যায় না বা জায়গা বদলায় না।"
+
+msgid "A system glyph"
+msgstr "সিস্টেমের প্রতীক"
+
+msgid "A text alone, without a label."
+msgstr "লেবেল ছাড়া শুধু লেখা।"
+
+msgid "A text box takes several lines. OK starts a new one."
+msgstr "লেখার ঘরে একাধিক লাইন থাকে। OK চাপলে নতুন লাইন শুরু হয়।"
+
+msgid "A theme this demo does not know."
+msgstr "এই নমুনায় অপরিচিত থিম।"
+
+msgid "A timerfd expires every second; fplinux_ui_watch_fd() adds it to the event loop with POLLIN. Unlike LVGL timers, the watch keeps running while the application is hidden."
+msgstr "প্রতি সেকেন্ডে timerfd-এর মেয়াদ ফুরায়। fplinux_ui_watch_fd() একে POLLIN দিয়ে ইভেন্ট লুপে যোগ করে। অ্যাপ লুকানো থাকলেও পর্যবেক্ষণ চলে, LVGL টাইমার তখন থেমে যায়।"
+
+msgid "API Demos"
+msgstr "API নমুনা"
+
+msgid "Actions, menus and progress"
+msgstr "কাজ, মেনু ও অগ্রগতি"
+
+msgid "Activate links and change button actions"
+msgstr "লিংক খুলুন ও বোতামের কাজ বদলান"
+
+msgid "Add"
+msgstr "যোগ করুন"
+
+msgid "Add a new item"
+msgstr "নতুন আইটেম যোগ করুন"
+
+msgid "Add and remove"
+msgstr "যোগ ও অপসারণ"
+
+msgid "Add icons"
+msgstr "আইকন যোগ করুন"
+
+msgid "Add second field"
+msgstr "দ্বিতীয় ঘর যোগ করুন"
+
+msgid "Adjust a value and run progress"
+msgstr "মান বদলান ও অগ্রগতি চালান"
+
+msgid "Alert"
+msgstr "বার্তা"
+
+msgid "An LVGL timer updates this screen ten times a second. It pauses while the application is hidden and is deleted on Back, so that an idle application never wakes up."
+msgstr "LVGL টাইমার এই পর্দা প্রতি সেকেন্ডে দশবার হালনাগাদ করে। অ্যাপ লুকানো থাকলে টাইমার থামে। ‘ফিরুন’ চাপলে টাইমার মুছে যায়, তাই নিষ্ক্রিয় অ্যাপ আর জেগে ওঠে না।"
+
+msgid "An alarm is set"
+msgstr "অ্যালার্ম সেট করা আছে"
+
+msgid "An alpha-only shape"
+msgstr "শুধু আলফা চ্যানেলের আকৃতি"
+
+msgid "An application without an icon"
+msgstr "আইকন ছাড়া অ্যাপ"
+
+msgid "An application would leave here, with fplinux_ui_back()."
+msgstr "এখানে অ্যাপ fplinux_ui_back() দিয়ে বের হতো।"
+
+msgid "Anna"
+msgstr "আনা"
+
+msgid "Any text"
+msgstr "যেকোনো লেখা"
+
+msgid "Any text, no limit"
+msgstr "যেকোনো লেখা, সীমা নেই"
+
+msgid "Appearance"
+msgstr "চেহারা"
+
+msgid "Append"
+msgstr "শেষে যোগ করুন"
+
+msgid "Apple"
+msgstr "আপেল"
+
+msgid "Back"
+msgstr "ফিরুন"
+
+msgid "Back has priority 0 and takes the right soft key. Exit, priority 3, goes to the menu, last."
+msgstr "‘ফিরুন’-এর অগ্রাধিকার 0, তাই এটি ডান পাশের বোতামে থাকে। অগ্রাধিকার 3-এর ‘বের হন’ মেনুর শেষে থাকে।"
+
+msgid "Back to the catalogue"
+msgstr "অ্যাপের তালিকায় ফিরুন"
+
+msgid "Background"
+msgstr "পেছনে"
+
+msgid "Background playback"
+msgstr "পেছনে বাজানো"
+
+msgid "Banana"
+msgstr "কলা"
+
+msgid "Bells"
+msgstr "ঘণ্টা"
+
+msgid "Birthday"
+msgstr "জন্মদিন"
+
+msgid "Body text: rows, values, dialogs. Aa Бб Ёё 0123 № € ₽ ✓ ← ↑ → ↓"
+msgstr "মূল লেখা: সারি, মান ও ডায়ালগ। Aa Бб Ёё 0123 № € ₽ ✓ ← ↑ → ↓"
+
+msgid "Boris"
+msgstr "বরিস"
+
+msgid "Brightness"
+msgstr "উজ্জ্বলতা"
+
+msgid "Browse and change a large inbox"
+msgstr "বড় ইনবক্স দেখুন ও বদলান"
+
+msgid "Call"
+msgstr "কল করুন"
+
+msgid "Call support"
+msgstr "সহায়তা কেন্দ্রে কল করুন"
+
+#, c-format
+msgid ""
+"Calling %s.\n"
+"The item listener received index %zu."
+msgstr "%s-কে কল করা হচ্ছে।\nআইটেম লিসেনার %zu সূচক পেয়েছে।"
+
+#, c-format
+msgid ""
+"Calling %s.\n"
+"The item listener received item %zu."
+msgstr "%s-কে কল করা হচ্ছে।\nআইটেম লিসেনার %zu নম্বর আইটেম পেয়েছে।"
+
+msgid "Calls off"
+msgstr "কল বন্ধ"
+
+msgid "Calls on"
+msgstr "কল চালু"
+
+msgid "Cancel chosen"
+msgstr "বাছাই বাতিল"
+
+msgid "Cancelled"
+msgstr "বাতিল হয়েছে"
+
+msgid "Cancelled: the callback received FPLINUX_UI_MENU_CANCELLED."
+msgstr "বাতিল হয়েছে। কলব্যাক FPLINUX_UI_MENU_CANCELLED পেয়েছে।"
+
+msgid "Canvas fields"
+msgstr "ক্যানভাসের ঘর"
+
+msgid "Change"
+msgstr "বদলান"
+
+msgid "Change a field type, mask or editability"
+msgstr "ঘরের ধরন, লেখা লুকানো বা সম্পাদনার অনুমতি বদলান"
+
+msgid "Change available actions while shown"
+msgstr "দেখানোর সময় উপলভ্য কাজ বদলান"
+
+msgid "Change labels and explanatory text"
+msgstr "লেবেল ও ব্যাখ্যা বদলান"
+
+msgid "Change legends and toggle full screen"
+msgstr "বোতামের লেখা বদলান ও পূর্ণ পর্দায় যান"
+
+msgid "Change listener"
+msgstr "পরিবর্তনের লিসেনার"
+
+msgid "Change row values, details and icons"
+msgstr "সারির মান, বিবরণ ও আইকন বদলান"
+
+msgid "Change the button"
+msgstr "বোতাম বদলান"
+
+#, c-format
+msgid "Changed %d time."
+msgid_plural "Changed %d times."
+msgstr[0] "%d বার বদলেছে।"
+msgstr[1] "%d বার বদলেছে।"
+
+msgid "Changing items"
+msgstr "আইটেম বদলানো"
+
+msgid "Changing rows"
+msgstr "সারি বদলানো"
+
+msgid "Changing the type"
+msgstr "ধরন বদলানো"
+
+msgid "Channels"
+msgstr "চ্যানেল"
+
+msgid "Cheese"
+msgstr "চিজ"
+
+msgid "Cherry"
+msgstr "চেরি"
+
+msgid "Chime"
+msgstr "ঘণ্টাধ্বনি"
+
+msgid "Choices"
+msgstr "বাছাই"
+
+msgid "Choose Stay, Leave or Cancel"
+msgstr "‘থাকুন’, ‘বের হন’ বা ‘বাতিল’ বাছুন"
+
+msgid "Choose a kind, then Show to open its message."
+msgstr "ধরন বেছে ‘দেখান’ চাপলে বার্তাটি খুলবে।"
+
+msgid "Choose a pattern, then Play. Stop, Back or Home stops vibration."
+msgstr "ধরন বেছে ‘চালান’ চাপুন। ‘থামান’, ‘ফিরুন’ বা মূল পর্দার বোতাম চাপলে কম্পন থামবে।"
+
+msgid "Choose all toppings"
+msgstr "উপরের উপকরণগুলো বাছুন"
+
+msgid "Choose an action and return through Help"
+msgstr "একটি কাজ বাছুন, তারপর সহায়তা থেকে ফিরুন"
+
+msgid "Choose one row"
+msgstr "একটি সারি বাছুন"
+
+msgid "Choose size, toppings and crust"
+msgstr "আকার, উপরের উপকরণ ও পিৎজার রুটি বাছুন"
+
+msgid "Choose, mark and change rows"
+msgstr "সারি বাছুন, চিহ্ন দিন ও বদলান"
+
+msgid "Choose, play and stop a vibration pattern"
+msgstr "কম্পনের ধরন বাছুন, চালান ও থামান"
+
+msgid "Chosen"
+msgstr "বাছা হয়েছে"
+
+#, c-format
+msgid "Chosen: %s, action %d."
+msgstr "বাছা হয়েছে: %s, কাজ %d।"
+
+msgid "Clara"
+msgstr "ক্লারা"
+
+msgid "Classic"
+msgstr "প্রচলিত"
+
+msgid "Clear"
+msgstr "মুছুন"
+
+#. TRANSLATORS: two meanings of one English word, kept apart by
+#. * their msgctxt: a soft-key word and the weather.
+msgctxt "soft key"
+msgid "Clear"
+msgstr "মুছুন"
+
+msgctxt "weather"
+msgid "Clear"
+msgstr "মেঘমুক্ত"
+
+msgid "Clear all"
+msgstr "সব মুছুন"
+
+msgid "Clear text"
+msgstr "লেখা মুছুন"
+
+msgid "Close"
+msgstr "বন্ধ"
+
+msgid "Closing"
+msgstr "বন্ধ হচ্ছে"
+
+msgid "Colours, fonts and images"
+msgstr "রং, ফন্ট ও ছবি"
+
+msgid "Command"
+msgstr "কমান্ড"
+
+msgid "Command types"
+msgstr "কমান্ডের ধরন"
+
+msgid "Commands and dialogs"
+msgstr "কমান্ড ও ডায়ালগ"
+
+msgid "Compare memory, the file and confirmed saving"
+msgstr "মেমরি, ফাইল ও নিশ্চিত সংরক্ষণের তুলনা করুন"
+
+msgid "Compare the current theme roles"
+msgstr "বর্তমান থিমের রঙের ভূমিকা তুলনা করুন"
+
+#, c-format
+msgid "Completed frames: %u"
+msgstr "সম্পন্ন ফ্রেম: %u"
+
+#, c-format
+msgid "Completed: %u%%"
+msgstr "সম্পন্ন: %u%%"
+
+msgid "Confirmation"
+msgstr "নিশ্চিতকরণ"
+
+msgid "Content sizes"
+msgstr "বিষয়বস্তুর আকার"
+
+msgid "Control a tone and inspect queued audio"
+msgstr "সুর চালান ও অপেক্ষায় থাকা অডিও দেখুন"
+
+msgid "Copy the address"
+msgstr "ঠিকানা কপি করুন"
+
+msgid "Count"
+msgstr "সংখ্যা"
+
+msgid "Count marks"
+msgstr "চিহ্ন গুনুন"
+
+msgid "Crust"
+msgstr "পিৎজার রুটি"
+
+msgid "D-pad: move"
+msgstr "দিকনির্দেশক বোতাম: সরান"
+
+msgid "Dark"
+msgstr "গাঢ়"
+
+msgid "Data and language"
+msgstr "ডেটা ও ভাষা"
+
+msgid "Date"
+msgstr "তারিখ"
+
+msgid "Date and time"
+msgstr "তারিখ ও সময়"
+
+msgid "Dates"
+msgstr "তারিখ"
+
+msgid "Dates and times"
+msgstr "তারিখ ও সময়"
+
+msgid "Decimal number"
+msgstr "দশমিক সংখ্যা"
+
+msgid "Decoration only, never text"
+msgstr "শুধু সাজসজ্জা, লেখা নয়"
+
+msgid "Delete"
+msgstr "মুছুন"
+
+msgid "Delete all"
+msgstr "সব মুছুন"
+
+msgid "Delete first"
+msgstr "প্রথমটি মুছুন"
+
+msgid "Delete last"
+msgstr "শেষটি মুছুন"
+
+msgid "Delete last row"
+msgstr "শেষ সারি মুছুন"
+
+msgid "Delete stored data"
+msgstr "সংরক্ষিত ডেটা মুছুন"
+
+msgid "Details"
+msgstr "বিবরণ"
+
+msgid "Dialogs, the options menu, the symbol grid"
+msgstr "ডায়ালগ, বিকল্প মেনু ও প্রতীকের ছক"
+
+msgid "Dimming below a modal"
+msgstr "ডায়ালগের পেছনের অংশ ম্লান"
+
+msgid "Direct drawing"
+msgstr "সরাসরি আঁকা"
+
+msgid "Display numbers in the system language"
+msgstr "সিস্টেমের ভাষায় সংখ্যা দেখান"
+
+msgid "Display settings"
+msgstr "পর্দার সেটিংস"
+
+msgid "Dividers, unfocused frames, tracks"
+msgstr "বিভাজক, ফোকাস ছাড়া ফ্রেম ও স্লাইডারের রেখা"
+
+msgid "Dmitry"
+msgstr "দিমিত্রি"
+
+msgid "Draw and clear cells with the keypad"
+msgstr "বোতাম দিয়ে ঘর আঁকুন ও মুছুন"
+
+msgid "Draw and handle keys"
+msgstr "আঁকুন ও বোতামের সংকেত সামলান"
+
+msgid "Draw directly into the visible buffer"
+msgstr "দৃশ্যমান বাফারে সরাসরি আঁকুন"
+
+msgid "Draw without a title and use Back"
+msgstr "শিরোনাম ছাড়া আঁকুন ও ‘ফিরুন’ ব্যবহার করুন"
+
+msgid "Duration"
+msgstr "সময়সীমা"
+
+#, c-format
+msgid "Duration: %u s"
+msgstr "সময়সীমা: %u সেকেন্ড"
+
+msgid "Each command shows its glyph in the options menu. Rename uses the same editing glyph as Edit."
+msgstr "বিকল্প মেনুতে প্রতিটি কমান্ডের প্রতীক দেখা যায়। ‘নাম বদলান’ ও ‘সম্পাদনা’-তে একই সম্পাদনার প্রতীক থাকে।"
+
+msgid "Edit"
+msgstr "সম্পাদনা"
+
+msgid "Edit a date, time and elapsed duration"
+msgstr "তারিখ, সময় ও পেরোনো সময় বদলান"
+
+msgid "Edit fields and complete a form"
+msgstr "ঘরগুলো বদলে ফর্ম পূরণ করুন"
+
+msgid "Edit several lines with a character limit"
+msgstr "অক্ষরসীমার মধ্যে কয়েক লাইন বদলান"
+
+msgid "Edit the window title, then Send. The system receives the title; the application's own screen title stays separate."
+msgstr "উইন্ডোর শিরোনাম বদলে ‘পাঠান’ চাপুন। সিস্টেম নতুন শিরোনাম পায়, অ্যাপের নিজস্ব পর্দার শিরোনাম আলাদা থাকে।"
+
+msgid "Empty ID"
+msgstr "খালি ID"
+
+msgid "End fplinux_ui_run() without a CLOSE event? Applications use this after a fatal error."
+msgstr "CLOSE ইভেন্ট ছাড়াই fplinux_ui_run() শেষ করবেন? গুরুতর ত্রুটি হলে অ্যাপ এভাবে বন্ধ হয়।"
+
+msgid "Enter text, numbers, passwords and a PIN"
+msgstr "লেখা, সংখ্যা, পাসওয়ার্ড ও PIN দিন"
+
+msgid "Erase"
+msgstr "মুছে ফেলুন"
+
+msgid "Error"
+msgstr "ত্রুটি"
+
+msgid "Eva"
+msgstr "ইভা"
+
+msgid "Exclusive list"
+msgstr "একটি বাছাইয়ের তালিকা"
+
+msgid "Exit"
+msgstr "বের হন"
+
+msgid "Finished"
+msgstr "শেষ"
+
+msgid "Fit photos, shapes and glyphs in a form"
+msgstr "ফর্মে ছবি, আকৃতি ও প্রতীক মাপসই করুন"
+
+msgid "Focus"
+msgstr "ফোকাস"
+
+msgid "Focus rings, gauges, spinners, scrolling"
+msgstr "ফোকাসের বৃত্ত, পরিমাপক, ঘূর্ণি ও স্ক্রল"
+
+msgid "Focus the last"
+msgstr "শেষটিতে ফোকাস দিন"
+
+msgid "Foreground"
+msgstr "পর্দায়"
+
+msgid "Forget number"
+msgstr "নম্বর মুছুন"
+
+msgid "Form"
+msgstr "ফর্ম"
+
+msgid "Form images"
+msgstr "ফর্মে ছবি"
+
+msgid "Format fixed and current dates"
+msgstr "নির্দিষ্ট ও বর্তমান তারিখ বিভিন্নভাবে দেখান"
+
+msgid "Forms and text"
+msgstr "ফর্ম ও লেখা"
+
+msgid "Full repaint"
+msgstr "পুরোটা আবার আঁকা"
+
+msgid "Full screen"
+msgstr "পূর্ণ পর্দা"
+
+msgid "Full screen / normal"
+msgstr "পূর্ণ পর্দা / সাধারণ"
+
+msgid "Gauges"
+msgstr "পরিমাপক"
+
+msgid "Give it a command"
+msgstr "একটি কমান্ড দিন"
+
+msgid "Grape"
+msgstr "আঙুর"
+
+msgid "Graphics and input"
+msgstr "চিত্র ও ইনপুট"
+
+msgid "HYPERLINK without commands"
+msgstr "কমান্ড ছাড়া HYPERLINK"
+
+msgid "Handle text input on a Canvas"
+msgstr "ক্যানভাসে লেখা নেওয়া"
+
+msgid "Heartbeat"
+msgstr "স্পন্দন"
+
+msgid "Hello"
+msgstr "স্বাগতম"
+
+msgid "Help"
+msgstr "সহায়তা"
+
+msgid "Help command"
+msgstr "সহায়তার কমান্ড"
+
+#. TRANSLATORS: how often the application was hidden and shown.
+#, c-format
+msgid "Hidden %u times, shown %u times"
+msgstr "লুকানো হয়েছে %u বার, দেখানো হয়েছে %u বার"
+
+msgid "Hide"
+msgstr "লুকান"
+
+msgid "Hide the text"
+msgstr "লেখা লুকান"
+
+msgid "Home"
+msgstr "মূল পর্দা"
+
+msgid "How to try frames"
+msgstr "ফ্রেম পরীক্ষা করার উপায়"
+
+msgid "ID with /"
+msgstr "ID-তে /"
+
+msgid "Image button"
+msgstr "ছবির বোতাম"
+
+msgid "Image link"
+msgstr "ছবির লিংক"
+
+msgid "Images"
+msgstr "ছবি"
+
+msgid "In memory"
+msgstr "মেমরিতে"
+
+#, c-format
+msgid "Index %zu is no longer marked."
+msgstr "%zu সূচকের চিহ্ন সরানো হয়েছে।"
+
+#, c-format
+msgid "Index %zu is still marked: an EXCLUSIVE list ignores unmarking."
+msgstr "%zu সূচকে এখনো চিহ্ন আছে। EXCLUSIVE তালিকায় চিহ্ন সরানো যায় না।"
+
+#, c-format
+msgid "Index %zu, size %zu."
+msgstr "সূচক %zu, আকার %zu।"
+
+#, c-format
+msgid "Index %zu: %s."
+msgstr "সূচক %zu: %s।"
+
+#, c-format
+msgid ""
+"Index %zu: %s.\n"
+"OK on the marked row is reported too."
+msgstr "সূচক %zu: %s।\nচিহ্নিত সারিতে OK চাপলেও জানানো হয়।"
+
+msgid "Information"
+msgstr "তথ্য"
+
+msgid "Information about something"
+msgstr "কোনো বিষয়ের তথ্য"
+
+msgid "Insert"
+msgstr "যোগ করুন"
+
+msgid "Insert and delete without losing focus"
+msgstr "ফোকাস রেখেই ঢোকান ও মুছুন"
+
+msgid "Insert at the top"
+msgstr "শুরুতে ঢোকান"
+
+msgid "Insert first"
+msgstr "প্রথমে ঢোকান"
+
+msgid "Insert here"
+msgstr "এখানে ঢোকান"
+
+msgid "Insert sample"
+msgstr "নমুনা ঢোকান"
+
+msgid "Inspect the active screen profile"
+msgstr "চলতি পর্দার প্রোফাইল দেখুন"
+
+msgid "Integer"
+msgstr "পূর্ণ গুণিতক"
+
+msgid "Interrupted painting"
+msgstr "আঁকা থামানো হয়েছে"
+
+msgid "Into 8 bytes"
+msgstr "8 বাইটের মধ্যে"
+
+msgid "It looks plain until it has a command."
+msgstr "কমান্ড যোগ করার আগে সাধারণ লেখার মতো থাকে।"
+
+msgid "It never takes the focus."
+msgstr "এটি ফোকাস নেয় না।"
+
+msgid "Item"
+msgstr "আইটেম"
+
+#, c-format
+msgid "Item %d"
+msgstr "আইটেম %d"
+
+#, c-format
+msgid ""
+"Item %zu ran “%s”.\n"
+"get_focus() = %s"
+msgstr "আইটেম %zu থেকে “%s” চালানো হয়েছে।\nget_focus() = %s"
+
+#, c-format
+msgid "Item %zu: %d"
+msgstr "আইটেম %zu: %d"
+
+#, c-format
+msgid "Item %zu: %s"
+msgstr "আইটেম %zu: %s"
+
+#, c-format
+msgid "Item %zu: %s, %s"
+msgstr "আইটেম %zu: %s, %s"
+
+#, c-format
+msgid "Item %zu: %zu chosen"
+msgid_plural "Item %zu: %zu chosen"
+msgstr[0] "আইটেম %zu: %zuটি বাছা হয়েছে"
+msgstr[1] "আইটেম %zu: %zuটি বাছা হয়েছে"
+
+#, c-format
+msgid "Item %zu: none chosen"
+msgstr "আইটেম %zu: কিছুই বাছা হয়নি"
+
+#, c-format
+msgid "Item %zu: “%s”"
+msgstr "আইটেম %zu: “%s”"
+
+msgid "Item commands"
+msgstr "আইটেমের কমান্ড"
+
+msgid "Item listener"
+msgstr "আইটেম লিসেনার"
+
+msgid "Items"
+msgstr "আইটেম"
+
+msgid "Keep the screen on"
+msgstr "পর্দা চালু রাখুন"
+
+msgid "Key tester"
+msgstr "বোতাম পরীক্ষা"
+
+msgid "Kind"
+msgstr "ধরন"
+
+msgid "Label and text"
+msgstr "লেবেল ও লেখা"
+
+msgid "Labels"
+msgstr "লেবেল"
+
+msgid "Language"
+msgstr "ভাষা"
+
+msgid "Large"
+msgstr "বড়"
+
+msgid "Last hidden state"
+msgstr "লুকানোর সময়কার শেষ অবস্থা"
+
+#, c-format
+msgid ""
+"Last key: %3$s\n"
+"\n"
+"A canvas without a title draws on the whole surface, %1$d × %2$d px. With no commands, every key comes to its handler, which goes back on the right soft key."
+msgstr "শেষ বোতাম: %3$s\n\nশিরোনাম ছাড়া ক্যানভাস পুরো %1$d × %2$d পিক্সেল জুড়ে আঁকে। কমান্ড না থাকলে প্রতিটি বোতাম তার হ্যান্ডলারে যায়। ডান পাশের বোতাম চাপলে হ্যান্ডলার আগের পর্দায় ফেরে।"
+
+msgid "Leave"
+msgstr "বের হন"
+
+msgid "Leave chosen"
+msgstr "বের হওয়া বাছা হয়েছে"
+
+msgid "Leave for the launcher's catalogue? The application gets CLOSE and saves."
+msgstr "লঞ্চারের অ্যাপ তালিকায় ফিরবেন? অ্যাপ CLOSE পেলে সংরক্ষণ করবে।"
+
+msgid "Leave without saving?"
+msgstr "সংরক্ষণ না করে বের হবেন?"
+
+msgid "Leaving the application"
+msgstr "অ্যাপ থেকে বের হচ্ছে"
+
+msgid "Left soft key"
+msgstr "বাঁ পাশের বোতাম"
+
+msgid "Legends a fullscreen application draws"
+msgstr "পূর্ণ পর্দায় অ্যাপের আঁকা বোতামের লেখা"
+
+msgid "Lemon"
+msgstr "লেবু"
+
+msgid "Lifecycle"
+msgstr "জীবনচক্র"
+
+msgid "Light"
+msgstr "হালকা"
+
+msgid "Light or dark theme"
+msgstr "হালকা বা গাঢ় থিম"
+
+msgid "Links and buttons"
+msgstr "লিংক ও বোতাম"
+
+msgid "List"
+msgstr "তালিকা"
+
+msgid "List actions"
+msgstr "তালিকার কাজ"
+
+msgid "List the items"
+msgstr "আইটেমের তালিকা দেখান"
+
+#, c-format
+msgid ""
+"List: %1$d × %2$d px\n"
+"Form: %3$d × %4$d px\n"
+"Text box: %5$d × %6$d px\n"
+"Alert: %7$d × %8$d px"
+msgstr "তালিকা: %1$d × %2$d পিক্সেল\nফর্ম: %3$d × %4$d পিক্সেল\nলেখার ঘর: %5$d × %6$d পিক্সেল\nবার্তা: %7$d × %8$d পিক্সেল"
+
+msgid "Lists"
+msgstr "তালিকা"
+
+msgid "Load photos and recolour transparent shapes"
+msgstr "ছবি লোড করুন ও স্বচ্ছ আকৃতির রং বদলান"
+
+msgid "Lock the keypad, then return: the application stays foreground. Home keeps it in background; Open apps resumes this screen. Opening API Demos from the catalogue returns to its main list. While hidden, it draws nothing and should pause its UI timers."
+msgstr "বোতাম লক করে ফিরে আসুন। অ্যাপ সামনে থাকে। মূল পর্দায় গেলে অ্যাপ পেছনে চলবে। ‘খোলা অ্যাপ’ থেকে এই পর্দায় ফিরুন। অ্যাপের তালিকা থেকে API নমুনা খুললে মূল তালিকা দেখা যায়। লুকানো অবস্থায় অ্যাপ কিছু আঁকে না এবং UI টাইমার থামিয়ে রাখে।"
+
+msgid "Long text"
+msgstr "দীর্ঘ লেখা"
+
+msgid "Make editable"
+msgstr "সম্পাদনার অনুমতি দিন"
+
+msgid "Make read-only"
+msgstr "শুধু পড়ার জন্য রাখুন"
+
+msgid "Marimba"
+msgstr "মারিম্বা"
+
+msgid "Mark rows and count the selection"
+msgstr "সারিতে চিহ্ন দিন ও গুনুন"
+
+msgid "Marked"
+msgstr "চিহ্নিত"
+
+msgid "Marked rows"
+msgstr "চিহ্নিত সারি"
+
+msgid "Medium"
+msgstr "মাঝারি"
+
+msgid "Menu on a canvas"
+msgstr "ক্যানভাসে মেনু"
+
+msgid "Message"
+msgstr "বার্তা"
+
+#, c-format
+msgid "Message %zu"
+msgstr "বার্তা %zu"
+
+msgid "Metrics"
+msgstr "পরিমাপ"
+
+msgid "Mono"
+msgstr "মোনো"
+
+msgid "Move down"
+msgstr "নিচে সরান"
+
+msgid "Move objects inside a Canvas"
+msgstr "ক্যানভাসের মধ্যে বস্তু সরান"
+
+msgid "Move up"
+msgstr "ওপরে সরান"
+
+msgid "Move, hide, insert and delete form items"
+msgstr "ফর্মের আইটেম সরান, লুকান, ঢোকান ও মুছুন"
+
+msgid "Moving shapes"
+msgstr "চলমান আকৃতি"
+
+msgid "Multiple list"
+msgstr "একাধিক বাছাইয়ের তালিকা"
+
+msgid "Mushrooms"
+msgstr "মাশরুম"
+
+msgid "Mute"
+msgstr "নিঃশব্দ"
+
+msgid "Name"
+msgstr "নাম"
+
+msgid "Name or API"
+msgstr "নাম বা API"
+
+msgid "New line"
+msgstr "নতুন লাইন"
+
+msgid "New message"
+msgstr "নতুন বার্তা"
+
+msgid "New name"
+msgstr "নতুন নাম"
+
+#, c-format
+msgid "New row %d"
+msgstr "নতুন সারি %d"
+
+msgid "Next field"
+msgstr "পরের ঘর"
+
+msgid "Next type"
+msgstr "পরের ধরন"
+
+msgid "No"
+msgstr "না"
+
+msgid "No SIM card"
+msgstr "SIM কার্ড নেই"
+
+msgid "No demo matches the search. Change the query and try again."
+msgstr "খোঁজার সঙ্গে কোনো নমুনা মেলেনি। কী খুঁজবেন তা বদলে আবার চেষ্টা করুন।"
+
+msgid "No number"
+msgstr "নম্বর নেই"
+
+msgid "No save attempted"
+msgstr "সংরক্ষণের চেষ্টা হয়নি"
+
+msgid "No stream"
+msgstr "স্ট্রিম নেই"
+
+#, c-format
+msgid "No. %d"
+msgstr "নং %d"
+
+msgid "Normal view"
+msgstr "সাধারণ দৃশ্য"
+
+msgid "Not changed yet."
+msgstr "এখনো বদলায়নি।"
+
+msgid "Not marked"
+msgstr "চিহ্নিত নয়"
+
+msgid "Nothing changed yet."
+msgstr "এখনো কিছু বদলায়নি।"
+
+msgid "Nothing chosen yet."
+msgstr "এখনো কিছু বাছা হয়নি।"
+
+msgid "Nothing sent yet."
+msgstr "এখনো কিছু পাঠানো হয়নি।"
+
+msgid "Notification sound"
+msgstr "বিজ্ঞপ্তির শব্দ"
+
+msgid "Now"
+msgstr "এখন"
+
+msgid "Numbers"
+msgstr "সংখ্যা"
+
+msgid "OK"
+msgstr "ঠিক আছে"
+
+msgid "OK adds a command. Choose a command in Options to remove it. The title counts the remaining commands."
+msgstr "OK চাপলে কমান্ড যোগ হয়। কমান্ড সরাতে ‘বিকল্প’ থেকে সেটি বাছুন। বাকি কমান্ডের সংখ্যা শিরোনামে দেখা যায়।"
+
+msgid "OK pushes a new screen on top. Replace swaps this screen for a new one. Pop deletes the top screen, as Back does here; from an application's first screen Back leaves the application instead."
+msgstr "OK চাপলে ওপরে নতুন পর্দা যোগ হয়। ‘প্রতিস্থাপন’ বর্তমান পর্দার জায়গায় নতুনটি আনে। ‘ওপরেরটি সরান’ এখানে ‘ফিরুন’-এর মতো ওপরের পর্দাটি সরায়। অ্যাপের প্রথম পর্দায় ‘ফিরুন’ চাপলে অ্যাপ থেকে বের হন।"
+
+msgid "OK runs the item's first command."
+msgstr "OK চাপলে আইটেমের প্রথম কমান্ড চলে।"
+
+msgid "OK switches between Start and Pause: the listener adds the command again with the same id and a new label."
+msgstr "OK দিয়ে ‘শুরু’ ও ‘বিরতি’ বদলান। লিসেনার একই ID ও নতুন লেবেল দিয়ে আবার কমান্ডটি যোগ করে।"
+
+msgid "OK writes it there, replacing it atomically."
+msgstr "OK চাপলে এক ধাপেই সেখানে লিখে আগেরটি প্রতিস্থাপন করে।"
+
+msgid "Observe Home and return to the task"
+msgstr "মূল পর্দা দেখুন ও চলতি কাজে ফিরুন"
+
+msgid "Off"
+msgstr "বন্ধ"
+
+msgid "Olives"
+msgstr "জলপাই"
+
+msgid "On"
+msgstr "চালু"
+
+#, c-format
+msgid "One line, no limit: %s"
+msgstr "এক লাইন, সীমা নেই: %s"
+
+#, c-format
+msgid "One line, up to 24 characters: %s"
+msgstr "এক লাইন, সর্বোচ্চ 24টি অক্ষর: %s"
+
+msgid "Open"
+msgstr "খুলুন"
+
+msgid "Open compact menus at three origins"
+msgstr "তিন জায়গায় ছোট মেনু খুলুন"
+
+msgid "Opened at"
+msgstr "খোলার অবস্থান"
+
+msgid "Options"
+msgstr "বিকল্প"
+
+msgid "Options > Full screen asks for the whole display: the surface grows over the system bars and FPLINUX_UI_EVENT_RESIZE brings its new size. Options > Content sizes measures the other kinds of screens."
+msgstr "‘বিকল্প > পূর্ণ পর্দা’ পুরো পর্দা চায়। আঁকার জায়গা সিস্টেম বারগুলো ছাড়িয়ে বেড়ে যায় এবং FPLINUX_UI_EVENT_RESIZE নতুন আকার জানায়। ‘বিকল্প > বিষয়বস্তুর আকার’ অন্য ধরনের পর্দাগুলো মাপে।"
+
+msgid "Options menu with icons"
+msgstr "আইকনসহ বিকল্প মেনু"
+
+msgid "Options opens on the left. For this API demo, 4/5/6 open on the left/centre/right. Other menu keeps that position. OK chooses; Back closes."
+msgstr "বিকল্প মেনু বাঁ দিকে খোলে। এই API নমুনায় 4/5/6 চেপে বাঁ, মাঝ বা ডানে খুলুন। ‘অন্য মেনু’ সেই অবস্থান রাখে। OK চাপলে বাছা হয়, ‘ফিরুন’ চাপলে বন্ধ হয়।"
+
+msgid "Options opens the menu. Each command there shows its icon, a system glyph from fplinux_ui_glyph(), in the row's text colour."
+msgstr "‘বিকল্প’ মেনু খোলে। সেখানে প্রতিটি কমান্ডের আইকন সারির লেখার রঙে দেখা যায়। আইকনটি fplinux_ui_glyph() থেকে পাওয়া সিস্টেম প্রতীক।"
+
+msgid "Orange"
+msgstr "কমলা"
+
+msgid "Order actions by priority"
+msgstr "অগ্রাধিকার অনুযায়ী কাজ সাজান"
+
+msgid "Other menu"
+msgstr "অন্য মেনু"
+
+msgid "PIN"
+msgstr "PIN"
+
+msgid "PLAIN with a command"
+msgstr "কমান্ডসহ PLAIN"
+
+msgid "Paint"
+msgstr "আঁকুন"
+
+msgid "Password"
+msgstr "পাসওয়ার্ড"
+
+msgid "Pattern"
+msgstr "ধরন"
+
+msgid "Patterns"
+msgstr "ধরন"
+
+msgid "Pause"
+msgstr "বিরতি"
+
+msgid "Pause animation"
+msgstr "অ্যানিমেশনে বিরতি দিন"
+
+msgid "Pause updates while hidden"
+msgstr "লুকানো থাকলে হালনাগাদ থামান"
+
+msgid "Paused"
+msgstr "বিরতিতে"
+
+msgid "Paused while hidden"
+msgstr "লুকানো থাকায় বিরতিতে"
+
+msgid "Pear"
+msgstr "নাশপাতি"
+
+msgid "Peppers"
+msgstr "মরিচ"
+
+msgid "Phone number"
+msgstr "ফোন নম্বর"
+
+msgid "Play"
+msgstr "চালান"
+
+#, c-format
+msgid "Playing %s."
+msgstr "%s বাজছে।"
+
+msgid "Plum"
+msgstr "আলুবোখারা"
+
+msgid "Pop"
+msgstr "ওপরেরটি সরান"
+
+msgid "Preferences"
+msgstr "পছন্দের সেটিংস"
+
+msgid "Preparing preferences"
+msgstr "পছন্দের সেটিংস প্রস্তুত করা হচ্ছে"
+
+msgid "Preparing…"
+msgstr "প্রস্তুত করা হচ্ছে…"
+
+msgid "Press a key. Only Back has a command."
+msgstr "একটি বোতাম চাপুন। শুধু ‘ফিরুন’-এর জন্য কমান্ড আছে।"
+
+msgid "Restore"
+msgstr "আগেরটি ফেরান"
+
+msgid "Options > Toggle full screen uses the same commands in both views. Change and Restore switch the centre label. Back leaves full screen, then returns to the catalogue."
+msgstr "‘বিকল্প > পূর্ণ পর্দা বদলান’ দুই দৃশ্যেই একই কমান্ড ব্যবহার করে। ‘বদলান’ ও ‘আগেরটি ফেরান’ মাঝের বোতামের লেখা বদলায়। ‘ফিরুন’ প্রথমে পূর্ণ পর্দা থেকে বের করে, পরে অ্যাপের তালিকায় ফেরায়।"
+
+msgid "The status bar is hidden. Options > Normal view restores it, and Back leaves the demo."
+msgstr "অবস্থার বার লুকানো আছে। ‘বিকল্প > সাধারণ দৃশ্য’ বারটি ফিরিয়ে আনে। ‘ফিরুন’ চাপলে নমুনা থেকে বের হন।"
+
+msgid "Priorities and ties"
+msgstr "অগ্রাধিকার ও সমান মান"
+
+msgid "Priority 0"
+msgstr "অগ্রাধিকার 0"
+
+msgid "Priority 1, added first"
+msgstr "অগ্রাধিকার 1, আগে যোগ করা"
+
+msgid "Priority 1, added second"
+msgstr "অগ্রাধিকার 1, পরে যোগ করা"
+
+msgid "Priority 2"
+msgstr "অগ্রাধিকার 2"
+
+msgid "Progress"
+msgstr "অগ্রগতি"
+
+msgid "Publish only completed software frames"
+msgstr "শুধু সম্পূর্ণ সফটওয়্যার ফ্রেম দেখান"
+
+msgid "Push"
+msgstr "ওপরে যোগ করুন"
+
+msgid "Push, replace and return between screens"
+msgstr "পর্দা যোগ করুন, প্রতিস্থাপন করুন ও ফিরে আসুন"
+
+msgid "Queued"
+msgstr "সারিতে আছে"
+
+msgid "Quit without CLOSE"
+msgstr "CLOSE ছাড়া বের হন"
+
+msgid "Rate"
+msgstr "হার"
+
+msgid "Read Help and return to Options"
+msgstr "সহায়তা পড়ে বিকল্প মেনুতে ফিরুন"
+
+msgid "Read and scroll a document"
+msgstr "নথি পড়ুন ও ওপর-নিচে যান"
+
+msgid "Read samples in each system font"
+msgstr "প্রতিটি সিস্টেম ফন্টের নমুনা পড়ুন"
+
+msgid "Read-only"
+msgstr "শুধু পড়ার জন্য"
+
+msgid "Read-only box"
+msgstr "শুধু পড়ার ঘর"
+
+msgid "Relabel a command"
+msgstr "কমান্ডের লেবেল বদলান"
+
+msgid "Remove detail"
+msgstr "বিবরণ সরান"
+
+msgid "Remove second field"
+msgstr "দ্বিতীয় ঘর সরান"
+
+msgid "Remove text"
+msgstr "লেখা সরান"
+
+msgid "Rename"
+msgstr "নাম বদলান"
+
+msgid "Repeating"
+msgstr "পুনরাবৃত্তি চলছে"
+
+msgid "Replace"
+msgstr "প্রতিস্থাপন"
+
+msgid "Request sent"
+msgstr "অনুরোধ পাঠানো হয়েছে"
+
+msgid "Request wakefulness while visible"
+msgstr "দৃশ্যমান থাকলে পর্দা চালু রাখার অনুরোধ করুন"
+
+msgid "Reset"
+msgstr "রিসেট"
+
+msgid "Reset duration"
+msgstr "সময়সীমা রিসেট করুন"
+
+msgid "Reset error examples"
+msgstr "ত্রুটির নমুনা রিসেট করুন"
+
+msgid "Resize drawing when display mode changes"
+msgstr "পর্দার মোড বদলালে আঁকার আকার বদলান"
+
+msgid "Result"
+msgstr "ফলাফল"
+
+msgid "Resume animation"
+msgstr "অ্যানিমেশন আবার চালান"
+
+msgid "Retry"
+msgstr "আবার চেষ্টা করুন"
+
+msgid "Return to the Home view? The application stays open in background."
+msgstr "মূল পর্দায় ফিরবেন? অ্যাপটি পেছনে খোলা থাকবে।"
+
+msgid "Right soft key"
+msgstr "ডান পাশের বোতাম"
+
+msgid "Ringtone"
+msgstr "রিংটোন"
+
+#, c-format
+msgid "Row %d"
+msgstr "সারি %d"
+
+msgid "Running"
+msgstr "চলছে"
+
+msgid "SOS"
+msgstr "SOS"
+
+msgid "Save"
+msgstr "সংরক্ষণ"
+
+msgid "Save result"
+msgstr "সংরক্ষণের ফল"
+
+msgid "Save values and format local text"
+msgstr "মান সংরক্ষণ করুন ও স্থানীয় নিয়মে লেখা সাজান"
+
+msgid "Screen"
+msgstr "পর্দা"
+
+#. TRANSLATORS: %d numbers the screens this demo stacks.
+#, c-format
+msgid "Screen %d"
+msgstr "পর্দা %d"
+
+#, c-format
+msgid "Screen %d was replaced and is gone: Back skips it."
+msgstr "পর্দা %d প্রতিস্থাপন করা হয়েছে। ‘ফিরুন’ চাপলে এটি এড়িয়ে যাবে।"
+
+msgid "Screen stack"
+msgstr "পর্দার স্তূপ"
+
+msgid "Screens, visibility and resources"
+msgstr "পর্দা, দৃশ্যমানতা ও রিসোর্স"
+
+msgid "Scroll a custom viewport by line or page"
+msgstr "নিজস্ব দেখার অংশে লাইন বা পৃষ্ঠা ধরে সরুন"
+
+msgid "Scrolling text"
+msgstr "সরানো যায় এমন লেখা"
+
+msgid "Search"
+msgstr "খুঁজুন"
+
+#. TRANSLATORS: the title of the search results; %s is the search.
+#, c-format
+msgid "Search: %s"
+msgstr "খুঁজুন: %s"
+
+msgid "Secondary text: details, labels, hints"
+msgstr "সহায়ক লেখা: বিবরণ, লেবেল ও ইঙ্গিত"
+
+msgid "Seconds on this screen"
+msgstr "এই পর্দায় পেরোনো সেকেন্ড"
+
+msgid "See how actions reach the soft keys"
+msgstr "পাশের বোতামে কীভাবে কাজ দেওয়া হয় দেখুন"
+
+msgid "See pressed keys and their source"
+msgstr "চাপা বোতাম ও তার উৎস দেখুন"
+
+msgid "Selected"
+msgstr "বাছা হয়েছে"
+
+msgid "Send"
+msgstr "পাঠান"
+
+msgid "Send a message"
+msgstr "বার্তা পাঠান"
+
+msgid "Send a title to the system"
+msgstr "সিস্টেমে শিরোনাম পাঠান"
+
+msgid "Set by the application"
+msgstr "অ্যাপ নির্ধারণ করেছে"
+
+#, c-format
+msgid "Several lines, no limit: %s"
+msgstr "একাধিক লাইন, সীমা নেই: %s"
+
+#, c-format
+msgid "Several lines, up to 24 characters: %s"
+msgstr "একাধিক লাইন, সর্বোচ্চ 24টি অক্ষর: %s"
+
+msgid "Show"
+msgstr "দেখান"
+
+msgid "Show and scroll a message"
+msgstr "বার্তা দেখুন ও ওপর-নিচে যান"
+
+msgid "Show hidden"
+msgstr "লুকানো আইটেম দেখান"
+
+msgid "Show number format errors"
+msgstr "সংখ্যার বিন্যাসের ত্রুটি দেখান"
+
+msgid "Show the focus"
+msgstr "ফোকাস দেখান"
+
+msgid "Show the text"
+msgstr "লেখা দেখান"
+
+msgid "Show values"
+msgstr "মান দেখান"
+
+msgid "Size"
+msgstr "আকার"
+
+msgid "Size and focus"
+msgstr "আকার ও ফোকাস"
+
+msgid "Sketch pad"
+msgstr "আঁকার পাতা"
+
+msgid "Small"
+msgstr "ছোট"
+
+msgid "Soft-key preview"
+msgstr "পাশের বোতামের আগাম দৃশ্য"
+
+msgid "Software frames"
+msgstr "সফটওয়্যার ফ্রেম"
+
+msgid "Sound"
+msgstr "শব্দ"
+
+msgid "Sound and vibration"
+msgstr "শব্দ ও কম্পন"
+
+msgid "Sound unavailable"
+msgstr "শব্দ চালু করা যাচ্ছে না"
+
+msgid "Start"
+msgstr "শুরু"
+
+msgid "Start opens a stream; a timer keeps 160 ms of a 440 Hz tone queued, 660 Hz on the right in stereo. Hiding the application pauses the stream with its frames kept."
+msgstr "‘শুরু’ চাপলে একটি স্ট্রিম খোলে। টাইমার 440 Hz সুরের 160 মিলিসেকেন্ড সারিতে রাখে। স্টেরিওতে ডান দিকে 660 Hz বাজে। অ্যাপ লুকালে স্ট্রিম থামে, ফ্রেমগুলো থেকে যায়।"
+
+msgid "Start, stop and receive a result"
+msgstr "শুরু করুন, থামান ও ফলাফল নিন"
+
+msgid "State"
+msgstr "অবস্থা"
+
+msgid "State directory"
+msgstr "অবস্থা রাখার ফোল্ডার"
+
+msgid "Status"
+msgstr "অবস্থা"
+
+msgid "Stay"
+msgstr "থাকুন"
+
+msgid "Stay chosen"
+msgstr "থাকা বাছা হয়েছে"
+
+msgid "Stereo"
+msgstr "স্টেরিও"
+
+msgid "Stop"
+msgstr "থামান"
+
+msgid "Stop requested"
+msgstr "থামানোর অনুরোধ করা হয়েছে"
+
+msgid "Stopped"
+msgstr "থামানো হয়েছে"
+
+msgid "Stored"
+msgstr "সংরক্ষিত"
+
+msgid "Streaming"
+msgstr "স্ট্রিম চলছে"
+
+msgid "String items"
+msgstr "লেখার আইটেম"
+
+#, c-format
+msgid ""
+"Surface: %1$d × %2$d px\n"
+"Full screen: %3$s\n"
+"Content area: %4$d × %5$d px\n"
+"\n"
+"%6$s"
+msgstr "আঁকার জায়গা: %1$d × %2$d পিক্সেল\nপূর্ণ পর্দা: %3$s\nবিষয়বস্তুর জায়গা: %4$d × %5$d পিক্সেল\n\n%6$s"
+
+msgid "Switch one action between Run and Stop"
+msgstr "একই কাজের জন্য ‘চালান’ ও ‘থামান’ বদলান"
+
+msgid "System glyphs"
+msgstr "সিস্টেমের প্রতীক"
+
+msgid "System language"
+msgstr "সিস্টেমের ভাষা"
+
+msgid "Take its command"
+msgstr "কমান্ড সরান"
+
+msgid "Text"
+msgstr "লেখা"
+
+msgid "Text and glyphs"
+msgstr "লেখা ও প্রতীক"
+
+msgid "Text and glyphs on accent"
+msgstr "প্রধান রঙের ওপর লেখা ও প্রতীক"
+
+msgid "Text and glyphs on bar"
+msgstr "বারের ওপর লেখা ও প্রতীক"
+
+msgid "Text box"
+msgstr "লেখার ঘর"
+
+msgid "Text editor"
+msgstr "লেখা সম্পাদনা"
+
+msgid "Text fields"
+msgstr "লেখার ঘর"
+
+msgid "Text size"
+msgstr "লেখার আকার"
+
+#, c-format
+msgid ""
+"Text: “%1$s”\n"
+"Empty: %2$s\n"
+"Mode: %3$s"
+msgstr "লেখা: “%1$s”\nখালি: %2$s\nমোড: %3$s"
+
+msgid "The choice returned to the example."
+msgstr "নমুনাটি বাছাইয়ের ফল পেয়েছে।"
+
+msgid "The commands were added with the priorities 2, 1, 0 and 1. The options menu lists the lower numbers first; the two of priority 1 keep the order of addition."
+msgstr "কমান্ডগুলো 2, 1, 0 ও 1 অগ্রাধিকারে যোগ হয়েছে। বিকল্প মেনু ছোট সংখ্যাগুলো আগে দেখায়। অগ্রাধিকার 1-এর দুটি কমান্ড যোগ করার ক্রমেই থাকে।"
+
+msgid "The dark theme, chosen in Settings."
+msgstr "সেটিংসে বাছা গাঢ় থিম।"
+
+msgid "The first BACK, CANCEL, EXIT or STOP command by priority: here Back."
+msgstr "অগ্রাধিকার অনুযায়ী প্রথম BACK, CANCEL, EXIT বা STOP কমান্ড। এখানে ‘ফিরুন’।"
+
+msgid "The focused element's own action, otherwise the first OK command."
+msgstr "ফোকাসে থাকা অংশের নিজস্ব কাজ। তা না থাকলে প্রথম OK কমান্ড।"
+
+msgid "The form is empty."
+msgstr "ফর্মটি খালি।"
+
+msgid "The frame and title of a warning"
+msgstr "সতর্কতার ফ্রেম ও শিরোনাম"
+
+msgid "The frame and title of an error"
+msgstr "ত্রুটির ফ্রেম ও শিরোনাম"
+
+msgid "The keypad is locked"
+msgstr "বোতাম লক করা"
+
+msgid "The light theme, chosen in Settings."
+msgstr "সেটিংসে বাছা হালকা থিম।"
+
+msgid "The list of demos"
+msgstr "নমুনার তালিকা"
+
+#, c-format
+msgid "The listener received id %d, type %s."
+msgstr "লিসেনার %d ID, %s ধরন পেয়েছে।"
+
+#, c-format
+msgid "The listener received id %d."
+msgstr "লিসেনার %d ID পেয়েছে।"
+
+msgid "Options opens the remaining commands. A sole extra command needs direct to use the key itself. Help stays in Options."
+msgstr "‘বিকল্প’ বাকি কমান্ড খোলে। একটিমাত্র বাড়তি কমান্ড থাকলে সেটি সরাসরি বোতামে দিতে direct প্রয়োজন। ‘সহায়তা’ বিকল্প মেনুতেই থাকে।"
+
+msgid "The operation completed."
+msgstr "কাজটি শেষ হয়েছে।"
+
+msgid "The operation stopped."
+msgstr "কাজটি থেমেছে।"
+
+msgid "The page"
+msgstr "পৃষ্ঠা"
+
+msgid "The preferences could not be read at start."
+msgstr "শুরুর সময় পছন্দের সেটিংস পড়া যায়নি।"
+
+msgid ""
+"The red square changes only its old and new rectangles. Options > Full repaint marks the whole buffer.\n"
+"\n"
+"Direct drawing uses one buffer and finishes in one timer call. Interrupted painting uses two: one call draws half a square, the next finishes and publishes it. A system menu opened between calls still sees the last completed square.\n"
+"\n"
+"Lock the phone or switch applications: the registered timer pauses automatically. Return to resume. Pause animation keeps it stopped even after hiding and showing.\n"
+"\n"
+"Full screen changes the buffer size on RESIZE, clears old damage and draws a complete frame. Back restores normal view."
+msgstr "লাল বর্গটি শুধু পুরোনো ও নতুন অবস্থানের আয়তক্ষেত্র বদলায়। ‘বিকল্প > পুরোটা আবার আঁকা’ পুরো বাফার চিহ্নিত করে।\n\nসরাসরি আঁকতে একটি বাফার লাগে। টাইমার একবার ডাকলেই আঁকা শেষ হয়। থেমে থেমে আঁকতে দুটি বাফার লাগে। প্রথম ডাকে অর্ধেক বর্গ আঁকা হয়, পরের ডাকে বাকি অংশ শেষ করে দেখানো হয়। দুই ডাকের মাঝে সিস্টেম মেনু খুললে আগের সম্পূর্ণ বর্গটিই দেখা যায়।\n\nফোন লক করুন বা অন্য অ্যাপে যান। নিবন্ধিত টাইমার নিজে থেকেই থামবে। ফিরে এলে আবার চলবে। ‘অ্যানিমেশনে বিরতি দিন’ বাছলে লুকিয়ে আবার দেখালেও এটি থেমে থাকে।\n\nপূর্ণ পর্দায় RESIZE এলে বাফারের আকার বদলায়, আগের বদলের চিহ্ন মুছে যায় এবং একটি সম্পূর্ণ ফ্রেম আঁকা হয়। ‘ফিরুন’ সাধারণ দৃশ্য ফিরিয়ে আনে।"
+
+msgid "The ring around a tile on accent"
+msgstr "প্রধান রঙের টাইলের চারপাশের বৃত্ত"
+
+msgid "The screen below"
+msgstr "নিচের পর্দা"
+
+msgid ""
+"The screens scroll by themselves. On a canvas, give each key to fplinux_ui_scroll_key() with the object that holds more than it shows.\n"
+"\n"
+"Up and Down scroll by one line of the object's font, Left and Right by a page. The function returns true when it used the key, also at either end, so that the application does not move anything else while the user reads.\n"
+"\n"
+"It returns false for other keys, for keys with Ctrl or Alt and when the content fits.\n"
+"\n"
+"The scroll indicator at the right is a thumb in the focus colour, without a track, as in every list.\n"
+"\n"
+"This is the end of the text."
+msgstr "পর্দা নিজে থেকেই ওপর-নিচে সরে। ক্যানভাসে প্রতিটি বোতামের সংকেত fplinux_ui_scroll_key()-এ দিন। সঙ্গে এমন অবজেক্ট দিন যার সব বিষয়বস্তু একসঙ্গে দেখা যায় না।\n\nওপর ও নিচ বোতামে অবজেক্টের ফন্ট অনুযায়ী এক লাইন করে, বাঁ ও ডান বোতামে এক পৃষ্ঠা করে সরবে। ফাংশন বোতামটি ব্যবহার করলে true ফেরায়, এমনকি শুরু বা শেষ প্রান্তেও। ফলে পড়ার সময় অ্যাপ অন্য কিছু সরায় না।\n\nঅন্য বোতামে, Ctrl বা Alt চেপে রাখলে অথবা সব বিষয়বস্তু মাপসই হলে এটি false ফেরায়।\n\nডান পাশে ফোকাসের রঙে অবস্থান দেখায়, আলাদা কোনো রেখা ছাড়া। সব তালিকাতেই এভাবে দেখায়।\n\nলেখা শেষ।"
+
+msgid "The selected row or cell"
+msgstr "বাছা সারি বা ঘর"
+
+msgid "The status and soft-key bars"
+msgstr "অবস্থার বার ও পাশের বোতামের বার"
+
+msgid "The time now, in the system language:"
+msgstr "সিস্টেমের ভাষায় বর্তমান সময়:"
+
+msgid "Theme"
+msgstr "থিম"
+
+msgid "Theme colours"
+msgstr "থিমের রং"
+
+msgid "Theme fonts"
+msgstr "থিমের ফন্ট"
+
+msgid "Thick"
+msgstr "মোটা"
+
+msgid "Thin"
+msgstr "পাতলা"
+
+msgid "This demo stops at 32 screens."
+msgstr "এই নমুনায় সর্বোচ্চ 32টি পর্দা খোলা যায়।"
+
+msgid "This message stays until Close. Longer messages scroll with Up and Down; Left and Right move by a page. Closing the message returns to the same form."
+msgstr "‘বন্ধ’ না চাপা পর্যন্ত বার্তাটি থাকে। লম্বা বার্তায় ওপর ও নিচ বোতামে এক লাইন, বাঁ ও ডান বোতামে এক পৃষ্ঠা সরুন। বার্তা বন্ধ করলে একই ফর্মে ফিরবেন।"
+
+msgid "This text comes from the application's catalogue."
+msgstr "লেখাটি অ্যাপের অনুবাদ ক্যাটালগ থেকে এসেছে।"
+
+msgid "This value cannot be edited."
+msgstr "এই মান বদলানো যায় না।"
+
+msgid "Ticks"
+msgstr "টাইমারের সংকেত"
+
+msgid "Time"
+msgstr "সময়"
+
+msgid "Time and timers"
+msgstr "সময় ও টাইমার"
+
+msgid "Title"
+msgstr "শিরোনাম"
+
+msgid "Title bands, form and field frames"
+msgstr "শিরোনামের পটি, ফর্ম ও ঘরের ফ্রেম"
+
+msgid "Titles and emphasis"
+msgstr "শিরোনাম ও গুরুত্ব"
+
+msgid "Today"
+msgstr "আজ"
+
+msgid "Toggle full screen"
+msgstr "পূর্ণ পর্দা বদলান"
+
+msgid "Toggle limit"
+msgstr "সীমা চালু বা বন্ধ করুন"
+
+msgid "Tone"
+msgstr "সুর"
+
+msgid "Toppings"
+msgstr "ওপরের উপকরণ"
+
+msgid "Try Home, return and ordinary closing"
+msgstr "মূল পর্দায় যান, ফিরে আসুন ও স্বাভাবিকভাবে বন্ধ করুন"
+
+msgid "Two pulses"
+msgstr "দুটি স্পন্দন"
+
+msgid "Type kept"
+msgstr "ধরন অপরিবর্তিত"
+
+msgid "Type letters, then choose a type."
+msgstr "অক্ষর লিখে ধরন বাছুন।"
+
+msgid "Unavailable items, placeholders"
+msgstr "অনুপলভ্য আইটেম ও স্থানধারক"
+
+msgid "Unmark"
+msgstr "চিহ্ন সরান"
+
+msgid "Unmark all"
+msgstr "সব চিহ্ন সরান"
+
+msgid "Update"
+msgstr "হালনাগাদ"
+
+msgid "Use actions belonging to each contact"
+msgstr "প্রতিটি পরিচিতির নিজস্ব কাজ ব্যবহার করুন"
+
+msgid "Use actions on a contact form"
+msgstr "পরিচিতির ফর্মে কাজ ব্যবহার করুন"
+
+msgid "Use translated text and plurals"
+msgstr "অনুবাদ করা লেখা ও বহুবচন ব্যবহার করুন"
+
+msgid "Value"
+msgstr "মান"
+
+msgid "Values"
+msgstr "মান"
+
+msgid "Vibration"
+msgstr "কম্পন"
+
+msgid "Vibration request failed"
+msgstr "কম্পনের অনুরোধ ব্যর্থ"
+
+msgid "Vibration stopped while hidden"
+msgstr "লুকানো থাকায় কম্পন থেমেছে"
+
+msgid "Vibration support"
+msgstr "কম্পন সমর্থন"
+
+msgid "View"
+msgstr "দেখুন"
+
+msgid "View system icons at their supported sizes"
+msgstr "সমর্থিত আকারে সিস্টেমের আইকন দেখুন"
+
+msgid "Virtual list"
+msgstr "ভার্চুয়াল তালিকা"
+
+msgid "Visibility"
+msgstr "অন্যদের কাছে দৃশ্যমানতা"
+
+msgid "Volume"
+msgstr "শব্দের মাত্রা"
+
+msgid "Warning"
+msgstr "সতর্কতা"
+
+msgid "Watch an operation or cancel it"
+msgstr "কাজের অগ্রগতি দেখুন বা বাতিল করুন"
+
+msgid "Watch and release a timer descriptor"
+msgstr "টাইমার ডিসক্রিপ্টর পর্যবেক্ষণ করুন ও ছেড়ে দিন"
+
+msgid "Watched descriptor"
+msgstr "পর্যবেক্ষণে থাকা ডিসক্রিপ্টর"
+
+msgid "Website"
+msgstr "ওয়েবসাইট"
+
+msgid "When the keypad locks"
+msgstr "বোতাম লক হলে"
+
+msgid "When the screen turns off"
+msgstr "পর্দা বন্ধ হলে"
+
+msgid "While on, the display does not dim, turn off or lock while this application is visible. The red key still offers Minimize or Close. Back releases the request."
+msgstr "চালু রাখলে অ্যাপটি দৃশ্যমান থাকা পর্যন্ত পর্দার আলো কমবে না, পর্দা বন্ধ বা লকও হবে না। লাল বোতামে ‘ছোট করুন’ ও ‘বন্ধ’ পাওয়া যায়। ‘ফিরুন’ চাপলে অনুরোধটি তুলে নেওয়া হয়।"
+
+msgid "Whole surface"
+msgstr "পুরো আঁকার জায়গা"
+
+msgid "Window title"
+msgstr "উইন্ডোর শিরোনাম"
+
+msgid "Working…"
+msgstr "কাজ চলছে…"
+
+msgid "Write"
+msgstr "লিখুন"
+
+msgid "Write a private state file atomically"
+msgstr "অ্যাপের অবস্থা একটি ব্যক্তিগত ফাইলে এক ধাপে লিখুন"
+
+#, c-format
+msgid "Written: %s"
+msgstr "লেখা হয়েছে: %s"
+
+msgid "Yes"
+msgstr "হ্যাঁ"
+
+msgid "fplinux_ui_format_number(value, decimals), without digit grouping:"
+msgstr "fplinux_ui_format_number(value, decimals), অঙ্কের দল ছাড়া:"
+
+msgid "fplinux_ui_pop() returned false: this is the only screen."
+msgstr "fplinux_ui_pop() false ফেরাল। এটাই একমাত্র পর্দা।"
+
+#, c-format
+msgid "held %llu ms"
+msgstr "%llu মিলিসেকেন্ড ধরে রাখা"
+
+msgid "left soft key"
+msgstr "বাঁ পাশের বোতাম"
+
+msgid "none yet"
+msgstr "এখনো নেই"
+
+msgid "not a soft key"
+msgstr "পাশের বোতাম নয়"
+
+msgid "note.txt"
+msgstr "note.txt"
+
+msgid "pressed"
+msgstr "চাপা হয়েছে"
+
+msgid "released"
+msgstr "ছেড়ে দেওয়া হয়েছে"
+
+msgid "right soft key"
+msgstr "ডান পাশের বোতাম"
+
+msgid "Signal level"
+msgstr "সিগন্যালের মাত্রা"
+
+msgid "System Media (0–10)"
+msgstr "সিস্টেমের মিডিয়া (0–10)"
+
+msgid "Output"
+msgstr "শব্দের গন্তব্য"
+
+msgid "Speaker"
+msgstr "স্পিকার"
+
+msgid "Headphones"
+msgstr "হেডফোন"
+
+msgid "Unavailable"
+msgstr "পাওয়া যাচ্ছে না"

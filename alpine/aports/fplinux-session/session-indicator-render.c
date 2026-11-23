@@ -73,10 +73,8 @@ static void draw_notice_line(const struct fplinux_status_canvas *canvas,
 	if (width > available) {
 		memcpy(line, text, length);
 		do {
-			do {
-				--length;
-			} while (length &&
-				 ((unsigned char)line[length] & 0xc0) == 0x80);
+			length = fplinux_status_text_previous_break(font, text,
+								    length);
 			memcpy(line + length, "…", sizeof("…"));
 			width = fplinux_status_text_width(font, line);
 		} while (length && width > available);
@@ -199,9 +197,8 @@ bool fplinux_session_indicator_render(
 		background);
 	if (wifi) {
 		draw_notice_line(&canvas, font,
-				 indicator->wifi_russian ?
-					 "Подключено к Wi-Fi" :
-					 "Connected to Wi-Fi",
+				 indicator->wifi_title ? indicator->wifi_title :
+							 "Connected to Wi-Fi",
 				 padding, padding, foreground, background);
 		draw_notice_line(&canvas, font, indicator->wifi_name, padding,
 				 padding + font->line_height + profile->spacing,

@@ -18,6 +18,7 @@ source="
 	fplinux-cli.h
 	org.fplinux.calculator.desktop
 	ru.po
+	bn.po
 "
 builddir="$srcdir"
 
@@ -29,7 +30,9 @@ build() {
 		fplinux-calculator.c calculator.c fplinux-cli.c \
 		$(pkg-config --libs fplinux-ui) -lm $LDFLAGS \
 		-Wl,--gc-sections -o fplinux-calculator
-	msgfmt --check --output-file=ru.mo ru.po
+	for _lang in ru bn; do
+		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
+	done
 }
 
 package() {
@@ -37,8 +40,10 @@ package() {
 		"$pkgdir/usr/bin/fplinux-calculator"
 	install -Dm644 "$srcdir/org.fplinux.calculator.desktop" \
 		"$pkgdir/usr/share/applications/org.fplinux.calculator.desktop"
-	install -Dm644 "$builddir/ru.mo" \
-		"$pkgdir/usr/share/locale/ru/LC_MESSAGES/org.fplinux.calculator.mo"
+	for _lang in ru bn; do
+		install -Dm644 "$builddir/$_lang.mo" \
+			"$pkgdir/usr/share/locale/$_lang/LC_MESSAGES/org.fplinux.calculator.mo"
+	done
 }
 
 sha512sums="
@@ -47,6 +52,7 @@ e21d8c874d925f77968992efae41ff96c3fad5fba6009987a1d45fc2718fd4084b0d22505255d021
 e1e1894b2a7d50dfe8136b654cc2804b3e151c333d32b15aa7dddba7dbae911830ba3d56d1ca71e59b63e2f7e5e386f2d16a8dd7b45f6ece6a67803a7944c0ba  calculator.h
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
-e2aee6bcb336ac9da5a877fbc4ea6aba3fe485a9f6c150611f4bff50dfaf5dc99a25e2b529f2c8dc179f93c52aa11d71e84dc1db8d4bf41afe2d412d585f60b3  org.fplinux.calculator.desktop
+87739e3611810a2db7bb550d1062c55a3a47d52205bd36d3c892413d85fe79cfa0192885d9db0d659f7f56193a9c17d73d1c3c05eed339337abee414eb1a00f2  org.fplinux.calculator.desktop
 88dd07f2f198bda678cd3d94fde3599c71c376ff2240a2c5dc1e0ed020284b1bc21f0e0de7d845386728a8aa11d33c9b4a4670cd3d96d530c1a64dd87918f365  ru.po
+98296d656262d0528ef256d2b793eea306c0d74abaeac7a86a2d5e7daf748ad2c309cfa050949190d00dbd3903ec7945cc48ca79a6f4ed7633863184aae1e894  bn.po
 "

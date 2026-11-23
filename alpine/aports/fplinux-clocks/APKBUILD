@@ -29,6 +29,7 @@ source="
 	fplinux-cli.h
 	org.fplinux.clock.desktop
 	ru.po
+	bn.po
 "
 builddir="$srcdir"
 
@@ -41,15 +42,19 @@ build() {
 		clock-presentation.c fplinux-clock-wire.c fplinux-cli.c fplinux-utf8.c \
 		$(pkg-config --libs fplinux-ui json-c) -lm $LDFLAGS \
 		-flto=thin -Wl,--thinlto-jobs=2 -Wl,--icf=safe -o fplinux-clocks
-	msgfmt --check --output-file=ru.mo ru.po
+	for _lang in ru bn; do
+		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
+	done
 }
 
 package() {
 	install -Dm755 "$builddir/fplinux-clocks" "$pkgdir/usr/bin/fplinux-clocks"
 	install -Dm644 "$srcdir/org.fplinux.clock.desktop" \
 		"$pkgdir/usr/share/applications/org.fplinux.clock.desktop"
-	install -Dm644 "$builddir/ru.mo" \
-		"$pkgdir/usr/share/locale/ru/LC_MESSAGES/org.fplinux.clock.mo"
+	for _lang in ru bn; do
+		install -Dm644 "$builddir/$_lang.mo" \
+			"$pkgdir/usr/share/locale/$_lang/LC_MESSAGES/org.fplinux.clock.mo"
+	done
 }
 sha512sums="
 7630149fb86d229dc80706d540419136998bc111fe56a71221686cdea1256501cd2bfa0ea25a8a7b4cd8ce7f951e97ed4335d4c244274bb578ec0d9ec32e6ce8  fplinux-clocks.c
@@ -68,6 +73,7 @@ c2a1a77ae236231200f2b037f320a513380957aaf44396c9b6fa889e1a6d249324e2b270cef18359
 8143f656608c63e42016da2003174d6fb2ac043daaad07e63e006bf3dc76544e76e820ae52a9c50f5559d58757c44aeded2b1cd4b01b4665938a7e88b4bc1d43  fplinux-utf8.h
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
-17229ff2f9bc1e0f82253c0122f5e0f29479a51ffbbf072c6bf572bf06b063e655468ab3e30ec879a3c2256466383f332ebe3095f2e5c4bfbcc2c54fa350b491  org.fplinux.clock.desktop
+229d8253adfe3a24d78cf80d2d6544620c1314b1ec12a68827de6c5a372a5c8ec7f2de537fb5f7c7ed2b52e2ff69878f54bfa8a7e6da17b35caeb8def867ef3c  org.fplinux.clock.desktop
 f78d0089a377542cb9f0829c8fdf79e481e307633f5c9ea9783ba0ef682fb03012a7c4da4d7914079f3b4b691a06b21bffb0e1812731fb1a9f6fed0ecfd83fe0  ru.po
+f0d767bfd2e82f4acacb91a31726c3656e3f778b5a6efabe05bc3442b230f7754b740ee32360c7c273c8239c87178ea29743f09dc425b526661705a57224a632  bn.po
 "

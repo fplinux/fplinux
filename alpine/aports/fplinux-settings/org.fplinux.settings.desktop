@@ -2,6 +2,7 @@
 Type=Application
 Name=Settings
 Name[ru]=Настройки
+Name[bn]=সেটিংস
 Exec=/usr/bin/fplinux-settings
 Icon=org.fplinux.settings
 Categories=Settings;System;

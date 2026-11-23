@@ -7,7 +7,7 @@ url="https://lvgl.io"
 arch="armv7"
 license="MIT AND GPL-2.0-only AND Zlib AND OFL-1.1"
 makedepends_build="clang23 lld23 cmake samurai pkgconf"
-makedepends_host="musl-dev linux-headers gcc"
+makedepends_host="musl-dev linux-headers gcc fplinux-text-shaping-dev"
 subpackages="$pkgname-dev"
 options="!check"
 source="
@@ -16,6 +16,8 @@ source="
 	shared-abi.patch
 	canvas-cache-drop.patch
 	label-dots-fit.patch
+	text-shaping.patch
+	lv_text_shaping.h
 	LICENSE
 "
 builddir="$srcdir/lvgl-$pkgver"
@@ -25,6 +27,7 @@ builddir="$srcdir/lvgl-$pkgver"
 # without the PLT, so applications cannot replace an LVGL function.
 build() {
 	: "${CHOST:?missing target CHOST}" "${CBUILDROOT:?missing target sysroot}"
+	cp "$srcdir/lv_text_shaping.h" src/misc/
 	SYSROOT="$CBUILDROOT" cmake -S . -B output -G Ninja \
 		-DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib \
 		-DCMAKE_BUILD_TYPE=MinSizeRel \
@@ -42,6 +45,7 @@ build() {
 		-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
 		-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
 		-DBUILD_SHARED_LIBS=ON \
+		-DFPLINUX_TEXT_SHAPING=ON \
 		-DLV_BUILD_CONF_PATH="$srcdir/lv_conf.h" \
 		-DLV_BUILD_SET_CONFIG_OPTS=ON \
 		-DLV_BUILD_LVGL_H_SYSTEM_INCLUDE=ON \
@@ -83,5 +87,7 @@ sha512sums="
 76b89727220ebffcab26505e4aef915999b1a1eb0a190f2a1f126e0ed654ab9eb7e7cde762e6fc9f2ae1d9a9c7809c97d561b602624ae5e5210350b26d6098f8  shared-abi.patch
 7147e3735f8e4c1bef4009c0a76a3a8939402b9fc5b7fe96c7ab0db6564cf494322d0787c86ae8c3b87686759cafdc09fb49f49d047ca0e3f925e710537f0353  canvas-cache-drop.patch
 b4a5e39c0bbd4fe290af63698760e59952aa3db162cec2030ce1ad0c48f5e1dfceaeb6ae9eb6ee48d9e57d85c6e508af03a6cf7677848a16a772cd33b212dcc8  label-dots-fit.patch
+411773bde8eedac72c85f29dcbf13d4ed97ba41afdee775ffd7d2fdff60d40c5a82ac587926f8bd351edd38b77620387da2a729f53c2ff6780df69c11ef7c157  text-shaping.patch
+c67fb9cef8ebc8fb434bc9d44c95603e1a26542ef0f04605ab97789a203d8739f1a88822b0213a2c41cffaf47ec06826f9d9801944ecf726330d7623ba8c30c5  lv_text_shaping.h
 260c02ff0a3e04ff0c2a95a936494b6a114a0a22121557059591d44af5fab5644ab8484be61eb33c12a6c9eef2170a108d51e2972adaef942568d94ae0d4ec83  LICENSE
 "

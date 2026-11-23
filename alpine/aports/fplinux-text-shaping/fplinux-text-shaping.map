@@ -1,0 +1,14 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+FPLINUX_TEXT_SHAPING_1 {
+	global:
+		fplinux_text_baseline;
+		fplinux_text_bitmap;
+		fplinux_text_is_run_char;
+		fplinux_text_is_shaped;
+		fplinux_text_run_release;
+		fplinux_text_shape_utf16;
+		fplinux_text_shape_utf8;
+		fplinux_text_size;
+	local:
+		*;
+};

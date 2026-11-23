@@ -1,0 +1,19 @@
+# Maintainer: FPLinux contributors <fplinux@example.invalid>
+pkgname=fplinux-language-bn
+pkgver=1.0.0
+pkgrel=0
+pkgdesc="Bangla language definition for FPLinux"
+url="https://github.com/fplinux/fplinux"
+arch="noarch"
+license="GPL-2.0-only"
+options="!check"
+source="
+	bn
+"
+
+package() {
+	install -Dm644 "$srcdir/bn" "$pkgdir/usr/share/fplinux/languages/bn"
+}
+sha512sums="
+37f712c38018ded2e94822f0627c5a4be093d239b6dec03c56f04c7fdcda38f811689c9aa934b1aec7de41683ddb6934f07d8af7bde0fce20ad95e436b2bdfc1  bn
+"

@@ -145,6 +145,28 @@ static void test_english(const char *shipped)
 	assert(same_language(&builtin, &file));
 }
 
+static void test_shipped_bangla(const char *shipped)
+{
+	struct fplinux_language language;
+	char codes[3][FPLINUX_LANGUAGE_CODE_BYTES];
+
+	assert(fplinux_language_load(shipped, "bn", &language));
+	assert(!strcmp(language.code, "bn"));
+	assert(!strcmp(language.name, "বাংলা"));
+	assert(!strcmp(language.lang, "bn_BD.UTF-8"));
+	assert(language.system && !language.input);
+	assert(language.decimal == '.');
+	assert(!strcmp(language.date_long, "{weekday}, {day} {month}"));
+	assert(!strcmp(language.date_short, "{dd}/{mm}/{yyyy}"));
+	assert(!strcmp(language.weekday[4], "বৃহস্পতিবার"));
+	assert(!strcmp(language.month[1], "ফেব্রুয়ারি"));
+
+	assert(fplinux_language_list(shipped, codes, 3) == 3);
+	assert(!strcmp(codes[0], "bn"));
+	assert(!strcmp(codes[1], "en"));
+	assert(!strcmp(codes[2], "ru"));
+}
+
 /* Comments, unknown keys, escapes and untrimmed values. */
 static void test_format(const char *scratch)
 {
@@ -289,6 +311,7 @@ int main(int argc, char **argv)
 	assert(argc == 3);
 	test_shipped_russian(argv[1]);
 	test_english(argv[1]);
+	test_shipped_bangla(argv[1]);
 	test_format(argv[2]);
 	test_invalid(argv[2]);
 	test_codes(argv[2]);

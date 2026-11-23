@@ -2,6 +2,7 @@
 Type=Application
 Name=Music
 Name[ru]=Музыка
+Name[bn]=সংগীত
 Exec=/usr/bin/fplinux-music
 Icon=org.fplinux.music
 Categories=Audio;Music;

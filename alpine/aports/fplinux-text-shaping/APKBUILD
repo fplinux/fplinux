@@ -1,0 +1,101 @@
+# Maintainer: FPLinux contributors <fplinux@example.invalid>
+pkgname=fplinux-text-shaping
+pkgver=1.0.0
+pkgrel=0
+_freetypever=@version:aport_freetype_2_14_3_tar_xz@
+_harfbuzzver=@version:aport_harfbuzz_14_1_0_tar_xz@
+pkgdesc="Text shaping and pre-rendered fonts for FPLinux"
+url="https://github.com/fplinux/fplinux"
+arch="armv7"
+license="GPL-2.0-only AND MIT AND Unicode-3.0 AND OFL-1.1"
+makedepends_build="clang23 lld23 cmake samurai gcc musl-dev"
+makedepends_host="musl-dev gcc libstdc++-dev"
+subpackages="$pkgname-dev"
+options="!check"
+source="
+	CMakeLists.txt
+	bangla-ftmodule.h
+	bangla-ftoption.h
+	font-atlas.c
+	font-atlas-format.h
+	font-faces.def
+	font-sizes
+	fplinux-text-shaping.c
+	fplinux-text-shaping.h
+	fplinux-text-shaping.map
+	fplinux-utf8.c
+	fplinux-utf8.h
+	@source:aport_notosansbengali_regular_3_011_ttf@
+	@source:aport_notosansbengali_ofl_3_011_txt@
+	@source:aport_freetype_2_14_3_tar_xz@
+	@source:aport_harfbuzz_14_1_0_tar_xz@
+	@source:aport_unicode_3_0_license@
+"
+builddir="$srcdir"
+
+build() {
+	: "${CHOST:?missing target CHOST}" "${CBUILDROOT:?missing target sysroot}"
+	env -u CFLAGS -u CXXFLAGS -u CPPFLAGS -u LDFLAGS \
+		cmake -S . -B host -G Ninja \
+		-DCMAKE_BUILD_TYPE=MinSizeRel \
+		-DCMAKE_C_COMPILER=cc \
+		-DFPLINUX_BUILD_FONT_ATLAS=ON \
+		-DFREETYPE_SOURCE="$srcdir/freetype-$_freetypever"
+	cmake --build host --target font-atlas --parallel "${JOBS:-1}"
+	read -r _font_sizes <font-sizes
+	mkdir -p fonts
+	for _face in "$srcdir"/NotoSans*-Regular-*.ttf; do
+		_name=${_face##*/}
+		_name=${_name%-*}
+		install -m644 "$_face" "fonts/$_name.ttf"
+		# font-sizes contains the build's whitespace-separated pixel sizes.
+		# shellcheck disable=SC2086
+		host/font-atlas "$_face" "fonts/$_name.atlas" $_font_sizes
+	done
+	cmake -S . -B output -G Ninja \
+		-DCMAKE_BUILD_TYPE=MinSizeRel \
+		-DCMAKE_C_COMPILER="$CC" -DCMAKE_CXX_COMPILER="$CXX" \
+		-DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=armv7 \
+		-DCMAKE_SYSROOT="$CBUILDROOT" \
+		-DCMAKE_SHARED_LINKER_FLAGS="$LDFLAGS" \
+		-DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
+		-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
+		-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
+		-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
+		-DHARFBUZZ_SOURCE="$srcdir/harfbuzz-$_harfbuzzver"
+	cmake --build output --target fplinux-text-shaping --parallel "${JOBS:-1}"
+}
+
+package() {
+	install -Dm755 output/libfplinux-text-shaping.so.1 \
+		"$pkgdir/usr/lib/libfplinux-text-shaping.so.1"
+	ln -s libfplinux-text-shaping.so.1 "$pkgdir/usr/lib/libfplinux-text-shaping.so"
+	install -Dm644 fplinux-text-shaping.h "$pkgdir/usr/include/fplinux/fplinux-text-shaping.h"
+	for _font in fonts/*; do
+		install -Dm644 "$_font" "$pkgdir/usr/share/fplinux/fonts/${_font##*/}"
+	done
+	for _notice in "$srcdir"/NotoSans*-OFL-*.txt; do
+		_name=${_notice##*/}
+		install -Dm644 "$_notice" "$pkgdir/usr/share/licenses/$pkgname/${_name%-*}.txt"
+	done
+	install -Dm644 "harfbuzz-$_harfbuzzver/COPYING" \
+		"$pkgdir/usr/share/licenses/$pkgname/HarfBuzz-COPYING"
+	install -Dm644 "harfbuzz-$_harfbuzzver/src/ms-use/COPYING" \
+		"$pkgdir/usr/share/licenses/$pkgname/HarfBuzz-USE-COPYING"
+	install -Dm644 Unicode-3.0.txt "$pkgdir/usr/share/licenses/$pkgname/Unicode-3.0.txt"
+}
+
+sha512sums="
+b03ad8f429863f9306dbe76e5d86800941c87a98bbe53a0655f14af7e3ed3625a2e56291a6cc1f44081c570246e00cdf74e557a66a79c982f69082a849079dd8  CMakeLists.txt
+99fd675b5ab86ae4beef36772a108e8e4cae714bfe698e8462022078aff9e7942160bd6e7b97f8db41fc8ba0a692034a4f026725985c186341fe362d99c68d7e  bangla-ftmodule.h
+2412bd44d9f489b2a383c3c72874a0f6ad0aa32c7ba4107b9b993d75206809f2a9d75f3b0b996bfb6049bf51e11443d69206852c05e5074679466e5bafd52eb7  bangla-ftoption.h
+8a07ffd5d87ce5a1df110190c160b0918f807241cf39da86a821bfaf772371c84c4478ccf9cb4e239a39be2b96b5aaafcdd5466f1194ad83035eb346dc7267b2  font-atlas.c
+df5705f76e2d170863b93ebd2886b5fa9919fb3d1979dd2f243c102f4532a81c01f8b853175940f0f0cf1cf061ee8ba216889978ff4c1ba04cae90615538dd2c  font-atlas-format.h
+4ea4931433b3cbb6a98127d401abbe6b6193c3a7eb95ca1d80341b88d456df5d37d76298600cee765774bc644381112bc261f0840b296b48d51a2c80636c7916  font-faces.def
+d41c92b6f1b7d5434d2eb983f8d85a48bc55eab7c7e1a645e8ae5dcf3e521d7227285269db7ac335f0a37b5d2e11bf52b207a7141b197fae1dd14ebde8a7d175  font-sizes
+3f4dccd06b414ad97335c8f8230a89ab7babee850a0f4213a809c399bd76c03999e4d18c0fcca965e18eda8e0cdab29656d6ce38eefeed88437fdc9b69fbae7a  fplinux-text-shaping.c
+ebce8d2cc905ddb827457fb07afd9a6c7e0784f120202b61df0d0af989df9ca77f05ed9407855db6faab1dc147127a339158fd942fd35619d0d1af7d1ae46cf6  fplinux-text-shaping.h
+bae653193b65be2aa541000a673b8364327db7204522955248732cfa068432fca251da30a026c1f6f3399178dcd2982af90b34392a47636c8be130141a4412ad  fplinux-text-shaping.map
+0ded6f822b59d68de21ce64d03e892f27e2f190366ff39f154b88a73b0c7c3627c2787ddf37817ad85cc8206a20243b3f3c13b039d3d06955392a6b5a70e1bcd  fplinux-utf8.c
+8143f656608c63e42016da2003174d6fb2ac043daaad07e63e006bf3dc76544e76e820ae52a9c50f5559d58757c44aeded2b1cd4b01b4665938a7e88b4bc1d43  fplinux-utf8.h
+"

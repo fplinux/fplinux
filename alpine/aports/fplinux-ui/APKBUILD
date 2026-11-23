@@ -105,6 +105,7 @@ source="
 	fplinux-ui.pc
 	fplinux-ui.map
 	ru.po
+	bn.po
 	LGPL-2.1-or-later.txt
 	GPL-2.0-only.txt
 	fplinux-ui-softkey-layout.c
@@ -160,7 +161,9 @@ build() {
 		$(pkg-config --libs lvgl wayland-client xkbcommon json-c) -pthread \
 		-Wl,--version-script=fplinux-ui.map \
 		-Wl,-soname,libfplinux-ui.so.1 -o libfplinux-ui.so.1
-	msgfmt --check --output-file=ru.mo ru.po
+	for _lang in ru bn; do
+		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
+	done
 }
 
 package() {
@@ -217,8 +220,10 @@ package() {
 		"$pkgdir/usr/include/fplinux/fplinux-ui-locale.h"
 	install -Dm644 fplinux-ui.pc "$pkgdir/usr/lib/pkgconfig/fplinux-ui.pc"
 	# musl looks for LANG=ru_RU.UTF-8 in ru_RU, then in ru.
-	install -Dm644 ru.mo \
-		"$pkgdir/usr/share/locale/ru/LC_MESSAGES/fplinux-ui.mo"
+	for _lang in ru bn; do
+		install -Dm644 "$_lang.mo" \
+			"$pkgdir/usr/share/locale/$_lang/LC_MESSAGES/fplinux-ui.mo"
+	done
 	install -Dm644 LGPL-2.1-or-later.txt \
 		"$pkgdir/usr/share/licenses/$pkgname/LGPL-2.1-or-later.txt"
 	install -Dm644 GPL-2.0-only.txt \
@@ -310,6 +315,7 @@ e3e550c2f07726b0f20d49f30300e88c862b3cac031c29b4a89c282719634fea22a5cc6a491c081d
 0f0cdff74f1aba6459c951b510e645c2a517129b92a4b1a234885f1452cccc7ff9045c0f0263d7b3fe79af9fa3b19d5791b5e64e24f11f1ceeb5c6eef338647d  fplinux-ui.pc
 ce6896a7bb04f0d40722d05c5d1e44cc06d6c7703ffb188afed2dc69cb13867f7e785b35542bce21be2c841f3cae40fcc944d611628895a8007521d7f2c900b3  fplinux-ui.map
 b3668020414d6365c10f92402057acff93826786fe5cf776e0cb639e32f1e329c305c7cd3f41ef4b4823ea4801a9fc7a71c280ec27beb962821cb57ca1b6829b  ru.po
+283aef6bac622c4809a4f3206283d3d672c37ca7e964f84e4a94dcbea211e59515e7b3cbd29d5547a6386f081a82ea4e091409dc7cd2133bf97c2ccc28413fd5  bn.po
 63d998a7e568075385abdf17ce8478588db3a76c9c6e89fce82b87b71dc029b84cd66d4ad2b4b64c1cfb375e4f75851f4a60b8073ed8a76f403c856450b26c88  LGPL-2.1-or-later.txt
 260c02ff0a3e04ff0c2a95a936494b6a114a0a22121557059591d44af5fab5644ab8484be61eb33c12a6c9eef2170a108d51e2972adaef942568d94ae0d4ec83  GPL-2.0-only.txt
 c5108fb3599f7773336443d51b44bb1c1b31678276d9f7df507a7216e05c2c0493366b988233aac9ac6ec7e162d7508fe6a3c6e1549e9c75d3a38189786da5f6  fplinux-ui-softkey-layout.c

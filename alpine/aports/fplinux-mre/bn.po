@@ -1,0 +1,146 @@
+# Bangla translation of the FPLinux mre.
+msgid ""
+msgstr ""
+"Project-Id-Version: fplinux-mre\n"
+"Last-Translator: FPLinux contributors <fplinux@example.invalid>\n"
+"PO-Revision-Date: 2026-11-23 09:01+0500\n"
+"Language-Team: Bangla\n"
+"Language: bn\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Application error"
+msgstr "অ্যাপে ত্রুটি"
+
+msgid "Not enough memory."
+msgstr "মেমরি কম।"
+
+msgid "Opening…"
+msgstr "খোলা হচ্ছে…"
+
+msgid "The application did not respond."
+msgstr "অ্যাপটি সাড়া দেয়নি।"
+
+msgid "Cannot display the application's screen."
+msgstr "অ্যাপের পর্দা দেখানো যাচ্ছে না।"
+
+msgid "Close"
+msgstr "বন্ধ"
+
+msgid "Clear"
+msgstr "মুছুন"
+
+msgid "The text contains unsupported characters or is too long."
+msgstr "লেখায় অসমর্থিত অক্ষর আছে অথবা লেখাটি খুব বড়।"
+
+msgid "Done"
+msgstr "হয়েছে"
+
+msgid "New line"
+msgstr "নতুন লাইন"
+
+msgid "Insert"
+msgstr "যোগ করুন"
+
+msgid "Select"
+msgstr "বাছুন"
+
+msgid "Cannot read the folder."
+msgstr "ফোল্ডার পড়া যাচ্ছে না।"
+
+msgid "No matching files."
+msgstr "মিল আছে এমন ফাইল নেই।"
+
+msgid "Parent folder"
+msgstr "আগের ফোল্ডার"
+
+msgid "VXP folder"
+msgstr "VXP ফোল্ডার"
+
+msgid "Application files"
+msgstr "অ্যাপের ফাইল"
+
+msgid "Invalid application response."
+msgstr "অ্যাপের উত্তরটি বৈধ নয়।"
+
+msgid "Cannot read the application's response."
+msgstr "অ্যাপের উত্তর পড়া যাচ্ছে না।"
+
+msgid "The application ended with an incomplete response."
+msgstr "অ্যাপটি অসম্পূর্ণ উত্তর দিয়ে বন্ধ হয়েছে।"
+
+msgid "The application's response is too long."
+msgstr "অ্যাপের উত্তরটি খুব বড়।"
+
+msgid "Cannot open or start this VXP."
+msgstr "এই VXP খোলা বা চালু করা যাচ্ছে না।"
+
+msgid "Close application?"
+msgstr "অ্যাপ বন্ধ করবেন?"
+
+msgid "The current program will close. Open the new VXP?"
+msgstr "চলতি প্রোগ্রামটি বন্ধ হবে। নতুন VXP খুলবেন?"
+
+msgid "The application closed its input channel."
+msgstr "অ্যাপটি ইনপুট নেওয়া বন্ধ করেছে।"
+
+msgid "The VXP ended without a frame."
+msgstr "VXP কোনো ছবি না দেখিয়েই বন্ধ হয়েছে।"
+
+#, c-format
+msgid "The application stopped (signal %d)."
+msgstr "অ্যাপ বন্ধ হয়েছে (সিগন্যাল %d)।"
+
+#, c-format
+msgid "The application ended with an error (code %d)."
+msgstr "ত্রুটির কারণে অ্যাপ বন্ধ হয়েছে (কোড %d)।"
+
+msgid "Continue"
+msgstr "চালিয়ে যান"
+
+msgid "Open VXP"
+msgstr "VXP খুলুন"
+
+msgid "Recent"
+msgstr "সাম্প্রতিক"
+
+msgid "Settings"
+msgstr "সেটিংস"
+
+msgid "This program"
+msgstr "এই প্রোগ্রাম"
+
+msgid "All programs"
+msgstr "সব প্রোগ্রাম"
+
+msgid "Unsaved"
+msgstr "সংরক্ষণ হয়নি"
+
+msgid "Saving not confirmed"
+msgstr "সংরক্ষণ নিশ্চিত হয়নি"
+
+msgid "Cannot save"
+msgstr "সংরক্ষণ করা যাচ্ছে না"
+
+msgid "Unavailable"
+msgstr "পাওয়া যাচ্ছে না"
+
+msgid "Remove"
+msgstr "সরান"
+
+msgid "Off"
+msgstr "বন্ধ"
+
+msgid "On"
+msgstr "চালু"
+
+msgid "Pointer"
+msgstr "পয়েন্টার"
+
+msgid "Use default"
+msgstr "পূর্বনির্ধারিত মান ব্যবহার করুন"
+
+msgid "Reset"
+msgstr "রিসেট"

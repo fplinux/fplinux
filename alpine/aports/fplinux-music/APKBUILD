@@ -22,6 +22,7 @@ source="
 	fplinux-cli.h
 	org.fplinux.music.desktop
 	ru.po
+	bn.po
 "
 builddir="$srcdir"
 
@@ -33,14 +34,19 @@ build() {
 		fplinux-music.c music-player.c music-model.c music-view.c fplinux-cli.c \
 		$(pkg-config --libs fplinux-ui fplinux-media fplinux-midi) $LDFLAGS \
 		-Wl,--gc-sections -o fplinux-music
-	msgfmt --check --output-file=ru.mo ru.po
+	for _lang in ru bn; do
+		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
+	done
 }
 
 package() {
 	install -Dm755 fplinux-music "$pkgdir/usr/bin/fplinux-music"
 	install -Dm644 org.fplinux.music.desktop \
 		"$pkgdir/usr/share/applications/org.fplinux.music.desktop"
-	install -Dm644 ru.mo "$pkgdir/usr/share/locale/ru/LC_MESSAGES/org.fplinux.music.mo"
+	for _lang in ru bn; do
+		install -Dm644 "$_lang.mo" \
+			"$pkgdir/usr/share/locale/$_lang/LC_MESSAGES/org.fplinux.music.mo"
+	done
 }
 
 sha512sums="
@@ -53,6 +59,7 @@ d883ab01564665a0aa44fdeb12be3ca3ea282eb42b475cedb397288305dbf04f1941e62e0359f42f
 56391e1c6c8e9fc63060c39721cb226f0fa17ab597d53cdbecdeea0e1a7284f6aecf3d892d750ac03ca0b27ca72eeb63132006b31b7031fad32a55895b1f7d1b  music-view.h
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
-6abf71840a676a9b53614cf39ee821dc89dd7114dcb3a8b6faa20daaeca9b4f126b84939125dde33ea41d7029e8904f324da37d1dd7246f70dc04b47be338f72  org.fplinux.music.desktop
+fcc0485344d8ee94a7d2f32bfe42ba00ce205a1dcc7ffc02705467634ead6dd701bfb019b58bdcde37e6d61282fe07de16b41b73a4f78c18926a1b134e925bbe  org.fplinux.music.desktop
 9c324dbcb668ec1d4bcd65b6dd40fbcf58e6f2ec62882273377e65bcd90c576ab9efb6210c82d8a05c9ffd02f0cebd9f5673a852f3d8b62aab469ed9edbf21e6  ru.po
+2d1211a99fef17c639f529c48459f919b5a45b615661c2f6f08e9e50cec0ee243f16e9db4e297ee86bfe2bb7fc068db94624a291d3ddf4fadff0f56c59cb54f9  bn.po
 "

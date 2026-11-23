@@ -13,12 +13,15 @@ typedef void (*fplinux_status_fill_fn)(void *context, uint32_t x, uint32_t y,
 				       uint32_t width, uint32_t height,
 				       uint16_t colour);
 typedef void (*fplinux_status_present_fn)(void *context);
+typedef uint16_t (*fplinux_status_pixel_fn)(void *context, uint32_t x,
+					    uint32_t y);
 
 struct fplinux_status_canvas {
 	uint32_t width, height;
 	void *context;
 	fplinux_status_fill_fn fill;
 	fplinux_status_present_fn present;
+	fplinux_status_pixel_fn pixel; /* Current colour for overlapping masks. */
 };
 
 struct fplinux_status_surface {
@@ -96,6 +99,9 @@ uint16_t fplinux_status_blend(uint16_t foreground, uint16_t background,
 			      unsigned int alpha, unsigned int scale);
 unsigned int fplinux_status_text_width(const struct fplinux_status_font *font,
 				       const char *text);
+size_t
+fplinux_status_text_previous_break(const struct fplinux_status_font *font,
+				   const char *text, size_t length);
 void fplinux_status_text_draw(const struct fplinux_status_canvas *canvas,
 			      const struct fplinux_status_font *font, int x,
 			      int y, const char *text, uint16_t colour,

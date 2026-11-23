@@ -1,0 +1,423 @@
+# Bangla translation of the FPLinux clocks.
+msgid ""
+msgstr ""
+"Project-Id-Version: fplinux-clocks\n"
+"Last-Translator: FPLinux contributors <fplinux@example.invalid>\n"
+"PO-Revision-Date: 2026-11-23 09:01+0500\n"
+"Language-Team: Bangla\n"
+"Language: bn\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Clock"
+msgstr "ঘড়ি"
+
+msgid "Alarms"
+msgstr "অ্যালার্ম"
+
+msgid "Timer"
+msgstr "টাইমার"
+
+msgid "Stopwatch"
+msgstr "স্টপওয়াচ"
+
+msgid "World clock"
+msgstr "বিশ্বঘড়ি"
+
+msgid "Show clock"
+msgstr "ঘড়ি দেখুন"
+
+msgid "Settings"
+msgstr "সেটিংস"
+
+msgid "Help"
+msgstr "সহায়তা"
+
+msgid "Missed alarms"
+msgstr "মিস হওয়া অ্যালার্ম"
+
+msgid "New alarm"
+msgstr "নতুন অ্যালার্ম"
+
+msgid "Edit alarm"
+msgstr "অ্যালার্ম বদলান"
+
+msgid "Alarm"
+msgstr "অ্যালার্ম"
+
+msgid "Time"
+msgstr "সময়"
+
+msgid "Date"
+msgstr "তারিখ"
+
+msgid "Repeat"
+msgstr "পুনরাবৃত্তি"
+
+msgid "Name"
+msgstr "নাম"
+
+msgid "Alarm name"
+msgstr "অ্যালার্মের নাম"
+
+msgid "Once"
+msgstr "একবার"
+
+msgid "Daily"
+msgstr "প্রতিদিন"
+
+msgid "Mon–Fri"
+msgstr "সোম–শুক্র"
+
+msgid "Sat–Sun"
+msgstr "শনি–রবি"
+
+msgid "Choose days"
+msgstr "দিন বাছুন"
+
+msgid "Mon"
+msgstr "সোম"
+
+msgid "Tue"
+msgstr "মঙ্গল"
+
+msgid "Wed"
+msgstr "বুধ"
+
+msgid "Thu"
+msgstr "বৃহস্পতি"
+
+msgid "Fri"
+msgstr "শুক্র"
+
+msgid "Sat"
+msgstr "শনি"
+
+msgid "Sun"
+msgstr "রবি"
+
+msgid "Monday"
+msgstr "সোমবার"
+
+msgid "Tuesday"
+msgstr "মঙ্গলবার"
+
+msgid "Wednesday"
+msgstr "বুধবার"
+
+msgid "Thursday"
+msgstr "বৃহস্পতিবার"
+
+msgid "Friday"
+msgstr "শুক্রবার"
+
+msgid "Saturday"
+msgstr "শনিবার"
+
+msgid "Sunday"
+msgstr "রবিবার"
+
+msgid "Today"
+msgstr "আজ"
+
+msgid "Tomorrow"
+msgstr "আগামীকাল"
+
+msgid "Yesterday"
+msgstr "গতকাল"
+
+msgid "On"
+msgstr "চালু"
+
+msgid "Off"
+msgstr "বন্ধ"
+
+msgid "Enable"
+msgstr "চালু করুন"
+
+msgid "Disable"
+msgstr "বন্ধ করুন"
+
+msgid "Save"
+msgstr "সংরক্ষণ"
+
+msgid "Saving…"
+msgstr "সংরক্ষণ করা হচ্ছে…"
+
+msgid "Trying again…"
+msgstr "আবার চেষ্টা করা হচ্ছে…"
+
+msgid "Retry"
+msgstr "আবার চেষ্টা করুন"
+
+msgid "Saving not confirmed"
+msgstr "সংরক্ষণ নিশ্চিত হয়নি"
+
+msgid "Change not saved"
+msgstr "পরিবর্তন সংরক্ষণ করা হয়নি"
+
+msgid "Retry saving"
+msgstr "আবার সংরক্ষণ করুন"
+
+msgid "Edit"
+msgstr "সম্পাদনা"
+
+msgid "Add"
+msgstr "যোগ করুন"
+
+msgid "Delete"
+msgstr "মুছুন"
+
+msgid "Done"
+msgstr "হয়েছে"
+
+msgid "Cancel"
+msgstr "বাতিল"
+
+msgid "Back"
+msgstr "ফিরুন"
+
+msgid "Close"
+msgstr "বন্ধ"
+
+msgid "Leave"
+msgstr "বের হন"
+
+msgid "Stay"
+msgstr "থাকুন"
+
+msgid "Confirm"
+msgstr "নিশ্চিত করুন"
+
+msgid "Leave without saving?"
+msgstr "সংরক্ষণ না করে বের হবেন?"
+
+msgid "Return to the start without saving?"
+msgstr "সংরক্ষণ না করে শুরুতে ফিরবেন?"
+
+msgid "Delete this alarm?"
+msgstr "এই অ্যালার্ম মুছে ফেলবেন?"
+
+msgid "Delete this UTC offset?"
+msgstr "UTC থেকে এই সময়ের পার্থক্য মুছে ফেলবেন?"
+
+msgid "Choose a future date and time"
+msgstr "পরের কোনো তারিখ ও সময় বাছুন"
+
+msgid "This time has passed. Choose another date or time."
+msgstr "এই সময় পেরিয়ে গেছে। অন্য তারিখ বা সময় বাছুন।"
+
+msgid "Choose the new date, then save to enable."
+msgstr "চালু করতে নতুন তারিখ বেছে সংরক্ষণ করুন।"
+
+msgid "Check the date, time and repeat days."
+msgstr "তারিখ, সময় ও কোন দিনগুলোতে বাজবে তা দেখুন।"
+
+msgid "Select at least one day."
+msgstr "অন্তত এক দিন বাছুন।"
+
+msgid "Use a name of up to 32 characters."
+msgstr "নামে সর্বোচ্চ 32টি অক্ষর দিন।"
+
+msgid "This alarm is ringing. Stop it and apply the change?"
+msgstr "এই অ্যালার্ম বাজছে। থামিয়ে পরিবর্তনটি প্রয়োগ করবেন?"
+
+msgid "The list is full. Delete an item first."
+msgstr "তালিকা পূর্ণ। আগে একটি আইটেম মুছুন।"
+
+msgid "The list is full. Delete a UTC offset first."
+msgstr "তালিকা পূর্ণ। আগে UTC থেকে একটি সময়ের পার্থক্য মুছুন।"
+
+msgid "Could not save the alarm. Try again."
+msgstr "অ্যালার্ম সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Could not delete the alarm. Try again."
+msgstr "অ্যালার্ম মোছা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Could not start the timer. Try again."
+msgstr "টাইমার চালু করা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Could not pause the timer. Try again."
+msgstr "টাইমারে বিরতি দেওয়া যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Could not stop the timer. Try again."
+msgstr "টাইমার থামানো যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Could not save the duration. Try again."
+msgstr "সময়সীমা সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Could not add the UTC offset. Try again."
+msgstr "UTC থেকে সময়ের পার্থক্য যোগ করা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Could not save the UTC offset. Try again."
+msgstr "UTC থেকে সময়ের পার্থক্য সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "This UTC offset is already in your list."
+msgstr "UTC থেকে এই সময়ের পার্থক্য তালিকায় আগেই আছে।"
+
+msgid "Lap history is full. Pause and reset to record more."
+msgstr "ল্যাপের তালিকা পূর্ণ। আরও ল্যাপ রাখতে বিরতি দিন, তারপর রিসেট করুন।"
+
+msgid "Could not apply the change. Try again."
+msgstr "পরিবর্তন প্রয়োগ করা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Could not confirm the change. Retry?"
+msgstr "পরিবর্তন নিশ্চিত করা যায়নি। আবার চেষ্টা করবেন?"
+
+msgid "Clocks are loading. Try again in a moment."
+msgstr "ঘড়ি লোড হচ্ছে। একটু পরে আবার চেষ্টা করুন।"
+
+msgid "Time unavailable"
+msgstr "সময় জানা যাচ্ছে না"
+
+msgid "Start"
+msgstr "শুরু"
+
+msgid "Pause"
+msgstr "বিরতি"
+
+msgid "Resume"
+msgstr "আবার চালান"
+
+msgid "Stop"
+msgstr "থামান"
+
+msgid "Start over"
+msgstr "আবার শুরু"
+
+msgid "Reset"
+msgstr "রিসেট"
+
+msgid "Paused"
+msgstr "বিরতিতে"
+
+msgid "Time is up"
+msgstr "সময় শেষ"
+
+msgid "Duration"
+msgstr "সময়সীমা"
+
+msgid "Timer duration"
+msgstr "টাইমারের সময়সীমা"
+
+msgid "Enter a duration greater than zero."
+msgstr "শূন্যের চেয়ে বেশি সময় দিন।"
+
+msgid "Use a duration up to 99:59:59."
+msgstr "সর্বোচ্চ 99:59:59 সময় দিন।"
+
+msgid "Lap"
+msgstr "ল্যাপ"
+
+msgid "Laps"
+msgstr "ল্যাপ"
+
+msgid "Total"
+msgstr "মোট"
+
+msgid "No laps yet"
+msgstr "এখনো কোনো ল্যাপ নেই"
+
+msgid "Reset the stopwatch and delete laps?"
+msgstr "স্টপওয়াচ রিসেট করে ল্যাপগুলো মুছে ফেলবেন?"
+
+msgid "Add UTC offset"
+msgstr "UTC থেকে সময়ের পার্থক্য যোগ করুন"
+
+msgid "UTC offset"
+msgstr "UTC থেকে সময়ের পার্থক্য"
+
+msgid "Clock settings"
+msgstr "ঘড়ির সেটিংস"
+
+msgid "Clock face"
+msgstr "ঘড়ির ধরন"
+
+msgid "Digital"
+msgstr "ডিজিটাল"
+
+msgid "Analog"
+msgstr "কাঁটাযুক্ত"
+
+msgid "Snooze duration"
+msgstr "আবার বাজতে যত সময়"
+
+#, c-format
+msgid "%u min"
+msgstr "%u মিনিট"
+
+msgid "No missed alarms"
+msgstr "মিস হওয়া অ্যালার্ম নেই"
+
+msgid "Clear history"
+msgstr "ইতিহাস মুছুন"
+
+msgid "Clear missed alarms?"
+msgstr "মিস হওয়া অ্যালার্মের তালিকা মুছবেন?"
+
+msgid "Clock help"
+msgstr "ঘড়ির সহায়তা"
+
+msgid "Choose a time and date, or repeat on selected days. Save sets the alarm; Cancel leaves it unchanged."
+msgstr "তারিখ ও সময় বাছুন অথবা নির্দিষ্ট দিনে বারবার বাজাতে দিনগুলো বাছুন। সংরক্ষণ চাপলে অ্যালার্ম সেট হবে, বাতিল চাপলে আগের মতো থাকবে।"
+
+msgid "Timer and stopwatch"
+msgstr "টাইমার ও স্টপওয়াচ"
+
+msgid "You can leave this screen while time is running. Right opens stopwatch laps without pausing."
+msgstr "সময় চলতে থাকলেও এই পর্দা থেকে বের হতে পারেন। ডান বোতাম চাপলে স্টপওয়াচ না থামিয়েই ল্যাপ দেখা যাবে।"
+
+msgid "Power"
+msgstr "ফোন চালু থাকা"
+
+msgid "Alarms ring while the phone is on. They cannot turn on a powered-off phone."
+msgstr "ফোন চালু থাকলেই অ্যালার্ম বাজে। অ্যালার্ম বন্ধ ফোন চালু করতে পারে না।"
+
+msgid "Could not cancel the snooze. Try again."
+msgstr "পরে বাজানোর ব্যবস্থা বাতিল করা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Off. This alarm will not ring."
+msgstr "বন্ধ। এই অ্যালার্ম বাজবে না।"
+
+msgid "Disabled"
+msgstr "বন্ধ"
+
+msgid "Enabled"
+msgstr "চালু"
+
+msgid "Alarm state"
+msgstr "অ্যালার্মের অবস্থা"
+
+#, c-format
+msgid "%s · %s left"
+msgstr "%s · বাকি %s"
+
+msgid "Cancel snooze"
+msgstr "পরে বাজানো বাতিল"
+
+#, c-format
+msgid "Lap %zu · %s"
+msgstr "ল্যাপ %zu · %s"
+
+msgid "Laps →"
+msgstr "ল্যাপ →"
+
+msgid "Replace the current countdown with this duration?"
+msgstr "চলতি টাইমার এই সময়সীমা দিয়ে আবার শুরু করবেন?"
+
+msgid "No alarms"
+msgstr "কোনো অ্যালার্ম নেই"
+
+msgid "All off"
+msgstr "সব বন্ধ"
+
+msgid "No UTC offsets"
+msgstr "UTC থেকে সময়ের পার্থক্য যোগ করা হয়নি"
+
+#, c-format
+msgid "%zu offset"
+msgid_plural "%zu offsets"
+msgstr[0] "%zuটি সময়ের পার্থক্য"
+msgstr[1] "%zuটি সময়ের পার্থক্য"

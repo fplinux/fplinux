@@ -253,7 +253,7 @@ static bool same_indicator(const struct fplinux_session_indicator *left,
 			   const struct fplinux_session_indicator *right)
 {
 	return left->softkeys == right->softkeys &&
-	       left->wifi_russian == right->wifi_russian &&
+	       left->wifi_title == right->wifi_title &&
 	       !strcmp(left->wifi_name, right->wifi_name) &&
 	       left->warning == right->warning && left->kind == right->kind &&
 	       left->level.availability == right->level.availability &&

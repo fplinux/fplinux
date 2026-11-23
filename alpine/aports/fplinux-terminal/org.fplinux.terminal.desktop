@@ -2,6 +2,7 @@
 Type=Application
 Name=Terminal
 Name[ru]=Терминал
+Name[bn]=টার্মিনাল
 Exec=/usr/bin/fplinux-terminal
 Icon=org.fplinux.terminal
 Terminal=false

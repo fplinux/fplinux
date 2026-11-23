@@ -1,0 +1,198 @@
+# Bangla translation of the FPLinux UI runtime.
+msgid ""
+msgstr ""
+"Project-Id-Version: fplinux-ui 1\n"
+"Last-Translator: FPLinux contributors <fplinux@example.invalid>\n"
+"PO-Revision-Date: 2026-11-23 09:01+0500\n"
+"Language-Team: Bangla\n"
+"Language: bn\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Open with"
+msgstr "অন্য অ্যাপ দিয়ে খুলুন"
+
+msgid "Options"
+msgstr "বিকল্প"
+
+msgid "Select"
+msgstr "বাছুন"
+
+msgid "Mark"
+msgstr "চিহ্ন দিন"
+
+msgid "Unmark"
+msgstr "চিহ্ন সরান"
+
+msgid "Edit"
+msgstr "সম্পাদনা"
+
+msgid "Done"
+msgstr "হয়েছে"
+
+msgid "Close"
+msgstr "বন্ধ"
+
+msgid "Clear"
+msgstr "মুছুন"
+
+msgid "Back"
+msgstr "ফিরুন"
+
+msgid "Cancel"
+msgstr "বাতিল"
+
+msgid "Exit"
+msgstr "বের হন"
+
+msgid "Stop"
+msgstr "থামান"
+
+msgid "OK"
+msgstr "ঠিক আছে"
+
+msgid "Help"
+msgstr "সহায়তা"
+
+msgid "New line"
+msgstr "নতুন লাইন"
+
+msgid "Insert"
+msgstr "যোগ করুন"
+
+msgid "Information"
+msgstr "তথ্য"
+
+msgid "Confirmation"
+msgstr "নিশ্চিতকরণ"
+
+msgid "Warning"
+msgstr "সতর্কতা"
+
+msgid "Error"
+msgstr "ত্রুটি"
+
+msgid "Not enough storage space"
+msgstr "সংরক্ষণের জায়গা নেই"
+
+msgid "Storage limit reached"
+msgstr "সংরক্ষণের সীমা পূর্ণ হয়েছে"
+
+msgid "Storage is read-only"
+msgstr "স্টোরেজে লেখা যায় না"
+
+msgid "Storage access denied"
+msgstr "স্টোরেজ ব্যবহারের অনুমতি নেই"
+
+msgid "Not enough memory to save changes"
+msgstr "পরিবর্তন সংরক্ষণের জন্য মেমরি কম"
+
+msgid "Could not save changes"
+msgstr "পরিবর্তন সংরক্ষণ করা যায়নি"
+
+msgid "Storage input/output error"
+msgstr "স্টোরেজে পড়া বা লেখার সময় ত্রুটি"
+
+msgid "Access denied. Choose another folder."
+msgstr "প্রবেশের অনুমতি নেই। অন্য ফোল্ডার বাছুন।"
+
+msgid "Connect"
+msgstr "সংযোগ দিন"
+
+msgid "Connected"
+msgstr "সংযুক্ত"
+
+msgid "Disconnect shared files"
+msgstr "শেয়ার করা ফাইলের সংযোগ কাটুন"
+
+msgid "Disconnecting…"
+msgstr "সংযোগ কাটা হচ্ছে…"
+
+msgid "Connecting…"
+msgstr "সংযোগ দেওয়া হচ্ছে…"
+
+msgid "Eject"
+msgstr "খুলে নিন"
+
+msgid "Ejecting…"
+msgstr "খুলে নেওয়ার জন্য প্রস্তুত করা হচ্ছে…"
+
+msgid "Files"
+msgstr "ফাইল"
+
+msgid "Here"
+msgstr "এখানে"
+
+msgid "Home directory"
+msgstr "নিজের ফোল্ডার"
+
+msgid "Memory card"
+msgstr "মেমরি কার্ড"
+
+msgid "Shared files"
+msgstr "শেয়ার করা ফাইল"
+
+msgid "My files"
+msgstr "আমার ফাইল"
+
+msgid "No subfolders."
+msgstr "এর ভেতরে কোনো ফোল্ডার নেই।"
+
+msgid "No matching files."
+msgstr "মিল আছে এমন ফাইল নেই।"
+
+msgid "Not enough memory. Close and try again."
+msgstr "মেমরি কম। বন্ধ করে আবার চেষ্টা করুন।"
+
+msgid "On the memory card"
+msgstr "মেমরি কার্ডে"
+
+msgid "Open"
+msgstr "খুলুন"
+
+msgid "Please wait…"
+msgstr "অপেক্ষা করুন…"
+
+msgid "Read-only"
+msgstr "শুধু পড়ার জন্য"
+
+msgid "Reading folder"
+msgstr "ফোল্ডার পড়া হচ্ছে"
+
+msgid "Refresh"
+msgstr "হালনাগাদ"
+
+msgid "Safely eject"
+msgstr "নিরাপদে খুলে নিন"
+
+msgid "Select to connect"
+msgstr "সংযোগ দিতে বাছুন"
+
+msgid "Temporary: lost after reboot"
+msgstr "অস্থায়ী: আবার চালু করলে মুছে যাবে"
+
+msgid "The file name is not valid text."
+msgstr "ফাইলের নামটি বৈধ লেখা নয়।"
+
+msgid "The file or storage is no longer available."
+msgstr "ফাইল বা স্টোরেজটি আর পাওয়া যাচ্ছে না।"
+
+msgid "This folder is empty."
+msgstr "এই ফোল্ডার খালি।"
+
+msgid "Unsupported format"
+msgstr "এই ফরম্যাট সমর্থিত নয়"
+
+msgid "Scale"
+msgstr "আকার"
+
+msgid "Fit"
+msgstr "মাপসই"
+
+msgid "Integer"
+msgstr "পূর্ণ গুণিতক"
+
+msgid "Rotation"
+msgstr "ঘোরানো"

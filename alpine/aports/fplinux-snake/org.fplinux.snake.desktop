@@ -2,6 +2,7 @@
 Type=Application
 Name=Snake
 Name[ru]=Змейка
+Name[bn]=সাপ
 Exec=/usr/bin/fplinux-snake
 Icon=org.fplinux.snake
 Categories=Game;

@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef FPLINUX_FONT_ATLAS_FORMAT_H
+#define FPLINUX_FONT_ATLAS_FORMAT_H
+
+#define FPLINUX_ATLAS_MAGIC "FPLA"
+
+/* Fields are little-endian 32-bit integers. File offsets are absolute. */
+enum {
+	FPLINUX_ATLAS_HEADER_BYTES = 12,
+	FPLINUX_ATLAS_GLYPH_COUNT = 4,
+	FPLINUX_ATLAS_STRIKE_COUNT = 8,
+};
+
+enum {
+	FPLINUX_ATLAS_STRIKE_BYTES = 8,
+	FPLINUX_ATLAS_STRIKE_PPEM = 0,
+	FPLINUX_ATLAS_STRIKE_GLYPH_OFFSET = 4,
+	FPLINUX_ATLAS_MAX_PPEM = 128,
+};
+
+/* Each bitmap has tightly packed A8 rows in top-to-bottom order. */
+enum {
+	FPLINUX_ATLAS_GLYPH_BYTES = 40,
+	FPLINUX_ATLAS_BITMAP_OFFSET = 0,
+	FPLINUX_ATLAS_WIDTH = 4,
+	FPLINUX_ATLAS_ROWS = 8,
+	/* Signed pixel bearings, then signed 26.6 advance and extents. */
+	FPLINUX_ATLAS_LEFT = 12,
+	FPLINUX_ATLAS_TOP = 16,
+	FPLINUX_ATLAS_ADVANCE = 20,
+	FPLINUX_ATLAS_X_BEARING = 24,
+	FPLINUX_ATLAS_Y_BEARING = 28,
+	FPLINUX_ATLAS_EXTENTS_WIDTH = 32,
+	FPLINUX_ATLAS_EXTENTS_HEIGHT = 36,
+};
+
+#endif

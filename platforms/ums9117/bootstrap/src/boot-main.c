@@ -121,7 +121,7 @@ static void prepare_usb_handoff(void)
 #if FPLINUX_BOOTSTRAP_DISPLAY_WIDTH
 static void start_boot_screen(void)
 {
-	struct fplinux_status_canvas canvas;
+	struct fplinux_status_canvas canvas = { 0 };
 
 	/* Fresh RAM is noise; clear the whole region the LCDC may scan. */
 	memset(framebuffer, 0, FPLINUX_BOOT_LAYOUT_FRAMEBUFFER_BYTES);

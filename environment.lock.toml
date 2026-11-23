@@ -259,6 +259,15 @@ input = "environment:tinysoundfont"
 [tools.soundfont]
 input = "environment:soundfont"
 
+[tools.bangla-font]
+input = "environment:bangla-font"
+
+[tools.freetype]
+input = "environment:freetype"
+
+[tools.harfbuzz]
+input = "environment:harfbuzz"
+
 [tools.lvgl]
 input = "environment:lvgl"
 
@@ -418,6 +427,24 @@ arch = "x86_64"
 [[input]]
 key = "environment:libtsm"
 source = "libtsm"
+purpose = "environment-source"
+arch = "x86_64"
+
+[[input]]
+key = "environment:bangla-font"
+source = "aport_notosansbengali_regular_3_011_ttf"
+purpose = "environment-source"
+arch = "x86_64"
+
+[[input]]
+key = "environment:freetype"
+source = "aport_freetype_2_14_3_tar_xz"
+purpose = "environment-source"
+arch = "x86_64"
+
+[[input]]
+key = "environment:harfbuzz"
+source = "aport_harfbuzz_14_1_0_tar_xz"
 purpose = "environment-source"
 arch = "x86_64"
 

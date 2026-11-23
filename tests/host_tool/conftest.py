@@ -85,6 +85,98 @@ def lvgl_library(
 
 
 @pytest.fixture(scope="session")
+def text_shaping_library(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[Path]:
+    """Build the font shaper and atlases for real native glyph consumers."""
+    aport = ROOT / "alpine/aports/fplinux-text-shaping"
+    sources = Path("/opt/quality/src/text-shaping")
+
+    def build(directory: Path) -> None:
+        for library in ("freetype", "harfbuzz"):
+            with tarfile.open(sources / f"{library}.tar.xz") as archive:
+                archive.extractall(directory, filter="data")
+        freetype = next(directory.glob("freetype-*"))
+        harfbuzz = next(directory.glob("harfbuzz-*"))
+        host = directory / "host"
+        fonts = directory / "fonts"
+        run_process(
+            [
+                "cmake",
+                "-S",
+                str(aport),
+                "-B",
+                str(host),
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=MinSizeRel",
+                "-DFPLINUX_BUILD_FONT_ATLAS=ON",
+                f"-DFREETYPE_SOURCE={freetype}",
+            ],
+            name="configure the native font atlas generator",
+            timeout=30,
+            check=True,
+        )
+        run_process(
+            ["cmake", "--build", str(host), "--target", "font-atlas", "--parallel", "2"],
+            name="build the native font atlas generator",
+            timeout=180,
+            check=True,
+        )
+        fonts.mkdir()
+        sizes = (aport / "font-sizes").read_text().split()
+        for source in sorted(sources.glob("*.ttf")):
+            face = fonts / source.name
+            shutil.copyfile(source, face)
+            run_process(
+                [str(host / "font-atlas"), str(face), str(face.with_suffix(".atlas")), *sizes],
+                name=f"prepare the {face.stem} glyph atlas",
+                timeout=30,
+                check=True,
+            )
+        output = directory / "build"
+        run_process(
+            [
+                "cmake",
+                "-S",
+                str(aport),
+                "-B",
+                str(output),
+                "-G",
+                "Ninja",
+                "-DCMAKE_BUILD_TYPE=MinSizeRel",
+                f"-DHARFBUZZ_SOURCE={harfbuzz}",
+                f"-DFPLINUX_TEXT_FONT_DIR={fonts}",
+                f"-DFPLINUX_UTF8_SOURCE={ROOT / 'lib/fplinux/fplinux-utf8.c'}",
+                f"-DFPLINUX_UTF8_INCLUDE_DIR={ROOT / 'include/fplinux'}",
+            ],
+            name="configure the pinned text shaper",
+            timeout=30,
+            check=True,
+        )
+        run_process(
+            [
+                "cmake",
+                "--build",
+                str(output),
+                "--target",
+                "fplinux-text-shaping",
+                "--parallel",
+                "2",
+            ],
+            name="build the pinned native text shaper",
+            timeout=180,
+            check=True,
+        )
+        headers = output / "include/fplinux"
+        headers.mkdir(parents=True)
+        shutil.copyfile(aport / "fplinux-text-shaping.h", headers / "fplinux-text-shaping.h")
+
+    with shared_build_directory(request, tmp_path_factory, "ui-text-shaping", build) as directory:
+        yield directory / "build"
+
+
+@pytest.fixture(scope="session")
 def ui_host_inputs(
     request: pytest.FixtureRequest,
     tmp_path_factory: pytest.TempPathFactory,

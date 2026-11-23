@@ -30,6 +30,7 @@ source="
 	text-codec.h
 	org.fplinux.mre.desktop
 	ru.po
+	bn.po
 	fplinux-font.c
 	fplinux-font.h
 	fplinux-utf8.c
@@ -76,7 +77,9 @@ build() {
 		$(pkg-config --libs fplinux-ui fplinux-runtime-media) \
 		"$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libmbedcrypto.a" $LDFLAGS \
 		-o fplinux-mre
-	msgfmt --check --output-file=ru.mo ru.po
+	for _lang in ru bn; do
+		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
+	done
 
 	: "${CC:?missing target CC}" \
 		"${CHOST:?missing target CHOST}" "${CBUILDROOT:?missing target sysroot}"
@@ -171,8 +174,10 @@ package() {
 		"$pkgdir/usr/libexec/fplinux/mre-engine"
 	install -Dm644 "$srcdir/org.fplinux.mre.desktop" \
 		"$pkgdir/usr/share/applications/org.fplinux.mre.desktop"
-	install -Dm644 "$builddir/ru.mo" \
-		"$pkgdir/usr/share/locale/ru/LC_MESSAGES/org.fplinux.mre.mo"
+	for _lang in ru bn; do
+		install -Dm644 "$builddir/$_lang.mo" \
+			"$pkgdir/usr/share/locale/$_lang/LC_MESSAGES/org.fplinux.mre.mo"
+	done
 	install -Dm644 "$srcdir/LICENSE" \
 		"$pkgdir/usr/share/licenses/$pkgname/GPL-2.0-only.txt"
 	install -Dm644 "$srcdir/0BSD.txt" \
@@ -204,6 +209,7 @@ eb8bca600ed03a7d6835284ca0855b8b8270f80ee6c362a5f972321b2c8bf5baa8f134557c9a026a
 9164e5eb748e6b4f2e419514ba97f0ff665a3d24c52fbebbf98847d38618af831bf9073633507dd2dadc52f29472ab5a05d79cda03d91df0153827ea0f6bf510  text-codec.h
 12198123ef9026aaf5e8055cfa7250c137a76b34d3a58eb72d96a939b499de59661ac324e9c28ba64e0ad05c394fe3f1ea1bf3c4ccd586f2e60ec568ef109ef7  org.fplinux.mre.desktop
 196d58c65d8e5dc6e12f5f332ef3a69fbd7c13c32f4547aadae8869d8e21f719d5c90d2d49a460108da60f64f433058f24dbc6d8ed0b1168c9c70c0d96e14115  ru.po
+8fecd17a78d6ace1bd91997c10c096f96646e83c4d2678ab9e23a9d3b8c63f41eb6d71d9593def71e8a52333b8ead21d1cb8d04c0ff9fa5eb660131143aea65a  bn.po
 ea1b7d5a48c7c0f6a06693e843620cc87a0553e0a1ea70604d4162bec7b44384e53d6eb946310f58a51fee453e4c3978dfd862cf22370bfd8ff5e87de807bf09  fplinux-font.c
 62ed7c5f099fdbc896254fe700e0722e1f1894ca494f4cec368e77866f9ae59f58b3bef727fffd8cff1d6ad66c6956743a4a052efb394c73b0b47f79f8510be7  fplinux-font.h
 0ded6f822b59d68de21ce64d03e892f27e2f190366ff39f154b88a73b0c7c3627c2787ddf37817ad85cc8206a20243b3f3c13b039d3d06955392a6b5a70e1bcd  fplinux-utf8.c

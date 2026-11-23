@@ -40,6 +40,7 @@ source="
 	fplinux-bluetooth-opp.c
 	fplinux-bluetooth-opp.h
 	ru.po
+	bn.po
 "
 builddir="$srcdir"
 
@@ -56,7 +57,9 @@ build() {
 		$(pkg-config --libs fplinux-ui dbus-1) $LDFLAGS \
 		-Wl,--gc-sections -o fplinux-settings
 	# English is the source text; other languages are catalogues.
-	msgfmt --check --output-file=ru.mo ru.po
+	for _lang in ru bn; do
+		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
+	done
 }
 
 package() {
@@ -64,8 +67,10 @@ package() {
 		"$pkgdir/usr/bin/fplinux-settings"
 	install -Dm644 "$srcdir/org.fplinux.settings.desktop" \
 		"$pkgdir/usr/share/applications/org.fplinux.settings.desktop"
-	install -Dm644 "$builddir/ru.mo" \
-		"$pkgdir/usr/share/locale/ru/LC_MESSAGES/org.fplinux.settings.mo"
+	for _lang in ru bn; do
+		install -Dm644 "$builddir/$_lang.mo" \
+			"$pkgdir/usr/share/locale/$_lang/LC_MESSAGES/org.fplinux.settings.mo"
+	done
 }
 
 sha512sums="
@@ -84,7 +89,7 @@ d95a7c0c4d54485a44f3403c6dafa585dfade1cccb2263c9202546dea91aca01f7cc8369f23edb95
 6b9d1af1819740bb7e28a94cb3ea32405e946e9eca55ff5883e2b946f9d11c1f379263d137a4523e35b7872d078384e51566d33eac711be8afb1211410f3ec0c  fplinux-system-info.h
 1092996259763c9f1e9a68c4ecc6a8892b9bf79431451d3c377914ca258471742e3eb599fd8d6aefca8129cfa1bc6f261fbd2f4ebcce2a6b738ea2aa18fe5c52  fplinux-ui-profile.c
 ccda1551df03d4f8f552faea4b2a3d6a63df0f7a3b2230b9206f8faef185edab8eb20ff7deb3a7b502fb73e2aaa8fe75fbd8d55aac8c1e5ecb08e81ab9d2a2d3  fplinux-ui-profile.h
-b7c62152e23187013fbcd2a92d9f8bb978a32a0bc543a06441fbed5dbf7586a8e7797a5d226abbe3b65a09203d6fbcddd11745235d8ae811f3ed2e7622a23b5a  org.fplinux.settings.desktop
+f89fd98329fb7865164bfd2defd2bf855318f41008578c27e47f0e8767174ba548770552bea27bd8148712edcb8eedd2cf0eb6db672c795b367c47cc1f7fd781  org.fplinux.settings.desktop
 d6eee7e5b8c7e2dcc867d73d214b757524c2bd4c768e8eca0d4ee3906b6b697fa17da0829c74d89953842471a394c0a6d6aa9302ba11c0971b8a71bfeec03912  fplinux-language.c
 e3e550c2f07726b0f20d49f30300e88c862b3cac031c29b4a89c282719634fea22a5cc6a491c081d95c6381c05cbae6a50b09a579e0d219cf2fab9f29ff63898  fplinux-language.h
 0ded6f822b59d68de21ce64d03e892f27e2f190366ff39f154b88a73b0c7c3627c2787ddf37817ad85cc8206a20243b3f3c13b039d3d06955392a6b5a70e1bcd  fplinux-utf8.c
@@ -98,4 +103,5 @@ d8ee187b2aeca1e44eace0f423420af8d9112a8a3d7a2565ecf15de413c136435b5a6c9d93cd7264
 57f929647cbd3a600c03475984481230770e3884cf196c34dd1c3ad0b78723f95b9b60b7a193da9cda442440b2616e41bc0b0ef40eeb644331de486447409bdf  fplinux-bluetooth-opp.c
 2236ff46252bce9b8964efb898a0ae5de401ca461916cf4930a609bcb1996f2421387db8132d3711e1e415d297fdfd3a7a03cee7ce8acd03cfd343860fe39942  fplinux-bluetooth-opp.h
 140605ec28424aa00e3db3d2982f58580bb22c10b875f80a050fd7da475faae4af1eddb943f26cc4ad8cd1e5e5552b8aa06395fd437ba899e8ec62b5f122a103  ru.po
+5fe595083cf583cfc19bbd3854a2bb1d5e7652d14610045802db959c4b7d3d67f57b13f7efa04b2e1a78b12ee5c89591be8f25af5185bffb515e176ff7d58693  bn.po
 "

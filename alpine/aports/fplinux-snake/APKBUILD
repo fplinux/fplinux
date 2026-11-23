@@ -18,6 +18,7 @@ source="
 	snake.h
 	org.fplinux.snake.desktop
 	ru.po
+	bn.po
 "
 builddir="$srcdir"
 
@@ -30,7 +31,9 @@ build() {
 		$(pkg-config --libs fplinux-ui) $LDFLAGS \
 		-Wl,--gc-sections -o fplinux-snake
 	# English is the source text; other languages are catalogues.
-	msgfmt --check --output-file=ru.mo ru.po
+	for _lang in ru bn; do
+		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
+	done
 }
 
 package() {
@@ -38,8 +41,10 @@ package() {
 		"$pkgdir/usr/bin/fplinux-snake"
 	install -Dm644 "$srcdir/org.fplinux.snake.desktop" \
 		"$pkgdir/usr/share/applications/org.fplinux.snake.desktop"
-	install -Dm644 "$builddir/ru.mo" \
-		"$pkgdir/usr/share/locale/ru/LC_MESSAGES/org.fplinux.snake.mo"
+	for _lang in ru bn; do
+		install -Dm644 "$builddir/$_lang.mo" \
+			"$pkgdir/usr/share/locale/$_lang/LC_MESSAGES/org.fplinux.snake.mo"
+	done
 }
 
 sha512sums="
@@ -48,6 +53,7 @@ b36366cb2a658970c2fe31e99c5afb1594960086807f8214be5e599c3d90643486cb60cc111a636f
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
 54ad1ecb9f280835a5403209d31667227560f778ff3f1bc5b39c56c34de4f1c7fdcc8864b53164f912e63488f8c033986c38c7686f60f907ba39b2b05521313e  snake.c
 d353f0e01c3dfde283a11529b14847a9022b19e6ae8fb0a248d8b796b6ea428a2b7cd1d8664abe1c92031568d4c686a3a6b4e4267c3aea0ab82c61f457c83452  snake.h
-01a895992d2efe462c982315d2a12819ad19b10bfdef1448ead3077f4662a5dfb1c7bb66c68e0bbd45376f182de304ebf4b329cbce0660184293217e056deaf0  org.fplinux.snake.desktop
+fa0690161dbe3652f609e6921a9fd2edd5c89b6c204df6c7ebe61b1aff84108bcb5887ea6a95adca3168948e30759b29f557550ba2ae81577f87d249cf9d27d3  org.fplinux.snake.desktop
 5b2f76bd81a95e92bdb764282924c409d5bde9a72df03c358e89fc63669c57ff90363601ae6a9da55c92d706cac53e3139a033c417d9b9a723f79aef2d12d9d9  ru.po
+ec04ea8e597f9448216a11dc68404cab21f9889c8bcea841203bb74937221b5f9b2328bafff6279afea9d00f4c1cc546149a76d7908181632c8cc5ec85a14ec6  bn.po
 "

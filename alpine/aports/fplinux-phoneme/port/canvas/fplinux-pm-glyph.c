@@ -10,6 +10,8 @@
 #include <limits.h>
 #include <stddef.h>
 
+#include <fplinux/fplinux-text-shaping.h>
+
 struct fplinux_pm_font_choice fplinux_pm_font_choose(int style, int size)
 {
 	struct fplinux_pm_font_choice choice = {
@@ -125,21 +127,6 @@ static void next_glyph(const struct fplinux_pm_font *font,
 	*glyph = (struct fplinux_pm_glyph){ 0 };
 }
 
-int fplinux_pm_text_width(const struct fplinux_pm_font *font, bool bold,
-			  const uint16_t *chars, int n)
-{
-	long long width = 0;
-	int index = 0;
-
-	while (index < n) {
-		struct fplinux_pm_glyph glyph;
-
-		next_glyph(font, chars, n, &index, &glyph);
-		width += glyph.advance + (bold ? 1 : 0);
-	}
-	return width < INT_MAX ? (int)width : INT_MAX;
-}
-
 static void draw_glyph(const struct fplinux_pm_font *font,
 		       const struct fplinux_pm_glyph *glyph,
 		       const struct fplinux_pm_target *target,
@@ -155,10 +142,148 @@ static void draw_glyph(const struct fplinux_pm_font *font,
 	font->release(font->context);
 }
 
+struct text_paint {
+	const struct fplinux_pm_target *target;
+	const struct fplinux_pm_rect *clip;
+	int baseline;
+	uint16_t color;
+};
+
+static bool glyph_visible(const struct fplinux_pm_rect *clip, int64_t x,
+			  int64_t y, int width, int height, bool bold)
+{
+	return width > 0 && height > 0 && x < clip->x2 && y < clip->y2 &&
+	       x + width + bold > clip->x1 && y + height > clip->y1;
+}
+
+struct shaped_paint {
+	const struct text_paint *text;
+	int64_t x, y;
+	bool bold;
+};
+
+static void draw_shaped_bitmap(const struct fplinux_text_bitmap *bitmap,
+			       void *context)
+{
+	const struct shaped_paint *paint = context;
+	const struct text_paint *text = paint->text;
+	int64_t left = paint->x + bitmap->left;
+	int64_t top = paint->y - bitmap->top;
+
+	if (!bitmap->pixels || bitmap->stride > INT_MAX ||
+	    bitmap->width >= INT_MAX || bitmap->rows > INT_MAX)
+		return;
+	if (glyph_visible(text->clip, left, top, (int)bitmap->width,
+			  (int)bitmap->rows, paint->bold))
+		fplinux_pm_glyph_blend(text->target, text->clip, (int)left,
+				       (int)top, bitmap->pixels,
+				       (int)bitmap->stride, (int)bitmap->width,
+				       (int)bitmap->rows, paint->bold,
+				       text->color);
+}
+
+static int64_t layout_shaped_run(const struct fplinux_text_run *run,
+				 const struct text_paint *paint, int line,
+				 int64_t pen, bool bold)
+{
+	int64_t extra_advance = 0;
+	int cluster_pen = 0;
+
+	if (!paint && !bold)
+		return run->advance;
+	for (size_t i = 0; i < run->count; ++i) {
+		const struct fplinux_text_glyph *glyph = &run->glyphs[i];
+		int64_t x;
+
+		/* Advance bold once per advancing cluster so marks stay in place. */
+		if (bold && i && glyph->cluster != run->glyphs[i - 1].cluster) {
+			extra_advance += glyph->pen > cluster_pen;
+			cluster_pen = glyph->pen;
+		}
+		x = pen + glyph->x + extra_advance;
+		if (paint && x >= paint->clip->x1 - line &&
+		    x < paint->clip->x2 + line) {
+			struct shaped_paint bitmap = {
+				.text = paint,
+				.x = x,
+				.y = (int64_t)paint->baseline - glyph->y,
+				.bold = bold,
+			};
+
+			fplinux_text_bitmap(run, glyph->id, draw_shaped_bitmap,
+					    &bitmap);
+		}
+	}
+	return run->advance + extra_advance +
+	       (bold && run->advance > cluster_pen);
+}
+
+static int64_t layout_text(const struct fplinux_pm_font *font,
+			   const struct fplinux_pm_font_choice *choice,
+			   const struct text_paint *paint, int x,
+			   const uint16_t *chars, int n)
+{
+	const bool bold = choice->synthetic_bold;
+	/* The large theme font is bold, but the Bangla font is regular. */
+	const bool shaped_bold = bold || choice->slot == FPLINUX_PM_FONT_LARGE;
+	const int line = font->line_height;
+	int64_t pen = x;
+	int index = 0;
+	int fallback_end = 0;
+
+	/* Glyphs starting a line height right of the clip cannot reach it. */
+	while (index < n && (!paint || pen < paint->clip->x2 + line)) {
+		struct fplinux_pm_glyph glyph;
+
+		if (index >= fallback_end &&
+		    fplinux_text_is_shaped(chars[index])) {
+			struct fplinux_text_run run;
+			unsigned int pixels = fplinux_text_size(line);
+			int end = index + 1;
+
+			/* Supported shaped letters and join controls are in the BMP. */
+			while (end < n && fplinux_text_is_run_char(chars[end]))
+				++end;
+			if (fplinux_text_shape_utf16(chars + index, end - index,
+						     pixels, &run)) {
+				pen += layout_shaped_run(&run, paint, line, pen,
+							 shaped_bold);
+				index += (int)run.length;
+				fplinux_text_run_release(&run);
+				continue;
+			}
+			fallback_end = end;
+		}
+		next_glyph(font, chars, n, &index, &glyph);
+		if (paint) {
+			int64_t left = pen + glyph.ofs_x;
+			int64_t top = (int64_t)paint->baseline - glyph.box_h -
+				      glyph.ofs_y;
+
+			if (glyph_visible(paint->clip, left, top, glyph.box_w,
+					  glyph.box_h, bold))
+				draw_glyph(font, &glyph, paint->target,
+					   paint->clip, (int)left, (int)top,
+					   bold, paint->color);
+		}
+		pen += glyph.advance + bold;
+	}
+	return pen;
+}
+
+int fplinux_pm_text_width(const struct fplinux_pm_font *font,
+			  const struct fplinux_pm_font_choice *choice,
+			  const uint16_t *chars, int n)
+{
+	int64_t width = layout_text(font, choice, NULL, 0, chars, n);
+
+	return width < INT_MAX ? (int)width : INT_MAX;
+}
+
 /* Fills the rows y1 to y2 - 1 from x1 to x2 - 1, inside clip. */
 static void fill(const struct fplinux_pm_target *target,
-		 const struct fplinux_pm_rect *clip, long long x1, int y1,
-		 long long x2, int y2, uint16_t color)
+		 const struct fplinux_pm_rect *clip, int64_t x1, int y1,
+		 int64_t x2, int y2, uint16_t color)
 {
 	if (x1 < clip->x1)
 		x1 = clip->x1;
@@ -171,7 +296,7 @@ static void fill(const struct fplinux_pm_target *target,
 	for (int y = y1; y < y2; ++y) {
 		uint16_t *row = target->pixels + (ptrdiff_t)y * target->width;
 
-		for (long long x = x1; x < x2; ++x)
+		for (int64_t x = x1; x < x2; ++x)
 			row[x] = color;
 	}
 }
@@ -194,33 +319,21 @@ void fplinux_pm_text_draw(const struct fplinux_pm_font *font,
 			  int x, int y, const uint16_t *chars, int n)
 {
 	const int line = font->line_height;
-	const int bold = choice->synthetic_bold ? 1 : 0;
-	const int baseline_offset = line - font->base_line;
-	/* 64 bits: a Java coordinate near the int range cannot overflow. */
-	long long pen = x;
-	int index = 0;
+	struct text_paint paint;
+	int64_t pen;
 
 	/* Nothing of a line this far above or below the clip reaches it. */
 	if (y >= clip->y2 + line || y <= clip->y1 - 2 * line)
 		return;
-	/* Glyphs starting a line height right of the clip cannot reach it. */
-	while (index < n && pen < clip->x2 + line) {
-		struct fplinux_pm_glyph glyph;
-		long long left;
-		int top;
-
-		next_glyph(font, chars, n, &index, &glyph);
-		left = pen + glyph.ofs_x;
-		top = y + baseline_offset - glyph.box_h - glyph.ofs_y;
-		if (glyph.box_w > 0 && glyph.box_h > 0 && left < clip->x2 &&
-		    left + glyph.box_w + bold > clip->x1 && top < clip->y2 &&
-		    top + glyph.box_h > clip->y1)
-			draw_glyph(font, &glyph, target, clip, (int)left, top,
-				   bold, color);
-		pen += glyph.advance + bold;
-	}
+	paint = (struct text_paint){
+		.target = target,
+		.clip = clip,
+		.baseline = y + line - font->base_line,
+		.color = color,
+	};
+	pen = layout_text(font, choice, &paint, x, chars, n);
 	if (choice->underline) {
-		int top = y + baseline_offset + underline_offset(font);
+		int top = paint.baseline + underline_offset(font);
 
 		fill(target, clip, x, top, pen, top + underline_thickness(font),
 		     color);

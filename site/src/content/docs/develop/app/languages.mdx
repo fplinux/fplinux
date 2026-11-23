@@ -65,6 +65,10 @@ Create a `noarch` language aport, register its shared definition file and select
 
 Translate the runtime and system applications for a new system language, not just its Settings name. Confirm that the shipped fonts contain the required glyphs. Installing a language file does not add glyphs or script shaping by itself.
 
+## Fonts for shaped scripts
+
+The graphical interface and phoneME select fonts from the text, independently of the interface language. The text-shaping package declares the Bengali face in `alpine/aports/fplinux-text-shaping/font-faces.def` with its character range, HarfBuzz script and language, and installed face name. Pin the font and its license in the source catalog and list both in the package's sources. The package builds glyph masks and metrics for the sizes in `font-sizes`. Keep the atlas and shaping font from the same input so that the glyph IDs agree.
+
 ## Check the language
 
 Build the affected catalogs with `msgfmt --check` through their aports and regenerate checksums after edits. Check long labels, plural messages, dates, decimals and the field's mode cycle on compact and landscape layouts. Check interface language and keypad language independently. External keyboard layout changes require restarting the graphical session; see [Input](/fplinux/develop/input/#keyboard-layout-packages).

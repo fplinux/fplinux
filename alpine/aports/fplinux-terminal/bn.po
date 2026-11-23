@@ -1,0 +1,174 @@
+# Bangla translation of the FPLinux terminal.
+msgid ""
+msgstr ""
+"Project-Id-Version: org.fplinux.terminal\n"
+"Last-Translator: FPLinux contributors <fplinux@example.invalid>\n"
+"PO-Revision-Date: 2026-11-23 09:01+0500\n"
+"Language-Team: Bangla\n"
+"Language: bn\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Terminal error"
+msgstr "টার্মিনালে ত্রুটি"
+
+msgid "Close"
+msgstr "বন্ধ"
+
+msgid "The shell connection was lost. Open Terminal again."
+msgstr "শেলের সংযোগ কেটে গেছে। টার্মিনাল আবার খুলুন।"
+
+msgid "The shell is not accepting input. Open Terminal again."
+msgstr "শেল ইনপুট নিচ্ছে না। টার্মিনাল আবার খুলুন।"
+
+msgid "The screen could not be updated. Open Terminal again."
+msgstr "পর্দা হালনাগাদ করা যায়নি। টার্মিনাল আবার খুলুন।"
+
+msgid "The terminal could not close. Open Terminal again."
+msgstr "টার্মিনাল বন্ধ করা যায়নি। টার্মিনাল আবার খুলুন।"
+
+msgid "The settings could not be loaded. Open Terminal again."
+msgstr "সেটিংস লোড করা যায়নি। টার্মিনাল আবার খুলুন।"
+
+msgid "Insert"
+msgstr "যোগ করুন"
+
+msgid "Cancel"
+msgstr "বাতিল"
+
+msgid "Send"
+msgstr "পাঠান"
+
+#: fplinux-terminal.c terminal-input.c
+msgid "Terminal"
+msgstr "টার্মিনাল"
+
+msgid "Terminal ended"
+msgstr "টার্মিনাল বন্ধ হয়েছে"
+
+msgid "Exit %d"
+msgstr "প্রস্থান কোড %d"
+
+msgid "Signal %d"
+msgstr "সিগন্যাল %d"
+
+msgid "Terminal (unsaved)"
+msgstr "টার্মিনাল (সংরক্ষণ হয়নি)"
+
+msgid "Saving not confirmed"
+msgstr "সংরক্ষণ নিশ্চিত হয়নি"
+
+#: fplinux-terminal.c terminal-input.c
+msgid "Symbols"
+msgstr "প্রতীক"
+
+#: fplinux-terminal.c terminal-input.c
+msgid "Special keys"
+msgstr "বিশেষ বোতাম"
+
+#: fplinux-terminal.c terminal-input.c
+msgid "Modifiers"
+msgstr "পরিবর্তক বোতাম"
+
+#: fplinux-terminal.c
+msgid "Done"
+msgstr "হয়েছে"
+
+#: fplinux-terminal.c terminal-input.c
+msgid "Font size"
+msgstr "অক্ষরের আকার"
+
+#: fplinux-terminal.c
+msgid "Compact (6×12)"
+msgstr "ছোট (6×12)"
+
+#: fplinux-terminal.c
+msgid "Larger (8×16)"
+msgstr "বড় (8×16)"
+
+#: fplinux-terminal.c
+msgid "Help"
+msgstr "সহায়তা"
+
+#: terminal-input.c
+msgid "Enter"
+msgstr "Enter"
+
+#: terminal-input.c
+msgid "Clear"
+msgstr "মুছুন"
+
+#: terminal-input.c terminal-help.c
+msgid "Scrollback"
+msgstr "আগের আউটপুট"
+
+#: terminal-input.c
+msgid "Interrupt Ctrl+C"
+msgstr "কাজ থামান Ctrl+C"
+
+#: terminal-input.c
+msgid "End input Ctrl+D"
+msgstr "ইনপুট শেষ করুন Ctrl+D"
+
+#: terminal-input.c
+msgid "Search Ctrl+R"
+msgstr "খুঁজুন Ctrl+R"
+
+#: terminal-help.c
+msgid "Typing"
+msgstr "লেখা"
+
+#: terminal-help.c
+msgid "Options"
+msgstr "বিকল্প"
+
+#: terminal-help.c
+msgid "Keyboard"
+msgstr "কিবোর্ড"
+
+#: terminal-help.c
+msgid "Exit"
+msgstr "বের হন"
+
+#: terminal-help.c
+msgid ""
+"2–9: Press repeatedly to choose a letter. It stays highlighted until a pause or another key sends it.\n"
+"1: punctuation. 0: space.\n"
+"*: choose a symbol. Hold * to change the input language.\n"
+"#: change letter case. Hold # to switch between letters and 123.\n"
+"Hold a digit to type the digit.\n"
+"OK: Enter. Dial: Tab completion.\n"
+"Clear: cancel a pending letter or the modifiers, otherwise erase. Hold to repeat.\n"
+"The header shows the input mode on the right, such as abc or 123."
+msgstr "2–9: অক্ষর বাছতে একই বোতাম বারবার চাপুন। কিছুক্ষণ থামলে বা অন্য বোতাম চাপলে চিহ্নিত অক্ষরটি পাঠানো হয়।\n1: বিরামচিহ্ন। 0: ফাঁক।\n*: প্রতীক বাছুন। লেখার ভাষা বদলাতে * চেপে ধরুন।\n#: বড় ও ছোট হাতের অক্ষর বদলান। অক্ষর ও 123 মোড বদলাতে # চেপে ধরুন।\nঅঙ্ক লিখতে তার বোতাম চেপে ধরুন।\nOK: Enter। কল বোতাম: Tab দিয়ে লেখা পূরণ করুন।\n‘মুছুন’: লেখার অপেক্ষায় থাকা অক্ষর বা পরিবর্তক বাতিল করে। সেগুলো না থাকলে আগের অক্ষর মোছে। একটানা মুছতে চেপে ধরুন।\nশিরোনামের ডানে লেখার মোড দেখা যায়, যেমন abc বা 123।"
+
+#: terminal-help.c
+msgid ""
+"Modifiers: Mark Ctrl, Alt or Shift and choose Options > Done. They apply to the next key or letter and stay visible in the header until then. When space is tight, C, A and S stand for Ctrl, Alt and Shift.\n"
+"Symbols and Special keys: type a symbol, Esc, Home, End, Delete, PageUp, PageDown or F1–F12. Special keys opens with Esc selected and shows armed modifiers in its header.\n"
+"Interrupt, End input and Search send exactly Ctrl+C, Ctrl+D and Ctrl+R, then clear unused modifiers. A pending letter is sent first with its modifiers.\n"
+"Font size: choose Compact (6×12) or Larger (8×16). The choice is saved."
+msgstr "পরিবর্তক বোতাম: Ctrl, Alt বা Shift-এ চিহ্ন দিন, তারপর ‘বিকল্প > হয়েছে’ বাছুন। পরের বোতাম বা অক্ষরে এগুলো কাজ করবে এবং ততক্ষণ শিরোনামে দেখা যাবে। জায়গা কম হলে C, A ও S দিয়ে Ctrl, Alt ও Shift বোঝায়।\nপ্রতীক ও বিশেষ বোতাম: প্রতীক বা Esc, Home, End, Delete, PageUp, PageDown কিংবা F1–F12 পাঠান। বিশেষ বোতামের তালিকা খুললে প্রথমে Esc বাছা থাকে। সক্রিয় পরিবর্তকগুলো শিরোনামে দেখা যায়।\n‘কাজ থামান’, ‘ইনপুট শেষ করুন’ ও ‘খুঁজুন’ যথাক্রমে Ctrl+C, Ctrl+D ও Ctrl+R পাঠায়। তারপর অব্যবহৃত পরিবর্তক বাতিল হয়। অপেক্ষায় থাকা অক্ষর তার পরিবর্তকসহ আগে পাঠানো হয়।\nঅক্ষরের আকার: ‘ছোট (6×12)’ বা ‘বড় (8×16)’ বাছুন। পছন্দটি সংরক্ষিত থাকে।"
+
+#: terminal-help.c
+msgid ""
+"Options > Scrollback shows earlier output. Up/Down: scroll one line. Left/Right: scroll one page. The header says Scrollback; its upward-arrow counter shows the distance from live output. At zero, the arrows still scroll.\n"
+"Back returns to the latest output. While the shell is running, typing returns too.\n"
+"At the Bash prompt, Up/Down choose earlier commands, and Search finds one."
+msgstr "‘বিকল্প > আগের আউটপুট’ থেকে পুরোনো আউটপুট দেখুন। ওপর বা নিচ বোতামে এক লাইন, বাঁ বা ডান বোতামে এক পৃষ্ঠা সরুন। শিরোনামের ওপরের তীরের পাশের সংখ্যা সর্বশেষ আউটপুট থেকে দূরত্ব দেখায়। সংখ্যাটি শূন্য হলেও তীর বোতাম দিয়ে সরতে পারবেন।\n‘ফিরুন’ চাপলে সর্বশেষ আউটপুটে যাবেন। শেল চললে কিছু লিখলেও সেখানে ফিরবেন।\nBash-এর প্রম্পটে ওপর বা নিচ বোতামে আগের কমান্ড বাছুন। ‘খুঁজুন’ দিয়ে কমান্ড খুঁজুন।"
+
+#: terminal-help.c
+msgid ""
+"An external keyboard types directly, with its own Ctrl, Alt and Shift, Esc and Enter.\n"
+"Shift+PageUp and Shift+PageDown scroll the output.\n"
+"Ctrl+Esc returns to Home and keeps the shell running."
+msgstr "বাইরের কিবোর্ড দিয়ে সরাসরি লিখতে পারবেন। তার Ctrl, Alt, Shift, Esc ও Enter ব্যবহার করুন।\nShift+PageUp ও Shift+PageDown দিয়ে আউটপুটে ওপর-নিচে যান।\nCtrl+Esc চাপলে মূল পর্দায় ফিরবেন, শেল চলতে থাকবে।"
+
+#: terminal-help.c
+msgid ""
+"Options > Exit closes the terminal and its shell and returns to the app list. Save files first.\n"
+"The red key returns to Home and keeps the shell running. Reopen it from Tasks. Quit in Tasks stops its programs.\n"
+"A successful shell exit closes Terminal. After an unsuccessful exit, read the final output or Scrollback, then choose Close."
+msgstr "‘বিকল্প > বের হন’ টার্মিনাল ও শেল বন্ধ করে অ্যাপের তালিকায় ফেরায়। আগে ফাইল সংরক্ষণ করুন।\nলাল বোতাম চাপলে মূল পর্দায় ফিরবেন, শেল চলতে থাকবে। ‘চলতি কাজ’ থেকে আবার টার্মিনাল খুলুন। সেখানে ‘বের হন’ চাপলে টার্মিনালের প্রোগ্রামগুলো থামবে।\nশেল স্বাভাবিকভাবে বন্ধ হলে টার্মিনালও বন্ধ হয়। ত্রুটির কারণে বন্ধ হলে শেষ আউটপুট বা আগের আউটপুট দেখে ‘বন্ধ’ বাছুন।"

@@ -25,7 +25,7 @@ def test_language_reader_loads_shipped_files_and_rejects_invalid_definitions(
     scratch = tmp_path / "scratch"
     shipped.mkdir()
     scratch.mkdir()
-    for code in ("en", "ru"):
+    for code in ("en", "ru", "bn"):
         shutil.copyfile(ROOT / "alpine/aports/fplinux-language" / code, shipped / code)
     compile_c(
         executable,

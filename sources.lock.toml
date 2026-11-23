@@ -595,6 +595,14 @@ url = "https://raw.githubusercontent.com/jartificer/fm1-gm/7a40a75adcae898e345c5
 algorithm = "sha512"
 checksum = "95c1f360308a8c98639b901900a1e9bc81e9ac9c7c80051586ac550349266ad08a13f389e1d5a8dbedd9a8cfef64cd331bc631e857b6946747772994e532c502"
 
+[aport_freetype_2_14_3_tar_xz]
+version = "2.14.3"
+name = "freetype-2.14.3.tar.xz"
+url = "https://download.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.xz"
+algorithm = "sha512"
+checksum = "43de86ea70b4b47f6efaae67f3440f65a24ffac29dc6d11203a9764e4f1a749ce1ba7645acd23525220b3ba12ddad8687b962b9f1254e2c0a86070854e85d5a0"
+bytes = 2670220
+
 [aport_galmuri11_2_40_4_ttf]
 version = "2.40.4"
 name = "Galmuri11-2.40.4.ttf"
@@ -622,6 +630,14 @@ name = "glib-2.90.1.tar.xz"
 url = "https://download.gnome.org/sources/glib/2.90/glib-2.90.1.tar.xz"
 algorithm = "sha512"
 checksum = "d2d76deaad64e307034b09635c64a60537b0d625d1695b314bc33e9e3c9b20284270d2105333474eb1fbe5afcaa814d4c52ded3a1c2a46b4b2652f7b66a211c3"
+
+[aport_harfbuzz_14_1_0_tar_xz]
+version = "14.1.0"
+name = "harfbuzz-14.1.0.tar.xz"
+url = "https://github.com/harfbuzz/harfbuzz/releases/download/14.1.0/harfbuzz-14.1.0.tar.xz"
+algorithm = "sha512"
+checksum = "27860cc2a33baac6c9efb205ef2aa6c9cca53b145b7a5cdcce8c464bd973f1ed72b2c2e02cff4dbed9769fb4d0e7245a2c79682a33eec6df0e771d8b63ede3c6"
+bytes = 19499908
 
 [aport_hostapd_2_11_tar_gz]
 version = "2.11"
@@ -858,6 +874,20 @@ url = "https://raw.githubusercontent.com/notofonts/notofonts.github.io/28b15b4b4
 algorithm = "sha512"
 checksum = "6c4e0bb9f302b253735d746ad7efab8f43ba5b60d5098948163c8110d868ad518745b6e16c40f5afb8ab35a7816a8c6c5ef5912c046e4138e1ab6967b1335917"
 
+[aport_notosansbengali_ofl_3_011_txt]
+version = "3.011"
+name = "NotoSansBengali-OFL-3.011.txt"
+url = "https://raw.githubusercontent.com/notofonts/bengali/85d80394cbbbb798ca0a41c983902e6cf77be3a3/OFL.txt"
+algorithm = "sha512"
+checksum = "0eb080baec26980adc0410eddd855cac5e9b1f22f1bb3a4b22c88a6cd0e40c8f25d2a75f9f302f6e8b265f6243a4a43e8beed6b16505a722061fd7d12011caca"
+
+[aport_notosansbengali_regular_3_011_ttf]
+version = "3.011"
+name = "NotoSansBengali-Regular-3.011.ttf"
+url = "https://raw.githubusercontent.com/notofonts/notofonts.github.io/274d461a2c2d50d33c0bdc210ee0f99963ea1b7a/fonts/NotoSansBengali/hinted/ttf/NotoSansBengali-Regular.ttf"
+algorithm = "sha512"
+checksum = "af5381bdccab2725187e77e4973213c68de09dc377dba2d09bcbab6caffa3b526baf1eab2afdecce9b0e022399d8ac6995ee5350d3beccddf6f4a2e5f5e939d8"
+
 [aport_notosansmath_ofl_3_000_txt]
 version = "3.000"
 name = "NotoSansMath-OFL-3.000.txt"
@@ -1079,6 +1109,14 @@ name = "udhcpc.conf"
 url = "https://raw.githubusercontent.com/alpinelinux/aports/dff61c85c6c68e2c5fb8abac65f0dd97d4ad8763/main/busybox/udhcpc.conf"
 algorithm = "sha512"
 checksum = "5f9ff70f99a970e88460c0de81a6637d8a82252fba6715e259833f16ed8cbfc3440972b1fa454eb77dbbcd1e244774c96b4eef96f71a2b67a9039a0dd5e6fc1e"
+
+[aport_unicode_3_0_license]
+version = "3.0"
+name = "Unicode-3.0.txt"
+url = "https://raw.githubusercontent.com/unicode-org/cldr/acd6d88ae493633240e19a87a721076a8a75c310/LICENSE"
+algorithm = "sha512"
+checksum = "abc1c5e103318d82937b5227bcced97850138973857f921c8a7fafdc2cb77081c735b6a9fcf8856c9ac3247feee35fc1afd527c0d8fd96c41b9e6dd482bb1cb1"
+bytes = 2033
 
 [aport_ustream_ssl_cea28c5bc43ae80c3531c98f4e4dc67b7dcf0ebb_tar_gz]
 version = "cea28c5bc43ae80c3531c98f4e4dc67b7dcf0ebb"

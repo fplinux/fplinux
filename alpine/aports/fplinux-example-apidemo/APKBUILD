@@ -62,6 +62,7 @@ source="
 	photo.png
 	star-symbolic.png
 	ru.po
+	bn.po
 	LICENSE-tabler
 "
 builddir="$srcdir"
@@ -74,7 +75,9 @@ build() {
 		$(pkg-config --cflags fplinux-ui) $_sources \
 		$(pkg-config --libs fplinux-ui) $LDFLAGS \
 		-Wl,--gc-sections -o fplinux-example-apidemo
-	msgfmt --check --output-file=ru.mo ru.po
+	for _lang in ru bn; do
+		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
+	done
 }
 
 package() {
@@ -93,8 +96,10 @@ package() {
 		install -Dm644 "$srcdir/$image" \
 			"$pkgdir/usr/share/fplinux-example-apidemo/$image"
 	done
-	install -Dm644 "$builddir/ru.mo" \
-		"$pkgdir/usr/share/locale/ru/LC_MESSAGES/org.fplinux.example.apidemo.mo"
+	for _lang in ru bn; do
+		install -Dm644 "$builddir/$_lang.mo" \
+			"$pkgdir/usr/share/locale/$_lang/LC_MESSAGES/org.fplinux.example.apidemo.mo"
+	done
 	install -Dm644 "$srcdir/LICENSE-tabler" \
 		"$pkgdir/usr/share/licenses/$pkgname/LICENSE-tabler"
 }
@@ -124,7 +129,7 @@ d0f0db7c072e68225619174c89450d5b21f38e71c94b2a2be6d6700520d98eb3e71da215f9409803
 0a4a84c6abaf20fcab6e2321f4e034dc4f318fc7e7f92ed54f312a2d8e890fb5f83708c0c075bb792cfe9ee6ef220a0c29b8614bb1e5d1cae6db4a6e10d1b504  apidemo-sound.c
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
-3481f40c9826a205d7209510f0e5d282fa8667d8634aab36d38553de527e16a4d34e632c8dcceaecbf02e8e4efd45972b362e091dd3e2d30ed968ea71fc3de2a  org.fplinux.example.apidemo.desktop
+77d43c109e7d3c08efe1b42c91edeaf050af9ee551f3d6924d0b9bbe5838401a37074aa3fd7740890c651f5086b7d909945efda5a0b6d416505e43ba15cc29cd  org.fplinux.example.apidemo.desktop
 cd62074c9ffb564a910966a15c73ed8962a7ab94d373d2725ef74c75901537ba535d0809862556c428e88861acb3608c1ca9f1f5140fabf00844a230311a78e1  org.fplinux.example.apidemo.png
 827a96ed0ac6b2b73a42a2932a7bbb38a7a0a0757f610df4c63f1ce7653354987714f7c236dbd1ece7fe9cbe2dd5cf9686a402c12327a11cad40caf6ab5aa118  org.fplinux.example.apidemo-24.png
 f37d8f69072ae3ec222f8aed4daaf2a2fa6b46d3badc908080d39fbbf1361ee1ddbb97a3b400f9993ac58ae6d2d020ff8a5b45007cbe0e022b2fde37d872bdcb  org.fplinux.example.apidemo-60.png
@@ -139,5 +144,6 @@ dda31f1cb420710a36d38517f1a7d9992530efb4e40f0edff57f67356a8fc0e4113a43e0a2f19e84
 9b9fb155f3a8cdd673d73bcf01b1e18da3fdb0c2701d4d048a51f39c89a2c2b90c5e9cb3179e5c19d411c193291a902d511c9f9ae90ae5ab40948153a37116c1  photo.png
 4c7953a59d19b7254a19526f596742ad1e898314601aeeb5fc2f754818b0e1d3662068a235800092816162fee0467eda11c08295073ad1b9afe443d729124e6b  star-symbolic.png
 13de27dfe2736c38579b332c699ad22d156d7a04e4ee02b6d2c59135b675287812d5d5111193892c9ddfed564cfbd726be42f32a12d93a276ac957d5d47c1014  ru.po
+61e4f2ac28822c48233c2fba88b589d73356d452c87d32ebb554c19e443b59051bc83f04026dc606a11fcb09e219369bc4bab24ed303f0b9036d1f7bb271ae04  bn.po
 095702f8f05623838107bfffab1247f6d6319ac64a5f6a581e5d621c63f6dded5615a6d6a81039dfd14d9c78f928b930b9050c94548a9e8b7d5f870545352015  LICENSE-tabler
 "

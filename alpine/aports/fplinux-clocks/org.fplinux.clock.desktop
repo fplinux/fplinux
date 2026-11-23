@@ -2,6 +2,7 @@
 Type=Application
 Name=Clock
 Name[ru]=Часы
+Name[bn]=ঘড়ি
 Exec=/usr/bin/fplinux-clocks
 Icon=org.fplinux.clock
 Categories=Utility;

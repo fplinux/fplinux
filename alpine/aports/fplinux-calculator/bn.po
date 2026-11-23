@@ -1,0 +1,57 @@
+# Bangla translation of the FPLinux calculator.
+msgid ""
+msgstr ""
+"Project-Id-Version: fplinux-calculator\n"
+"Last-Translator: FPLinux contributors <fplinux@example.invalid>\n"
+"PO-Revision-Date: 2026-11-23 09:01+0500\n"
+"Language-Team: Bangla\n"
+"Language: bn\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Calculator"
+msgstr "ক্যালকুলেটর"
+
+msgid "Clear"
+msgstr "মুছুন"
+
+msgid "Equals"
+msgstr "সমান"
+
+msgid "Error"
+msgstr "ত্রুটি"
+
+msgid "Divide by zero"
+msgstr "শূন্য দিয়ে ভাগ করা যায় না"
+
+msgid "Number too large"
+msgstr "সংখ্যাটি খুব বড়"
+
+msgid "Maximum 12 digits"
+msgstr "সর্বোচ্চ 12টি অঙ্ক"
+
+msgid "Reset"
+msgstr "রিসেট"
+
+msgid "Unsaved"
+msgstr "সংরক্ষণ হয়নি"
+
+msgid "Calculation not saved"
+msgstr "হিসাব সংরক্ষণ হয়নি"
+
+msgid "Saving not confirmed"
+msgstr "সংরক্ষণ নিশ্চিত হয়নি"
+
+msgid "Retry"
+msgstr "আবার চেষ্টা করুন"
+
+msgid "Stay"
+msgstr "থাকুন"
+
+msgid "Discard changes"
+msgstr "পরিবর্তন বাদ দিন"
+
+msgid "Close anyway"
+msgstr "তবু বন্ধ করুন"

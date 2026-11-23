@@ -3,8 +3,8 @@
  * fplinux-check: package-embedded
  *
  * fplinux-phoneme Canvas text: the putpixel port text interface of
- * putpixel_port/include/gxjport_text.h in the runtime's theme fonts (LVGL
- * bitmap fonts with Cyrillic). gx_putpixel's gxj_text.c calls it
+ * putpixel_port/include/gxjport_text.h in the runtime's theme fonts, with
+ * Bangla shaped on the same baseline. gx_putpixel's gxj_text.c calls it
  * for Graphics.drawString() and Font metrics; when it returns KNI_FALSE or
  * -1, as without a runtime connection (the headless runner), gxj_text.c uses
  * its built-in bitmap font. The natives run on the runtime thread inside a VM
@@ -208,6 +208,5 @@ int gxjport_get_chars_width(int face, int style, int size,
 	if (n <= 0)
 		return 0;
 	metrics = glyph_font(&font);
-	return fplinux_pm_text_width(&metrics, choice.synthetic_bold, charArray,
-				     n);
+	return fplinux_pm_text_width(&metrics, &choice, charArray, n);
 }

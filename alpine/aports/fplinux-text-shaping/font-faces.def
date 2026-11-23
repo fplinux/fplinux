@@ -1,0 +1,2 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+FPLINUX_TEXT_FACE(0x0980, 0x09ff, HB_SCRIPT_BENGALI, "bn", "NotoSansBengali-Regular")

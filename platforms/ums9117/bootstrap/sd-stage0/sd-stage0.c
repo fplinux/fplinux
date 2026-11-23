@@ -215,7 +215,7 @@ static size_t uboot_payload_size(void)
 #if FPLINUX_BOOTSTRAP_DISPLAY_WIDTH
 static void stage0_display_init(void)
 {
-	struct fplinux_status_canvas canvas;
+	struct fplinux_status_canvas canvas = { 0 };
 	boot_canvas.width = sys_data.display.w1;
 	boot_canvas.height = sys_data.display.h1;
 	boot_canvas.stride = sys_data.display.w1;

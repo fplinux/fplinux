@@ -48,8 +48,12 @@ static const char *select_scenario(const char *name,
 		number = "--";
 	} else if (!strcmp(name, "warning")) {
 		indicator->warning = true;
-	} else if (!strcmp(name, "wifi") || !strcmp(name, "wifi-ru")) {
-		indicator->wifi_russian = !strcmp(name, "wifi-ru");
+	} else if (!strcmp(name, "wifi") || !strcmp(name, "wifi-ru") ||
+		   !strcmp(name, "wifi-bn")) {
+		if (!strcmp(name, "wifi-ru"))
+			indicator->wifi_title = "Подключено к Wi-Fi";
+		else if (!strcmp(name, "wifi-bn"))
+			indicator->wifi_title = "Wi-Fi সংযুক্ত";
 		strcpy(indicator->wifi_name, "Сеть ABCDEFGHIJKLMNOPQRSTUVWXYZ");
 		number = NULL;
 	} else {
@@ -141,6 +145,32 @@ check_frame_lifetime(int width, int height, int theme,
 	free(snapshot);
 }
 
+static void check_bangla_overlap(void)
+{
+	enum { WIDTH = 80, HEIGHT = 25 };
+	const uint16_t paper = 0x2945, ink = 0xdefb;
+	uint16_t pixels[WIDTH * HEIGHT];
+	struct fplinux_status_surface surface = {
+		.pixels = pixels,
+		.width = WIDTH,
+		.height = HEIGHT,
+		.stride_bytes = WIDTH * sizeof(uint16_t),
+	};
+	struct fplinux_status_canvas canvas;
+	const struct fplinux_status_font *font =
+		fplinux_status_font_by_id("galmuri9-10");
+
+	assert(font);
+	assert(!fplinux_status_surface_canvas(&canvas, &surface));
+	fplinux_status_fill(&canvas, 0, 0, WIDTH, HEIGHT, paper);
+	fplinux_status_text_draw(&canvas, font, 0, 0, "সংযুক্ত", ink, paper);
+	/* The pinned 10px masks overlap here, with coverages 217 then 18. */
+	assert(pixels[4 * WIDTH + 15] ==
+	       fplinux_status_blend(ink,
+				    fplinux_status_blend(ink, paper, 217, 255),
+				    18, 255));
+}
+
 int main(int argc, char **argv)
 {
 	struct fplinux_session_indicator indicator;
@@ -165,6 +195,8 @@ int main(int argc, char **argv)
 	if (number)
 		check_number(&frame, profile, fplinux_ui_theme_spec(theme),
 			     number);
+	else if (width == 128 && !strcmp(argv[4], "wifi-bn"))
+		check_bangla_overlap();
 	check_frame_lifetime(width, height, theme, &indicator, &frame);
 	output = fopen(argv[6], "wb");
 	assert(output);

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Fixed Left, OK and Right slots in the soft-key bar."""
+"""Two- and three-slot geometry in the soft-key bar."""
 
 from __future__ import annotations
 
@@ -39,8 +39,8 @@ def softkey_layout(tmp_path: Path) -> Path:
     return executable
 
 
-def test_softkey_slots_keep_ok_centred_at_every_bar_width(softkey_layout: Path) -> None:
-    """The slots fit inside the bar with symmetric margins, widths and gaps."""
+def test_softkey_slots_share_width_when_ok_is_empty(softkey_layout: Path) -> None:
+    """Both sides widen with no OK legend. A visible OK stays centred."""
     run_process(
         [str(softkey_layout), "layout"],
         name="run soft-key layout",

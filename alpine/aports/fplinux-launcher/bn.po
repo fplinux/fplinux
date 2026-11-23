@@ -1,0 +1,294 @@
+# Bangla translation of the FPLinux launcher.
+msgid ""
+msgstr ""
+"Project-Id-Version: org.fplinux.launcher\n"
+"Last-Translator: FPLinux contributors <fplinux@example.invalid>\n"
+"PO-Revision-Date: 2026-11-23 09:01+0500\n"
+"Language-Team: Bangla\n"
+"Language: bn\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#, c-format
+msgid "Starting “%s”…"
+msgstr "“%s” চালু হচ্ছে…"
+
+msgid "Cancel"
+msgstr "বাতিল"
+
+msgid "Menu"
+msgstr "মেনু"
+
+msgid "Clock"
+msgstr "ঘড়ি"
+
+#, c-format
+msgid "Alarm %s"
+msgstr "অ্যালার্ম %s"
+
+#, c-format
+msgid "Snooze %s"
+msgstr "পরে বাজবে %s"
+
+#, c-format
+msgid "Timer: %s"
+msgstr "টাইমার: %s"
+
+#, c-format
+msgid "Paused: %s"
+msgstr "বিরতিতে: %s"
+
+msgid "Open"
+msgstr "খুলুন"
+
+msgid "Back"
+msgstr "ফিরুন"
+
+msgid "List"
+msgstr "তালিকা"
+
+msgid "Icons"
+msgstr "আইকন"
+
+msgid "Close"
+msgstr "বন্ধ"
+
+msgid "Unlock"
+msgstr "লক খুলুন"
+
+msgid "Apps"
+msgstr "অ্যাপ"
+
+msgid "No apps installed"
+msgstr "কোনো অ্যাপ ইনস্টল করা নেই"
+
+msgid "App stopped"
+msgstr "অ্যাপ বন্ধ হয়েছে"
+
+msgid "It closed unexpectedly. Open it again from the menu."
+msgstr "অ্যাপটি হঠাৎ বন্ধ হয়েছে। মেনু থেকে আবার খুলুন।"
+
+msgid "App unavailable"
+msgstr "অ্যাপটি পাওয়া যাচ্ছে না"
+
+msgid "It is missing or cannot run. Reinstall its package."
+msgstr "অ্যাপটি নেই বা চালানো যাচ্ছে না। এর প্যাকেজ আবার ইনস্টল করুন।"
+
+msgid "App did not start"
+msgstr "অ্যাপটি চালু হয়নি"
+
+msgid "Try again. If it fails again, reinstall it."
+msgstr "আবার চেষ্টা করুন। তাতেও কাজ না হলে অ্যাপটি আবার ইনস্টল করুন।"
+
+msgid "Now press *"
+msgstr "এবার * চাপুন"
+
+msgid "Press Unlock, then *"
+msgstr "লক খুলুন চেপে তারপর * চাপুন"
+
+msgid "Battery low"
+msgstr "চার্জ কম"
+
+msgid "Connect the charger soon."
+msgstr "শিগগিরই চার্জার লাগান।"
+
+msgid "Battery almost empty"
+msgstr "চার্জ প্রায় শেষ"
+
+msgid "Connect the charger now."
+msgstr "এখনই চার্জার লাগান।"
+
+msgid "Action failed"
+msgstr "কাজটি করা যায়নি"
+
+msgid "Try again."
+msgstr "আবার চেষ্টা করুন।"
+
+msgid "Tasks"
+msgstr "চলতি কাজ"
+
+msgid "Open apps"
+msgstr "খোলা অ্যাপ"
+
+msgid "No open apps"
+msgstr "কোনো অ্যাপ খোলা নেই"
+
+msgid "Foreground"
+msgstr "পর্দায়"
+
+msgid "Playing"
+msgstr "বাজছে"
+
+msgid "Paused"
+msgstr "বিরতিতে"
+
+msgid "Audio interrupted"
+msgstr "শব্দ থেমে গেছে"
+
+msgid "Audio unavailable"
+msgstr "শব্দ চালু করা যাচ্ছে না"
+
+msgid "Background"
+msgstr "পেছনে"
+
+msgid "Closing"
+msgstr "বন্ধ হচ্ছে"
+
+msgid "Close app"
+msgstr "অ্যাপ বন্ধ করুন"
+
+#, c-format
+msgid "Close “%s”? Unsaved changes may be lost."
+msgstr "“%s” বন্ধ করবেন? সংরক্ষণ না করা পরিবর্তন হারাতে পারে।"
+
+msgid "Cannot close the application. Try again."
+msgstr "অ্যাপ বন্ধ করা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Quit"
+msgstr "বের হন"
+
+msgid "Cannot switch applications. Try again."
+msgstr "অন্য অ্যাপে যাওয়া যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Cannot read open applications. Try again."
+msgstr "খোলা অ্যাপের তালিকা পড়া যায়নি। আবার চেষ্টা করুন।"
+
+msgid "This application is no longer available. Choose another."
+msgstr "এই অ্যাপ আর পাওয়া যাচ্ছে না। অন্যটি বাছুন।"
+
+msgid "Too many open apps"
+msgstr "অনেক অ্যাপ খোলা"
+
+msgid "Close an application in Tasks, then try again. Your open applications were kept."
+msgstr "চলতি কাজের তালিকা থেকে একটি অ্যাপ বন্ধ করে আবার চেষ্টা করুন। খোলা অ্যাপগুলো বন্ধ হয়নি।"
+
+msgid "Alarm"
+msgstr "অ্যালার্ম"
+
+msgid "Time is up"
+msgstr "সময় শেষ"
+
+msgid "Timer"
+msgstr "টাইমার"
+
+msgid "Stop"
+msgstr "থামান"
+
+msgid "Snooze"
+msgstr "পরে বাজান"
+
+#, c-format
+msgid "Snooze: %u min"
+msgstr "%u মিনিট পরে বাজবে"
+
+#, c-format
+msgid "Missed: %llu"
+msgstr "মিস হয়েছে: %llu"
+
+msgid "Waiting…"
+msgstr "অপেক্ষা চলছে…"
+
+msgid "Action failed. Try again."
+msgstr "কাজটি করা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Quick settings"
+msgstr "দ্রুত সেটিংস"
+
+msgid "Brightness"
+msgstr "উজ্জ্বলতা"
+
+msgid "Volume"
+msgstr "শব্দের মাত্রা"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "No network"
+msgstr "নেটওয়ার্ক নেই"
+
+msgid "Connecting…"
+msgstr "সংযোগ দেওয়া হচ্ছে…"
+
+msgid "Getting IP address…"
+msgstr "IP ঠিকানা নেওয়া হচ্ছে…"
+
+msgid "No IP address"
+msgstr "IP ঠিকানা নেই"
+
+msgid "Save"
+msgstr "সংরক্ষণ"
+
+msgid "Unavailable"
+msgstr "পাওয়া যাচ্ছে না"
+
+msgid "Loading…"
+msgstr "লোড হচ্ছে…"
+
+msgid "The setting is applied for this session. It was not saved."
+msgstr "সেটিংটি এই সেশনে কার্যকর। এটি সংরক্ষণ করা হয়নি।"
+
+msgid "The setting is applied. Saving is not confirmed."
+msgstr "সেটিংটি কার্যকর হয়েছে। সংরক্ষণ নিশ্চিত হয়নি।"
+
+msgid "The setting was not changed. Try again."
+msgstr "সেটিং বদলায়নি। আবার চেষ্টা করুন।"
+
+msgid "This setting is unavailable now. Try again later."
+msgstr "এই সেটিং এখন পাওয়া যাচ্ছে না। পরে আবার চেষ্টা করুন।"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "Incoming file"
+msgstr "ফাইল আসছে"
+
+msgid "Receiving file…"
+msgstr "ফাইল নেওয়া হচ্ছে…"
+
+msgid "File received"
+msgstr "ফাইল পাওয়া গেছে"
+
+#, c-format
+msgid "%s\nSaved in My files / Bluetooth"
+msgstr "%s\nআমার ফাইল / Bluetooth-এ রাখা হয়েছে"
+
+msgid "Transfer failed"
+msgstr "পাঠানো বা নেওয়া যায়নি"
+
+msgid "Accept"
+msgstr "গ্রহণ"
+
+msgid "Decline"
+msgstr "প্রত্যাখ্যান"
+
+msgid "Hide"
+msgstr "লুকান"
+
+msgid "Files"
+msgstr "ফাইলে যান"
+
+msgid "On"
+msgstr "চালু"
+
+msgid "Off"
+msgstr "বন্ধ"
+
+msgid "Turn on"
+msgstr "চালু করুন"
+
+msgid "Turn off"
+msgstr "বন্ধ করুন"
+
+msgid "Turning on"
+msgstr "চালু হচ্ছে"
+
+msgid "Turning off"
+msgstr "বন্ধ হচ্ছে"
+
+msgid "Cannot turn Bluetooth on. Try again."
+msgstr "Bluetooth চালু করা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Cannot turn Bluetooth off. Try again."
+msgstr "Bluetooth বন্ধ করা যায়নি। আবার চেষ্টা করুন।"

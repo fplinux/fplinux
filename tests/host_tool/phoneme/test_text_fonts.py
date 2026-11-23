@@ -21,6 +21,7 @@ def phoneme_text_fonts(
     tmp_path_factory: pytest.TempPathFactory,
     ui_host_inputs: Path,
     lvgl_library: tuple[Path, Path],
+    text_shaping_library: Path,
 ) -> Iterator[Path]:
     """Reuse the production-generated font set and real LVGL glyph decoder."""
     headers, archive = lvgl_library
@@ -41,11 +42,14 @@ def phoneme_text_fonts(
                 f'-DLV_CONF_PATH="{ROOT / "alpine/aports/fplinux-lvgl/lv_conf.h"}"',
                 f"-I{ROOT / 'include/fplinux'}",
                 f"-I{canvas}",
+                f"-I{text_shaping_library / 'include'}",
                 str(ROOT / "tests/host_tool/phoneme/text-fonts.c"),
                 str(canvas / "fplinux-pm-glyph.c"),
                 str(ROOT / "lib/fplinux/fplinux-ui-profile.c"),
                 *(str(path) for path in sorted((ui_host_inputs / "fonts").glob("*.c"))),
                 str(archive),
+                str(text_shaping_library / "libfplinux-text-shaping.so.1"),
+                f"-Wl,-rpath,{text_shaping_library}",
                 "-lm",
             ],
             name="link phoneME Canvas text with the real converted UI fonts",
@@ -65,4 +69,15 @@ def test_canvas_text_preserves_small_profile_metrics_and_english_russian_pixels(
     )
     assert result.stdout == (
         f"128x{height}: phoneME text preserves EN/RU metrics and pixel glyphs\n"
+    )
+
+
+def test_canvas_text_shapes_bangla_and_aligns_mixed_script_pixels(
+    phoneme_text_fonts: Path,
+) -> None:
+    run_process(
+        [str(phoneme_text_fonts), "bangla"],
+        name="phoneME Canvas Bangla width, ink bounds and mixed-script positioning",
+        timeout=10,
+        check=True,
     )

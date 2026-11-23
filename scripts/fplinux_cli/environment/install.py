@@ -445,6 +445,16 @@ def _install_quality_sources(resources: Path, destination: Path) -> None:
             _install_file(source, destination / name / source.name)
 
 
+def _install_text_shaping_sources(tools: Mapping[str, ToolInput]) -> None:
+    destination = Path("/opt/quality/src/text-shaping")
+    for tool, filename in (
+        ("bangla-font", "NotoSansBengali-Regular.ttf"),
+        ("freetype", "freetype.tar.xz"),
+        ("harfbuzz", "harfbuzz.tar.xz"),
+    ):
+        _install_file(tools[tool].archive, destination / filename)
+
+
 def _install_terminal_font(resources: Path, temporary: Path, destination: Path) -> None:
     """Build the offline renderer's bitmap fonts through their package producer."""
     source = temporary / "terminus"
@@ -527,6 +537,7 @@ def main() -> None:
         _install_tinysoundfont_headers(tools["tinysoundfont"], args.resources, temporary_root)
         for tool, filename in (("soundfont", "soundfont.tar.gz"),):
             _install_file(tools[tool].archive, Path("/opt/quality/src") / filename)
+        _install_text_shaping_sources(tools)
         _install_terminal_font(args.resources, temporary_root, Path("/opt/quality/fonts"))
     _finish_environment(args.resources, args.recipe, args.generation)
 

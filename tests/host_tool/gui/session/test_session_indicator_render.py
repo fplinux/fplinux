@@ -43,7 +43,10 @@ class Frame:
 
 @pytest.fixture(scope="module")
 def renderer(
-    tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path, ui_icon_resources: Path
+    tmp_path_factory: pytest.TempPathFactory,
+    ui_host_inputs: Path,
+    ui_icon_resources: Path,
+    text_shaping_library: Path,
 ) -> Iterator[Path]:
     with c_build_directory(tmp_path_factory, "session-indicator-render") as directory:
         fonts = generate(directory, ui_host_inputs)
@@ -57,15 +60,20 @@ def renderer(
                 "-Wall",
                 "-Wextra",
                 "-Werror",
+                "-DFPLINUX_TEXT_SHAPING",
                 f"-I{directory}",
                 f"-I{ui_icon_resources.parent}",
                 f"-I{ROOT / 'include/fplinux'}",
+                f"-I{text_shaping_library / 'include'}",
                 f"-I{aport}",
                 str(aport / "session-indicator-render.c"),
                 str(ROOT / "lib/fplinux-shared/fplinux-status-screen.c"),
+                str(ROOT / "lib/fplinux/fplinux-utf8.c"),
                 str(ROOT / "lib/fplinux/fplinux-ui-profile.c"),
                 str(fonts),
                 str(ROOT / "tests/host_tool/gui/session/session-indicator-render-test.c"),
+                str(text_shaping_library / "libfplinux-text-shaping.so.1"),
+                f"-Wl,-rpath,{text_shaping_library}",
             ],
             name="compile the shell level renderer with production resources",
         )
@@ -285,10 +293,13 @@ def test_wifi_notice_uses_both_lines_and_keeps_the_name_inside_the_panel(
 ) -> None:
     english = frame(renderer, tmp_path / "en", width, height, theme="dark", state="wifi")
     russian = frame(renderer, tmp_path / "ru", width, height, theme="dark", state="wifi-ru")
+    bangla = frame(renderer, tmp_path / "bn", width, height, theme="dark", state="wifi-bn")
     assert (russian.x, russian.y, russian.width) == (padding, top, width - 2 * padding)
     title_end = (padding + line) * russian.width
     assert russian.pixels[:title_end] != english.pixels[:title_end]
     assert russian.pixels[title_end:] == english.pixels[title_end:]
+    assert bangla.pixels[:title_end] != english.pixels[:title_end]
+    assert bangla.pixels[title_end:] == english.pixels[title_end:]
     background = 0x2945
     for row in range(padding, russian.height - padding):
         assert russian.pixels[row * russian.width + 1] == background

@@ -8,7 +8,7 @@ arch="armv7"
 license="GPL-2.0-only AND OFL-1.1 AND MIT"
 depends="dbus-libs fplinux-base fplinux-libweston fplinux-brand fplinux-audio fplinux-audiod json-c"
 makedepends_build="clang23 lld23 pkgconf python3 py3-fonttools nodejs"
-makedepends_host="dbus-dev musl-dev linux-headers fplinux-libweston-dev json-c-dev pixman-dev fplinux-libdrm-dev"
+makedepends_host="dbus-dev musl-dev linux-headers fplinux-libweston-dev json-c-dev pixman-dev fplinux-libdrm-dev fplinux-text-shaping-dev"
 subpackages="$pkgname-openrc"
 install="$pkgname.pre-install"
 options="!check"
@@ -132,7 +132,7 @@ build() {
 		python3 generate-icons.py --tabler package/icons --manifest icons.json \
 		--masks-header generated/fplinux-indicator-masks.h
 	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror \
-		-fPIC -shared -I"$srcdir" -Igenerated \
+		-fPIC -shared -DFPLINUX_TEXT_SHAPING -I"$srcdir" -Igenerated \
 		$(pkg-config --cflags libweston-16 weston json-c pixman-1 dbus-1) \
 		fplinux-shell.c session-core.c session-child.c session-bluetooth.c session-storage.c session-power.c session-settings.c \
 		session-indicator-render.c fplinux-status-screen.c generated/fplinux-status-fonts.c \
@@ -146,7 +146,7 @@ build() {
 		fplinux-brightness-client.c fplinux-brightness-wire.c \
 		fplinux-language.c fplinux-desktop-entry.c \
 		fplinux-utf8.c -pthread \
-		$(pkg-config --libs libweston-16 json-c pixman-1 dbus-1) \
+		$(pkg-config --libs libweston-16 json-c pixman-1 dbus-1) -lfplinux-text-shaping \
 		$LDFLAGS -o fplinux-shell.so
 	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror \
 		-I"$srcdir" -Igenerated $(pkg-config --cflags libdrm json-c) \
@@ -190,11 +190,11 @@ sha512sums="
 c18fb9dbd879c0f824826d83f6094d2d2eb56fc722668ef67b4a0a98c2c0854d39ec58f40b1a97f2d67e4e3a4cc829eeb2ffd66e676c357be592951a0a438632  generate-icons.py
 dd02856111137ad00d51d2ca75d0755a8ef3ab1877a47ed0d16c300bc0f373150c167aea64521cde6838e132dd5fdd4bd61139dac4356ae0b3599c90a1d0f3a7  svgraster.py
 8b76a16a33282a1a422e3753d5e6c7b51119d46cbfeb5a74e8ce8622d95fc5ecd64694339517de5a36c4448b0a0e4b7d201ab65b41903d578be2f8c4a0681f87  icons.json
-7f45f7148950a252b2bbb382f7e4e1ee2517d179260cfc5e9f623b001948fa10105b5cf1326657db2efbe952a1deabe638c520a8212cb4e712f026b3d30aa517  fplinux-shell.c
-01ac9bfee77b51a59e8fe76589e571571476eecac3f918a995d12bfa21082ed54fba5c796b5f4e9fc160e12418628a3d863614ed26e2726866220c1821fea010  session-indicator.h
-f5bb4907be9f4af18f78799637ef3fbb3d550759738f24b5567e302729cd1ed6273a6bdaf7ba852ec7243d1a8606d3de0dd3d283296a7318a41697811b259316  session-indicator-render.c
+0da0f599e21fbd95f36eec20c564191f61daa0c549b7e02ba4a7ddace9af905ae540f25e4da345ba788a736a408eb214455fc207278b3b522b008546b021e0cc  fplinux-shell.c
+6aeca340f47b45aa4da38d710a31935df14d3226bfedfe711faa15356d0c57beea4f65728b55fc907f2d8ff5910cde8f144cc1166e5b600b7d01dfcb2b62b4e9  session-indicator.h
+0eb52393ef067d32be6b2605379676a5dde279ec1387614ee31769c9c0d4b285c55272d0b8790b76d2406d6d1be21c8171ccf8bf564a8f3c7e762ecd06901d9d  session-indicator-render.c
 d14cbf2e3f875a133e197d89afc952bb5f406f6b0acb34665682a515c29de77484ad7ce162f2cc24caa872aaa1ce357cb164d2fd39522bfdce2a1307c021aa85  session-indicator-render.h
-c52b2e08c456e7bcec2c4961155e957118000e57fe5d10778de175703c0806109e70944c7e0f23a894cd56b29bd7f7b9a50248ac85cf6d7a8fb44db0c66b64b7  session-core.c
+629b2e31aa2fa2ac4ece28268ede591fd1d6470048f19f0ee3d60c49137727bb16a4d2194d90f731cd38c0b23ad55a966cfaae3d15dc22322f057a5d42ece8ab  session-core.c
 afa6296b9bed8b82adf49e5a81e4de33ea145c33026797427b146558aa4d1d97d4257343b9d03fb7af7d7b0f962b5c8f2cee91291ed2fe06eb277969ab7a898f  session-core.h
 860c5019243b77dd3c022d58ec8e03c9e113731b8de108cde49c4da5e79963d2a07b01584744975271fd5e666d21d4b7c39c534fb3d146fc6786afc287c7f0d4  session-core-internal.h
 093f5f96811ee6986d178bc07be9765e10019ad16d8c54c13f118d2c1491ee576566f99f06cf3b78782cead7876e0cd2a7a3febc46c6695ad02c501ab0b02a0a  session-child.c
@@ -282,8 +282,8 @@ d2232c26c09cb15149ea5fb3b4cd1be8221dc635d966d0f01803df30d41d54600e56d798b2ee2dad
 be93e1fe98b69f4c9ba80067bf20d6205f56cd3a5eead45af03380ddc04ae0bee4d19799986254909f2ad13d00e60044f3ff8e7746a89be589a95e3767339f3f  preparation-render.c
 6b253f856c2a6886801ec56fd4f607019b89c5465a9fffd78ea4196cadc90688b452b10e45d4767e2cfddd5d846dad4bba2b8452e0c79426f08a4ed057e0e104  fplinux-drm-session.c
 a71678fa063e52aa2220c2bfd391a2a3cf154c04c1cdb7e078e3942f4f24d8510c1d7bd8d5b57bd96e0d32842c319f53f52731c26e0b80bbfb32774c7ba8fc74  fplinux-drm-session.h
-dbfcc44444c3c5c6a8b65cde8ca37e5defea87ae1b3287cd186c19fa8524ac787a8e798a6d9e082eb8ad5f4a79cbd24e2d6af706c062da2248611f4eec74975a  fplinux-status-screen.c
-6df2428480c062ce3f36f2296fd115895170eae5545ec38b2035ae696530a12166d1f7116ffe3e31a58a8fb3e1da25421a3f4c605fcdcc67eee88476dfaa6b21  fplinux-status-screen.h
+1b92b2352a3b00f5c32368d57671e8f5b74a9b6faa1d52d928abb1eea08fe7770354e40e57480adf6f8285d20bcba1b646d0e827b0d09bbc469bdc0e851ffe4a  fplinux-status-screen.c
+c4ecc8ee026854a95b80d5cc85536196d30254a967550b56a6145604a3190be2092f9d44daee4cd1893512829fdd051bbbea06ef2d8e72c520bf518b41cfcaf2  fplinux-status-screen.h
 6969bec6c099264fa7b44e5cf2574971c2fbb23dc2b8827635ef88c92e28926a2c737807787caf60ba138c6cfbc03043422c78d10f5ab8a295b2ab9680eac4ce  fplinux-status-font.h
 9bcb9e7d161340b8ebeb50da939643531e2bec33df23c8caebefc67d0fb4c4adc851a5fddb78355359e4f93a8ccfa4676ec17a708d0a949061c55829921105e3  fplinux-activity.c
 b0f12066e37a1949edb38569c4fb3b0b471b4a9b006853ee5e5e1bded630f4aba1b9bc08ad485b1e6d8a461cf2bf0d7522290f5c7d285c9c538eddfcf9044342  fplinux-activity.h

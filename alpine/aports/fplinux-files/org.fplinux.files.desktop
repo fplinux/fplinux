@@ -2,6 +2,7 @@
 Type=Application
 Name=Files
 Name[ru]=Файлы
+Name[bn]=ফাইল
 Exec=/usr/bin/fplinux-files
 Icon=org.fplinux.files
 Categories=Utility;FileManager;

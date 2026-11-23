@@ -41,6 +41,7 @@ source="
 	fplinux-utf8.h
 	org.fplinux.launcher.desktop
 	ru.po
+	bn.po
 	fplinux-cli.c
 	fplinux-cli.h
 	fplinux-desktop-entry.c
@@ -70,15 +71,19 @@ build() {
 		fplinux-clock-model.c fplinux-clock-wire.c clock-face.c fplinux-cli.c fplinux-utf8.c \
 		fplinux-ui-profile.c fplinux-desktop-entry.c $LDFLAGS \
 		$(pkg-config --libs fplinux-ui json-c dbus-1) -lm -o fplinux-launcher
-	msgfmt --check --output-file=ru.mo ru.po
+	for _lang in ru bn; do
+		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
+	done
 }
 
 package() {
 	install -Dm755 fplinux-launcher "$pkgdir/usr/bin/fplinux-launcher"
 	install -Dm644 org.fplinux.launcher.desktop \
 		"$pkgdir/usr/share/applications/org.fplinux.launcher.desktop"
-	install -Dm644 ru.mo \
-		"$pkgdir/usr/share/locale/ru/LC_MESSAGES/org.fplinux.launcher.mo"
+	for _lang in ru bn; do
+		install -Dm644 "$_lang.mo" \
+			"$pkgdir/usr/share/locale/$_lang/LC_MESSAGES/org.fplinux.launcher.mo"
+	done
 	# The launcher watches the tile directories of every profile's sizes
 	# (fplinux-ui-profile.json row_icon_size and app_icon_size).
 	for size in 16 20 24 32 40 48 56 60; do
@@ -117,6 +122,7 @@ c2a1a77ae236231200f2b037f320a513380957aaf44396c9b6fa889e1a6d249324e2b270cef18359
 8143f656608c63e42016da2003174d6fb2ac043daaad07e63e006bf3dc76544e76e820ae52a9c50f5559d58757c44aeded2b1cd4b01b4665938a7e88b4bc1d43  fplinux-utf8.h
 000d1e9bbe362c0156403fc52bf55ca826beffe0d2889e2ff5bd4dba3bc2d990a18b08a840be22d9eb6842adc1ac0b35fa1e7ba3e1b9ab39a48714e00b61e680  org.fplinux.launcher.desktop
 4d72bf9c7a9a9a2937101340fb4dab1b56846311dfea9770ed80bb7a303d27e1bb1f98465ca65343e7382675f2cc7648f021ed15aeeda2c1b28848f57b32aa8f  ru.po
+e1373541e5060b3611a89126264accff882a5d54b6c0bde2a95c9f82464c3dd750ee16f9247a0e85399a3a99f285cc65de2db37c17ab9207f67e4cdccec28ffc  bn.po
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
 f306b2d14c6f47dc3c3c63ff7cd17e90bb6fec9f8b1a6f4cdf5a0fd7d12ce911653ba8bcf9f62153a10bfbbe1e5afc9a386400281b8a03f48428ea6166d1577b  fplinux-desktop-entry.c

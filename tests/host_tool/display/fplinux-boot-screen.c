@@ -86,8 +86,13 @@ int main(int argc, char **argv)
 	image.pixels =
 		calloc((size_t)image.width * image.height, sizeof(uint16_t));
 	assert(image.pixels);
-	canvas = (struct fplinux_status_canvas){ image.width, image.height,
-						 &image, fill, present };
+	canvas = (struct fplinux_status_canvas){
+		.width = image.width,
+		.height = image.height,
+		.context = &image,
+		.fill = fill,
+		.present = present,
+	};
 	if (!strcmp(argv[3], "expected"))
 		render_expected_boot(&canvas, "Keep USB connected.");
 	else if (!strcmp(argv[3], "expected-offline"))

@@ -14,7 +14,7 @@ struct fplinux_session_indicator {
 	bool warning;
 	enum fplinux_system_level_kind kind;
 	struct fplinux_system_level_state level;
-	bool wifi_russian;
+	const char *wifi_title;
 	char wifi_name[FPLINUX_UI_WIFI_DISPLAY_BYTES];
 };
 

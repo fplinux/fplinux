@@ -1,0 +1,66 @@
+# Bangla translation of the FPLinux snake.
+# SPDX-License-Identifier: GPL-2.0-only
+msgid ""
+msgstr ""
+"Project-Id-Version: fplinux-snake\n"
+"Last-Translator: FPLinux contributors <fplinux@example.invalid>\n"
+"PO-Revision-Date: 2026-11-23 09:01+0500\n"
+"Language-Team: Bangla\n"
+"Language: bn\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Back"
+msgstr "ফিরুন"
+
+#, c-format
+msgid "Best %u"
+msgstr "সেরা স্কোর %u"
+
+msgid "Game over"
+msgstr "খেলা শেষ"
+
+msgid "Pause"
+msgstr "বিরতি"
+
+#, c-format
+msgid ""
+"Arrows / 2/4/6/8\n"
+"Last score %u"
+msgstr "তীর বোতাম / 2/4/6/8\nশেষ স্কোর %u"
+
+msgid "Paused"
+msgstr "বিরতিতে"
+
+msgid "Snake"
+msgstr "সাপ"
+
+msgid "Play"
+msgstr "খেলুন"
+
+msgid "Resume"
+msgstr "খেলা চালিয়ে যান"
+
+msgid "Restart"
+msgstr "আবার শুরু"
+
+#, c-format
+msgid "Score %u"
+msgstr "স্কোর %u"
+
+msgid "✓ You won!"
+msgstr "✓ আপনি জিতেছেন!"
+
+#, c-format
+msgid ""
+"Board complete!\n"
+"Score %u"
+msgstr "পুরো ঘর ভরেছে!\nস্কোর %u"
+
+msgid "Scores not saved"
+msgstr "স্কোর সংরক্ষণ হয়নি"
+
+msgid "Score saving not confirmed"
+msgstr "স্কোর সংরক্ষণ নিশ্চিত হয়নি"

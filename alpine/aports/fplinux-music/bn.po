@@ -1,0 +1,191 @@
+# Bangla translation of the FPLinux music.
+msgid ""
+msgstr ""
+"Project-Id-Version: fplinux-music 1\n"
+"Last-Translator: FPLinux contributors <fplinux@example.invalid>\n"
+"PO-Revision-Date: 2026-11-23 09:01+0500\n"
+"Language-Team: Bangla\n"
+"Language: bn\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Music"
+msgstr "সংগীত"
+
+msgid "Left/Right: track · hold: seek"
+msgstr "বাঁ/ডান: ট্র্যাক বদলান · ধরে রাখুন: এগোন বা পেছান"
+
+msgid "Left/Right: track · hold: seek\nUp/Down: volume"
+msgstr "বাঁ/ডান: ট্র্যাক বদলান · ধরে রাখুন: এগোন বা পেছান\nওপর/নিচ: শব্দের মাত্রা"
+
+#, c-format
+msgid "Volume %u/%u"
+msgstr "শব্দ %u/%u"
+
+#, c-format
+msgid "Vol %u/%u"
+msgstr "শব্দ %u/%u"
+
+msgid "Volume unavailable"
+msgstr "শব্দের মাত্রা বদলানো যাচ্ছে না"
+
+msgid "Vol n/a"
+msgstr "শব্দের মাত্রা অজানা"
+
+msgid "Volume --"
+msgstr "শব্দ --"
+
+msgid "Vol --"
+msgstr "শব্দ --"
+
+msgid "Choose your music"
+msgstr "সংগীত বাছুন"
+
+msgid "Choose a file or folder"
+msgstr "ফাইল বা ফোল্ডার বাছুন"
+
+msgid "Memory card removed. Connect it and open the track again."
+msgstr "মেমরি কার্ড খোলা হয়েছে। কার্ড লাগিয়ে ট্র্যাকটি আবার খুলুন।"
+
+msgid "File is unavailable. Open the file or folder again."
+msgstr "ফাইলটি পাওয়া যাচ্ছে না। ফাইল বা ফোল্ডারটি আবার খুলুন।"
+
+msgid "This folder contains no supported music files."
+msgstr "এই ফোল্ডারে চালানো যায় এমন কোনো সংগীত ফাইল নেই।"
+
+msgid "This audio format is not supported."
+msgstr "এই অডিও ফরম্যাট সমর্থিত নয়।"
+
+msgid "Permission to read this file was denied."
+msgstr "এই ফাইল পড়ার অনুমতি নেই।"
+
+msgid "The file is busy. Try again after the other operation finishes."
+msgstr "ফাইলটি ব্যস্ত। অন্য কাজটি শেষ হলে আবার চেষ্টা করুন।"
+
+msgid "Could not read this audio file. Open another file or try again."
+msgstr "এই অডিও ফাইল পড়া যায়নি। অন্য ফাইল খুলুন বা আবার চেষ্টা করুন।"
+
+msgid "Opening music"
+msgstr "সংগীত খোলা হচ্ছে"
+
+msgid "Open folder"
+msgstr "ফোল্ডার খুলুন"
+
+msgid "Open file"
+msgstr "ফাইল খুলুন"
+
+msgid "Play folder"
+msgstr "ফোল্ডারের গান চালান"
+
+msgid "Current track"
+msgstr "চলতি ট্র্যাক"
+
+msgid "Queue"
+msgstr "বাজানোর তালিকা"
+
+msgid "Play"
+msgstr "চালান"
+
+msgid "Details"
+msgstr "বিবরণ"
+
+msgid "File"
+msgstr "ফাইল"
+
+msgid "No file selected"
+msgstr "কোনো ফাইল বাছা হয়নি"
+
+msgid "Title"
+msgstr "শিরোনাম"
+
+msgid "Artist"
+msgstr "শিল্পী"
+
+msgid "Album"
+msgstr "অ্যালবাম"
+
+msgid "Mono"
+msgstr "মোনো"
+
+msgid "Stereo"
+msgstr "স্টেরিও"
+
+msgid "Format"
+msgstr "ফরম্যাট"
+
+msgid "Status"
+msgstr "অবস্থা"
+
+msgid "Sound is unavailable"
+msgstr "শব্দ চালু করা যাচ্ছে না"
+
+msgid "File unavailable"
+msgstr "ফাইল পাওয়া যাচ্ছে না"
+
+msgid "Opening…"
+msgstr "খোলা হচ্ছে…"
+
+msgid "Seeking…"
+msgstr "ট্র্যাকে এগোনো বা পেছানো হচ্ছে…"
+
+msgid "Stopped"
+msgstr "থামানো হয়েছে"
+
+msgid "Finished"
+msgstr "শেষ"
+
+msgid "Paused"
+msgstr "বিরতিতে"
+
+msgid "Waiting for audio output"
+msgstr "শব্দ চালু হওয়ার অপেক্ষায়"
+
+msgid "Audio output unavailable"
+msgstr "শব্দ চালানো যাচ্ছে না"
+
+msgid "Starting…"
+msgstr "শুরু হচ্ছে…"
+
+msgid "Resuming…"
+msgstr "আবার চালু হচ্ছে…"
+
+msgid "Waiting for FM radio"
+msgstr "FM রেডিওর অপেক্ষায়"
+
+msgid "Paused for alarm"
+msgstr "অ্যালার্মের জন্য বিরতি"
+
+msgid "Playback paused by system"
+msgstr "সিস্টেম বাজানো থামিয়েছে"
+
+msgid "Playing"
+msgstr "বাজছে"
+
+msgid "Open"
+msgstr "খুলুন"
+
+msgid "Pause"
+msgstr "বিরতি"
+
+msgid "Repeat"
+msgstr "পুনরাবৃত্তি"
+
+msgid "Track"
+msgstr "ট্র্যাক"
+
+msgid "Off"
+msgstr "বন্ধ"
+
+msgid "Settings not saved"
+msgstr "সেটিংস সংরক্ষণ হয়নি"
+
+msgid "Saving not confirmed"
+msgstr "সংরক্ষণ নিশ্চিত হয়নি"
+
+msgid "Settings could not be loaded"
+msgstr "সেটিংস লোড করা যায়নি"
+
+msgid "Stop"
+msgstr "থামান"

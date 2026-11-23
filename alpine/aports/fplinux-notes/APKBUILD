@@ -16,6 +16,7 @@ source="
 	fplinux-cli.h
 	org.fplinux.notes.desktop
 	ru.po
+	bn.po
 "
 builddir="$srcdir"
 
@@ -27,21 +28,26 @@ build() {
 		fplinux-notes.c fplinux-cli.c \
 		$(pkg-config --libs fplinux-ui) $LDFLAGS \
 		-Wl,--gc-sections -o fplinux-notes
-	msgfmt --check --output-file=ru.mo ru.po
+	for _lang in ru bn; do
+		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
+	done
 }
 
 package() {
 	install -Dm755 "$builddir/fplinux-notes" "$pkgdir/usr/bin/fplinux-notes"
 	install -Dm644 "$srcdir/org.fplinux.notes.desktop" \
 		"$pkgdir/usr/share/applications/org.fplinux.notes.desktop"
-	install -Dm644 "$builddir/ru.mo" \
-		"$pkgdir/usr/share/locale/ru/LC_MESSAGES/org.fplinux.notes.mo"
+	for _lang in ru bn; do
+		install -Dm644 "$builddir/$_lang.mo" \
+			"$pkgdir/usr/share/locale/$_lang/LC_MESSAGES/org.fplinux.notes.mo"
+	done
 }
 
 sha512sums="
 282b119bac0ca45e137fcec1af8e31ae1a32bd6ee5a5fd4b1175e8406735f2a0f0a81fbae9ba2b45172c34a793f1c9f5d024690c122329e67a8c147880c53c49  fplinux-notes.c
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
-f410849f276051c16e6f295476904ccf35533322748d714260472df2a5ae2793fd39eb64b8520f12ba3fe78dad35ae082349eba7b8d1e7caa7d333242b07fff3  org.fplinux.notes.desktop
+f231c47f5e5e221cb0ee79ad112169c4b6c93fa5339494a6fb5e1cd7a20bd667f0873aafca11ee7e4a0f5af12fd22e61ebb9bd52550b9b441233b97b0270644a  org.fplinux.notes.desktop
 66166cec8273ecbfd3e79d95e0fd8d3c9ddbb799a1fba6ebfaf8c1280807f44b9fd635f1d9f2fd842540ba4c30e74d35f968120dbdc985382b207813ae13f1a9  ru.po
+38d66db7961f84da98bf3fd8f3cdd11dba54c5645f449507e485c31d8e9a075b64eb2932515759c350f0d77179f7745b70a00a07f489b9c70a71da1f05d53259  bn.po
 "

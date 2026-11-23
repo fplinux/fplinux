@@ -10,7 +10,7 @@ license="GPL-2.0-only AND MIT"
 depends="fplinux-ui fplinux-runtime-media"
 makedepends_build="clang23 lld23 llvm23 binutils gcc linux-headers make patch pkgconf python3 gettext
 	glib-dev glib-static pcre2-static py3-pip py3-setuptools py3-wheel samurai zlib-static"
-makedepends_host="musl-dev musl-libintl linux-headers gcc zlib-dev fplinux-mbedtls-static-dev fplinux-ui-dev fplinux-runtime-media-dev"
+makedepends_host="musl-dev musl-libintl linux-headers gcc zlib-dev fplinux-mbedtls-static-dev fplinux-ui-dev fplinux-runtime-media-dev fplinux-text-shaping-dev"
 options="!check"
 
 # CLDC generators require ILP32; JDK 8 produces their input class files.
@@ -227,7 +227,7 @@ _build_vm() {
 		"$cldc/dist/lib/libcldc_vmtest.a" \
 		"$cldc/dist/lib/libcldc_vm.a" \
 		-Wl,--end-group \
-		$(pkg-config --libs fplinux-ui fplinux-runtime-media) -lz -lm
+		$(pkg-config --libs fplinux-ui fplinux-runtime-media) -lfplinux-text-shaping -lz -lm
 }
 
 # The app shell (port/app/) with the VM: /usr/bin/fplinux-phoneme.
@@ -250,9 +250,13 @@ _build_app() {
 		"$cldc/dist/lib/libcldc_vm.a" \
 		-Wl,--end-group \
 		$(pkg-config --libs fplinux-ui fplinux-runtime-media) \
+		-lfplinux-text-shaping \
 		"$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libmbedcrypto.a" -lz -lm \
 		$LDFLAGS -no-pie -o "$srcdir/fplinux-phoneme"
-	msgfmt --check --output-file="$srcdir/ru.mo" "$startdir/port/app/ru.po"
+	local _lang
+	for _lang in ru bn; do
+		msgfmt --check --output-file="$srcdir/$_lang.mo" "$startdir/port/app/$_lang.po"
+	done
 }
 
 _build_file_icon() {
@@ -298,8 +302,11 @@ package() {
 		"$pkgdir/usr/libexec/fplinux-phoneme-file-icon"
 	install -Dm644 "$startdir/port/app/org.fplinux.phoneme.desktop" \
 		"$pkgdir/usr/share/applications/org.fplinux.phoneme.desktop"
-	install -Dm644 "$srcdir/ru.mo" \
-		"$pkgdir/usr/share/locale/ru/LC_MESSAGES/org.fplinux.phoneme.mo"
+	local _lang
+	for _lang in ru bn; do
+		install -Dm644 "$srcdir/$_lang.mo" \
+			"$pkgdir/usr/share/locale/$_lang/LC_MESSAGES/org.fplinux.phoneme.mo"
+	done
 	local notice
 	for notice in license.txt copyright.txt thirdpartylicensereadme.txt; do
 		install -Dm644 "$builddir/legal/$notice" \

@@ -2,11 +2,9 @@
 /*
  * fplinux-check: package-embedded
  *
- * One line of Canvas text in an LVGL bitmap font, without the VM, phoneME
- * or LVGL headers, so host tests can check it: the font slot of a MIDP font,
- * UTF-16 decoding, the advance of a run of characters and its drawing into an
- * RGB565 buffer. fplinux-pm-text.c supplies a theme font through struct
- * fplinux_pm_font.
+ * One line of Canvas text in RGB565. fplinux-pm-text.c supplies the theme
+ * font, and the common Bangla shaper places Bengali glyphs on its baseline.
+ * The core needs no VM, phoneME or LVGL headers.
  */
 #ifndef FPLINUX_PM_GLYPH_H
 #define FPLINUX_PM_GLYPH_H
@@ -114,11 +112,11 @@ void fplinux_pm_glyph_blend(const struct fplinux_pm_target *target,
 			    int box_h, bool bold, uint16_t color);
 
 /*
- * The advance of n UTF-16 characters, as fplinux_pm_text_draw() moves:
- * kerning towards the next character, '?' for a character the font lacks
- * and one pixel more per glyph for synthetic bold.
+ * The advance of n UTF-16 code units as drawn by fplinux_pm_text_draw().
+ * Shape Bengali runs and use theme kerning and glyph fallback elsewhere.
  */
-int fplinux_pm_text_width(const struct fplinux_pm_font *font, bool bold,
+int fplinux_pm_text_width(const struct fplinux_pm_font *font,
+			  const struct fplinux_pm_font_choice *choice,
 			  const uint16_t *chars, int n);
 
 /*

@@ -1,0 +1,195 @@
+# Bangla translation of the FPLinux phoneme.
+msgid ""
+msgstr ""
+"Project-Id-Version: org.fplinux.phoneme\n"
+"Last-Translator: FPLinux contributors <fplinux@example.invalid>\n"
+"PO-Revision-Date: 2026-11-23 09:01+0500\n"
+"Language-Team: Bangla\n"
+"Language: bn\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Close phoneME and open it again."
+msgstr "phoneME বন্ধ করে আবার খুলুন।"
+
+msgid "Close"
+msgstr "বন্ধ"
+
+msgid "File damaged"
+msgstr "ফাইলটি নষ্ট"
+
+msgid "File unreadable"
+msgstr "ফাইল পড়া যাচ্ছে না"
+
+msgid "MIDlet stopped"
+msgstr "MIDlet বন্ধ হয়েছে"
+
+msgid "No MIDlets"
+msgstr "কোনো MIDlet নেই"
+
+msgid "Not started"
+msgstr "চালু হয়নি"
+
+msgid "Out of memory"
+msgstr "মেমরি ফুরিয়েছে"
+
+msgid "Start"
+msgstr "শুরু"
+
+msgid "Starting"
+msgstr "চালু হচ্ছে"
+
+msgid "The JAR file has no MIDlets. It may be a program for a computer."
+msgstr "JAR ফাইলটিতে কোনো MIDlet নেই। এটি কম্পিউটারের প্রোগ্রাম হতে পারে।"
+
+msgid "The JAR file is damaged."
+msgstr "JAR ফাইলটি নষ্ট।"
+
+msgid "The MIDlet “%s” ended with an error. Open phoneME again."
+msgstr "“%s” MIDlet-এ ত্রুটি হয়েছে। phoneME আবার খুলুন।"
+
+msgid "Vendor"
+msgstr "সরবরাহকারী"
+
+msgid "Version"
+msgstr "সংস্করণ"
+
+msgid "phoneME cannot read this file."
+msgstr "phoneME এই ফাইল পড়তে পারছে না।"
+
+msgid "“%s” could not start. Open phoneME again."
+msgstr "“%s” চালু করা যায়নি। phoneME আবার খুলুন।"
+
+msgid "Close MIDlet?"
+msgstr "MIDlet বন্ধ করবেন?"
+
+msgid "Close the running MIDlet?"
+msgstr "চলতি MIDlet বন্ধ করবেন?"
+
+msgid "Cannot save"
+msgstr "সংরক্ষণ করা যাচ্ছে না"
+
+msgid "Retry"
+msgstr "আবার চেষ্টা করুন"
+
+msgid "Cannot start"
+msgstr "চালু করা যাচ্ছে না"
+
+msgid "Size"
+msgstr "আকার"
+
+msgid "VM mode"
+msgstr "VM মোড"
+
+msgid "Java memory"
+msgstr "Java-র মেমরি"
+
+msgid "Use default"
+msgstr "পূর্বনির্ধারিত মান ব্যবহার করুন"
+
+msgid "4 MiB"
+msgstr "4 MiB"
+
+msgid "8 MiB"
+msgstr "8 MiB"
+
+msgid "16 MiB"
+msgstr "16 MiB"
+
+msgid "On"
+msgstr "চালু"
+
+msgid "Off"
+msgstr "বন্ধ"
+
+msgid "Interpreter"
+msgstr "ইন্টারপ্রেটার"
+
+msgid "JIT (experimental)"
+msgstr "JIT (পরীক্ষামূলক)"
+
+msgid "Restart program"
+msgstr "প্রোগ্রাম আবার চালু করুন"
+
+msgid "The VM mode takes effect when the program starts again."
+msgstr "প্রোগ্রাম আবার চালু হলে VM মোড কার্যকর হবে।"
+
+msgid "The change takes effect when the program starts again."
+msgstr "প্রোগ্রাম আবার চালু হলে পরিবর্তনটি কার্যকর হবে।"
+
+msgid "Continue"
+msgstr "চালিয়ে যান"
+
+msgid "Auto"
+msgstr "স্বয়ংক্রিয়"
+
+msgid "Not enough memory."
+msgstr "মেমরি কম।"
+
+msgid "Open"
+msgstr "খুলুন"
+
+msgid "The JAD is invalid or does not match a local JAR."
+msgstr "JAD ফাইলটি বৈধ নয় অথবা এর সঙ্গে এখানকার কোনো JAR মেলে না।"
+
+msgid "This program"
+msgstr "এই প্রোগ্রাম"
+
+msgid "All programs"
+msgstr "সব প্রোগ্রাম"
+
+msgid "Recent"
+msgstr "সাম্প্রতিক"
+
+msgid "Remove"
+msgstr "সরান"
+
+msgid "Saving not confirmed"
+msgstr "সংরক্ষণ নিশ্চিত হয়নি"
+
+msgid "Settings"
+msgstr "সেটিংস"
+
+msgid "Unavailable"
+msgstr "পাওয়া যাচ্ছে না"
+
+msgid "Reset"
+msgstr "রিসেট"
+
+msgid "Unsaved"
+msgstr "সংরক্ষণ হয়নি"
+
+msgid "Configure JAR/JAD"
+msgstr "JAR/JAD সেটিংস"
+
+msgid "Game settings"
+msgstr "গেমের সেটিংস"
+
+msgid "Custom"
+msgstr "নিজের পছন্দ"
+
+msgid "D-pad and OK as digits"
+msgstr "দিক ও OK বোতাম দিয়ে অঙ্ক"
+
+msgid "Canvas tempo"
+msgstr "ক্যানভাসের গতি"
+
+msgid "Custom size"
+msgstr "নিজের পছন্দের আকার"
+
+msgid "Width"
+msgstr "প্রস্থ"
+
+msgid "Height"
+msgstr "উচ্চতা"
+
+msgid "Save"
+msgstr "সংরক্ষণ"
+
+msgid "Invalid Canvas size"
+msgstr "ক্যানভাসের আকার বৈধ নয়"
+
+msgid "Use 64 to 640 pixels per side, up to 230,400 pixels total."
+msgstr "প্রস্থ ও উচ্চতা 64 থেকে 640 পিক্সেল দিন। মোট ক্ষেত্রফল 230,400 পিক্সেলের বেশি হতে পারবে না।"

@@ -1,0 +1,368 @@
+diff --git a/src/draw/lv_draw_label.c b/src/draw/lv_draw_label.c
+index e468f3c..40fa19f 100644
+--- a/src/draw/lv_draw_label.c
++++ b/src/draw/lv_draw_label.c
+@@ -13,6 +13,7 @@
+ #include "lv_draw_vector_private.h"
+ #include "../misc/lv_bidi_private.h"
+ #include "../misc/lv_text_private.h"
++#include "../misc/lv_text_shaping.h"
+ #include "../core/lv_global.h"
+ #include "../font/lv_font_private.h"
+ 
+@@ -39,6 +40,59 @@ typedef unsigned char cmd_state_t;
+  **********************/
+ static uint8_t hex_char_to_num(char hex);
+ 
++#ifdef FPLINUX_TEXT_SHAPING
++typedef struct {
++    lv_draw_task_t * task;
++    lv_draw_glyph_dsc_t * draw;
++    const lv_font_t * font;
++    lv_draw_glyph_cb_t callback;
++    lv_point_t position;
++} shaped_draw_t;
++
++static const void * shaped_get_bitmap(lv_font_glyph_dsc_t * glyph, lv_draw_buf_t * buffer)
++{
++    const struct fplinux_text_bitmap * bitmap = glyph->resolved_font->dsc;
++
++    if(glyph->req_raw_bitmap) return bitmap->pixels;
++    if(!buffer) return NULL;
++
++    for(unsigned int row = 0; row < bitmap->rows; row++) {
++        lv_memcpy(buffer->data + row * buffer->header.stride, bitmap->pixels + row * bitmap->stride,
++                  bitmap->width);
++    }
++    return buffer;
++}
++
++/* Present the borrowed A8 mask to the existing, synchronous glyph callback. */
++static void shaped_draw_bitmap(const struct fplinux_text_bitmap * bitmap, void * context)
++{
++    shaped_draw_t * data = context;
++    if(!bitmap->width || !bitmap->rows) return;
++
++    lv_font_t font = {
++        .dsc = bitmap,
++        .get_glyph_bitmap = shaped_get_bitmap,
++        .line_height = data->font->line_height,
++        .base_line = data->font->base_line,
++        .static_bitmap = 1,
++    };
++    lv_font_glyph_dsc_t glyph = {
++        .resolved_font = &font,
++        .box_w = bitmap->width,
++        .box_h = bitmap->rows,
++        .ofs_x = bitmap->left,
++        .ofs_y = bitmap->top - (int32_t)bitmap->rows,
++        .stride = bitmap->stride,
++        .format = LV_FONT_GLYPH_FORMAT_A8,
++    };
++    lv_font_glyph_dsc_t * original = data->draw->g;
++    data->draw->g = &glyph;
++    lv_draw_unit_draw_letter_internal(data->task, data->draw, &data->position, &font, 0x0985,
++                                      data->callback);
++    data->draw->g = original;
++}
++#endif
++
+ /**********************
+  *  STATIC VARIABLES
+  **********************/
+@@ -425,6 +479,9 @@ void lv_draw_label_iterate_characters(lv_draw_task_t * t, const lv_draw_label_ds
+ 
+             uint32_t letter;
+             uint32_t letter_next;
++#ifdef FPLINUX_TEXT_SHAPING
++            uint32_t letter_offset = next_char_offset;
++#endif
+             lv_text_encoded_letter_next_2(bidi_txt, &letter, &letter_next, &next_char_offset);
+ 
+             /* If recolor is enabled */
+@@ -501,8 +558,21 @@ void lv_draw_label_iterate_characters(lv_draw_task_t * t, const lv_draw_label_ds
+                 logical_char_pos -= (LABEL_RECOLOR_PAR_LENGTH + 1);
+             }
+ 
+-            lv_font_get_glyph_dsc_internal(font, &glyph_dsc, letter, letter_next);
+-            letter_w = lv_text_is_marker(letter) ? 0 : glyph_dsc.adv_w;
++#ifdef FPLINUX_TEXT_SHAPING
++            struct fplinux_text_run run;
++            bool shaped = fplinux_text_is_shaped(letter) &&
++                          lv_text_shaping_run(bidi_txt + letter_offset, line_end - line_start - letter_offset,
++                                             font, &run);
++            if(shaped) {
++                letter_w = run.advance;
++                next_char_offset = letter_offset + (uint32_t)run.length;
++            }
++            else
++#endif
++            {
++                lv_font_get_glyph_dsc_internal(font, &glyph_dsc, letter, letter_next);
++                letter_w = lv_text_is_marker(letter) ? 0 : glyph_dsc.adv_w;
++            }
+ 
+             if(!lv_text_is_hanging_space(letter)) {
+                 decor_end_x = pos.x + letter_w - 1;
+@@ -551,7 +621,23 @@ void lv_draw_label_iterate_characters(lv_draw_task_t * t, const lv_draw_label_ds
+                 draw_letter_dsc.color = dsc->color;
+             }
+ 
+-            lv_draw_unit_draw_letter_internal(t, &draw_letter_dsc, &pos, font, letter, cb);
++#ifdef FPLINUX_TEXT_SHAPING
++            if(shaped) {
++                shaped_draw_t data = { .task = t, .draw = &draw_letter_dsc, .font = font, .callback = cb };
++                unsigned int line_height = font->line_height;
++                int32_t baseline = font->line_height - font->base_line;
++                int32_t baseline_adjustment = (int32_t)fplinux_text_baseline(line_height, baseline) - baseline;
++                for(size_t index = 0; index < run.count; index++) {
++                    const struct fplinux_text_glyph * glyph = &run.glyphs[index];
++                    data.position.x = pos.x + glyph->x;
++                    data.position.y = pos.y + baseline_adjustment - glyph->y;
++                    fplinux_text_bitmap(&run, glyph->id, shaped_draw_bitmap, &data);
++                }
++                fplinux_text_run_release(&run);
++            }
++            else
++#endif
++                lv_draw_unit_draw_letter_internal(t, &draw_letter_dsc, &pos, font, letter, cb);
+ 
+             if(letter_w > 0) {
+                 pos.x += letter_w + dsc->letter_space;
+diff --git a/src/misc/lv_text.c b/src/misc/lv_text.c
+index 17c9c86..cfa3546 100644
+--- a/src/misc/lv_text.c
++++ b/src/misc/lv_text.c
+@@ -8,6 +8,7 @@
+  *********************/
+ 
+ #include "lv_text_private.h"
++#include "lv_text_shaping.h"
+ #include "lv_text_ap.h"
+ #include "../font/lv_font_private.h"
+ 
+@@ -229,13 +230,14 @@ bool lv_text_is_cmd(lv_text_cmd_state_t * state, uint32_t c)
+  * @param cmd_state Pointer to a lv_text_cmd_state_t variable which stored the current state of command processing
+  * @return the index of the first char of the next word (in byte index not letter index. With UTF-8 they are different)
+  */
+-static uint32_t lv_text_get_next_word(const char * txt, const lv_font_t * font,
++static uint32_t lv_text_get_next_word(const char * txt, uint32_t length, const lv_font_t * font,
+                                       int32_t letter_space, int32_t max_width,
+                                       lv_text_flag_t flag, uint32_t * word_w_ptr,
+                                       lv_text_cmd_state_t * cmd_state)
+ {
+     if(txt == NULL || txt[0] == '\0') return 0;
+     if(font == NULL) return 0;
++    LV_UNUSED(length);
+ 
+     if(flag & LV_TEXT_FLAG_EXPAND) max_width = LV_COORD_MAX;
+ 
+@@ -254,11 +256,10 @@ static uint32_t lv_text_get_next_word(const char * txt, const lv_font_t * font,
+     /*Obtain the full word, regardless if it fits or not in max_width*/
+     while(txt[i] != '\0') {
+         letter_next = lv_text_encoded_next(txt, &i_next_next);
+-        word_len++;
+-
+         /*Handle the recolor command*/
+         if((flag & LV_TEXT_FLAG_RECOLOR) != 0) {
+             if(lv_text_is_cmd(cmd_state, letter)) {
++                word_len++;
+                 i = i_next;
+                 i_next = i_next_next;
+                 letter = letter_next;
+@@ -266,6 +267,35 @@ static uint32_t lv_text_get_next_word(const char * txt, const lv_font_t * font,
+             }
+         }
+ 
++#ifdef FPLINUX_TEXT_SHAPING
++        struct fplinux_text_run run;
++        if(i < length && fplinux_text_is_shaped(letter) &&
++           lv_text_shaping_run(txt + i, length - i, font, &run)) {
++            uint32_t start = i;
++            for(size_t index = 0; index < run.count;) {
++                uint32_t end;
++                int32_t width;
++                lv_text_shaping_cluster(&run, &index, &end, &width);
++                cur_w += width;
++                if(break_index == NO_BREAK_FOUND && cur_w > max_width) {
++                    break_index = i;
++                    break_letter_count = word_len;
++                }
++                word_len++;
++                i = start + end;
++                if(word_w_ptr && break_index == NO_BREAK_FOUND) *word_w_ptr = cur_w + letter_space;
++            }
++            cur_w += letter_space;
++            i = start + (uint32_t)run.length;
++            fplinux_text_run_release(&run);
++            if((flag & LV_TEXT_FLAG_BREAK_ALL) && break_index != NO_BREAK_FOUND) break;
++            i_next = i;
++            letter = lv_text_encoded_next(txt, &i_next);
++            i_next_next = i_next;
++            continue;
++        }
++#endif
++        word_len++;
+         letter_w = lv_font_get_glyph_width(font, letter, letter_next);
+         cur_w += letter_w;
+ 
+@@ -425,7 +455,7 @@ uint32_t lv_text_get_next_line(const char * txt, uint32_t len,
+         if(i == 0) word_flag |= LV_TEXT_FLAG_BREAK_ALL;
+ 
+         uint32_t word_w = 0;
+-        uint32_t advance = lv_text_get_next_word(&txt[i], font, attributes->letter_space,
++        uint32_t advance = lv_text_get_next_word(&txt[i], len - i, font, attributes->letter_space,
+                                                  max_width - hanging_w, word_flag, &word_w, &cmd_state);
+ 
+         if(advance == 0) {
+@@ -464,6 +494,15 @@ uint32_t lv_text_get_next_line(const char * txt, uint32_t len,
+     /*Always step at least one to avoid infinite loops*/
+     if(i == 0) {
+         uint32_t letter = lv_text_encoded_next(txt, &i);
++#ifdef FPLINUX_TEXT_SHAPING
++        struct fplinux_text_run run;
++        if(fplinux_text_is_shaped(letter) && lv_text_shaping_run(txt, len, font, &run)) {
++            size_t index = 0;
++            if(run.count) lv_text_shaping_cluster(&run, &index, &i, &line_w);
++            fplinux_text_run_release(&run);
++        }
++        else
++#endif
+         if(used_width != NULL) {
+             line_w = lv_font_get_glyph_width(font, letter, '\0');
+         }
+@@ -497,6 +536,8 @@ int32_t lv_text_get_width(const char * txt, uint32_t length, const lv_font_t * f
+     if(length != 0) {
+         while(txt[i] != '\0' && i < length) {
+ 
++            uint32_t start = i;
++            LV_UNUSED(start);
+             uint32_t letter;
+             uint32_t letter_next;
+ 
+@@ -508,6 +549,15 @@ int32_t lv_text_get_width(const char * txt, uint32_t length, const lv_font_t * f
+                 }
+             }
+ 
++#ifdef FPLINUX_TEXT_SHAPING
++            struct fplinux_text_run run;
++            if(fplinux_text_is_shaped(letter) && lv_text_shaping_run(txt + start, length - start, font, &run)) {
++                if(run.advance > 0) width += run.advance + attributes->letter_space;
++                i = start + (uint32_t)run.length;
++                fplinux_text_run_release(&run);
++                continue;
++            }
++#endif
+             int32_t char_width = lv_font_get_glyph_width(font, letter, letter_next);
+             if(char_width > 0) {
+                 width += char_width;
+diff --git a/src/widgets/label/lv_label.c b/src/widgets/label/lv_label.c
+index fcbd98d..543e116 100644
+--- a/src/widgets/label/lv_label.c
++++ b/src/widgets/label/lv_label.c
+@@ -19,6 +19,7 @@
+ #include "../../misc/lv_bidi_private.h"
+ #include "../../misc/lv_text_ap.h"
+ #include "../../misc/lv_text_private.h"
++#include "../../misc/lv_text_shaping.h"
+ #include "../../core/lv_observer_private.h"
+ #include "../../font/lv_font_private.h"
+ #include "../../core/lv_obj_style_internal.h"
+@@ -408,6 +409,9 @@ void lv_label_get_letter_pos(const lv_obj_t * obj, uint32_t char_id, lv_point_t
+ #endif
+ 
+     /*Calculate the x coordinate*/
++#ifdef FPLINUX_TEXT_SHAPING
++    visual_byte_pos = lv_text_shaping_floor(bidi_txt, new_line_start - line_start, visual_byte_pos, font);
++#endif
+     int32_t x = lv_text_get_width(bidi_txt, visual_byte_pos, font, &attributes);
+     if(char_id != line_start) x += attributes.letter_space;
+ 
+@@ -526,6 +530,27 @@ uint32_t lv_label_get_letter_on(const lv_obj_t * obj, lv_point_t * pos_in, bool
+                 }
+             }
+ 
++#ifdef FPLINUX_TEXT_SHAPING
++            struct fplinux_text_run run;
++            if(fplinux_text_is_shaped(letter) &&
++               lv_text_shaping_run(bidi_txt + i_act, length - i_act, font, &run)) {
++                i = i_act;
++                for(size_t index = 0; index < run.count;) {
++                    uint32_t end;
++                    int32_t width;
++                    lv_text_shaping_cluster(&run, &index, &end, &width);
++                    x += width;
++                    if(pos.x < x) break;
++                    i = i_act + end;
++                }
++                bool hit = i < i_act + run.length;
++                fplinux_text_run_release(&run);
++                if(hit) break;
++                x += attributes.letter_space;
++                i_act = i;
++                continue;
++            }
++#endif
+             int32_t gw = lv_font_get_glyph_width(font, letter, letter_next);
+ 
+             /*Finish if the x position or the last char of the next line is reached*/
+@@ -619,6 +644,7 @@ bool lv_label_is_char_under_pos(const lv_obj_t * obj, lv_point_t * pos)
+     uint32_t i_current   = i;
+     uint32_t letter = '\0';
+     uint32_t letter_next = '\0';
++    int32_t last_width = 0;
+ 
+     if(new_line_start > 0) {
+         while(i <= new_line_start - 1) {
+@@ -632,8 +658,18 @@ bool lv_label_is_char_under_pos(const lv_obj_t * obj, lv_point_t * pos)
+                 }
+             }
+ 
++            last_width = lv_font_get_glyph_width(font, letter, letter_next);
++#ifdef FPLINUX_TEXT_SHAPING
++            struct fplinux_text_run run;
++            if(fplinux_text_is_shaped(letter) &&
++               lv_text_shaping_run(txt + i_current, new_line_start - i_current, font, &run)) {
++                i = i_current + (uint32_t)run.length;
++                last_width = run.advance;
++                fplinux_text_run_release(&run);
++            }
++#endif
+             last_x = x;
+-            x += lv_font_get_glyph_width(font, letter, letter_next);
++            x += last_width;
+             if(pos->x < x) {
+                 i = i_current;
+                 break;
+@@ -643,7 +679,7 @@ bool lv_label_is_char_under_pos(const lv_obj_t * obj, lv_point_t * pos)
+         }
+     }
+ 
+-    const int32_t max_diff = lv_font_get_glyph_width(font, letter, letter_next) + attributes.letter_space + 1;
++    const int32_t max_diff = last_width + attributes.letter_space + 1;
+     return (pos->x >= (last_x - attributes.letter_space) && pos->x <= (last_x + max_diff));
+ }
+ 
+@@ -1503,6 +1539,9 @@ static uint32_t get_dot_begin(const char * line, int32_t max_width, const lv_fon
+     uint32_t end = length;
+     while(end > 0) {
+         lv_text_encoded_prev(line, &end);
++#ifdef FPLINUX_TEXT_SHAPING
++        end = lv_text_shaping_floor(line, length, end, font);
++#endif
+         uint32_t kept = end;
+         while(kept > 0 && line[kept - 1] == ' ') kept--;
+         lv_memcpy(candidate, line, kept);
+--- a/env_support/cmake/main.cmake
++++ b/env_support/cmake/main.cmake
+@@ -143,6 +143,10 @@
+ 
+ # Build LVGL library
+ add_library(lvgl ${SOURCES})
++if(FPLINUX_TEXT_SHAPING)
++    target_compile_definitions(lvgl PRIVATE FPLINUX_TEXT_SHAPING)
++    target_link_libraries(lvgl PRIVATE fplinux-text-shaping)
++endif()
+ set_target_properties(lvgl PROPERTIES
+     VERSION ${LVGL_VERSION}
+     SOVERSION ${LVGL_SOVERSION}

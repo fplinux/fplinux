@@ -2,6 +2,7 @@
 Type=Application
 Name=Calculator
 Name[ru]=Калькулятор
+Name[bn]=ক্যালকুলেটর
 Exec=/usr/bin/fplinux-calculator
 Icon=org.fplinux.calculator
 Categories=Utility;Calculator;

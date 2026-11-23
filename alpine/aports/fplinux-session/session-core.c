@@ -693,8 +693,13 @@ void fplinux_session_get_indicator(struct fplinux_session *session,
 		return;
 	*state = (struct fplinux_session_indicator){
 		.visible = true,
-		.wifi_russian = !strcmp(session->settings.locale, "ru"),
 	};
+	if (!strcmp(session->settings.locale, "bn"))
+		state->wifi_title = "Wi-Fi সংযুক্ত";
+	else if (!strcmp(session->settings.locale, "ru"))
+		state->wifi_title = "Подключено к Wi-Fi";
+	else
+		state->wifi_title = "Connected to Wi-Fi";
 	memcpy(state->wifi_name, session->wifi_notice.name,
 	       sizeof(state->wifi_name));
 }

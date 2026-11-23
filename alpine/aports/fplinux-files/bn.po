@@ -1,0 +1,323 @@
+# Bangla translation of the FPLinux files.
+msgid ""
+msgstr ""
+"Project-Id-Version: fplinux-files 1\n"
+"Last-Translator: FPLinux contributors <fplinux@example.invalid>\n"
+"PO-Revision-Date: 2026-11-23 09:01+0500\n"
+"Language-Team: Bangla\n"
+"Language: bn\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+msgid "Files"
+msgstr "ফাইল"
+
+msgid "Send via Bluetooth"
+msgstr "Bluetooth দিয়ে পাঠান"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "Could not start Bluetooth sharing."
+msgstr "Bluetooth দিয়ে ফাইল পাঠানো শুরু করা যায়নি।"
+
+msgid "Help"
+msgstr "সহায়তা"
+
+msgid "Access denied. Choose another folder."
+msgstr "প্রবেশের অনুমতি নেই। অন্য ফোল্ডার বাছুন।"
+
+msgid "The file or storage is no longer available."
+msgstr "ফাইল বা স্টোরেজটি আর পাওয়া যাচ্ছে না।"
+
+msgid "This storage is read-only."
+msgstr "এই স্টোরেজে লেখা যায় না।"
+
+msgid "The file name is not valid text. Rename it before opening."
+msgstr "ফাইলের নামটি বৈধ লেখা নয়। খোলার আগে নাম বদলান।"
+
+msgid "That name already exists. Nothing was overwritten."
+msgstr "এই নামে আগে থেকেই আছে। কিছুই প্রতিস্থাপন করা হয়নি।"
+
+msgid "The folder is not empty. Only empty folders can be deleted."
+msgstr "ফোল্ডারটি খালি নয়। শুধু খালি ফোল্ডার মোছা যায়।"
+
+msgid "Not enough free space. Free some space and try again."
+msgstr "জায়গা কম। কিছু জায়গা খালি করে আবার চেষ্টা করুন।"
+
+msgid "The name is too long. The limit is 255 bytes."
+msgstr "নামটি খুব বড়। সর্বোচ্চ 255 বাইট দেওয়া যায়।"
+
+msgid "Enter a name without / or line breaks, other than . or .. ."
+msgstr "নামে / বা লাইন বিরতি দেবেন না। শুধু . বা .. দিয়েও নাম দেওয়া যাবে না।"
+
+msgid "Symbolic links can be inspected but are not followed."
+msgstr "প্রতীকী লিংকের বিবরণ দেখা যায়, তবে লিংক দিয়ে গন্তব্যে যাওয়া যায় না।"
+
+msgid "This operation is not supported by the storage or file type."
+msgstr "এই স্টোরেজ বা ফাইলের ধরনে কাজটি করা যায় না।"
+
+msgid "Copy and move are available for files only."
+msgstr "শুধু ফাইল কপি বা সরানো যায়।"
+
+msgid "This folder has more than 4096 entries."
+msgstr "এই ফোল্ডারে 4096টির বেশি আইটেম আছে।"
+
+msgid "Operation cancelled."
+msgstr "কাজটি বাতিল হয়েছে।"
+
+msgid "Storage is busy. Close applications using it and try again."
+msgstr "স্টোরেজটি ব্যস্ত। এটি ব্যবহার করছে এমন অ্যাপ বন্ধ করে আবার চেষ্টা করুন।"
+
+msgid "Not enough memory. Close and try again."
+msgstr "মেমরি কম। বন্ধ করে আবার চেষ্টা করুন।"
+
+msgid "The operation failed. Check the storage and try again."
+msgstr "কাজটি করা যায়নি। স্টোরেজ পরীক্ষা করে আবার চেষ্টা করুন।"
+
+msgid "Open folders and files with the centre key. Back returns to the parent. Left and Right scroll a page."
+msgstr "মাঝের বোতামে ফাইল ও ফোল্ডার খুলুন। ‘ফিরুন’ চাপলে আগের ফোল্ডারে যাবেন। বাঁ ও ডান বোতামে এক পৃষ্ঠা করে সরুন।"
+
+msgid "Options offers file actions and Find in folder. Copy and move select a destination first. Existing files are never replaced."
+msgstr "‘বিকল্প’ মেনু থেকে ফাইলের কাজ করুন বা ফোল্ডারে খুঁজুন। কপি বা সরানোর আগে গন্তব্য বাছুন। আগের ফাইল প্রতিস্থাপন করা হয় না।"
+
+msgid "My files are in your home directory. Safely eject a memory card from Places before removing it."
+msgstr "‘আমার ফাইল’ আপনার নিজের ফোল্ডারে থাকে। মেমরি কার্ড খুলে নেওয়ার আগে ‘অবস্থান’ থেকে নিরাপদে খুলে নিন।"
+
+msgid "Disconnect shared files in Places. Shut down before removing the system card."
+msgstr "‘অবস্থান’ থেকে শেয়ার করা ফাইলের সংযোগ কাটুন। সিস্টেম কার্ড খুলে নেওয়ার আগে ফোন বন্ধ করুন।"
+
+msgid "Details"
+msgstr "বিবরণ"
+
+msgid "Copy"
+msgstr "কপি"
+
+msgid "Copy here"
+msgstr "এখানে কপি করুন"
+
+msgid "Move"
+msgstr "সরান"
+
+msgid "Move here"
+msgstr "এখানে সরান"
+
+msgid "Rename"
+msgstr "নাম বদলান"
+
+msgid "Delete"
+msgstr "মুছুন"
+
+msgid "Places"
+msgstr "অবস্থান"
+
+msgid "Refresh"
+msgstr "হালনাগাদ"
+
+msgid "Find in folder"
+msgstr "ফোল্ডারে খুঁজুন"
+
+msgid "New folder"
+msgstr "নতুন ফোল্ডার"
+
+msgid "My files"
+msgstr "আমার ফাইল"
+
+msgid "System files"
+msgstr "সিস্টেম ফাইল"
+
+msgid "No subfolders. Select this folder with the left key."
+msgstr "এর ভেতরে কোনো ফোল্ডার নেই। বাঁ বোতাম চেপে এই ফোল্ডার বাছুন।"
+
+msgid "This folder is empty."
+msgstr "এই ফোল্ডার খালি।"
+
+msgid "Open"
+msgstr "খুলুন"
+
+msgid "Reading folder"
+msgstr "ফোল্ডার পড়া হচ্ছে"
+
+msgid "Please wait…"
+msgstr "অপেক্ষা করুন…"
+
+msgid "Folder"
+msgstr "ফোল্ডার"
+
+msgid "File"
+msgstr "ফাইল"
+
+msgid "Symbolic link"
+msgstr "প্রতীকী লিংক"
+
+msgid "Special file"
+msgstr "বিশেষ ফাইল"
+
+#, c-format
+msgid "%jd byte"
+msgid_plural "%jd bytes"
+msgstr[0] "%jd বাইট"
+msgstr[1] "%jd বাইট"
+
+#, c-format
+msgid "%.1f KiB"
+msgstr "%.1f KiB"
+
+#, c-format
+msgid "%.1f MiB"
+msgstr "%.1f MiB"
+
+msgid "Stop"
+msgstr "থামান"
+
+msgid "Name"
+msgstr "নাম"
+
+msgid "Type"
+msgstr "ধরন"
+
+msgid "Path"
+msgstr "পথ"
+
+msgid "Size"
+msgstr "আকার"
+
+msgid "Modified"
+msgstr "বদলানোর সময়"
+
+msgid "Search results"
+msgstr "খোঁজার ফল"
+
+msgid "No matching names. Go back to change the search."
+msgstr "মেলে এমন নাম নেই। কী খুঁজবেন তা বদলাতে ফিরে যান।"
+
+msgid "Find"
+msgstr "খুঁজুন"
+
+msgid "Another name"
+msgstr "অন্য নাম"
+
+msgid "Create"
+msgstr "তৈরি করুন"
+
+msgid "Save"
+msgstr "সংরক্ষণ"
+
+#, c-format
+msgid "Delete %s?"
+msgstr "%s মুছে ফেলবেন?"
+
+msgid "Stopping"
+msgstr "থামানো হচ্ছে"
+
+msgid "Copying"
+msgstr "কপি হচ্ছে"
+
+msgid "Moving"
+msgstr "সরানো হচ্ছে"
+
+msgid "Working"
+msgstr "কাজ চলছে"
+
+msgid "Operation failed"
+msgstr "কাজটি করা যায়নি"
+
+msgid "Finishing not confirmed"
+msgstr "কাজটি শেষ হয়েছে কি না নিশ্চিত নয়"
+
+msgid "The source is no longer visible. Its removal has not been synchronized. Retry to finish."
+msgstr "মূল ফাইল আর দেখা যাচ্ছে না। মুছে ফেলার কাজ স্টোরেজে পুরোপুরি লেখা হয়নি। শেষ করতে আবার চেষ্টা করুন।"
+
+msgid "The file was copied. The source was not removed. Retry to finish the move."
+msgstr "ফাইলটি কপি হয়েছে। মূল ফাইল মোছা হয়নি। সরানো শেষ করতে আবার চেষ্টা করুন।"
+
+msgid "The copy is visible but not synchronized. The source was kept. Retry to finish."
+msgstr "কপিটি দেখা যাচ্ছে, তবে স্টোরেজে পুরোপুরি লেখা হয়নি। মূল ফাইল রাখা হয়েছে। শেষ করতে আবার চেষ্টা করুন।"
+
+msgid "The change is visible but not synchronized. Retry to finish."
+msgstr "পরিবর্তন দেখা যাচ্ছে, তবে স্টোরেজে পুরোপুরি লেখা হয়নি। শেষ করতে আবার চেষ্টা করুন।"
+
+msgid "Retry"
+msgstr "আবার চেষ্টা করুন"
+
+msgid "Finishing writes…"
+msgstr "লেখা শেষ করা হচ্ছে…"
+
+#, c-format
+msgid "%d%% · %s / %s"
+msgstr "%d%% · %s / %s"
+
+msgid "Safely eject"
+msgstr "নিরাপদে খুলে নিন"
+
+msgid "Disconnect shared files"
+msgstr "শেয়ার করা ফাইলের সংযোগ কাটুন"
+
+msgid "Connect"
+msgstr "সংযোগ দিন"
+
+msgid "Connecting…"
+msgstr "সংযোগ দেওয়া হচ্ছে…"
+
+msgid "Ejecting…"
+msgstr "খুলে নেওয়ার জন্য প্রস্তুত করা হচ্ছে…"
+
+msgid "Disconnecting…"
+msgstr "সংযোগ কাটা হচ্ছে…"
+
+msgid "Move to"
+msgstr "সরানোর গন্তব্য"
+
+msgid "Copy to"
+msgstr "কপির গন্তব্য"
+
+msgid "Home directory"
+msgstr "নিজের ফোল্ডার"
+
+msgid "Temporary: lost after reboot"
+msgstr "অস্থায়ী: আবার চালু করলে মুছে যাবে"
+
+msgid "On the memory card"
+msgstr "মেমরি কার্ডে"
+
+msgid "Select to connect"
+msgstr "সংযোগ দিতে বাছুন"
+
+msgid "Unsupported format"
+msgstr "এই ফরম্যাট সমর্থিত নয়"
+
+msgid "Read-only"
+msgstr "শুধু পড়ার জন্য"
+
+msgid "Connected"
+msgstr "সংযুক্ত"
+
+msgctxt "shared files"
+msgid "Connected"
+msgstr "সংযুক্ত"
+
+msgid "Memory card"
+msgstr "মেমরি কার্ড"
+
+msgid "Shared files"
+msgstr "শেয়ার করা ফাইল"
+
+msgid "Close Files?"
+msgstr "ফাইল অ্যাপ বন্ধ করবেন?"
+
+msgid "An operation is running. Stop it and close Files?"
+msgstr "একটি কাজ চলছে। কাজটি থামিয়ে ফাইল অ্যাপ বন্ধ করবেন?"
+
+msgid "Open file"
+msgstr "ফাইল খুলুন"
+
+msgid "No application can open this file type."
+msgstr "এই ধরনের ফাইল খোলার কোনো অ্যাপ নেই।"
+
+msgid "Too many applications are open. Close an application and try again."
+msgstr "অনেক অ্যাপ খোলা আছে। একটি অ্যাপ বন্ধ করে আবার চেষ্টা করুন।"
+
+msgid "The application could not open this file."
+msgstr "অ্যাপটি এই ফাইল খুলতে পারেনি।"

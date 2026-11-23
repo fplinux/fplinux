@@ -1,0 +1,664 @@
+# Bangla translation of the FPLinux settings.
+msgid ""
+msgstr ""
+"Project-Id-Version: fplinux-settings\n"
+"Last-Translator: FPLinux contributors <fplinux@example.invalid>\n"
+"PO-Revision-Date: 2026-11-23 09:01+0500\n"
+"Language-Team: Bangla\n"
+"Language: bn\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#, c-format
+msgid "%s / %s MiB"
+msgstr "%s / %s MiB"
+
+msgid "1 min"
+msgstr "1 মিনিট"
+
+msgid "15 s"
+msgstr "15 সেকেন্ড"
+
+msgid "2 min"
+msgstr "2 মিনিট"
+
+msgid "30 s"
+msgstr "30 সেকেন্ড"
+
+msgid "5 min"
+msgstr "5 মিনিট"
+
+msgid "5 s"
+msgstr "5 সেকেন্ড"
+
+msgid "Auto-lock"
+msgstr "স্বয়ংক্রিয় লক"
+
+msgid "About"
+msgstr "পরিচিতি"
+
+msgid "Bluetooth"
+msgstr "Bluetooth"
+
+msgid "On"
+msgstr "চালু"
+
+msgid "Off"
+msgstr "বন্ধ"
+
+msgid "Turn on"
+msgstr "চালু করুন"
+
+msgid "Turn off"
+msgstr "বন্ধ করুন"
+
+msgid "Turning Bluetooth on…"
+msgstr "Bluetooth চালু হচ্ছে…"
+
+msgid "Turning Bluetooth off…"
+msgstr "Bluetooth বন্ধ হচ্ছে…"
+
+msgid "Cannot turn Bluetooth on. Try again."
+msgstr "Bluetooth চালু করা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Cannot turn Bluetooth off. Try again."
+msgstr "Bluetooth বন্ধ করা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Brightness"
+msgstr "উজ্জ্বলতা"
+
+msgid "Build"
+msgstr "বিল্ড"
+
+msgid "Close"
+msgstr "বন্ধ"
+
+msgid "Date"
+msgstr "তারিখ"
+
+msgid "Date and time"
+msgstr "তারিখ ও সময়"
+
+msgctxt "theme"
+msgid "Dark"
+msgstr "গাঢ়"
+
+msgid "Display"
+msgstr "পর্দা"
+
+msgid "Free memory"
+msgstr "খালি মেমরি"
+
+msgid "Kernel"
+msgstr "কার্নেল"
+
+msgid "Immediately"
+msgstr "সঙ্গে সঙ্গে"
+
+msgid "Input"
+msgstr "লেখার পদ্ধতি"
+
+msgid "Input language"
+msgstr "লেখার ভাষা"
+
+msgid "Language"
+msgstr "ভাষা"
+
+msgid "Leave"
+msgstr "বের হন"
+
+msgid "Leave without saving?"
+msgstr "সংরক্ষণ না করে বের হবেন?"
+
+msgid "Model"
+msgstr "মডেল"
+
+msgid "Return to the start without saving?"
+msgstr "সংরক্ষণ না করে শুরুতে ফিরবেন?"
+
+msgid "Left/Right: preview. Save keeps the level."
+msgstr "বাঁ বা ডান বোতামে উজ্জ্বলতা দেখে নিন। মাত্রাটি রাখতে সংরক্ষণ চাপুন।"
+
+msgid "Level"
+msgstr "মাত্রা"
+
+msgctxt "theme"
+msgid "Light"
+msgstr "হালকা"
+
+msgid "Not changed"
+msgstr "বদলায়নি"
+
+msgid "Not saved"
+msgstr "সংরক্ষণ হয়নি"
+
+msgctxt "auto-lock"
+msgid "Off"
+msgstr "বন্ধ"
+
+msgid "Open"
+msgstr "খুলুন"
+
+msgid "Save"
+msgstr "সংরক্ষণ"
+
+msgid "Screen timeout"
+msgstr "পর্দা বন্ধের সময়"
+
+msgid "Settings"
+msgstr "সেটিংস"
+
+msgid "Changing this setting closes other apps. Unsaved changes may be lost."
+msgstr "এই সেটিং বদলালে অন্য অ্যাপ বন্ধ হবে। সংরক্ষণ না করা পরিবর্তন হারাতে পারে।"
+
+msgid "Change"
+msgstr "বদলান"
+
+msgid "System"
+msgstr "সিস্টেম"
+
+msgid "The setting is applied for this session. It was not saved."
+msgstr "সেটিংটি এই সেশনে কার্যকর। এটি সংরক্ষণ করা হয়নি।"
+
+msgid "The setting is applied. Saving is not confirmed."
+msgstr "সেটিংটি কার্যকর হয়েছে। সংরক্ষণ নিশ্চিত হয়নি।"
+
+msgid "The setting was not changed. Try again."
+msgstr "সেটিং বদলায়নি। আবার চেষ্টা করুন।"
+
+msgid "Theme"
+msgstr "থিম"
+
+msgid "This setting is unavailable now. Try again later."
+msgstr "এই সেটিং এখন পাওয়া যাচ্ছে না। পরে আবার চেষ্টা করুন।"
+
+msgid "Check the date and time. Try again."
+msgstr "তারিখ ও সময় পরীক্ষা করে আবার চেষ্টা করুন।"
+
+msgid "Time (UTC)"
+msgstr "সময় (UTC)"
+
+msgid "Applying…"
+msgstr "প্রয়োগ করা হচ্ছে…"
+
+msgid "Saving…"
+msgstr "সংরক্ষণ করা হচ্ছে…"
+
+#, c-format
+msgid "Current time (UTC): %s %s"
+msgstr "বর্তমান সময় (UTC): %s %s"
+
+msgid "Time & language"
+msgstr "সময় ও ভাষা"
+
+msgid "Unavailable"
+msgstr "পাওয়া যাচ্ছে না"
+
+msgid "Year must be between 1980 and 2099."
+msgstr "সাল 1980 থেকে 2099-এর মধ্যে হতে হবে।"
+
+msgid "Sound"
+msgstr "শব্দ"
+
+msgid "Media volume"
+msgstr "মিডিয়ার শব্দের মাত্রা"
+
+#, c-format
+msgid "Media: %u/10"
+msgstr "মিডিয়া: %u/10"
+
+msgid "Alarm volume"
+msgstr "অ্যালার্মের শব্দের মাত্রা"
+
+msgid "Output"
+msgstr "শব্দের গন্তব্য"
+
+msgid "Automatic"
+msgstr "স্বয়ংক্রিয়"
+
+msgid "Speaker"
+msgstr "স্পিকার"
+
+msgid "Headphones"
+msgstr "হেডফোন"
+
+msgid "Left/Right: volume. Save keeps the level."
+msgstr "বাঁ বা ডান বোতামে শব্দের মাত্রা বদলান। মাত্রাটি রাখতে সংরক্ষণ চাপুন।"
+
+msgid "Power"
+msgstr "চালু বা বন্ধ"
+
+msgid "Visibility"
+msgstr "অন্যদের কাছে দৃশ্যমানতা"
+
+msgid "Phone name"
+msgstr "ফোনের নাম"
+
+msgid "Nearby devices"
+msgstr "আশপাশের ডিভাইস"
+
+msgid "Paired devices"
+msgstr "জোড়া বাঁধা ডিভাইস"
+
+msgid "Send file"
+msgstr "ফাইল পাঠান"
+
+msgid "File reception"
+msgstr "ফাইল গ্রহণ"
+
+msgid "Connections disabled"
+msgstr "সংযোগ বন্ধ"
+
+msgid "Service unavailable"
+msgstr "সেবাটি পাওয়া যাচ্ছে না"
+
+msgid "Ready"
+msgstr "প্রস্তুত"
+
+msgid "File transfer"
+msgstr "ফাইল আদান-প্রদান"
+
+msgid "Transfer history"
+msgstr "আদান-প্রদানের ইতিহাস"
+
+msgid "Hidden"
+msgstr "লুকানো"
+
+msgid "2 minutes"
+msgstr "2 মিনিট"
+
+msgid "Always visible"
+msgstr "সব সময় দৃশ্যমান"
+
+msgid "Search"
+msgstr "খুঁজুন"
+
+msgid "Searching…"
+msgstr "খোঁজা হচ্ছে…"
+
+msgid "Starting search…"
+msgstr "খোঁজা শুরু হচ্ছে…"
+
+msgid "Stopping search…"
+msgstr "খোঁজা থামানো হচ্ছে…"
+
+msgid "Bluetooth is off"
+msgstr "Bluetooth বন্ধ"
+
+msgid "No nearby devices"
+msgstr "আশপাশে কোনো ডিভাইস নেই"
+
+msgid "No paired devices"
+msgstr "জোড়া বাঁধা কোনো ডিভাইস নেই"
+
+msgid "Choose Options, then Search to find devices."
+msgstr "ডিভাইস খুঁজতে ‘বিকল্প’ থেকে ‘খুঁজুন’ বাছুন।"
+
+msgid "Turn Bluetooth on to search."
+msgstr "খুঁজতে Bluetooth চালু করুন।"
+
+msgid "Turn Bluetooth on first."
+msgstr "আগে Bluetooth চালু করুন।"
+
+msgid "Device"
+msgstr "ডিভাইস"
+
+msgid "Device unavailable"
+msgstr "ডিভাইসটি পাওয়া যাচ্ছে না"
+
+msgid "The device is no longer known to Bluetooth."
+msgstr "Bluetooth-এর তালিকায় ডিভাইসটি আর নেই।"
+
+msgid "Address"
+msgstr "ঠিকানা"
+
+msgid "Status"
+msgstr "অবস্থা"
+
+msgid "Connected"
+msgstr "সংযুক্ত"
+
+msgid "Paired"
+msgstr "জোড়া বাঁধা"
+
+msgid "Not paired"
+msgstr "জোড়া বাঁধা হয়নি"
+
+msgid "Signal"
+msgstr "সিগন্যাল"
+
+#, c-format
+msgid "%d dBm"
+msgstr "%d dBm"
+
+msgid "Battery"
+msgstr "ব্যাটারি"
+
+msgid "Services"
+msgstr "সেবা"
+
+msgid "Not resolved"
+msgstr "সেবা শনাক্ত হয়নি"
+
+msgid "Pair"
+msgstr "জোড়া বাঁধুন"
+
+msgid "Connect"
+msgstr "সংযোগ দিন"
+
+msgid "Disconnect"
+msgstr "সংযোগ কাটুন"
+
+msgid "Trusted"
+msgstr "বিশ্বস্ত"
+
+msgid "Yes"
+msgstr "হ্যাঁ"
+
+msgid "No"
+msgstr "না"
+
+msgid "Rename device"
+msgstr "ডিভাইসের নাম বদলান"
+
+msgid "Forget device"
+msgstr "ডিভাইস সরান"
+
+msgid "Forget"
+msgstr "সরান"
+
+msgid "Remove this device and its pairing? Pair it again to reconnect."
+msgstr "এই ডিভাইস ও তার জোড়া মুছবেন? আবার সংযোগ দিতে নতুন করে জোড়া বাঁধুন।"
+
+msgid "Forgetting device…"
+msgstr "ডিভাইস সরানো হচ্ছে…"
+
+msgid "Object Push"
+msgstr "Object Push"
+
+msgid "Audio source"
+msgstr "শব্দের উৎস"
+
+msgid "Audio sink"
+msgstr "শব্দ গ্রহণকারী"
+
+msgid "Hands-free"
+msgstr "হ্যান্ডস-ফ্রি"
+
+msgid "Input device"
+msgstr "ইনপুট ডিভাইস"
+
+msgid "Battery service"
+msgstr "ব্যাটারি সেবা"
+
+msgid "Bluetooth service"
+msgstr "Bluetooth সেবা"
+
+msgid "No services reported"
+msgstr "কোনো সেবার তথ্য পাওয়া যায়নি"
+
+msgid "Connect the device to resolve services."
+msgstr "কোন সেবা আছে তা জানতে ডিভাইসে সংযোগ দিন।"
+
+msgid "Connecting service…"
+msgstr "সেবায় সংযোগ দেওয়া হচ্ছে…"
+
+msgid "Connecting…"
+msgstr "সংযোগ দেওয়া হচ্ছে…"
+
+msgid "Disconnecting…"
+msgstr "সংযোগ কাটা হচ্ছে…"
+
+msgid "Changing trust…"
+msgstr "বিশ্বস্ততার সেটিং বদলানো হচ্ছে…"
+
+msgid "Changing visibility…"
+msgstr "দৃশ্যমানতা বদলানো হচ্ছে…"
+
+msgid "Name"
+msgstr "নাম"
+
+msgid "Enter a name."
+msgstr "একটি নাম দিন।"
+
+msgid "The name is too long."
+msgstr "নামটি খুব বড়।"
+
+msgid "Saving name…"
+msgstr "নাম সংরক্ষণ করা হচ্ছে…"
+
+msgid "Use model name"
+msgstr "মডেলের নাম ব্যবহার করুন"
+
+msgid "Pairing"
+msgstr "জোড়া বাঁধা"
+
+msgid "Pairing…"
+msgstr "জোড়া বাঁধা হচ্ছে…"
+
+msgid "Pairing is unavailable. Try again."
+msgstr "জোড়া বাঁধা যাচ্ছে না। আবার চেষ্টা করুন।"
+
+msgid "PIN"
+msgstr "PIN"
+
+msgid "Passkey"
+msgstr "জোড়া বাঁধার কোড"
+
+msgid "Enter the code."
+msgstr "কোড দিন।"
+
+msgid "The code is too long."
+msgstr "কোডটি খুব বড়।"
+
+msgid "Enter on the other device"
+msgstr "অন্য ডিভাইসে লিখুন"
+
+#, c-format
+msgid "%06u · %u entered"
+msgstr "%06u · %uটি লেখা হয়েছে"
+
+#, c-format
+msgid "Does this code match on %s?\n%06u"
+msgstr "%s-এ কি একই কোড দেখাচ্ছে?\n%06u"
+
+#, c-format
+msgid "Allow pairing with %s?"
+msgstr "%s-এর সঙ্গে জোড়া বাঁধতে দেবেন?"
+
+#, c-format
+msgid "Allow %s to use this service?\n%s"
+msgstr "%s-কে এই সেবা ব্যবহার করতে দেবেন?\n%s"
+
+msgid "Accept"
+msgstr "গ্রহণ"
+
+msgid "Reject"
+msgstr "প্রত্যাখ্যান"
+
+msgid "Bluetooth is unavailable."
+msgstr "Bluetooth ব্যবহার করা যাচ্ছে না।"
+
+msgid "Another Bluetooth operation is in progress."
+msgstr "Bluetooth-এ আরেকটি কাজ চলছে।"
+
+msgid "The Bluetooth request was refused."
+msgstr "Bluetooth অনুরোধটি প্রত্যাখ্যান করা হয়েছে।"
+
+msgid "This Bluetooth service is unavailable."
+msgstr "এই Bluetooth সেবা পাওয়া যাচ্ছে না।"
+
+msgid "The device did not respond. Try again."
+msgstr "ডিভাইসটি সাড়া দেয়নি। আবার চেষ্টা করুন।"
+
+msgid "Not enough memory."
+msgstr "মেমরি কম।"
+
+msgid "Finishing…"
+msgstr "শেষ করা হচ্ছে…"
+
+msgid "Bluetooth operation failed. Try again."
+msgstr "Bluetooth-এর কাজটি করা যায়নি। আবার চেষ্টা করুন।"
+
+msgid "Send to"
+msgstr "পাঠানোর গন্তব্য"
+
+msgid "File"
+msgstr "ফাইল"
+
+msgid "Transferred"
+msgstr "পাঠানো বা নেওয়া হয়েছে"
+
+msgid "Transferring…"
+msgstr "আদান-প্রদান চলছে…"
+
+#, c-format
+msgid "%llu / %llu bytes"
+msgstr "%llu / %llu বাইট"
+
+#, c-format
+msgid "%llu bytes · total unknown"
+msgstr "%llu বাইট · মোট পরিমাণ অজানা"
+
+msgid "Complete"
+msgstr "সম্পন্ন"
+
+msgid "Cancelled"
+msgstr "বাতিল হয়েছে"
+
+msgid "Failed"
+msgstr "ব্যর্থ"
+
+msgid "No file transfers in this session."
+msgstr "এই সেশনে কোনো ফাইল আদান-প্রদান হয়নি।"
+
+msgid "Transfer details"
+msgstr "আদান-প্রদানের বিবরণ"
+
+msgid "Stop the current file transfer and close Settings?"
+msgstr "চলতি ফাইল আদান-প্রদান থামিয়ে সেটিংস বন্ধ করবেন?"
+
+msgid "Wi-Fi"
+msgstr "Wi-Fi"
+
+msgid "Wi-Fi unavailable"
+msgstr "Wi-Fi পাওয়া যাচ্ছে না"
+
+msgid "Open network"
+msgstr "পাসওয়ার্ড ছাড়া নেটওয়ার্ক"
+
+msgid "Enterprise"
+msgstr "প্রাতিষ্ঠানিক"
+
+msgid "Unsupported"
+msgstr "সমর্থিত নয়"
+
+msgid "Disconnected"
+msgstr "সংযোগ বিচ্ছিন্ন"
+
+msgid "Getting IP address…"
+msgstr "IP ঠিকানা নেওয়া হচ্ছে…"
+
+msgid "No IP address"
+msgstr "IP ঠিকানা নেই"
+
+msgid "Connection"
+msgstr "সংযোগ"
+
+msgid "Properties"
+msgstr "বিশদ তথ্য"
+
+msgid "Saved networks"
+msgstr "সংরক্ষিত নেটওয়ার্ক"
+
+msgid "No saved networks"
+msgstr "কোনো নেটওয়ার্ক সংরক্ষিত নেই"
+
+msgid "Scanning…"
+msgstr "নেটওয়ার্ক খোঁজা হচ্ছে…"
+
+msgid "Scan failed"
+msgstr "নেটওয়ার্ক খোঁজা যায়নি"
+
+msgid "Waiting to scan…"
+msgstr "নেটওয়ার্ক খোঁজার অপেক্ষায়…"
+
+msgid "No networks found"
+msgstr "কোনো নেটওয়ার্ক পাওয়া যায়নি"
+
+msgid "Refresh"
+msgstr "হালনাগাদ"
+
+msgid "Add hidden network"
+msgstr "লুকানো নেটওয়ার্ক যোগ করুন"
+
+msgid "Network name"
+msgstr "নেটওয়ার্কের নাম"
+
+msgid "Security"
+msgstr "নিরাপত্তা"
+
+msgid "IP address"
+msgstr "IP ঠিকানা"
+
+msgid "Retry"
+msgstr "আবার চেষ্টা করুন"
+
+msgid "Open networks are unavailable"
+msgstr "পাসওয়ার্ড ছাড়া নেটওয়ার্ক ব্যবহার করা যায় না"
+
+msgid "This security type is unsupported"
+msgstr "এই ধরনের নিরাপত্তা সমর্থিত নয়"
+
+msgid "Password"
+msgstr "পাসওয়ার্ড"
+
+msgid "Save network"
+msgstr "নেটওয়ার্ক সংরক্ষণ"
+
+msgid "Only once"
+msgstr "শুধু এবার"
+
+msgid "Enter a network name of up to 32 bytes"
+msgstr "নেটওয়ার্কের নাম দিন, সর্বোচ্চ 32 বাইট"
+
+msgid "Enter 8–63 ASCII characters or 64 hex digits"
+msgstr "8–63টি ASCII অক্ষর বা 64টি হেক্স অঙ্ক দিন"
+
+msgid "Forget network"
+msgstr "নেটওয়ার্ক সরান"
+
+msgid "Forget this network and disconnect?"
+msgstr "এই নেটওয়ার্ক সরিয়ে সংযোগ কাটবেন?"
+
+msgid "Forget this saved network?"
+msgstr "এই সংরক্ষিত নেটওয়ার্ক সরাবেন?"
+
+msgid "Wi-Fi busy"
+msgstr "Wi-Fi ব্যস্ত"
+
+msgid "Network unavailable"
+msgstr "নেটওয়ার্ক পাওয়া যাচ্ছে না"
+
+msgid "Incorrect password"
+msgstr "পাসওয়ার্ড ভুল"
+
+msgid "Connection timed out"
+msgstr "সংযোগের সময়সীমা পেরিয়ে গেছে"
+
+msgid "Could not save network changes"
+msgstr "নেটওয়ার্কের পরিবর্তন সংরক্ষণ করা যায়নি"
+
+msgid "Connected, but could not save the network"
+msgstr "সংযোগ হয়েছে, তবে নেটওয়ার্ক সংরক্ষণ করা যায়নি"
+
+msgid "No IP address. Could not save the network."
+msgstr "IP ঠিকানা নেই। নেটওয়ার্ক সংরক্ষণ করা যায়নি।"
+
+msgid "Wi-Fi operation failed"
+msgstr "Wi-Fi-এর কাজটি করা যায়নি"
+
+msgid "Enter another password"
+msgstr "অন্য পাসওয়ার্ড দিন"

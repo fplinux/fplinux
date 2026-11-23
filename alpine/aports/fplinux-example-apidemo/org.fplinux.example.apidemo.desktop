@@ -2,6 +2,7 @@
 Type=Application
 Name=API Demos
 Name[ru]=Демо API
+Name[bn]=API ডেমো
 Exec=/usr/bin/fplinux-example-apidemo
 Icon=org.fplinux.example.apidemo
 Categories=Development;

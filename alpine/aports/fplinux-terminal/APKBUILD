@@ -28,6 +28,7 @@ source="
 	fplinux-terminal.bashrc
 	org.fplinux.terminal.desktop
 	ru.po
+	bn.po
 	fplinux-cli.c
 	fplinux-cli.h
 	fplinux-keypad.h
@@ -67,7 +68,9 @@ build() {
 		-Wl,--gc-sections -o fplinux-terminal
 	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror -static \
 		terminal-pty-supervisor.c $LDFLAGS -o fplinux-terminal-pty
-	msgfmt --check --output-file=ru.mo ru.po
+	for _lang in ru bn; do
+		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
+	done
 }
 
 package() {
@@ -76,8 +79,10 @@ package() {
 	install -Dm644 fplinux-terminal.bashrc "$pkgdir/etc/fplinux/terminal.bashrc"
 	install -Dm644 org.fplinux.terminal.desktop \
 		"$pkgdir/usr/share/applications/org.fplinux.terminal.desktop"
-	install -Dm644 ru.mo \
-		"$pkgdir/usr/share/locale/ru/LC_MESSAGES/org.fplinux.terminal.mo"
+	for _lang in ru bn; do
+		install -Dm644 "$_lang.mo" \
+			"$pkgdir/usr/share/locale/$_lang/LC_MESSAGES/org.fplinux.terminal.mo"
+	done
 }
 
 sha512sums="
@@ -96,8 +101,9 @@ f79d52b0d9b726893b9163acee132aad6fc37caff3bfa9672dce1d5176b0df8515aa459e10a036c2
 950c139dbc382a619a111873cf0a29fec333560509d2d49da819845549736d4ab97de41116bd5d581e3533cd555210346fbd9d8eed8bba9ef019aee76e3e32e4  terminal-session.c
 109aa6a73084872cf1f027423a0630cc9752351dcfade1524e65a6f77b03e572b0c32f8cdac81bdf2340a4bf7c1b36aa658cae4b6732e12fde75921f803ba386  terminal-session.h
 e7ee5e0fb8ed76616c0baa8dfe1f77fec8e1295c237e2e5456a75f64fd0e37b90f484fbaa39d33b7ece9b772037251a808de1dc57fdaf70a58362f9cde88d5ab  fplinux-terminal.bashrc
-36a656af0f2e4cbf88ce8ac680a0cc87b515b62e45264ed81f4bcb042771e0a5f49c5fa93b6cbc75f872dc6181d74a44ba36df45ae957ed1f00fa9ee71b8756b  org.fplinux.terminal.desktop
+aab227be8883d71bc8fb8d5656972a65fdb4ba17bf1a8a42b15cd72036355fcac61dc44a2cdb2de55733446304451a549fb06a62f5daf669f922f91cd7d3c943  org.fplinux.terminal.desktop
 c7b03f87040a1cfe22ca9fdb6cb9b7bd0ca98b86fd9a850b5fabb3993e7bd514707d64b4c28b4afc28e9b408c969a85e9d05899089ac23ee6edc074a20fb2669  ru.po
+596ab6641806c659ec3986b414f7f2835a426ab40a222d81da68a38f6ff6ed78e696493a6e0d5ec46dbe20e1d1cd595ee5780bbaab62c1ff2d3717b6e8c9db5a  bn.po
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
 0a6d41b98223953b0b890be3041fba31e7878e6752094ed439b1e1e7e9240b2c7bf175ae671d05485ee25fa9ae74e45ddc63e9592768bd5d19e6e4ae6765a978  fplinux-keypad.h
