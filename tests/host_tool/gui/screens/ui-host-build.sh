@@ -67,6 +67,7 @@ ui_host_build_application() {
 		"$ui_host_ui/fplinux-ui-file-picker.c" \
 		"$ui_host_ui/fplinux-ui-recent.c" \
 		"$ui_host_ui/fplinux-ui-view-settings.c" \
+		"$ui_host_ui/fplinux-ui-program-settings.c" \
 		"$ui_host_ui/fplinux-audio-client.c" \
 		"$ui_host_ui/fplinux-ui-text.c" "$ui_host_ui/fplinux-ui-text-model.c" \
 		"$ui_host_ui/fplinux-ui-symbol-picker.c" "$ui_host_ui/fplinux-text-input.c" \

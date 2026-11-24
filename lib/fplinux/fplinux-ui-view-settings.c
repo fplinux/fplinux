@@ -93,6 +93,26 @@ bool fplinux_ui_view_settings_load(
 	return true;
 }
 
+bool fplinux_ui_view_settings_has_override(const struct fplinux_ui_prefs *prefs,
+					   enum fplinux_ui_view_setting setting)
+{
+	const char *text = fplinux_ui_prefs_get(prefs, VIEW_KEY, NULL);
+	int saved = errno;
+	int value = -1;
+	struct json_object *object = text ? parse_settings(text) : NULL;
+
+	if (object) {
+		if (setting == FPLINUX_UI_VIEW_SCALE)
+			value = read_field(object, "scale", scale_values, -1);
+		else if (setting == FPLINUX_UI_VIEW_ROTATION)
+			value = read_field(object, "rotation", rotation_values,
+					   -1);
+		json_object_put(object);
+	}
+	errno = saved;
+	return value >= 0;
+}
+
 /* A negative index omits the field so it continues to inherit. */
 static bool store_fields(struct fplinux_ui_prefs *prefs, int scale,
 			 int rotation)
@@ -206,7 +226,6 @@ struct fplinux_ui_screen *fplinux_ui_view_settings_list_new(
 {
 	struct fplinux_ui_screen *list;
 	const char *glyphs[] = { "fullscreen", "rotate" };
-	size_t values[2];
 
 	if (!valid(settings)) {
 		errno = EINVAL;
@@ -215,8 +234,6 @@ struct fplinux_ui_screen *fplinux_ui_view_settings_list_new(
 	list = fplinux_ui_list_new(ui, title, FPLINUX_UI_LIST_IMPLICIT);
 	if (!list)
 		return NULL;
-	values[0] = settings->scale;
-	values[1] = settings->rotation;
 	for (size_t i = 0; i < 2; ++i) {
 		size_t row =
 			fplinux_ui_list_append(list, setting_label(i), NULL);
@@ -226,12 +243,28 @@ struct fplinux_ui_screen *fplinux_ui_view_settings_list_new(
 			    list, row,
 			    fplinux_ui_glyph(ui, glyphs[i],
 					     FPLINUX_UI_GLYPH_ROW),
-			    FPLINUX_UI_LIST_ICON_IMAGE) ||
-		    !fplinux_ui_list_set_trailing_value(
-			    list, row, setting_value(i, values[i])))
+			    FPLINUX_UI_LIST_ICON_IMAGE))
 			return NULL;
 	}
-	return list;
+	return fplinux_ui_view_settings_list_update(list, settings) ? list :
+								      NULL;
+}
+
+bool fplinux_ui_view_settings_list_update(
+	struct fplinux_ui_screen *list,
+	const struct fplinux_ui_view_settings *settings)
+{
+	if (!valid(settings)) {
+		errno = EINVAL;
+		return false;
+	}
+	return fplinux_ui_list_set_trailing_value(
+		       list, FPLINUX_UI_VIEW_SCALE,
+		       setting_value(FPLINUX_UI_VIEW_SCALE, settings->scale)) &&
+	       fplinux_ui_list_set_trailing_value(
+		       list, FPLINUX_UI_VIEW_ROTATION,
+		       setting_value(FPLINUX_UI_VIEW_ROTATION,
+				     settings->rotation));
 }
 
 struct fplinux_ui_screen *fplinux_ui_view_settings_choice_new(

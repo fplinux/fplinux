@@ -198,3 +198,27 @@ msgstr "Кратный"
 
 msgid "Rotation"
 msgstr "Поворот"
+
+msgid "Settings"
+msgstr "Настройки"
+
+msgid "This program"
+msgstr "Эта программа"
+
+msgid "All programs"
+msgstr "Все программы"
+
+msgid "Use default"
+msgstr "Как у всех"
+
+msgid "Reset"
+msgstr "Сбросить"
+
+msgid "Unsaved"
+msgstr "Не сохранено"
+
+msgid "Saving not confirmed"
+msgstr "Запись не подтверждена"
+
+msgid "Cannot save"
+msgstr "Не удалось сохранить"

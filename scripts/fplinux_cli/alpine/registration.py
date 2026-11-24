@@ -368,6 +368,8 @@ SHARED_APORT_SOURCES = {
         "include/fplinux/fplinux-ui-recent.h",
         "lib/fplinux/fplinux-ui-view-settings.c",
         "include/fplinux/fplinux-ui-view-settings.h",
+        "lib/fplinux/fplinux-ui-program-settings.c",
+        "include/fplinux/fplinux-ui-program-settings.h",
         "lib/fplinux/fplinux-ui-session.c",
         "include/fplinux/fplinux-ui-session.h",
         "include/fplinux/fplinux-ui-session-internal.h",

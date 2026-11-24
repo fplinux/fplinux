@@ -58,6 +58,8 @@ source="
 	fplinux-ui-recent.h
 	fplinux-ui-view-settings.c
 	fplinux-ui-view-settings.h
+	fplinux-ui-program-settings.c
+	fplinux-ui-program-settings.h
 	fplinux-ui-session.c
 	fplinux-ui-session.h
 	fplinux-ui-session-internal.h
@@ -150,7 +152,7 @@ build() {
 		-shared fplinux-ui.c fplinux-ui-marquee.c fplinux-ui-style.c fplinux-ui-session.c fplinux-ui-text.c \
 		fplinux-audio-client.c fplinux-ui-frame.c fplinux-rgb565.c \
 		fplinux-files-browse.c fplinux-ui-file-picker.c \
-		fplinux-ui-recent.c fplinux-ui-view-settings.c \
+		fplinux-ui-recent.c fplinux-ui-view-settings.c fplinux-ui-program-settings.c \
 		fplinux-ui-menu.c fplinux-ui-prefs.c fplinux-ui-image.c fplinux-ui-screen.c fplinux-ui-form.c \
 		fplinux-ui-locale.c fplinux-ui-symbol-picker.c \
 		fplinux-ui-listview.o \
@@ -194,6 +196,8 @@ package() {
 		"$pkgdir/usr/include/fplinux/fplinux-ui-recent.h"
 	install -Dm644 fplinux-ui-view-settings.h \
 		"$pkgdir/usr/include/fplinux/fplinux-ui-view-settings.h"
+	install -Dm644 fplinux-ui-program-settings.h \
+		"$pkgdir/usr/include/fplinux/fplinux-ui-program-settings.h"
 	install -Dm644 fplinux-ui-session.h \
 		"$pkgdir/usr/include/fplinux/fplinux-ui-session.h"
 	install -Dm644 fplinux-audio-route.h \
@@ -266,8 +270,10 @@ b288e1a61b21ace4f414853f089ce220b4775202720bb3fd4b3f0951573e57453893b7889752b98f
 9d9806550affff92865789deed8fcacff81037b87f09578bbf2fb3353925a07d141aefcf85479da696764d22c3819da57dfcab8f125c2a5b25876fccfa329d3e  fplinux-ui-file-picker.h
 f7d8c6eb0e08056f5258f6f86eaa8447d38f5032ed2237667e6c05d16178fdbda281ff6bcb3f87f162206568639c5f8adce5a6a1532abe710b015062fbd7f584  fplinux-ui-recent.c
 93d55d972d69b1f412ba65d1a3ed378694aebf249933e107ab83da7a0039e9fc5492a87243f4b66d4aa4ee20c013da151119729e343217f96be47be76b67a2f4  fplinux-ui-recent.h
-02fcd86accb679bd974bc4cb8fa154d5464c1a0890c1bb003d81c466fa48758e8835268367b2533ef9e748ad316083137ae40d212a5542ca7d2f1a20a337ef74  fplinux-ui-view-settings.c
-5fb31ce5b900ca15831b93ffdd156efa6fb1addda558808e3e9ef2739c97a05a567f810797a18d58f6b13d722ea397e68b67b6994a8ff4a1dcbd0e7e9661df52  fplinux-ui-view-settings.h
+56e84a80bb318ff557b75785511bc0ba1b3fe4e7111aa6c880c1765bca77d0e04689a78ff7b0543850bc8e66b2bd60b2d06b5c2ca5d3a89cea3c7da57c820ca0  fplinux-ui-view-settings.c
+9650cafd66ca98d966859d97e7b771030814c8d14937b35f7c3a5ed38a59b2c9984545b46eb391d45da4fed3600752985fcaac31f6d69b0cfd5ad82117cc6eb9  fplinux-ui-view-settings.h
+41105852c063577ea216949797849c3e79ceefb5484804b7c6bcb5b9cfd2750e7d2edc37700d43feef7471441ee718573c94ec9858e957b76c0bc20d55c9bee7  fplinux-ui-program-settings.c
+252a413f95af4db02b53f7015d81bcf249005619aac7bd97861cae996314ac3487d8bcc78c66590b62e8d6d0643c688e35e64c65556010ababf54c0acddc97a4  fplinux-ui-program-settings.h
 5311dcf2418eecf1a3f87b98bec58fc4295d0fc1d4534b79387ab568ba58c02369302e1730f83b8c4ce24523248fbb734c46326d9d8906b30f358ca55bdd4865  fplinux-ui-session.c
 0c464edb47d54ff9080742fe147a35ec3435280d86b0bec0e87d2dd8ecdcc7baafd907ec331f07b3be111a00e1c8f532572733995e895b44103f79eb6324f79d  fplinux-ui-session.h
 8a506e48f500cf5082d1424a14bc3b2b482f0ca86f925553cd34abd852e1c1cd5b6a04a129d547c0ac22ebb266e222ca6518886ef0bcb7734c5c616c868f631c  fplinux-ui-session-internal.h
@@ -313,8 +319,8 @@ e3e550c2f07726b0f20d49f30300e88c862b3cac031c29b4a89c282719634fea22a5cc6a491c081d
 8faaf9488473bc6f743df4cdf992c9fcdc2b3697c94e0efc759b2a5588d8f57dc128a5bc6ee4636eb7245fc05352e8bb6175e661d758e5c67ecc5ac341f8cbf9  fplinux-text-input.c
 27ff92d1f8be319184ace323a8a21454074909c5bba06139afa6471a9b8d8740975f7f2690bac8d298611cdaf07e8731ffb27db3d30814d8c34dc34465db1610  fplinux-text-input.h
 0f0cdff74f1aba6459c951b510e645c2a517129b92a4b1a234885f1452cccc7ff9045c0f0263d7b3fe79af9fa3b19d5791b5e64e24f11f1ceeb5c6eef338647d  fplinux-ui.pc
-f344070f43ce39b90f9fc250d2526e0e3540c3a62926f8a6ef5e651327ba879f1f606e67386d143d53127579c2d829ab529f93398d4d711c3ba1c8f1974192ed  fplinux-ui.map
-49b250ad6b909c4beb0f1542743bfcf691ddd1151124f63926413a404abc2a3cf6963dea1d85cdd730df46ed681af02996ec0d98ca7f0087089114827dedd639  ru.po
+73b85e13633a4c73e0839042cfac8e5574bf7fee1fdd4c04de876bc0e6fab343836328d5f4a086ccbd200fde3766c8e48e1bbc6e894943fe2f30cfae5cc7ef2a  fplinux-ui.map
+27b7acf2c6f56aebed55a53fdd8b5b1431c4d0f933d8a5dab1ca919d9da1d55d8422729aa41b8bcf9dc6b0bc7053cd67336d9f48d149e9d98e9a79df020133f3  ru.po
 a42ae61337ea78ef752ac4af503e877bfd6f0fdf554edf88126df531b011d8e41f7ce6ccbc7c52d214112b6bb34bea423f4425f55992ddcd3493cf6343cd9ca7  bn.po
 63d998a7e568075385abdf17ce8478588db3a76c9c6e89fce82b87b71dc029b84cd66d4ad2b4b64c1cfb375e4f75851f4a60b8073ed8a76f403c856450b26c88  LGPL-2.1-or-later.txt
 260c02ff0a3e04ff0c2a95a936494b6a114a0a22121557059591d44af5fab5644ab8484be61eb33c12a6c9eef2170a108d51e2972adaef942568d94ae0d4ec83  GPL-2.0-only.txt

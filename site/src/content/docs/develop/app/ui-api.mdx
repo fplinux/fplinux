@@ -12,6 +12,7 @@ source:
   - include/fplinux/fplinux-ui-file-picker.h
   - include/fplinux/fplinux-ui-recent.h
   - include/fplinux/fplinux-ui-view-settings.h
+  - include/fplinux/fplinux-ui-program-settings.h
   - include/fplinux/fplinux-rgb565.h
 ---
 
@@ -29,6 +30,7 @@ Include the installed headers under `fplinux/` and link with `pkg-config --cflag
 | `fplinux-ui-prefs.h`, `fplinux-storage.h` | Preferences and explicit save outcomes |
 | `fplinux-ui-file-picker.h` | File or folder selection through My files and connected storage |
 | `fplinux-ui-recent.h`, `fplinux-ui-view-settings.h` | Recent documents and shared image settings |
+| `fplinux-ui-program-settings.h` | Runtime-wide settings and per-program overrides |
 | `fplinux-rgb565.h` | Viewport, scaling, rotation and reverse coordinate mapping |
 | `fplinux-ui-locale.h` | Localized date and number display |
 | `fplinux-ui-frame.h` | Owned RGB565 software frames |
@@ -51,6 +53,8 @@ Events are borrowed for the callback. Read their current fields there; do not re
 Use `fplinux_ui_watch_fd()` for nonblocking file descriptors that need attention in the loop. Each descriptor has its own registration; registering the same fd updates that registration. Check the returned boolean for allocation or argument errors. The application owns the descriptor and calls `fplinux_ui_unwatch_fd()` before closing it. Keep callbacks short. Application timers likewise belong to the application unless a helper explicitly documents ownership.
 
 The [lifecycle guide](/fplinux/develop/app/lifecycle/) owns activation, visibility, resize and closing. The [Application state contract](/fplinux/develop/application-state/) owns save results and close decisions; a successful `prefs_set` only changes memory.
+
+Use `fplinux_ui_program_settings_open()` for a runtime that offers both runtime-wide and per-program settings. Pass the runtime's open preferences objects and callbacks for its own fields. The editor supplies Scale, Rotation, scope navigation and the **Use default** action. The application identifies the program and applies the result to its active or next launch.
 
 ## File selection and program preferences
 

@@ -28,6 +28,9 @@ bool fplinux_ui_view_settings_load(
 	struct fplinux_ui_view_settings *settings,
 	const struct fplinux_ui_prefs *prefs,
 	const struct fplinux_ui_view_settings *defaults);
+/* True when the selected field has a valid value of its own. */
+bool fplinux_ui_view_settings_has_override(const struct fplinux_ui_prefs *prefs,
+					   enum fplinux_ui_view_setting setting);
 /* Store/reset change prefs memory only; caller saves and checks the result. */
 bool fplinux_ui_view_settings_store(
 	const struct fplinux_ui_view_settings *settings,
@@ -43,6 +46,9 @@ bool fplinux_ui_view_settings_reset(struct fplinux_ui_prefs *prefs);
 /* The first two rows are indexed by fplinux_ui_view_setting. */
 struct fplinux_ui_screen *fplinux_ui_view_settings_list_new(
 	struct fplinux_ui *ui, const char *title,
+	const struct fplinux_ui_view_settings *settings);
+bool fplinux_ui_view_settings_list_update(
+	struct fplinux_ui_screen *list,
 	const struct fplinux_ui_view_settings *settings);
 struct fplinux_ui_screen *fplinux_ui_view_settings_choice_new(
 	struct fplinux_ui *ui, enum fplinux_ui_view_setting setting,

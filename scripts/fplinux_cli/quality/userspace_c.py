@@ -38,6 +38,7 @@ _LVGL_RUNTIME_SOURCES = frozenset(
         "lib/fplinux/fplinux-ui-symbol-picker.c",
         "lib/fplinux/fplinux-ui-text.c",
         "lib/fplinux/fplinux-ui-view-settings.c",
+        "lib/fplinux/fplinux-ui-program-settings.c",
         "lib/fplinux/screen/fplinux-ui-form.c",
     }
 )

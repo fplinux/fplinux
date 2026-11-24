@@ -6,7 +6,8 @@
  * fplinux-ui-locale.h, fplinux-ui-symbol-picker.h, fplinux-ui-audio.h,
  * fplinux-ui-vibration.h, fplinux-ui-lights.h, fplinux-ui-frame.h, fplinux-rgb565.h,
  * fplinux-files-browse.h, fplinux-ui-file-picker.h, fplinux-ui-recent.h and
- * fplinux-ui-view-settings.h. A new function is added here and in its header.
+ * fplinux-ui-view-settings.h and fplinux-ui-program-settings.h.
+ * A new function is added here and in its header.
  * The library and its current consumers are built
  * together. Every other symbol, such as the fonts, session
  * protocol functions and xdg-shell interfaces, stays local to the library.
@@ -34,12 +35,19 @@ global:
 	fplinux_ui_recent_store;
 	fplinux_ui_view_settings_defaults;
 	fplinux_ui_view_settings_load;
+	fplinux_ui_view_settings_has_override;
 	fplinux_ui_view_settings_store;
 	fplinux_ui_view_settings_store_one;
 	fplinux_ui_view_settings_reset;
 	fplinux_ui_view_settings_reset_one;
 	fplinux_ui_view_settings_list_new;
+	fplinux_ui_view_settings_list_update;
 	fplinux_ui_view_settings_choice_new;
+	fplinux_ui_program_settings_open;
+	fplinux_ui_program_settings_close;
+	fplinux_ui_program_settings_refresh;
+	fplinux_ui_program_settings_report;
+	fplinux_ui_program_settings_save;
 	fplinux_ui_program_prefs_open;
 	fplinux_ui_open_file;
 	fplinux_ui_send_file_bluetooth;
