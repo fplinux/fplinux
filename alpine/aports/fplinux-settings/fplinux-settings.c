@@ -103,7 +103,7 @@ static const struct {
 } output_routes[] = {
 	{ FPLINUX_AUDIO_ROUTE_AUTO, N_("Automatic") },
 	{ FPLINUX_AUDIO_ROUTE_SPEAKER, N_("Speaker") },
-	{ FPLINUX_AUDIO_ROUTE_HEADPHONES, N_("Headphones") },
+	{ FPLINUX_AUDIO_ROUTE_HEADPHONES, N_("Wired headphones") },
 	{ FPLINUX_AUDIO_ROUTE_BLUETOOTH, N_("Bluetooth audio") },
 };
 
@@ -371,12 +371,18 @@ static const char *choice_label(const struct choice *choice, size_t index)
 	return index < choice->count ? translate(choice->labels[index]) : "";
 }
 
-static const char *output_label(const struct settings_app *app, size_t index)
+struct output_row {
+	const char *label;
+	const char *detail;
+};
+
+static struct output_row output_row(const struct settings_app *app,
+				    size_t index)
 {
 	const struct choice *choice = &app->output_choice;
 
 	if (index >= choice->count)
-		return _("Unavailable");
+		return (struct output_row){ .label = _("Unavailable") };
 	if (choice->values[index] == FPLINUX_AUDIO_ROUTE_BLUETOOTH &&
 	    app->bluetooth && app->bluetooth_address[0]) {
 		for (size_t i = 0;
@@ -388,14 +394,30 @@ static const char *output_label(const struct settings_app *app, size_t index)
 
 			if (strcasecmp(device->address, app->bluetooth_address))
 				continue;
-			if (device->alias[0])
-				return device->alias;
-			if (device->name[0])
-				return device->name;
+			const char *name = device->alias[0] ? device->alias :
+							      device->name;
+
+			if (*name)
+				return (struct output_row){
+					.label = name, .detail = _("Bluetooth")
+				};
 			break;
 		}
 	}
-	return choice_label(choice, index);
+	return (struct output_row){ .label = choice_label(choice, index) };
+}
+
+static void append_choice_row(const struct settings_app *app,
+			      struct fplinux_ui_screen *list,
+			      const struct choice *choice, size_t index)
+{
+	if (choice == &app->output_choice) {
+		struct output_row row = output_row(app, index);
+
+		fplinux_ui_list_append(list, row.label, row.detail);
+	} else {
+		fplinux_ui_list_append(list, choice_label(choice, index), NULL);
+	}
 }
 
 static enum fplinux_ui_theme_kind theme_kind(const struct settings_app *app)
@@ -652,11 +674,7 @@ static void open_choice(struct settings_app *app, const struct choice *choice,
 	if (!list)
 		return;
 	for (size_t i = 0; i < choice->count; i++)
-		fplinux_ui_list_append(list,
-				       choice == &app->output_choice ?
-					       output_label(app, i) :
-					       choice_label(choice, i),
-				       NULL);
+		append_choice_row(app, list, choice, i);
 	if (current < choice->count) {
 		fplinux_ui_list_set_selected(list, current, true);
 		fplinux_ui_list_set_focused(list, current);
@@ -1324,7 +1342,7 @@ static void show_sound(struct settings_app *app)
 				    level[1] :
 				    _("Unavailable"));
 	fplinux_ui_list_set(app->sound, SOUND_OUTPUT, _("Output"),
-			    output_label(app, app->output));
+			    output_row(app, app->output).label);
 }
 
 static void show_output_choice(struct settings_app *app)
@@ -1335,9 +1353,12 @@ static void show_output_choice(struct settings_app *app)
 		return;
 	bluetooth = option_index(&app->output_choice,
 				 FPLINUX_AUDIO_ROUTE_BLUETOOTH);
-	if (bluetooth < app->output_choice.count)
-		fplinux_ui_list_set(app->choice_list, bluetooth,
-				    output_label(app, bluetooth), NULL);
+	if (bluetooth < app->output_choice.count) {
+		struct output_row row = output_row(app, bluetooth);
+
+		fplinux_ui_list_set(app->choice_list, bluetooth, row.label,
+				    row.detail);
+	}
 	show_choice_state(app);
 }
 
@@ -1373,7 +1394,7 @@ static void update_output_routes(struct settings_app *app, unsigned int routes)
 		return;
 	fplinux_ui_list_delete_all(list);
 	for (size_t i = 0; i < choice->count; ++i)
-		fplinux_ui_list_append(list, output_label(app, i), NULL);
+		append_choice_row(app, list, choice, i);
 	focused = option_index(choice, focused_route);
 	if (focused >= choice->count)
 		focused = app->output;

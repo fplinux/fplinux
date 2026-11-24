@@ -850,9 +850,9 @@ static void test_sound_controls(struct fplinux_ui *ui, bool headphones)
 	form = current(ui, "Output");
 	assert(form->count == 2 && has_row(form, "Automatic"));
 	assert(form->rows[row_named(form, "Automatic")].selected);
-	assert(has_row(form, headphones ? "Headphones" : "Speaker"));
-	assert(!has_row(form, headphones ? "Speaker" : "Headphones"));
-	select_row(ui, headphones ? "Headphones" : "Speaker");
+	assert(has_row(form, headphones ? "Wired headphones" : "Speaker"));
+	assert(!has_row(form, headphones ? "Speaker" : "Wired headphones"));
+	select_row(ui, headphones ? "Wired headphones" : "Speaker");
 	assert(expect_sent(ui, ui->sent_count - 1,
 			   FPLINUX_UI_SETTING_AUDIO_OUTPUT,
 			   FPLINUX_UI_SETTING_SET)
@@ -860,7 +860,7 @@ static void test_sound_controls(struct fplinux_ui *ui, bool headphones)
 	reply_result(ui, FPLINUX_UI_SETTING_AUDIO_OUTPUT,
 		     (union fplinux_ui_setting_value){ .route = route });
 	assert(!strcmp(detail(ui, "Sound", "Output"),
-		       headphones ? "Headphones" : "Speaker"));
+		       headphones ? "Wired headphones" : "Speaker"));
 }
 
 static void

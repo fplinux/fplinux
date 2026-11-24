@@ -228,8 +228,8 @@ msgstr "Автоматически"
 msgid "Speaker"
 msgstr "Динамик"
 
-msgid "Headphones"
-msgstr "Наушники"
+msgid "Wired headphones"
+msgstr "Проводные наушники"
 
 msgid "Left/Right: volume. Save keeps the level."
 msgstr "Влево/вправо: громкость. Сохранить — оставить."

@@ -230,8 +230,8 @@ msgstr "স্বয়ংক্রিয়"
 msgid "Speaker"
 msgstr "স্পিকার"
 
-msgid "Headphones"
-msgstr "হেডফোন"
+msgid "Wired headphones"
+msgstr "তারযুক্ত হেডফোন"
 
 msgid "Left/Right: volume. Save keeps the level."
 msgstr "বাঁ বা ডান বোতামে শব্দের মাত্রা বদলান। মাত্রাটি রাখতে সংরক্ষণ চাপুন।"

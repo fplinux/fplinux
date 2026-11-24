@@ -1029,7 +1029,18 @@ static void sound_values_outputs_and_editors(struct capture *capture)
 		save_frame(capture, name);
 	}
 	press(capture, KEY_OK);
-	wait_label(capture, russian ? "Наушники" : "Headphones");
+	if (russian && capture->peer.width < 240) {
+		const char *prefix = "\nПроводные науш";
+		uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
+
+		while (!strstr(capture->observed.labels, prefix) &&
+		       fplinux_ui_frame_now_ms() < deadline)
+			pump(capture);
+		assert(strstr(capture->observed.labels, prefix));
+	} else {
+		wait_label(capture,
+			   russian ? "Проводные наушники" : "Wired headphones");
+	}
 	assert(!has_label(capture, russian ? "Динамик" : "Speaker"));
 	save_frame(capture, "settings-sound-output");
 	press(capture, KEY_F14);
@@ -1554,8 +1565,9 @@ static void bluetooth_audio(struct capture *capture)
 	press(capture, KEY_DOWN);
 	press(capture, KEY_DOWN);
 	press(capture, KEY_OK);
-	wait_label(capture, "Headphones");
+	wait_label(capture, "Wired headphones");
 	wait_label(capture, "Desk headphones");
+	assert(has_label(capture, "Bluetooth"));
 	/* A loss report updates the currently open output selector. */
 	capture->audio_address[0] = '\0';
 	capture->audio_outputs = WIRED_OUTPUTS;
@@ -1569,7 +1581,8 @@ static void bluetooth_audio(struct capture *capture)
 		pump(capture);
 	assert(!has_label(capture, "Desk headphones"));
 	assert(!has_label(capture, "Bluetooth audio"));
-	assert(has_label(capture, "Headphones"));
+	assert(!has_label(capture, "Bluetooth"));
+	assert(has_label(capture, "Wired headphones"));
 	puts("settings-bluetooth-audio: pairing and reconnect use A2DP and await Session confirmation");
 }
 
