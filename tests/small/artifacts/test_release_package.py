@@ -143,24 +143,25 @@ class ReleaseManifestPolicyTests:
                 package_commands.target_archive_file(release_inputs.target, "release/LINK.txt")
 
     @pytest.mark.parametrize(
-        "relative",
+        ("relative", "reason"),
         [
-            "../release/EXTRA.txt",
-            "features/MICROSD.md",
-            "other/README.txt",
-            "release",
+            ("../release/EXTRA.txt", "has an unsafe path"),
+            ("other/README.txt", "must be below release/"),
+            ("release", "has no archive name"),
         ],
-        ids=["parent-path", "feature-page", "wrong-directory", "no-file-name"],
+        ids=["parent-path", "wrong-directory", "no-file-name"],
     )
     def test_target_document_paths_reject_invalid_inputs(
-        self, release_inputs: ReleaseInputs, relative: str
+        self, tmp_path: Path, relative: str, reason: str
     ) -> None:
         """Unsafe or unsupported document paths cannot become archive members."""
+        target = "fixture-phone"
+        (tmp_path / "targets" / target).mkdir(parents=True)
         with (
-            mock.patch.object(common, "ROOT", release_inputs.root),
-            pytest.raises(SystemExit, match="target package file"),
+            mock.patch.object(common, "ROOT", tmp_path),
+            pytest.raises(SystemExit, match=f"target package file {reason}"),
         ):
-            package_commands.target_archive_file(release_inputs.target, relative)
+            package_commands.target_archive_file(target, relative)
 
     def test_release_manifest_uses_selected_apks_and_keeps_target_runtime_and_documents(
         self,
@@ -244,44 +245,30 @@ class ReleaseManifestPolicyTests:
         ):
             releases.load_release(release_inputs.target)
 
-    def test_target_release_file_cannot_replace_the_shared_license(
-        self, release_inputs: ReleaseInputs
+    @pytest.mark.parametrize(
+        ("relative", "reason"),
+        [
+            pytest.param("release/LICENSE", "duplicate release archive path", id="shared-license"),
+            pytest.param("features/MICROSD.md", "must be below release/", id="feature-page"),
+        ],
+    )
+    def test_release_manifest_rejects_invalid_target_documents(
+        self, release_inputs: ReleaseInputs, relative: str, reason: str
     ) -> None:
-        """Target files cannot replace the required shared legal notice."""
-        duplicate = release_inputs.readme.parent / "LICENSE"
-        duplicate.write_bytes(b"different notice\n")
+        """Refuse documents outside release/ and collisions with shared archive files."""
+        document = release_inputs.readme.parent.parent / relative
+        document.parent.mkdir(exist_ok=True)
+        document.write_bytes(b"target document\n")
         release_inputs.write_manifest(
             {
                 **release_inputs.release_manifest,
-                "documents": ["release/EXTRA.txt", "release/LICENSE"],
+                "documents": ["release/EXTRA.txt", relative],
             }
         )
         with (
             mock.patch.object(common, "ROOT", release_inputs.root),
             mock.patch.object(platforms, "load_platform", return_value=release_inputs.platform),
-            pytest.raises(SystemExit, match="duplicate release archive path"),
-        ):
-            package_commands.load_release_manifest(
-                release_inputs.target, release_inputs.target_config
-            )
-
-    def test_release_manifest_rejects_a_target_feature_page(
-        self, release_inputs: ReleaseInputs
-    ) -> None:
-        """A feature page cannot restore separately maintained archive documentation."""
-        feature = release_inputs.root / "targets" / release_inputs.target / "features/MICROSD.md"
-        feature.parent.mkdir(parents=True)
-        feature.write_bytes(b"phone microSD procedures\n")
-        release_inputs.write_manifest(
-            {
-                **release_inputs.release_manifest,
-                "documents": ["release/EXTRA.txt", "features/MICROSD.md"],
-            }
-        )
-        with (
-            mock.patch.object(common, "ROOT", release_inputs.root),
-            mock.patch.object(platforms, "load_platform", return_value=release_inputs.platform),
-            pytest.raises(SystemExit, match="must be below release/"),
+            pytest.raises(SystemExit, match=reason),
         ):
             package_commands.load_release_manifest(
                 release_inputs.target, release_inputs.target_config

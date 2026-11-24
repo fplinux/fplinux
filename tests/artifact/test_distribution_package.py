@@ -50,7 +50,6 @@ def test_release_contains_the_complete_matrix_sources_and_dependency_transport(
     distribution.attach_inputs(packages, transport, output, expected_matrix=SELECTIONS)
     source = output / f"FPLinux-{RELEASE_ID}-sources.zip"
 
-    assert source.name == f"FPLinux-{RELEASE_ID}-sources.zip"
     expected = {
         f"FPLinux-linux-x64-{RELEASE_ID}.zip",
         f"FPLinux-windows-x64-{RELEASE_ID}.zip",
@@ -187,7 +186,7 @@ def test_ci_rejects_single_model_package_that_passes_intrinsic_verification(
     assert not output.exists()
 
 
-def test_package_rejects_another_card_system(tmp_path: Path) -> None:
+def test_package_rejects_another_card_system() -> None:
     linux = HostArchive("linux", release_context_from_fields(release_fields()))
     for target in ("nokia-ta1618", "inoi-240-modern-4g"):
         files, modes = bundle_fixture(target, "linux", card=True)
@@ -197,7 +196,6 @@ def test_package_rejects_another_card_system(tmp_path: Path) -> None:
                 linux.add(target, files, modes)
         else:
             linux.add(target, files, modes)
-    assert not (tmp_path / "final").exists()
 
 
 def test_source_distribution_parser_rejects_duplicate_runtime_selection() -> None:
