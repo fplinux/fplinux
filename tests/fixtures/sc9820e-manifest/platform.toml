@@ -46,7 +46,6 @@ wait_seconds = 300
 [runtime.usb.linux_gadget]
 vendor_id = 0x0525
 product_id = 0xa4a6
-keyboard_interface = 0
 wait_seconds = 60
 
 [host.runtime_tools]

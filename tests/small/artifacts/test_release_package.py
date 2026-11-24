@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 DEMO_BUNDLE_FILES = [
     "image/ramboot.bin",
     "assets/fdl1.bin",
-    "host/keyboard",
+    "host/loader",
     "runtime-manifest.json",
     "assets.lock.toml",
     "THIRD_PARTY_NOTICES.md",
@@ -60,13 +60,13 @@ def release_inputs(tmp_path: Path) -> ReleaseInputs:
         "bundle": {"packages": []},
         "runtime": {"assets": {"fdl1": "assets/fdl1.bin"}},
     }
-    # The runtime uses "keyboard"; "extractor" is built for the checkout only.
+    # The runtime uses "loader"; "extractor" is built for the checkout only.
     platform: dict[str, Any] = {
         "rootfs": {"packages": ["fplinux-font-terminus-6x12"]},
         "bundle": {"packages": ["demo"]},
         "host": {
-            "runtime_tools": {"keyboard": "keyboard"},
-            "tools": [{"name": "keyboard"}, {"name": "extractor"}],
+            "runtime_tools": {"loader": "loader"},
+            "tools": [{"name": "loader"}, {"name": "extractor"}],
         },
     }
     release_manifest: dict[str, Any] = {

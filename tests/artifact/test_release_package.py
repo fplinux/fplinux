@@ -51,6 +51,7 @@ def test_release_preserves_optional_apps_documents_and_native_file_modes(
     assert "device-data.cpio" not in payload
     assert b"BUILDER PERSONAL DATA MUST STAY PRIVATE" not in b"".join(files.values())
     assert "host/fplinux-usb-keyboard" not in payload
+    assert "apks/fplinux-input.apk" not in payload
     assert "fplinux.py" in board["executables"]
     assert modes["fplinux.py"] == 0o100755
     assert modes["README.txt"] == 0o100644

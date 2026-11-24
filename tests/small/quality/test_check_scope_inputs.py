@@ -660,32 +660,29 @@ class CheckScopeTests:
         changed = {**contents, changed_path: contents[changed_path] + b"changed\n"}
         assert receipt_matches(tmp_path, receipt(changed)) is expected_hit
 
-    def test_c_scope_tracks_manifest_source_bootstrap_and_quoted_header(self) -> None:
-        """Mirror dynamic userspace C discovery without including orphan kernel C."""
-        manifest = (FIXTURES / "host-tool.toml.fixture").read_bytes()
+    def test_c_scope_tracks_bootstrap_and_its_quoted_header(self) -> None:
+        """The header reached by a bootstrap source is causal alongside the source itself."""
         common = (
             WorkspaceFile("scripts/fplinux_cli/quality/source.py", b"checker\n", 0o755),
-            WorkspaceFile("platforms/demo/platform.toml", manifest, 0o644),
             WorkspaceFile(
-                "platforms/demo/kernel/tool.c",
-                b'#include "tool.h"\nint tool;\n',
+                "targets/demo/kernel/bootstrap/start.c",
+                b'#include "targets/demo/kernel/tool.h"\nint start;\n',
                 0o644,
             ),
-            WorkspaceFile("platforms/demo/kernel/tool.h", b"#define TOOL 1\n", 0o644),
+            WorkspaceFile("targets/demo/kernel/tool.h", b"#define TOOL 1\n", 0o644),
             WorkspaceFile("targets/demo/kernel/orphan.c", b"int orphan;\n", 0o644),
-            WorkspaceFile("targets/demo/kernel/bootstrap/start.c", b"int start;\n", 0o644),
         )
         first = WorkspaceSnapshot(common, "a" * 64)
         header_changed = WorkspaceSnapshot(
-            (*common[:3], WorkspaceFile(common[3].path, b"#define TOOL 2\n", 0o644), *common[4:]),
+            (*common[:2], WorkspaceFile(common[2].path, b"#define TOOL 2\n", 0o644), common[3]),
             "b" * 64,
         )
         orphan_changed = WorkspaceSnapshot(
-            (*common[:4], WorkspaceFile(common[4].path, b"int changed;\n", 0o644), common[5]),
+            (*common[:3], WorkspaceFile(common[3].path, b"int changed;\n", 0o644)),
             "c" * 64,
         )
         bootstrap_changed = WorkspaceSnapshot(
-            (*common[:5], WorkspaceFile(common[5].path, b"int changed;\n", 0o644)),
+            (common[0], WorkspaceFile(common[1].path, b"int changed;\n", 0o644), *common[2:]),
             "d" * 64,
         )
         assert (check_scope_closure_digest("c", first)) != (

@@ -176,13 +176,6 @@ def _verify_alpine_rootfs(
                 "/usr/share/applications/org.fplinux.terminal.desktop": "fplinux-terminal",
             }
         )
-    if "fplinux-input" in packages:
-        owners.update(
-            {
-                "/etc/init.d/fplinux-input": "fplinux-input-openrc",
-                "/usr/bin/fplinux-input": "fplinux-input",
-            }
-        )
     if "fplinux-cpuclock" in packages:
         owners["/usr/bin/fplinux-cpuclock"] = "fplinux-cpuclock"
     if "fplinux-tyrquake" in packages:
@@ -245,8 +238,6 @@ def _verify_alpine_rootfs(
         _require_openrc_service(root, "default", "fplinux-audiod")
     if "fplinux-session" in packages:
         _require_openrc_service(root, "default", "fplinux-session")
-    if "fplinux-input" in packages:
-        _require_openrc_service(root, "default", "fplinux-input")
     if "fplinux-usb-gadget" in packages:
         _require_openrc_service(root, "sysinit", "fplinux-usb-gadget")
         _require_openrc_service(root, "default", "fplinux-usb-dhcp")

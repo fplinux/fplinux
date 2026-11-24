@@ -81,11 +81,10 @@ def test_native_windows_payload_uses_the_selected_platform_runtime_tools(
 def test_native_tool_selection_uses_runtime_roles_instead_of_fixed_binary_names() -> None:
     config = {
         "host": {
-            "runtime_tools": {"loader": "upload", "bridge": "bridge", "keyboard": "input"},
+            "runtime_tools": {"loader": "upload", "bridge": "bridge"},
             "tools": [
                 {"name": "upload", "type": "make-archive"},
                 {"name": "bridge", "type": "make-archive"},
-                {"name": "input", "type": "cc-libusb"},
                 {"name": "report", "type": "make-archive"},
             ],
         }

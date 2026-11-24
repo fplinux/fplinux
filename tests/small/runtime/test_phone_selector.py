@@ -42,7 +42,6 @@ def test_nand_consumers_forward_the_selected_phone_to_the_bundled_runtime(
                     "vendor_id": 0x0525,
                     "product_id": 0xA4A6,
                     "wait_seconds": 10,
-                    "keyboard_interface": 1,
                 }
             }
         },

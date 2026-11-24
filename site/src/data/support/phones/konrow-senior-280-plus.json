@@ -36,10 +36,6 @@
     "note": "File transfer over USB has not been tested on this handset.",
     "status": "untested"
   },
-  "host-keyboard-bridge": {
-    "note": "Host keyboard input has not been tested on this handset.",
-    "status": "untested"
-  },
   "cpu-clock-reporting": {
     "note": "CPU clock reporting has not been tested on this handset.",
     "status": "untested"

@@ -296,11 +296,15 @@ class RuntimeManifestTests:
         assert loaded["device_data"] is None
 
     def test_accepts_the_exact_runtime_contract(self, runtime_manifest_path: Path) -> None:
-        """Accept a complete manifest with explicit USB interfaces."""
+        """Accept a complete manifest with the Linux USB device identity and timeout."""
         loaded = load_manifest(runtime_manifest_path, runtime_manifest())
 
         assert (loaded["personalization"]["bytes"]) == (512)
-        assert (loaded["usb"]["linux_gadget"]["keyboard_interface"]) == (1)
+        assert loaded["usb"]["linux_gadget"] == {
+            "vendor_id": 0x0525,
+            "product_id": 0xA4A7,
+            "wait_seconds": 30,
+        }
         assert (loaded["identity"]["target"]["display_name"]) == ("Demo Phone (D-1, D-2)")
         assert loaded["release_id"] == "aaaaaaaaaaaa"
         assert loaded["source_commit"] == "a" * 40
@@ -511,12 +515,12 @@ class RuntimeManifestTests:
         with pytest.raises(SystemExit, match="lowercase vendor,device compatible"):
             load_manifest(runtime_manifest_path, manifest)
 
-    def test_rejects_runtime_without_declared_keyboard_interface(
+    def test_rejects_runtime_with_an_obsolete_keyboard_interface(
         self, runtime_manifest_path: Path
     ) -> None:
-        """Require every current Linux USB interface explicitly."""
+        """The network-only runtime declares device identity rather than a keyboard interface."""
         manifest = runtime_manifest()
-        del manifest["usb"]["linux_gadget"]["keyboard_interface"]
+        manifest["usb"]["linux_gadget"]["keyboard_interface"] = 1
 
         with pytest.raises(SystemExit, match="linux_gadget USB must contain exactly"):
             load_manifest(runtime_manifest_path, manifest)

@@ -103,7 +103,7 @@ class PublicationInputs:
                     if asset_outputs is None
                     else asset_outputs
                 ),
-                host_tools={"keyboard": self.host_tool},
+                host_tools={"loader": self.host_tool},
                 linux_recipe="c" * 64,
                 device_identity="9" * 64,
                 rootfs_output=self.rootfs_output,
@@ -155,7 +155,7 @@ def publication_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Publi
     write("THIRD_PARTY_NOTICES.md", b"notices\n")
     asset_lock = write("assets.lock.toml", b"[asset]\n")
     write("assets/pin.bin", b"asset\n", root=work)
-    host_tool = write("keyboard", b"host tool\n", root=work)
+    host_tool = write("loader", b"host tool\n", root=work)
     kernel = work / "kernel"
     kernel.mkdir()
     zimage = write("zImage", b"zimage\n", root=kernel)
@@ -247,7 +247,7 @@ def publication_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Publi
         "bundle": {"packages": []},
         "linux": {"cross_compile": "arm-"},
         "host": {
-            "runtime_tools": {"keyboard": "keyboard"},
+            "runtime_tools": {"loader": "loader"},
         },
     }
     runtime_sources = runtime_source_files("demo", target_config, root=root)
@@ -259,7 +259,7 @@ def publication_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Publi
         "bundle_files": [
             "image/ramboot.bin",
             "assets/pin.bin",
-            "host/keyboard",
+            "host/loader",
             "runtime-manifest.json",
             "assets.lock.toml",
             "THIRD_PARTY_NOTICES.md",
@@ -329,7 +329,6 @@ class BuilderPublicationTests:
                 "vendor_id": 0x0525,
                 "product_id": 0xA4A6,
                 "wait_seconds": 30,
-                "keyboard_interface": 1,
             },
         }
 

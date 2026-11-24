@@ -166,10 +166,10 @@ class BuildLifecycleTests:
         ("relative", "mutation"),
         [
             pytest.param("image/ramboot.bin", "bytes", id="image-bytes"),
-            pytest.param("host/fplinux-usb-keyboard", "bytes", id="keyboard-bytes"),
-            pytest.param("host/fplinux-usb-keyboard", "missing", id="missing-keyboard"),
+            pytest.param("host/spd_dump", "bytes", id="loader-bytes"),
+            pytest.param("host/spd_dump", "missing", id="missing-loader"),
             pytest.param("image/ramboot.bin", "mode", id="image-mode"),
-            pytest.param("host/fplinux-usb-keyboard", "mode", id="keyboard-mode"),
+            pytest.param("host/spd_dump", "mode", id="loader-mode"),
         ],
     )
     def test_changed_or_missing_bundle_files_are_cache_misses(

@@ -75,9 +75,7 @@ def test_strict_commands_check_current_source_before_action(
             if operation == "verify":
                 runtime.verify_booted("phone")
             else:
-                runtime.console_target(
-                    "phone", keyboard=None, exec_command="id", upload=None, pull=None
-                )
+                runtime.console_target("phone", exec_command="id", upload=None, pull=None)
 
         if fresh:
             run()
@@ -150,7 +148,7 @@ def test_system_card_actions_use_the_expected_build_and_propagate_failure(
     def run() -> None:
         if shutdown:
             runtime.console_target(
-                "phone", keyboard=None, exec_command=None, upload=None, pull=None, shutdown=True
+                "phone", exec_command=None, upload=None, pull=None, shutdown=True
             )
         else:
             runtime.verify_booted("phone", profile=profile)

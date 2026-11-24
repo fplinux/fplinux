@@ -153,19 +153,14 @@ class SourceInventoryTests:
             standalone.write_text("int app;\n")
             embedded.write_text("/* fplinux-check: package-embedded */\nint backend;\n")
             files = [standalone, embedded]
-            with (
-                mock.patch.object(userspace_c, "ROOT", root),
-                mock.patch.object(userspace_c, "discover_targets", return_value=()),
-            ):
-                assert (userspace_c.userspace_c_sources(files)) == (
-                    [("alpine/aports/demo-consumer/app.c", False)]
-                )
-                assert (userspace_c.userspace_c_sources(files, include_embedded=True)) == (
-                    [
-                        ("alpine/aports/demo-consumer/app.c", False),
-                        ("alpine/aports/demo-consumer/backend.c", False),
-                    ]
-                )
+            with mock.patch.object(userspace_c, "ROOT", root):
+                assert userspace_c.userspace_c_sources(files) == [
+                    "alpine/aports/demo-consumer/app.c"
+                ]
+                assert userspace_c.userspace_c_sources(files, include_embedded=True) == [
+                    "alpine/aports/demo-consumer/app.c",
+                    "alpine/aports/demo-consumer/backend.c",
+                ]
 
     def test_application_and_shared_sources_enter_analysis_and_formatting(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -183,14 +178,10 @@ class SourceInventoryTests:
             files.append(path)
         monkeypatch.setattr(source_check, "ROOT", tmp_path)
         monkeypatch.setattr(userspace_c, "ROOT", tmp_path)
-        monkeypatch.setattr(userspace_c, "discover_targets", lambda: ())
         monkeypatch.setattr(registration, "SHARED_APORT_SOURCE_PATHS", frozenset({shared}))
 
         assert source_check.alpine_apkbuilds(files) == [recipe]
-        assert userspace_c.userspace_c_sources(files) == [
-            (app, False),
-            (shared, False),
-        ]
+        assert userspace_c.userspace_c_sources(files) == [app, shared]
         assert userspace_c.project_c_format_sources(files) == [app, shared]
 
     def test_boot_and_shared_driver_c_use_the_project_format_contract(self) -> None:
@@ -220,10 +211,7 @@ class SourceInventoryTests:
             capture.write_text("int capture;\n")
             capture_header = capture.with_suffix(".h")
             capture_header.write_text("int capture;\n")
-            with (
-                mock.patch.object(userspace_c, "ROOT", root),
-                mock.patch.object(userspace_c, "discover_targets", return_value=()),
-            ):
+            with mock.patch.object(userspace_c, "ROOT", root):
                 assert (
                     userspace_c.project_c_format_sources(
                         [

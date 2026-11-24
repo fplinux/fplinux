@@ -11,14 +11,10 @@
 <text x="636" y="158" class="dg-text-muted" fill="#6E797D" font-size="12" text-anchor="middle">USB device only</text>
 <rect x="180" y="20" width="360" height="152" rx="22" class="dg-region" fill="none" stroke="#6E797D" stroke-width="1.5" stroke-dasharray="6 4"/>
 <text x="360" y="40" class="dg-text-muted" fill="#6E797D" font-size="12" text-anchor="middle">One USB cable</text>
-<path d="M172,76 L548,76" class="dg-arrow" fill="none" stroke="#396475" stroke-width="2" marker-end="url(#usb-link-arrow)" marker-start="url(#usb-link-arrow-start)"/>
-<rect x="228" y="52" width="264" height="48" rx="10" class="dg-box-primary" fill="#D3E5ED" stroke="#396475" stroke-width="1.5"/>
-<text x="360" y="72" class="dg-text-strong" fill="#202D35" font-size="14" font-weight="700" text-anchor="middle">Private network</text>
-<text x="360" y="90" class="dg-text-small" fill="#202D35" font-size="12" text-anchor="middle">shell, commands, file copies</text>
-<path d="M164,140 L548,140" class="dg-arrow" fill="none" stroke="#396475" stroke-width="2" marker-end="url(#usb-link-arrow)"/>
-<rect x="228" y="116" width="264" height="48" rx="10" class="dg-box" fill="#FFFFFF" stroke="#6E797D" stroke-width="1.5"/>
-<text x="360" y="136" class="dg-text-strong" fill="#202D35" font-size="14" font-weight="700" text-anchor="middle">Keyboard bridge</text>
-<text x="360" y="154" class="dg-text-small" fill="#202D35" font-size="12" text-anchor="middle">one keyboard, computer to phone</text>
+<path d="M172,96 L548,96" class="dg-arrow" fill="none" stroke="#396475" stroke-width="2" marker-end="url(#usb-link-arrow)" marker-start="url(#usb-link-arrow-start)"/>
+<rect x="228" y="72" width="264" height="48" rx="10" class="dg-box-primary" fill="#D3E5ED" stroke="#396475" stroke-width="1.5"/>
+<text x="360" y="92" class="dg-text-strong" fill="#202D35" font-size="14" font-weight="700" text-anchor="middle">Private network</text>
+<text x="360" y="110" class="dg-text-small" fill="#202D35" font-size="12" text-anchor="middle">shell, commands, file copies</text>
 <circle cx="684" cy="216" r="16" class="dg-line-muted" fill="none" stroke="#6E797D" stroke-width="1.5"/>
 <ellipse cx="684" cy="216" rx="6.72" ry="16" class="dg-line-muted" fill="none" stroke="#6E797D" stroke-width="1.5"/>
 <path d="M668,216 L700,216" class="dg-line-muted" fill="none" stroke="#6E797D" stroke-width="1.5"/>

@@ -53,7 +53,6 @@ def runtime_manifest() -> dict[str, Any]:
                 "vendor_id": 0x0525,
                 "product_id": 0xA4A7,
                 "wait_seconds": 30,
-                "keyboard_interface": 1,
             },
         },
         "assets": {"fdl1": fdl1},

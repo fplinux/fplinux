@@ -503,7 +503,7 @@ def create_parser(
         help="remove disposable staged workspaces",
     )
     run_parser, console_parser, verify_parser = add_session_commands(
-        commands, targets=targets, profile_type=_profile_name, keyboard=True
+        commands, targets=targets, profile_type=_profile_name
     )
     _add_build_type_option(run_parser)
     _add_build_type_option(console_parser, default=None)

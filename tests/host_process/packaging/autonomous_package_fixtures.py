@@ -198,7 +198,6 @@ def build_archive_inputs(
                 "fplinux.py",
                 "host/spd_dump",
                 "host/libc_server",
-                "host/fplinux-usb-keyboard",
                 "host/ums9117-nand-ecc",
             }
             else 0o644

@@ -35,10 +35,6 @@
     "status": "verified",
     "note": "Upload and download to RAM; FAT32 and ext4 data-card reads and writes work."
   },
-  "host-keyboard-bridge": {
-    "status": "untested",
-    "note": ""
-  },
   "cpu-clock-reporting": {
     "status": "verified",
     "note": "The CPU clock tool reports a lower-bound timing estimate."

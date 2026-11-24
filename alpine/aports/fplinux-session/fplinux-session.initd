@@ -18,7 +18,7 @@ leds_dir=/sys/class/leds
 
 depend() {
 	need localmount fplinux-devices
-	after fplinux-input fplinux-brightness
+	after fplinux-brightness
 	after dbus
 }
 

@@ -107,6 +107,22 @@ class ProfileAndToolCliHelpWorkflowTests:
         assert message in result.stderr
         assert not data.exists()
 
+    def test_console_rejects_host_keyboard_forwarding_before_creating_state(
+        self, tmp_path: Path
+    ) -> None:
+        data = tmp_path / "checkout store"
+        result = run_process(
+            [str(ROOT / "fplinux"), "console", "nokia-ta1618", "--keyboard", "/dev/input/event0"],
+            name="removed console keyboard action",
+            timeout=_PUBLIC_HELP_TIMEOUT_SECONDS,
+            cwd=ROOT,
+            env={**os.environ, "FPLINUX_DATA_DIR": str(data)},
+        )
+
+        assert result.returncode == 2
+        assert "unrecognized arguments: --keyboard /dev/input/event0" in result.stderr
+        assert not data.exists()
+
     def test_package_help_exposes_distribution_selections(self) -> None:
         """Package lets callers select the phone, host and output directory."""
         result = run_process(

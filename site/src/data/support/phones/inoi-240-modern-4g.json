@@ -37,10 +37,6 @@
     "status": "verified",
     "note": "Transfer to RAM is supported. Card detection at boot has not been verified; FAT32 transfers are unverified."
   },
-  "host-keyboard-bridge": {
-    "status": "verified",
-    "note": ""
-  },
   "cpu-clock-reporting": {
     "status": "verified",
     "note": ""

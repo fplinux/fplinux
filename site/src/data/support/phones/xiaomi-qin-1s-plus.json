@@ -35,10 +35,6 @@
     "status": "verified",
     "note": "SSH upload and pull verify transferred file contents in the default RAM profile."
   },
-  "host-keyboard-bridge": {
-    "status": "unsupported",
-    "note": "Use SSH for PC input; forwarding a physical PC keyboard is unavailable for this target."
-  },
   "cpu-clock-reporting": {
     "status": "verified",
     "note": "Native cpufreq reports the shared CPU clock setting in kHz through cpuinfo_cur_freq. The default is 1300000 kHz."

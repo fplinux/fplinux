@@ -9,7 +9,6 @@ from functools import partial
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
-from fplinux_cli.alpine.registration import CLI_SOURCES
 from fplinux_cli.alpine.selection import (
     aport_build_order,
     bundle_packages,
@@ -252,15 +251,10 @@ def target_build_source_files(  # noqa: PLR0913 -- target inputs and captured da
             platform, nand_ecc=runtime_needs_nand_ecc(target_config)
         ).values()
     for recipe in selected_host_tool_recipes(platform, host_tools):
-        if recipe["type"] == "cc-libusb":
-            add_source(ROOT / recipe["source"])
-            for relative in CLI_SOURCES:
-                add_source(ROOT / relative)
-        elif recipe["type"] == "make-archive":
-            for step in recipe["copies"]:
-                add_source(ROOT / step["source"])
-            for relative in recipe["patches"]:
-                add_source(ROOT / relative)
+        for step in recipe["copies"]:
+            add_source(ROOT / step["source"])
+        for relative in recipe["patches"]:
+            add_source(ROOT / relative)
     for path in runtime_source_files(target, target_config, root=ROOT).values():
         add_source(path)
     return sorted(files.items())
@@ -362,7 +356,6 @@ def _captured_source_declarations(
             for tool in selected_host_tool_recipes(
                 platform, runtime_host_tools(platform, nand_ecc=nand_ecc).values()
             )
-            if tool["type"] == "make-archive"
         ),
     }
     if platform["bootstrap"]["backend"] == "ums9117":

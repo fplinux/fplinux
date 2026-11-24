@@ -352,24 +352,6 @@ class AlpineRootfsTests:
             with pytest.raises(SystemExit, match="fplinux-brightness"):
                 alpine_rootfs_verify._verify_alpine_rootfs(root, packages)  # noqa: SLF001
 
-    def test_rootfs_verifier_requires_input_files_only_when_selected(
-        self, alpine_source: AlpineSourceContext
-    ) -> None:
-        """A gadgetless root accepts no input bridge, while the selected bridge is required."""
-        root = verified_rootfs(alpine_source)
-        without_input = ("fplinux-base",)
-        write_world(root, without_input)
-        with mock.patch.object(alpine_rootfs_verify, "_require_apk_owner"):
-            alpine_rootfs_verify._verify_alpine_rootfs(root, without_input)  # noqa: SLF001
-
-        with_input = (*without_input, "fplinux-input")
-        write_world(root, with_input)
-        with (
-            mock.patch.object(alpine_rootfs_verify, "_require_apk_owner"),
-            pytest.raises(SystemExit, match="fplinux-input"),
-        ):
-            alpine_rootfs_verify._verify_alpine_rootfs(root, with_input)  # noqa: SLF001
-
     def test_rootfs_verifier_rejects_disabled_boot_networking(
         self, alpine_source: AlpineSourceContext
     ) -> None:

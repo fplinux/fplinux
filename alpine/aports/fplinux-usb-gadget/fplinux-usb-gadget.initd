@@ -3,11 +3,10 @@
 # shellcheck shell=sh disable=SC2034
 
 name="FPLinux USB gadget"
-description="Configure the FPLinux USB network and host keyboard"
+description="Configure the FPLinux USB network"
 
 depend() {
 	need devfs procfs sysfs
-	before fplinux-input
 }
 
 start() {

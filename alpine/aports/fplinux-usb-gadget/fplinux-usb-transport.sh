@@ -50,13 +50,9 @@ create_usb_network_function() {
 	printf '%s\n' "$5" >"$usb_transport_function/host_addr"
 	printf 'usb%%d\n' >"$usb_transport_function/ifname"
 	case "$usb_transport" in
-	ncm)
-		usb_description=NCM
-		[ "$6" -eq 0 ] || usb_description="Keyboard and NCM"
-		;;
+	ncm) usb_description=NCM ;;
 	rndis)
 		usb_description=RNDIS
-		[ "$6" -eq 0 ] || usb_description="RNDIS and keyboard"
 		printf 'ef\n' >"$usb_transport_function/class"
 		printf '04\n' >"$usb_transport_function/subclass"
 		printf '01\n' >"$usb_transport_function/protocol"
@@ -71,22 +67,5 @@ create_usb_network_function() {
 		;;
 	esac
 	printf '%s\n' "$usb_description" >"$usb_transport_configuration/strings/0x409/configuration"
-}
-
-link_usb_functions() {
-	usb_transport_gadget=$1
-	usb_transport_configuration=$2
-	usb_transport=$3
-	if [ "$usb_transport" = rndis ]; then
-		ln -s "$usb_transport_gadget/functions/rndis.usb0" \
-			"$usb_transport_configuration/rndis.usb0"
-	fi
-	if [ "$4" -eq 1 ]; then
-		ln -s "$usb_transport_gadget/functions/gser.keyboard" \
-			"$usb_transport_configuration/gser.keyboard"
-	fi
-	if [ "$usb_transport" = ncm ]; then
-		ln -s "$usb_transport_gadget/functions/ncm.usb0" \
-			"$usb_transport_configuration/ncm.usb0"
-	fi
+	ln -s "$usb_transport_function" "$usb_transport_configuration/$usb_transport.usb0"
 }

@@ -313,9 +313,7 @@ def build_source_inputs(
         source_ids.add(bootstrap["vendor_source_lock"])
     host_tools = runtime_host_tools(platform, nand_ecc=runtime_needs_nand_ecc(config))
     source_ids.update(
-        tool["source_lock"]
-        for tool in selected_host_tool_recipes(platform, host_tools.values())
-        if tool["type"] == "make-archive"
+        tool["source_lock"] for tool in selected_host_tool_recipes(platform, host_tools.values())
     )
     if config["uboot"]["kind"] == "full":
         source_ids.add(load_toml(root / platform["uboot"]["source"])["source"])
@@ -475,8 +473,6 @@ def _inventory(root: Path) -> tuple[dict[str, object], list[DependencyInput]]:
             active_sources[source_name] = sources[source_name]
         host_context = []
         for tool in platform["host"]["tools"]:
-            if tool["type"] != "make-archive":
-                continue
             source_name = tool["source_lock"]
             inputs.append(source_input(resolve_source(root, source_name)))
             active_sources[source_name] = sources[source_name]

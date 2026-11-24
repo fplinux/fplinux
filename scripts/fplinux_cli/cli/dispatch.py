@@ -331,7 +331,6 @@ def command_action(
             args.target,
             profile=selected_context_profile(args.target, profile=args.profile, boot=args.boot),
             build_type=args.build_type,
-            keyboard=args.keyboard,
             exec_command=args.exec_command,
             upload=args.upload,
             pull=args.pull,

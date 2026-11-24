@@ -113,13 +113,6 @@ def validate_host_tool(value: object, index: int) -> dict[str, Any]:
         if type(recipe.get("self_test")) is not bool:
             fail(f"{name} self_test must be a boolean")
         return recipe
-    if recipe_type == "cc-libusb":
-        recipe = exact_table(value, {"type", "name", "source", "self_test"}, name)
-        nonempty_string(recipe.get("name"), f"{name} name")
-        relative_value(recipe.get("source"), f"{name} source")
-        if type(recipe.get("self_test")) is not bool:
-            fail(f"{name} self_test must be a boolean")
-        return recipe
     fail(f"{name} has unsupported type: {recipe_type}")
     return {}
 
@@ -361,10 +354,6 @@ def _runtime(value: object, backend: str) -> dict[str, Any]:
     )
     usb = exact_table(runtime.get("usb"), {"bootrom", "linux_gadget"}, "platform runtime usb")
     validate_usb(usb.get("bootrom"), "platform runtime bootrom USB")
-    validate_usb(
-        usb.get("linux_gadget"),
-        "platform runtime linux_gadget USB",
-        interface_fields=True,
-    )
+    validate_usb(usb.get("linux_gadget"), "platform runtime linux_gadget USB")
 
     return runtime

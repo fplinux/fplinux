@@ -51,18 +51,17 @@ class KernelLogForwarderTests:
     ) -> None:
         """Preserve message content, including an unterminated last line."""
         result = subprocess.run(
-            [str(kmsg_executable), "--level", str(level), "--tag", "fplinux-input"],
+            [str(kmsg_executable), "--level", str(level), "--tag", "fplinux-ssh"],
             capture_output=True,
             check=False,
             text=True,
-            input="ready\nfplinux-input: failed\nlast",
+            input="ready\nfplinux-ssh: failed\nlast",
             timeout=5,
         )
         assert (result.returncode) == (0), result.stderr
         assert (result.stderr) == ("")
         assert (result.stdout) == (
-            f"<{level}>fplinux-input: ready\n<{level}>fplinux-input: failed\n"
-            f"<{level}>fplinux-input: last\n"
+            f"<{level}>fplinux-ssh: ready\n<{level}>fplinux-ssh: failed\n<{level}>fplinux-ssh: last\n"
         )
 
     def test_long_line_is_preserved_across_bounded_records(self, kmsg_executable: Path) -> None:

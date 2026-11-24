@@ -148,15 +148,10 @@ def require_integer(
     return value
 
 
-def validate_usb(value: object, name: str, *, interface_fields: bool = False) -> dict[str, Any]:
+def validate_usb(value: object, name: str) -> dict[str, Any]:
     """Validate USB identity and timeout metadata."""
-    base_fields = {"vendor_id", "product_id", "wait_seconds"}
-    fields = base_fields | {"keyboard_interface"}
-    if interface_fields:
-        device = require_object(value, fields, name)
-    else:
-        device = require_object(value, base_fields, name)
-    result = {
+    device = require_object(value, {"vendor_id", "product_id", "wait_seconds"}, name)
+    return {
         "vendor_id": require_integer(device, "vendor_id", f"{name} vendor_id", bounds=(0, 0xFFFF)),
         "product_id": require_integer(
             device,
@@ -171,14 +166,6 @@ def validate_usb(value: object, name: str, *, interface_fields: bool = False) ->
             bounds=(1, 3600),
         ),
     }
-    if interface_fields:
-        result["keyboard_interface"] = require_integer(
-            device,
-            "keyboard_interface",
-            f"{name} keyboard_interface",
-            bounds=(0, 255),
-        )
-    return result
 
 
 def validate_path_table(value: object, name: str) -> dict[str, str]:
@@ -290,9 +277,7 @@ def load_runtime_manifest(path: Path) -> dict[str, Any]:
     usb = require_object(root.get("usb"), {"bootrom", "linux_gadget"}, "USB metadata")
     root["usb"] = {
         "bootrom": validate_usb(usb.get("bootrom"), "bootrom USB"),
-        "linux_gadget": validate_usb(
-            usb.get("linux_gadget"), "linux_gadget USB", interface_fields=True
-        ),
+        "linux_gadget": validate_usb(usb.get("linux_gadget"), "linux_gadget USB"),
     }
     root["assets"] = validate_path_table(root.get("assets"), "runtime assets")
     root["host_tools"] = validate_path_table(root.get("host_tools"), "runtime host tools")

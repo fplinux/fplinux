@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import shlex
 import shutil
 import struct
 import subprocess
@@ -169,99 +168,42 @@ def _verify_static_host_binary(path: Path) -> None:
         fail(f"host tool must not have DT_NEEDED dependencies: {path}")
 
 
-def build_cc_libusb_tool(recipe: dict[str, Any], output: Path) -> Path:
-    """Build one portable static C/libusb host-tool recipe."""
-    pkg = subprocess.run(
-        ["pkg-config", "--cflags", "--static", "--libs", "libusb-1.0"],
-        capture_output=True,
-        text=True,
-        env=build_env.build_environment(),
-        check=False,
-    )
-    if pkg.returncode:
-        fail(pkg.stderr.strip())
-    destination: Path = output / recipe["name"]
-    process_build.run(
-        [
-            os.environ.get("CC", "cc"),
-            "-std=c11",
-            "-O2",
-            "-g0",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-fno-ident",
-            "-static",
-            "-Wl,--gc-sections",
-            "-I",
-            str(common.ROOT / "include/fplinux"),
-            "-o",
-            str(destination),
-            str(inputs_build.require_file(inputs_build.root_source(recipe["source"]))),
-            str(
-                inputs_build.require_file(
-                    inputs_build.root_source("lib/fplinux-shared/fplinux-cli.c")
-                )
-            ),
-            *shlex.split(pkg.stdout),
-            "-pthread",
-        ]
-    )
-    destination.chmod(0o755)
-    if recipe["self_test"]:
-        process_build.run([str(destination), "--self-test"])
-    return destination
-
-
 def _host_tool_recipe(sources: dict[str, Any], recipe: dict[str, Any]) -> str:
     """Identify only the source projection and toolchain consumed by one tool."""
-    local_files: dict[str, str] = {}
-    if recipe["type"] == "make-archive":
-        source_lock = sources_build.source_lock_entry(sources, recipe["source_lock"])
-        commit = source_lock.get("commit")
-        hashes = source_lock.get("files")
-        if not isinstance(commit, str) or not commit:
-            fail(f"host source {recipe['source_lock']} commit must be a non-empty string")
-        if not isinstance(hashes, dict):
-            fail(f"host source {recipe['source_lock']} files table is missing")
-        archive_url = source_lock.get("archive_url")
-        if not isinstance(archive_url, str) or not archive_url.startswith("https://"):
-            fail("source URL must be a non-empty HTTPS URL")
-        sha256_value(source_lock.get("archive_sha256"), "host source archive")
-        members = {
-            item["path"]: sha256_value(
-                hashes.get(item["digest_key"]), f"host member {item['path']}"
-            )
-            for item in recipe["members"]
-        }
-        for step in recipe["copies"]:
-            relative = step["source"]
-            local_files[relative] = sha256_file(
-                inputs_build.require_file(inputs_build.root_source(relative))
-            )
-        for relative in recipe["patches"]:
-            local_files[relative] = sha256_file(
-                inputs_build.require_file(inputs_build.root_source(relative))
-            )
-        upstream: dict[str, Any] = {
-            "original": asdict(
-                resolve_source_record(recipe["source_lock"], sources.get(recipe["source_lock"]))
-            ),
-            "commit": commit,
-            "members": members,
-        }
-    elif recipe["type"] == "cc-libusb":
-        for relative in (
-            recipe["source"],
-            "lib/fplinux-shared/fplinux-cli.c",
-            "include/fplinux/fplinux-cli.h",
-        ):
-            local_files[relative] = sha256_file(
-                inputs_build.require_file(inputs_build.root_source(relative))
-            )
-        upstream = {}
-    else:
+    if recipe["type"] != "make-archive":
         fail(f"unsupported host recipe type: {recipe['type']}")
+    source_lock = sources_build.source_lock_entry(sources, recipe["source_lock"])
+    commit = source_lock.get("commit")
+    hashes = source_lock.get("files")
+    if not isinstance(commit, str) or not commit:
+        fail(f"host source {recipe['source_lock']} commit must be a non-empty string")
+    if not isinstance(hashes, dict):
+        fail(f"host source {recipe['source_lock']} files table is missing")
+    archive_url = source_lock.get("archive_url")
+    if not isinstance(archive_url, str) or not archive_url.startswith("https://"):
+        fail("source URL must be a non-empty HTTPS URL")
+    sha256_value(source_lock.get("archive_sha256"), "host source archive")
+    members = {
+        item["path"]: sha256_value(hashes.get(item["digest_key"]), f"host member {item['path']}")
+        for item in recipe["members"]
+    }
+    local_files: dict[str, str] = {}
+    for step in recipe["copies"]:
+        relative = step["source"]
+        local_files[relative] = sha256_file(
+            inputs_build.require_file(inputs_build.root_source(relative))
+        )
+    for relative in recipe["patches"]:
+        local_files[relative] = sha256_file(
+            inputs_build.require_file(inputs_build.root_source(relative))
+        )
+    upstream = {
+        "original": asdict(
+            resolve_source_record(recipe["source_lock"], sources.get(recipe["source_lock"]))
+        ),
+        "commit": commit,
+        "members": members,
+    }
 
     implementation = {
         path.name: sha256_file(path)
@@ -340,12 +282,7 @@ def build_host_tools(
             result[recipe["name"]] = cached
             continue
         process_build.log_message(f"Host tool {recipe['name']}: building")
-        if recipe["type"] == "make-archive":
-            built = build_make_host_tool(sources, recipe, source_work, output)
-        elif recipe["type"] == "cc-libusb":
-            built = build_cc_libusb_tool(recipe, output)
-        else:
-            fail(f"unsupported host recipe type: {recipe['type']}")
+        built = build_make_host_tool(sources, recipe, source_work, output)
         _verify_static_host_binary(built)
         _publish_host_tool(slot, recipe_digest, built)
         result[recipe["name"]] = built

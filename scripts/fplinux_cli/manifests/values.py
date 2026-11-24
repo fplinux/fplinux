@@ -124,17 +124,12 @@ def path_steps(value: object, name: str) -> list[dict[str, str]]:
     return result
 
 
-def validate_usb(value: object, name: str, *, interface_fields: bool = False) -> dict[str, Any]:
+def validate_usb(value: object, name: str) -> dict[str, Any]:
     """Validate USB identity and timeout metadata."""
-    base_fields = {"vendor_id", "product_id", "wait_seconds"}
-    fields = base_fields | ({"keyboard_interface"} if interface_fields else set())
-    table = exact_table(value, fields, name)
+    table = exact_table(value, {"vendor_id", "product_id", "wait_seconds"}, name)
     integer_value(table.get("vendor_id"), f"{name} vendor_id", bounds=(0, 0xFFFF))
     integer_value(table.get("product_id"), f"{name} product_id", bounds=(0, 0xFFFF))
     integer_value(table.get("wait_seconds"), f"{name} wait_seconds", bounds=(1, 3600))
-    for field in ("keyboard_interface",):
-        if field in table:
-            integer_value(table[field], f"{name} {field}", bounds=(0, 255))
     return table
 
 

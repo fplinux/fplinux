@@ -141,7 +141,6 @@ def bridge_runtime() -> dict[str, Any]:
         "host_tools": {
             "loader": "host/spd_dump",
             "bridge": "host/libc_server",
-            "keyboard": "host/fplinux-usb-keyboard",
         },
         "adapter": adapter_data(),
         "image": "image/ramboot.bin",

@@ -37,10 +37,6 @@
     "status": "verified",
     "note": ""
   },
-  "host-keyboard-bridge": {
-    "status": "untested",
-    "note": ""
-  },
   "cpu-clock-reporting": {
     "status": "verified",
     "note": ""

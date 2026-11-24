@@ -33,7 +33,9 @@ def native_host_compiler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("FPLINUX_ENVIRONMENT_RECIPE", "1" * 64)
     monkeypatch.setenv("FPLINUX_ENVIRONMENT_CONTENT", "2" * 64)
 
-    def binary(recipe: dict[str, Any], output: Path) -> Path:
+    def make_binary(
+        _sources: dict[str, Any], recipe: dict[str, Any], _work: Path, output: Path
+    ) -> Path:
         name: str = recipe["name"]
         contents = bytearray(64)
         contents[:6] = b"\x7fELF\x02\x01"
@@ -44,17 +46,11 @@ def native_host_compiler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         destination.chmod(0o755)
         return destination
 
-    def make_binary(
-        _sources: dict[str, Any], recipe: dict[str, Any], _work: Path, output: Path
-    ) -> Path:
-        return binary(recipe, output)
-
     def inspect(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         assert command[:2] == ["readelf", "-dW"]
         return subprocess.CompletedProcess(command, 0, "No dynamic section\n", "")
 
     monkeypatch.setattr(host, "build_make_host_tool", make_binary)
-    monkeypatch.setattr(host, "build_cc_libusb_tool", binary)
     monkeypatch.setattr(subprocess, "run", inspect)
 
 
@@ -65,17 +61,17 @@ def native_host_compiler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         (
             "nokia-ta1618",
             None,
-            {"spd_dump", "libc_server", "fplinux-usb-keyboard"},
+            {"spd_dump", "libc_server"},
         ),
         (
             "nokia-110-4g",
             None,
-            {"spd_dump", "libc_server", "fplinux-usb-keyboard"},
+            {"spd_dump", "libc_server"},
         ),
         (
             "bq-2830l-tank-connect-max",
             "platforms/ums9117/host/nand_ecc.py",
-            {"spd_dump", "libc_server", "fplinux-usb-keyboard", "ums9117-nand-ecc"},
+            {"spd_dump", "libc_server", "ums9117-nand-ecc"},
         ),
     ],
 )

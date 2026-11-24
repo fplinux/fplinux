@@ -262,8 +262,6 @@ cleanup() {
 	if [ -d "$gadget" ]; then
 		printf '\n' >"$gadget/UDC" 2>/dev/null || :
 		/sbin/ifconfig usb0 down 2>/dev/null || :
-		[ ! -L "$configuration/gser.keyboard" ] ||
-			rm -f -- "$configuration/gser.keyboard"
 		[ ! -L "$configuration/ncm.usb0" ] ||
 			rm -f -- "$configuration/ncm.usb0"
 		[ ! -L "$configuration/rndis.usb0" ] ||
@@ -273,8 +271,6 @@ cleanup() {
 			rmdir "$gadget/functions/ncm.usb0" 2>/dev/null || :
 		[ ! -d "$gadget/functions/rndis.usb0" ] ||
 			rmdir "$gadget/functions/rndis.usb0" 2>/dev/null || :
-		[ ! -d "$gadget/functions/gser.keyboard" ] ||
-			rmdir "$gadget/functions/gser.keyboard" 2>/dev/null || :
 		[ ! -d "$configuration/strings/0x409" ] ||
 			rmdir "$configuration/strings/0x409" 2>/dev/null || :
 		[ ! -d "$configuration" ] || rmdir "$configuration" 2>/dev/null || :
@@ -308,11 +304,9 @@ start_gadget() {
 		card_access_provisioned || return 0
 		identity_file=$card_access_dir/device-id
 		network_file=$card_access_dir/usb-network
-		keyboard_enabled=0
 	else
 		identity_file=$session_node/fplinux,session-id
 		network_file=$session_node/fplinux,usb-session
-		keyboard_enabled=1
 	fi
 
 	mkdir -p /run
@@ -365,22 +359,10 @@ start_gadget() {
 	printf '2\n' >"$configuration/MaxPower"
 	mkdir "$configuration/strings/0x409"
 
-	stage=create_functions
-	if [ "$keyboard_enabled" -eq 1 ]; then
-		mkdir "$gadget/functions/gser.keyboard"
-	fi
+	stage=create_network_function
 	create_usb_network_function "$gadget" "$configuration" "$usb_transport" \
-		"$device_mac" "$host_mac" "$keyboard_enabled"
+		"$device_mac" "$host_mac"
 
-	stage=link_functions
-	link_usb_functions "$gadget" "$configuration" "$usb_transport" "$keyboard_enabled"
-
-	stage=verify_prebind
-	if [ "$keyboard_enabled" -eq 1 ]; then
-		if [ ! -c /dev/ttyGS0 ] || [ -e /dev/ttyGS1 ]; then
-			return 1
-		fi
-	fi
 	stage=verify_forwarding
 	verify_usb_forwarding /proc/sys/net/ipv4/ip_forward
 	stage=find_udc
@@ -422,11 +404,7 @@ start_gadget() {
 		/sbin/ifconfig usb0
 		/sbin/route -n
 	} >>"$log"
-	if [ "$keyboard_enabled" -eq 1 ]; then
-		report 6 "READY udc=$udc keyboard=/dev/ttyGS0 network=usb0"
-	else
-		report 6 "READY udc=$udc network=usb0"
-	fi
+	report 6 "READY udc=$udc network=usb0"
 	created=0
 	runtime_created=0
 	trap - EXIT HUP INT TERM

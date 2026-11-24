@@ -39,7 +39,11 @@ class HostRecipeTests:
 
     @pytest.mark.parametrize("owner", [downloads, manifest_values], ids=("transfer", "sha"))
     def test_host_receipt_misses_after_a_download_owner_changes(
-        self, owner: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        archive_recipe: dict[str, Any],
+        owner: ModuleType,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         """Owner edits revoke a saved binary while unrelated documentation keeps it reusable."""
         assert owner.__file__ is not None
@@ -50,22 +54,23 @@ class HostRecipeTests:
         monkeypatch.setattr(common, "ROOT", tmp_path)
         monkeypatch.setenv("FPLINUX_ENVIRONMENT_RECIPE", "1" * 64)
         monkeypatch.setenv("FPLINUX_ENVIRONMENT_CONTENT", "2" * 64)
-        for relative in (
-            "loader.c",
-            "lib/fplinux-shared/fplinux-cli.c",
-            "include/fplinux/fplinux-cli.h",
-        ):
+        for relative in ("platforms/demo/local-input.h", "platforms/demo/local.patch"):
             path = tmp_path / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"host input\n")
-        recipe = {
-            "type": "cc-libusb",
-            "name": "loader",
-            "source": "loader.c",
-            "self_test": False,
+        recipe = {**archive_recipe, "self_test": False}
+        sources = {
+            "bridge-source": {
+                "version": "a" * 40,
+                "name": "bridge.tar.gz",
+                "url": "https://example.invalid/bridge.tar.gz",
+                "algorithm": "sha256",
+                "checksum": "c" * 64,
+                "files": {"bridge_c_sha256": "d" * 64},
+            }
         }
         baseline = host_build._host_tool_recipe(  # noqa: SLF001 -- real receipt identity.
-            {}, recipe
+            sources, recipe
         )
 
         # ELF inspection is external; this fixture tests receipt reuse, without compilation.
@@ -89,7 +94,7 @@ class HostRecipeTests:
             assert cached.read_bytes() == bytes(header)
             (tmp_path / "README.md").write_bytes(b"unrelated documentation\n")
             unrelated = host_build._host_tool_recipe(  # noqa: SLF001 -- real receipt identity.
-                {}, recipe
+                sources, recipe
             )
             reused = host_build._cached_host_tool(  # noqa: SLF001 -- real cache admission.
                 slot, unrelated, recipe, output
@@ -97,7 +102,7 @@ class HostRecipeTests:
             assert reused is not None
             captured_owner.write_bytes(captured_owner.read_bytes() + b"\n# changed owner\n")
             changed = host_build._host_tool_recipe(  # noqa: SLF001 -- real receipt identity.
-                {}, recipe
+                sources, recipe
             )
             missed = host_build._cached_host_tool(  # noqa: SLF001 -- real cache admission.
                 slot, changed, recipe, output

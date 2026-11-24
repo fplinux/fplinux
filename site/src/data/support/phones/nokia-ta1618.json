@@ -37,10 +37,6 @@
     "status": "verified",
     "note": "RAM and a writable mounted microSD are valid destinations."
   },
-  "host-keyboard-bridge": {
-    "status": "verified",
-    "note": ""
-  },
   "cpu-clock-reporting": {
     "status": "verified",
     "note": ""

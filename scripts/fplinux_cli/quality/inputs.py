@@ -264,26 +264,13 @@ def _c_scope_paths(snapshot: WorkspaceSnapshot) -> set[str]:
 
     for file in snapshot.files:
         path = PurePath(file.path)
-        if len(path.parts) != 3 or (path.parts[0], path.name) not in {
-            ("targets", "target.toml"),
-            ("platforms", "platform.toml"),
-        }:
+        if len(path.parts) != 3 or (path.parts[0], path.name) != ("targets", "target.toml"):
             continue
         try:
             manifest = tomllib.loads(file.contents.decode("utf-8"))
         except UnicodeDecodeError, tomllib.TOMLDecodeError:
             continue
-        if path.parts[0] == "targets":
-            selected.update(_display_manifest_sources(manifest.get("display"), base=path.parent))
-            continue
-        tools = manifest.get("host", {}).get("tools", [])
-        if not isinstance(tools, list):
-            continue
-        for recipe in tools:
-            if isinstance(recipe, dict) and recipe.get("type") == "cc-libusb":
-                source = recipe.get("source")
-                if isinstance(source, str) and source in by_path:
-                    selected.add(source)
+        selected.update(_display_manifest_sources(manifest.get("display"), base=path.parent))
 
     pending = list(selected)
     while pending:

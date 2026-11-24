@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Exercise installed-card USB and SSH scripts inside an isolated root filesystem."""
+"""Exercise phone USB and SSH scripts inside an isolated root filesystem."""
 
 from __future__ import annotations
 
@@ -148,11 +148,20 @@ def test_dhcp_service_invokes_the_server_in_the_foreground(card_root: Path) -> N
     assert result.stdout == "foreground DHCP started\n"
 
 
+@pytest.mark.parametrize("boot", ["ram", "card"])
 @pytest.mark.parametrize("transport", ["ncm", "rndis"])
-def test_installed_card_configures_network_without_a_usb_host_or_keyboard(
-    card_root: Path, transport: str
+def test_boot_configures_only_the_selected_usb_network(
+    card_root: Path, boot: str, transport: str
 ) -> None:
-    provision_card(card_root, transport.encode("ascii"))
+    if boot == "card":
+        provision_card(card_root, transport.encode("ascii"))
+    else:
+        (card_root / "proc/device-tree/chosen/fplinux,boot-entry").unlink()
+        session = card_root / "proc/device-tree/fplinux-session"
+        session.mkdir()
+        (session / "fplinux,session-id").write_bytes(bytes(range(32)))
+        network = NETWORK + f"transport={transport}\n".encode("ascii")
+        (session / "fplinux,usb-session").write_bytes(network.ljust(256, b"\0"))
 
     result = run_entry(card_root, "/usr/libexec/fplinux/usb-gadget", "start")
 
@@ -160,12 +169,14 @@ def test_installed_card_configures_network_without_a_usb_host_or_keyboard(
     assert result.returncode == 0, log
     gadget = card_root / "sys/kernel/config/usb_gadget/fplinux"
     assert (gadget / "UDC").read_text() == "controller\n"
+    assert (gadget / "idVendor").read_text() == "0x0525\n"
+    assert (gadget / "idProduct").read_text() == "0xa4a6\n"
     assert (gadget / "strings/0x409/serialnumber").read_text() == (
         "630dcd2966c4336691125448bbb25b4f\n"
     )
     assert list((gadget / "functions").iterdir()) == [gadget / f"functions/{transport}.usb0"]
-    assert (gadget / f"configs/c.1/{transport}.usb0").is_symlink()
-    assert not (gadget / "configs/c.1/gser.keyboard").is_symlink()
+    config = gadget / "configs/c.1"
+    assert [path.name for path in config.iterdir() if path.is_symlink()] == [f"{transport}.usb0"]
     assert (card_root / "run/ifconfig").read_text().splitlines() == [
         "usb0 172.19.45.6 netmask 255.255.255.252 broadcast 172.19.45.7 up",
         "usb0",

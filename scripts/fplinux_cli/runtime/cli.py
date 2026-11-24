@@ -66,7 +66,6 @@ def add_session_commands(
     *,
     targets: Collection[str] | None,
     profile_type: Callable[[str], str] | None = None,
-    keyboard: bool = False,
 ) -> tuple[argparse.ArgumentParser, argparse.ArgumentParser, argparse.ArgumentParser]:
     """Register the common run/console/verify surface for each terminal entry."""
     run = commands.add_parser(
@@ -108,8 +107,6 @@ def add_session_commands(
         help="use the saved connection without requiring a current build or prepared phone data",
     )
     remote = console.add_mutually_exclusive_group()
-    if keyboard:
-        remote.add_argument("--keyboard", metavar="EVDEV")
     remote.add_argument(
         "--shutdown", action="store_true", help="safely shut down a running microSD system"
     )
@@ -181,11 +178,13 @@ def validate_session_request(
     error = session_selection_error(request, system_card_profile=profile == MICROSD_BOOT_PROFILE)
     if error is not None:
         parser.error(error)
-    if isinstance(request, LiveRequest) and request.card_cid is not None:
-        if profile is not None and profile != MICROSD_BOOT_PROFILE:
-            parser.error("--card selects the microsd-uboot profile")
-        if getattr(options, "keyboard", None) is not None:
-            parser.error("--card cannot be combined with --keyboard")
+    if (
+        isinstance(request, LiveRequest)
+        and request.card_cid is not None
+        and profile is not None
+        and profile != MICROSD_BOOT_PROFILE
+    ):
+        parser.error("--card selects the microsd-uboot profile")
     if (
         isinstance(request, LiveRequest)
         and request.allow_other_build

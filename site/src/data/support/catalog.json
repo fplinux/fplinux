@@ -77,14 +77,6 @@
       "scope": "both"
     },
     {
-      "id": "host-keyboard-bridge",
-      "label": "Host keyboard bridge",
-      "kind": "system",
-      "guide": "use/connect#type-with-your-computers-keyboard",
-      "group": "Display and input",
-      "scope": "both"
-    },
-    {
       "id": "cpu-clock-reporting",
       "label": "CPU clock reporting",
       "kind": "system",

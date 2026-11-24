@@ -420,7 +420,6 @@ COMMON_PACKAGES = (
     "fplinux-settings",
     "fplinux-text-shaping",
     "fplinux-ui",
-    "fplinux-input",
     "fplinux-libdrm",
     "fplinux-libudev",
     "fplinux-libweston",

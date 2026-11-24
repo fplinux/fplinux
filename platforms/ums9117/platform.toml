@@ -528,14 +528,12 @@ wait_seconds = 300
 [runtime.usb.linux_gadget]
 vendor_id = 0x0525
 product_id = 0xa4a6
-keyboard_interface = 0
 wait_seconds = 60
 
 [host]
 [host.runtime_tools]
 loader = "spd_dump"
 bridge = "libc_server"
-keyboard = "fplinux-usb-keyboard"
 
 [[host.tools]]
 type = "make-archive"
@@ -587,12 +585,6 @@ digest_key = "cmd_def_h_sha256"
 [[host.tools.copies]]
 source = "platforms/ums9117/bootstrap/src/fplinux-handoff-protocol.h"
 destination = "fplinux-handoff-protocol.h"
-
-[[host.tools]]
-type = "cc-libusb"
-name = "fplinux-usb-keyboard"
-source = "platforms/ums9117/host/fplinux-usb-keyboard.c"
-self_test = true
 
 # Reads the stock firmware tables for contributor board reports. It
 # uses no libusb symbols; the static link keeps the binary self-contained.

@@ -172,11 +172,6 @@ def _project_runtime(
         runtime["host_tools"] = {
             role: WINDOWS_TOOLS.get(role, f"tools/{Path(relative).name}.exe")
             for role, relative in runtime["host_tools"].items()
-            if role != "keyboard"
-        }
-    else:
-        runtime["host_tools"] = {
-            role: path for role, path in runtime["host_tools"].items() if role != "keyboard"
         }
     native_files = {
         relative
@@ -281,7 +276,6 @@ def project_bundle(  # noqa: PLR0913 -- the host and admitted build inputs stay 
             name
             for name in names
             if not name.startswith(("scripts/fplinux_cli/runtime/windows/", "common/windows/"))
-            and name != "host/fplinux-usb-keyboard"
         }
     else:
         names = {

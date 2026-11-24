@@ -139,11 +139,7 @@ def _native_tool_recipes(platform: str, *, nand_ecc: bool) -> list[dict[str, Any
     """Select the platform's archive tools used by the native Windows runtime."""
     declaration = load_platform(platform)
     selected = runtime_host_tools(declaration, nand_ecc=nand_ecc)
-    return [
-        recipe
-        for recipe in selected_host_tool_recipes(declaration, selected.values())
-        if recipe["type"] == "make-archive"
-    ]
+    return selected_host_tool_recipes(declaration, selected.values())
 
 
 def _build_tools(  # noqa: PLR0913 -- source cache and compile paths are distinct inputs.

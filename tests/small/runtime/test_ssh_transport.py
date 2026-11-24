@@ -139,6 +139,7 @@ class SavedSession:
     state: dict[str, Any]
     current_path: Path
     usb: Path
+    net: Path
 
     def usb_device(
         self,
@@ -173,13 +174,19 @@ def saved_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SavedSessi
     current_path.chmod(0o600)
     usb = tmp_path / "usb"
     usb.mkdir()
+    net = tmp_path / "net"
+    net.mkdir()
 
     def selected_path(value: str | Path) -> Path:
-        return usb if value == "/sys/bus/usb/devices" else Path(value)
+        if value == "/sys/bus/usb/devices":
+            return usb
+        if value == "/sys/class/net":
+            return net
+        return Path(value)
 
     monkeypatch.setattr(ssh_transport, "Path", selected_path)
     monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
-    return SavedSession(root, state, current_path, usb)
+    return SavedSession(root, state, current_path, usb, net)
 
 
 class SavedSessionDiscoveryTests:
@@ -247,6 +254,31 @@ class SavedSessionDiscoveryTests:
         assert saved_session.current_path.read_text(encoding="utf-8") == json.dumps(
             saved_session.state
         )
+
+    def test_saved_session_reconnects_to_usb_ncm(self, saved_session: SavedSession) -> None:
+        """Match the network device by its USB ancestry, driver and session MAC."""
+        device = saved_session.usb_device("1-1")
+        ncm = device / "1-1:1.0"
+        ncm.mkdir()
+        driver = saved_session.usb.parent / "drivers/cdc_ncm"
+        driver.mkdir(parents=True)
+        (ncm / "driver").symlink_to(driver)
+        interface = saved_session.net / "enx020000000001"
+        interface.mkdir()
+        (interface / "device").symlink_to(ncm)
+        (interface / "address").write_text("02:00:00:00:00:01\n")
+        state = {**saved_session.state, "wait_seconds": 5}
+        proof = subprocess.CompletedProcess([], 0, stdout=state["session_id"] + "\n")
+        with (
+            mock.patch.object(ssh_transport, "_network_ready", return_value=True) as ready,
+            mock.patch.object(ssh_transport, "ssh_argv", return_value=["ssh"]),
+            mock.patch.object(subprocess, "run", return_value=proof),
+        ):
+            session = ssh_transport.reacquire_bound_session(state, expected_device_identity=None)
+
+        ready.assert_called_once_with(interface.name, state)
+        assert session["interface"] == interface.name
+        assert session["session_id"] == state["session_id"]
 
     @pytest.mark.parametrize("invalid_state", ["{", '{"unexpected": "value"}'])
     def test_saved_session_rejects_invalid_metadata(

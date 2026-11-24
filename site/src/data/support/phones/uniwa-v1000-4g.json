@@ -35,10 +35,6 @@
     "status": "verified",
     "note": "USB file transfer to RAM, a microSD data card and the writable microSD system root."
   },
-  "host-keyboard-bridge": {
-    "status": "untested",
-    "note": "USB host keyboard input is registered; its use on this target is unverified."
-  },
   "cpu-clock-reporting": {
     "status": "verified",
     "note": "Lower-bound clock estimates in the microSD profile."

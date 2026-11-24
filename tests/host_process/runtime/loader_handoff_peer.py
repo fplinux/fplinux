@@ -57,7 +57,7 @@ def runtime_manifest() -> dict[str, Any]:
         "image": "ramboot.bin",
         "personalization": {},
         "assets": {"fdl1": "fdl1.bin"},
-        "host_tools": {"loader": "ram-tool", "bridge": "ram-tool", "keyboard": "ram-tool"},
+        "host_tools": {"loader": "ram-tool", "bridge": "ram-tool"},
         "adapter": {
             "brightness": 50,
             "rotation": 0,

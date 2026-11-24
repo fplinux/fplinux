@@ -7,7 +7,6 @@
   "usb-networking": "implemented",
   "ssh-access": "implemented",
   "file-transfer": "implemented",
-  "host-keyboard-bridge": "unimplemented",
   "cpu-clock-reporting": "implemented",
   "manual-cpu-frequency-selection": "implemented",
   "ap-dmaengine": "implemented",

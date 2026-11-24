@@ -11,9 +11,6 @@ from pathlib import Path, PurePosixPath
 
 from fplinux_cli.alpine import registration
 from fplinux_cli.common import ROOT, fail
-from fplinux_cli.manifests.paths import discover_targets
-from fplinux_cli.manifests.platforms import load_platform
-from fplinux_cli.manifests.targets import load_target
 from fplinux_cli.quality import source_commands
 from fplinux_cli.quality.scopes import is_project_c_source
 
@@ -65,33 +62,19 @@ def is_shared_aport_source(path: Path, suffixes: frozenset[str]) -> bool:
     )
 
 
-def userspace_c_sources(
-    files: list[Path], *, include_embedded: bool = False
-) -> list[tuple[str, bool]]:
-    """Discover userspace C and whether each source needs libusb."""
-    result: dict[str, bool] = {}
+def userspace_c_sources(files: list[Path], *, include_embedded: bool = False) -> list[str]:
+    """Discover aport userspace C sources."""
+    result: set[str] = set()
     for path in files:
         if (
             is_aport_source(path, APORT_C_SUFFIXES)
             or is_shared_aport_source(path, APORT_C_SUFFIXES)
         ) and (include_embedded or not package_c_is_embedded(path)):
-            result[path.relative_to(ROOT).as_posix()] = False
-
-    platform_names = {load_target(target)["platform"] for target in discover_targets()}
-    for platform_name in sorted(platform_names):
-        platform = load_platform(platform_name)
-        for recipe in platform["host"]["tools"]:
-            if recipe["type"] != "cc-libusb":
-                continue
-            source = recipe["source"]
-            path = ROOT / source
-            if path.suffix != ".c" or path.is_symlink() or not path.is_file():
-                fail(f"cc-libusb source must be a regular C file: {source}")
-            result[source] = True
+            result.add(path.relative_to(ROOT).as_posix())
 
     if not result:
         fail("no userspace C sources were discovered")
-    return sorted(result.items())
+    return sorted(result)
 
 
 def project_c_format_sources(files: list[Path]) -> list[str]:
@@ -101,9 +84,7 @@ def project_c_format_sources(files: list[Path]) -> list[str]:
         for path in files
         if is_project_c_source(path.relative_to(ROOT))
     }
-    sources.update(
-        source for source, _requires_libusb in userspace_c_sources(files, include_embedded=True)
-    )
+    sources.update(userspace_c_sources(files, include_embedded=True))
     return sorted(sources)
 
 
@@ -201,9 +182,7 @@ def userspace_c_include_flags(source: str) -> list[str]:
             }
         )
         flags.extend(flag for directory in directories for flag in ("-I", directory))
-    elif path.parts[:2] in (("lib", "fplinux"), ("lib", "fplinux-shared")) or source == (
-        "platforms/ums9117/host/fplinux-usb-keyboard.c"
-    ):
+    elif path.parts[:2] in (("lib", "fplinux"), ("lib", "fplinux-shared")):
         flags.extend(("-I", "include/fplinux"))
     return flags
 
@@ -220,15 +199,15 @@ def generate_ui_protocol_header(output: Path) -> None:
     source_commands.run(["wayland-scanner", "client-header", str(protocol), str(output)])
 
 
-def run_userspace_analysis(output: Path, sources: list[tuple[str, bool]]) -> None:
+def run_userspace_analysis(output: Path, sources: list[str]) -> None:
     """Run Clang Static Analyzer for every discovered userspace C source."""
     if output.is_symlink() or (output.exists() and not output.is_dir()):
         fail(f"invalid scan-build output path: {output}")
     output.mkdir(parents=True, exist_ok=True)
-    if any(source == _UI_RUNTIME_SOURCE for source, _libusb in sources):
+    if _UI_RUNTIME_SOURCE in sources:
         generate_ui_protocol_header(output / "xdg-shell-client-protocol.h")
     indicator = "alpine/aports/fplinux-session/session-indicator-render.c"
-    if any(source == indicator for source, _libusb in sources):
+    if indicator in sources:
         archives = list(Path("/opt/quality/src/ui-icons").iterdir())
         if len(archives) != 1:
             fail("system indicator requires the single declared icon archive")
@@ -252,7 +231,7 @@ def run_userspace_analysis(output: Path, sources: list[tuple[str, bool]]) -> Non
         (_UI_SCREEN_SOURCE, "fplinux-ui-activity.h", ("--lvgl",)),
     )
     for consumer, header, options in activity_consumers:
-        if not any(source == consumer for source, _libusb in sources):
+        if consumer not in sources:
             continue
         source_commands.run(
             [
@@ -275,11 +254,6 @@ def run_userspace_analysis(output: Path, sources: list[tuple[str, bool]]) -> Non
         "-fno-ident",
         "-c",
     ]
-    needs_libusb = any(libusb for _source, libusb in sources)
-    libusb_flags: list[str] = []
-    if needs_libusb:
-        libusb_flags = pkg_config_cflags("libusb-1.0")
-
     analyzer = [
         "scan-build",
         "--status-bugs",
@@ -288,13 +262,10 @@ def run_userspace_analysis(output: Path, sources: list[tuple[str, bool]]) -> Non
         str(output / "reports"),
         "clang",
     ]
-    for index, (source, requires_libusb) in enumerate(sources):
+    for index, source in enumerate(sources):
         flags = [*common_flags, *userspace_c_include_flags(source)]
         if source in {_UI_RUNTIME_SOURCE, _UI_SCREEN_SOURCE, activity, indicator}:
             flags.extend(("-I", str(output)))
-        if requires_libusb:
-            flags.extend(libusb_flags)
-            flags.append("-pthread")
         source_commands.run(
             [
                 *analyzer,
@@ -306,7 +277,7 @@ def run_userspace_analysis(output: Path, sources: list[tuple[str, bool]]) -> Non
         )
 
 
-def check_userspace_c(sources: list[tuple[str, bool]]) -> None:
+def check_userspace_c(sources: list[str]) -> None:
     """Select persistent check output when the container provides it."""
     persistent = os.environ.get("FPLINUX_SCAN_BUILD_DIR")
     if persistent is None and (log_root := os.environ.get("FPLINUX_LOG_ROOT")) is not None:

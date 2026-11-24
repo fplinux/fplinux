@@ -20,8 +20,8 @@ def test_command_logs_retain_c_reports_after_success_and_failure(
     monkeypatch.delenv("FPLINUX_SCAN_BUILD_DIR", raising=False)
     monkeypatch.setenv("FPLINUX_LOG_ROOT", str(log_root))
 
-    def analyze(output: Path, sources: list[tuple[str, bool]]) -> None:
-        assert sources == [("native.c", False)]
+    def analyze(output: Path, sources: list[str]) -> None:
+        assert sources == ["native.c"]
         output.mkdir(parents=True)
         (output / "report.html").write_text("native analysis evidence\n", encoding="utf-8")
         if failed:
@@ -31,8 +31,8 @@ def test_command_logs_retain_c_reports_after_success_and_failure(
     monkeypatch.setattr(userspace_c, "run_userspace_analysis", analyze)
     if failed:
         with pytest.raises(RuntimeError, match="native analyzer reported a defect"):
-            userspace_c.check_userspace_c([("native.c", False)])
+            userspace_c.check_userspace_c(["native.c"])
     else:
-        userspace_c.check_userspace_c([("native.c", False)])
+        userspace_c.check_userspace_c(["native.c"])
 
     assert (log_root / "c-analysis/report.html").read_bytes() == b"native analysis evidence\n"

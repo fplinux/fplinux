@@ -35,10 +35,6 @@
     "status": "verified",
     "note": "USB upload and download work with RAM, FAT32 and ext4 data-card files in the RAM profile."
   },
-  "host-keyboard-bridge": {
-    "status": "untested",
-    "note": ""
-  },
   "cpu-clock-reporting": {
     "status": "verified",
     "note": "The selected 768 MHz and 1 GHz frequencies can be read back in the microSD profile."

@@ -241,9 +241,6 @@ class WorkspaceSnapshotTests:
         target_copy = write("targets/phone/kernel/copy.c")
         platform_patch = write("shared/platform.patch")
         bootstrap_patch = write("patches/bootstrap.patch")
-        host_tool = write("tools/loader.c")
-        host_cli_source = write("lib/fplinux-shared/fplinux-cli.c")
-        host_cli_header = write("include/fplinux/fplinux-cli.h")
         host_input = write("tools/local-input.h")
         host_patch = write("tools/local.patch")
         loader_events = write("scripts/fplinux_cli/runtime/events.py")
@@ -304,9 +301,8 @@ class WorkspaceSnapshotTests:
                 "patches": ["patches/bootstrap.patch"],
             },
             "host": {
-                "runtime_tools": {"keyboard": "keyboard", "loader": "loader"},
+                "runtime_tools": {"loader": "loader"},
                 "tools": [
-                    {"name": "keyboard", "type": "cc-libusb", "source": "tools/loader.c"},
                     {
                         "name": "loader",
                         "type": "make-archive",
@@ -381,9 +377,6 @@ class WorkspaceSnapshotTests:
                 target_copy,
                 platform_patch,
                 bootstrap_patch,
-                host_tool,
-                host_cli_source,
-                host_cli_header,
                 host_input,
                 host_patch,
                 loader_events,

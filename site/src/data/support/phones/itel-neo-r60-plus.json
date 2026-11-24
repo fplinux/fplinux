@@ -36,10 +36,6 @@
     "status": "untested",
     "note": "File transfer has not been tested on this phone."
   },
-  "host-keyboard-bridge": {
-    "status": "untested",
-    "note": "Host keyboard input has not been tested on this phone."
-  },
   "cpu-clock-reporting": {
     "status": "untested",
     "note": "CPU clock reporting has not been tested on this phone."

@@ -11,7 +11,6 @@ from fplinux_cli.common import fail
 from fplinux_cli.data_paths import data_root
 from fplinux_cli.environment import definition
 from fplinux_cli.environment import state as environment_states
-from fplinux_cli.manifests import targets
 from fplinux_cli.manifests.paths import discover_profiles, normalize_profile
 from fplinux_cli.manifests.values import TARGET_NAME
 from fplinux_cli.runtime import bundle_session as runtime_bundle_session
@@ -19,7 +18,6 @@ from fplinux_cli.runtime import live
 from fplinux_cli.runtime.bundle import MICROSD_BOOT_PROFILE, admit_bundle
 from fplinux_cli.runtime.cli import transfer_request
 from fplinux_cli.runtime.data_paths import checkout_runtime_root
-from fplinux_cli.runtime.keyboard import forward_keyboard, resolve_keyboard_target
 from fplinux_cli.runtime.operations import LiveRequest, SelectedConnection, execute_operation
 from fplinux_cli.workspace import build_inputs as workspaces
 
@@ -86,7 +84,6 @@ def console_target(  # noqa: PLR0913 -- public CLI modes remain explicit.
     *,
     profile: str | None = None,
     build_type: str = "release",
-    keyboard: str | None,
     exec_command: str | None,
     upload: list[str] | None,
     pull: list[str] | None,
@@ -96,28 +93,7 @@ def console_target(  # noqa: PLR0913 -- public CLI modes remain explicit.
     shutdown: bool = False,
     card_cid: str | None = None,
 ) -> None:
-    """Use the authenticated phone or forward one evdev keyboard over USB."""
-    if keyboard is not None:
-        if card_cid is not None:
-            fail("--card cannot be combined with --keyboard")
-        target = resolve_keyboard_target(target)
-        bundle = None
-        if not allow_other_build:
-            bundle, _ = runtime_bundle_session.resolve_target_bundle(
-                target, profile, build_type=build_type
-            )
-        config = targets.load_target(target, profile, build_type=build_type)
-        forward_keyboard(
-            bundle,
-            target,
-            config,
-            keyboard,
-            profile=profile,
-            phone_data=phone_data,
-            build_type=build_type,
-            allow_other_build=allow_other_build,
-        )
-        return
+    """Use the authenticated phone's remote console."""
     _console(
         target,
         profile=profile,

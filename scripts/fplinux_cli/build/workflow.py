@@ -72,11 +72,10 @@ def prepare_host_tool(  # noqa: PLR0913 -- tool identity, output, reporting and 
         )
         if recipe is None:
             fail(f"platform host tool is not declared: {platform}: {tool}")
-        if recipe["type"] == "make-archive":
-            with reporter.stage("host-tool-inputs"):
-                resolve_source(workspace, recipe["source_lock"]).acquire(
-                    cache, offline=True, setup_command=f"./fplinux setup {target}"
-                )
+        with reporter.stage("host-tool-inputs"):
+            resolve_source(workspace, recipe["source_lock"]).acquire(
+                cache, offline=True, setup_command=f"./fplinux setup {target}"
+            )
         container_logs = ensure_build_directory(reporter.root / "host-tools")
         log_environment = reporter.container_environment("/logs")
         log_environment["FPLINUX_LOG_DISPLAY_ROOT"] += "/host-tools"

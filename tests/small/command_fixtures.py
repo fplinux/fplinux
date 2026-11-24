@@ -104,10 +104,10 @@ class CommandBundleContext:
         runtime = path / "fplinux.py"
         runtime.write_text("#!/usr/bin/env python3.14\n", encoding="utf-8")
         runtime.chmod(0o755)
-        client = path / "host/fplinux-usb-keyboard"
-        client.parent.mkdir()
-        client.write_text("keyboard client\n", encoding="utf-8")
-        client.chmod(0o755)
+        loader = path / "host/spd_dump"
+        loader.parent.mkdir()
+        loader.write_text("phone loader\n", encoding="utf-8")
+        loader.chmod(0o755)
         (path / "runtime-manifest.json").write_bytes(canonical_json_bytes({"adapter": {}}))
         (path / BUILD_MANIFEST_NAME).write_bytes(
             canonical_json_bytes(
