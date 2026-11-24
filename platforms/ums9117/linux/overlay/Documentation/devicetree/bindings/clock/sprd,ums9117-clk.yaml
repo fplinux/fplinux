@@ -16,9 +16,9 @@ description: |
   provider owns the three-bit SDIO0 selector, selects its 195 MHz source and
   restores the previous selector value when unprepared. It does not change the
   source PLL. The SDIO1 provider owns its three-bit selector while prepared,
-  selects the 26 MHz input's 13 MHz output, and restores the prior selector
-  when unprepared. The sensor provider selects and divides an inherited 48 MHz
-  source, enables the sensor gate while prepared, and restores the prior
+  selects a divided output of the 26 MHz or 384 MHz source and restores the
+  prior selector when unprepared. The sensor provider selects and divides an
+  inherited 48 MHz source, enables the sensor gate while prepared, and restores the prior
   selector, divider and gate state when unprepared. It does not control the
   inherited source. The clock indices are defined in
   dt-bindings/clock/sprd,ums9117-clk.h.
@@ -58,6 +58,15 @@ allOf:
         clocks: false
         clock-names: false
 
+  - if:
+      not:
+        properties:
+          compatible:
+            const: sprd,ums9117-ap-sdio1-clk
+    then:
+      properties:
+        clock-frequency: false
+
 properties:
   compatible:
     enum:
@@ -85,6 +94,12 @@ properties:
 
   clock-names:
     const: source
+
+  clock-frequency:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: SDIO1 controller input rate after the source divider.
+    enum: [13000000, 192000000]
+    default: 13000000
 
   "#clock-cells":
     const: 1

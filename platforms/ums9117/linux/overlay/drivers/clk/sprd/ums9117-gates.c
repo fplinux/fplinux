@@ -7,6 +7,7 @@
 #include <linux/errno.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/platform_device.h>
 
@@ -20,7 +21,9 @@
 #define UMS9117_SDIO0_SELECTOR_RPLL_390M 4
 #define UMS9117_SDIO0_RATE_HZ 195000000UL
 #define UMS9117_SDIO1_SELECTOR_26M 1
-#define UMS9117_SDIO1_RATE_HZ 13000000UL
+#define UMS9117_SDIO1_SELECTOR_384M 3
+#define UMS9117_SDIO1_RATE_13M 13000000U
+#define UMS9117_SDIO1_RATE_192M 192000000U
 #define UMS9117_SENSOR_SOURCE_RATE_HZ 48000000UL
 #define UMS9117_SENSOR_CFG_MASK (GENMASK(9, 8) | GENMASK(1, 0))
 #define UMS9117_SENSOR_SOURCE_48M 1
@@ -247,9 +250,37 @@ static struct ums9117_sdio_clk sdio1_clk = {
 					      CLK_GET_RATE_NOCACHE),
 	},
 	.controller = "SDIO1",
-	.selector = UMS9117_SDIO1_SELECTOR_26M,
-	.rate_hz = UMS9117_SDIO1_RATE_HZ,
 };
+
+static int ums9117_sdio1_clk_configure(struct device *dev)
+{
+	u32 rate = UMS9117_SDIO1_RATE_13M;
+	int ret;
+
+	if (of_property_present(dev->of_node, "clock-frequency")) {
+		ret = of_property_read_u32(dev->of_node, "clock-frequency",
+					   &rate);
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "invalid SDIO1 clock-frequency\n");
+	}
+
+	switch (rate) {
+	case UMS9117_SDIO1_RATE_13M:
+		sdio1_clk.selector = UMS9117_SDIO1_SELECTOR_26M;
+		break;
+	case UMS9117_SDIO1_RATE_192M:
+		sdio1_clk.selector = UMS9117_SDIO1_SELECTOR_384M;
+		break;
+	default:
+		return dev_err_probe(dev, -EINVAL,
+				     "unsupported SDIO1 source rate %u Hz\n",
+				     rate);
+	}
+	sdio1_clk.rate_hz = rate;
+	sdio1_clk.dev = dev;
+	return 0;
+}
 
 static struct ums9117_sensor_clk *hw_to_ums9117_sensor_clk(struct clk_hw *hw)
 {
@@ -596,8 +627,11 @@ static int ums9117_clk_probe(struct platform_device *pdev)
 	}
 	if (desc == &ums9117_ap_clk_desc)
 		sdio0_clk.dev = &pdev->dev;
-	if (desc == &ums9117_ap_sdio1_clk_desc)
-		sdio1_clk.dev = &pdev->dev;
+	if (desc == &ums9117_ap_sdio1_clk_desc) {
+		ret = ums9117_sdio1_clk_configure(&pdev->dev);
+		if (ret)
+			return ret;
+	}
 
 	return sprd_clk_probe(&pdev->dev, desc->hw_clks);
 }

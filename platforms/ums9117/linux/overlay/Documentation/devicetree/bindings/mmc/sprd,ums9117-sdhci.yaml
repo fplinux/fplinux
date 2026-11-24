@@ -15,7 +15,8 @@ description: The UMS9117 controllers implement the SDHCI 4.10 register layout in
   require GPIO card-detect interrupts owned by the EIC provider. A card kept installed
   throughout the powered session may instead be probed at host startup.
   The SDIO1 role serves a fixed device whose power and control signals are
-  owned by its parent. It uses a 13 MHz functional source and does not support
+  owned by its parent. The clock provider selects a 13 MHz or 192 MHz
+  controller input. The host does not support
   SDIO function interrupts.
 
 allOf:
@@ -45,7 +46,7 @@ allOf:
     else:
       properties:
         max-frequency:
-          maximum: 13000000
+          maximum: 48000000
         vmmc-supply: false
         vqmmc-supply: false
         no-sdio: false

@@ -24,10 +24,14 @@
 	};
 };
 
+&radio_sdio1_clk {
+	clock-frequency = <192000000>;
+};
+
 &radio_sdio1 {
-	bus-width = <1>;
+	bus-width = <4>;
 	keep-power-in-suspend;
-	max-frequency = <13000000>;
+	max-frequency = <48000000>;
 	no-1-8-v;
 	no-mmc;
 	no-sd;
