@@ -118,7 +118,6 @@ BLUETOOTH_OPP_SOURCES = (
     "lib/fplinux-shared/fplinux-bluetooth-opp.c",
     "include/fplinux/fplinux-bluetooth-opp.h",
 )
-INPUT_DEVICE_SOURCES = ("include/fplinux/fplinux-input-device.h",)
 KEYPAD_CODE_SOURCES = ("include/fplinux/fplinux-keypad.h",)
 KEYPAD_LIGHT_SOURCES = (
     "lib/fplinux-shared/fplinux-keypad-light.c",
@@ -134,10 +133,6 @@ CLOCK_SOURCES = (
 CLOCK_FACE_SOURCES = (
     "lib/fplinux-shared/clock-face.c",
     "include/fplinux/clock-face.h",
-)
-INPUT_SESSION_SOURCES = (
-    "lib/fplinux-shared/fplinux-input-session.c",
-    "include/fplinux/fplinux-input-session.h",
 )
 SHARED_APORT_SOURCES = {
     "fplinux-audiod": (
@@ -324,14 +319,6 @@ SHARED_APORT_SOURCES = {
         "include/fplinux/fplinux-volumes.h",
         "include/fplinux/fplinux-storage.h",
     ),
-    "fplinux-tyrquake": (
-        *DRM_SESSION_SOURCES,
-        *GPU_OUTPUT_SOURCES,
-        *CLI_SOURCES,
-        *INPUT_DEVICE_SOURCES,
-        *KEYPAD_CODE_SOURCES,
-        *INPUT_SESSION_SOURCES,
-    ),
     "fplinux-ui": (
         *UTF8_SOURCES,
         "include/fplinux/fplinux-activity.h",
@@ -493,7 +480,6 @@ LOCAL_BUILD_DEPENDENCIES = {
         "fplinux-libtsm",
         "fplinux-libxkbcommon",
     ),
-    "fplinux-tyrquake": ("fplinux-libdrm", "fplinux-mesa-headers"),
     "fplinux-ui": (
         "fplinux-lvgl",
         "fplinux-wayland",
@@ -523,7 +509,6 @@ SUBPACKAGE_APORTS = {
     "fplinux-session-openrc": "fplinux-session",
     "fplinux-showcase-gpu": "fplinux-showcase",
     "fplinux-text-shaping-dev": "fplinux-text-shaping",
-    "fplinux-tyrquake-gpu": "fplinux-tyrquake",
     "fplinux-ui-dev": "fplinux-ui",
     "fplinux-wayland-cursor": "fplinux-wayland",
     "fplinux-wayland-dev": "fplinux-wayland",

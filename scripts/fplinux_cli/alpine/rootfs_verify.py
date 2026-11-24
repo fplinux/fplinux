@@ -178,9 +178,6 @@ def _verify_alpine_rootfs(
         )
     if "fplinux-cpuclock" in packages:
         owners["/usr/bin/fplinux-cpuclock"] = "fplinux-cpuclock"
-    if "fplinux-tyrquake" in packages:
-        owners["/usr/bin/quake"] = "fplinux-tyrquake"
-        owners["/usr/bin/tyr-quake"] = "fplinux-tyrquake"
     if "fplinux-usb-gadget" in packages:
         owners.update(
             {

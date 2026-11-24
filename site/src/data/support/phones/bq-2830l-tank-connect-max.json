@@ -201,10 +201,6 @@
     "status": "untested",
     "note": "Application use on this phone is unverified."
   },
-  "tyrquake": {
-    "status": "untested",
-    "note": ""
-  },
   "built-in-microphone": {
     "stock": "available",
     "hardware": "present",

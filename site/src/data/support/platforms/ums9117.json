@@ -42,7 +42,6 @@
   "suspend": "implemented",
   "reboot": "unimplemented",
   "fplinux-armada": "implemented",
-  "tyrquake": "implemented",
   "built-in-microphone": "implemented",
   "headset-microphone": "implemented",
   "automatic-audio-routing": "implemented",

@@ -206,10 +206,6 @@
     "status": "unsupported",
     "note": "No force-feedback device is enabled."
   },
-  "tyrquake": {
-    "status": "partial",
-    "note": "Game data can use RAM or ext4 microSD storage; phone gameplay controls are supported."
-  },
   "built-in-microphone": {
     "stock": "available",
     "hardware": "present",

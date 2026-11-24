@@ -101,12 +101,6 @@ SPDX-FileCopyrightText = ["2020-2026 Paweł Kuna", "2026 FPLinux contributors"]
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
-path = "alpine/aports/fplinux-tyrquake/*.patch"
-precedence = "override"
-SPDX-FileCopyrightText = "2026 FPLinux contributors"
-SPDX-License-Identifier = "GPL-2.0-or-later"
-
-[[annotations]]
 path = "alpine/aports/fplinux-libudev/*.patch"
 precedence = "override"
 SPDX-FileCopyrightText = "2026 FPLinux contributors"

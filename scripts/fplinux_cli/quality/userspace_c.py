@@ -154,8 +154,6 @@ def userspace_c_include_flags(source: str) -> list[str]:
         }
     ):
         flags.extend(pkg_config_cflags("dbus-1"))
-    if source == "lib/fplinux-shared/fplinux-input-session.c":
-        flags.extend(pkg_config_cflags("libevdev"))
     shared = registration.SHARED_APORT_SOURCES.get(path.parent.name, ())
     uses_gpu = (
         source in registration.GPU_OUTPUT_SOURCES

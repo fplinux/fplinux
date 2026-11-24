@@ -7,7 +7,7 @@ import Figure from "../../../components/Figure.astro";
 import KeypadCodes from "../../../assets/diagrams/keypad-codes.svg";
 import Key from "../../../components/Key.astro";
 
-The graphical session receives the phone keypad, keyboards and mice through Weston and libinput. Wayland applications receive input from the compositor; direct-display tools use the raw input session described below. This page defines both boundaries and the keyboard layout package contract. See [Phone interface](/fplinux/use/session/) for user controls and [Terminal](/fplinux/use/terminal/) for shell input.
+The graphical session receives the phone keypad, keyboards and mice through Weston and libinput. Wayland applications receive input from the compositor. This page defines the Wayland input boundary and the keyboard layout package contract. See [Phone interface](/fplinux/use/session/) for user controls and [Terminal](/fplinux/use/terminal/) for shell input.
 
 ## Devices
 
@@ -49,25 +49,6 @@ The shared runtime repeats accepted navigation and text editing in Lists, Forms,
 A Canvas selects its repeat policy with `fplinux_ui_canvas_set_key_repeat()`: `FPLINUX_UI_CANVAS_REPEAT_NONE` is the default; `FPLINUX_UI_CANVAS_REPEAT_NAVIGATION` repeats arrow keys without Ctrl or Alt; `FPLINUX_UI_CANVAS_REPEAT_KEYMAP` also allows repeatable keyboard text, as Terminal needs. A catalog uses navigation-only repetition so holding Enter cannot first open it and then launch an application. Leave repetition disabled for a physical-key tester or a drawing control that needs only the original presses and releases.
 
 Use `fplinux_ui_navigate()` to open a child page from a high-level Options command. The shared screen stack retains the originating menu's selection and scroll position. `fplinux_ui_go_back()` returns to that menu; `fplinux_ui_pop()` completes an action without reopening it. Ordinary `fplinux_ui_push()` does not create this return path, so an action's error alert returns to the application. The low-level `fplinux_ui_menu_open()` API displays one popup at a time and closes it before its callback; it does not create a page history.
-
-## Direct-display input sessions
-
-Direct-display applications read input through `include/fplinux/fplinux-input-session.h`, with the [graphical session stopped](/fplinux/use/session/#direct-display-applications). It classifies each device by the keypad `phys` string and by its capabilities, never by its bus:
-
-| Source | Device |
-| --- | --- |
-| Keypad | The phone keypad |
-| Keyboard | Any other device with an `Enter` key, even if it also moves a pointer |
-| Pointer | Otherwise, a device with relative X and Y motion and a left button |
-
-A mouse that also publishes a separate key-only device contributes that device as a keyboard if it reports `Enter`.
-
-An application chooses which sources it accepts. The session then guarantees:
-
-- **Grab.** Every accepted device is grabbed for the life of the session, so its keys do not reach the local console or another application.
-- **Hotplug.** A device that connects later is added. A device that disconnects is removed, and all of its pressed keys are released before the removal is reported.
-- **No autorepeat.** The session delivers presses and releases only. An application that needs key repeat generates it itself.
-- **Suspend.** Before an application hands the display and input to another terminal or application, it suspends its session: all grabs are released and releases and device removals are queued. Drain `fplinux_input_session_next()` before handing over ownership, so no pressed key remains in the application. On resume, the current devices are grabbed again and reported as new devices.
 
 ## Keyboard layout packages
 

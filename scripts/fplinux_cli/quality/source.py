@@ -37,8 +37,7 @@ if TYPE_CHECKING:
     from fplinux_cli.quality.formatting.source_formats import SourceFormats
 
 EXCLUDED_PARTS = {".cache", ".git", "__pycache__", "node_modules"}
-BINARY_SUFFIXES = {".bin", ".ico", ".jpg", ".png", ".pyc", ".ttf", ".zip"}
-QUAKE_DATA_NAME = re.compile(r"pak[0-9]+\.part\.[0-9]+", re.IGNORECASE)
+BINARY_SUFFIXES = {".bin", ".ico", ".jpg", ".pak", ".png", ".pyc", ".ttf", ".zip"}
 APORT_ROOT = ("alpine", "aports")
 
 
@@ -90,11 +89,7 @@ def source_files(*, enforce_policy: bool) -> list[Path]:
             or relative.as_posix() in {"site/src/fonts/OFL.txt", "site/public/fonts/OFL.txt"}
         ):
             continue
-        if path.suffix.lower() == ".pak" or QUAKE_DATA_NAME.fullmatch(path.name):
-            if enforce_policy:
-                fail(f"Quake game data is not allowed in source: {relative}")
-            continue
-        if path.suffix in BINARY_SUFFIXES:
+        if path.suffix.lower() in BINARY_SUFFIXES:
             if enforce_policy:
                 fail(f"binary artifact is not allowed in source: {relative}")
             continue

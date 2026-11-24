@@ -370,14 +370,6 @@
       "scope": "both"
     },
     {
-      "id": "tyrquake",
-      "label": "TyrQuake",
-      "kind": "application",
-      "guide": "apps/tyrquake",
-      "group": "Applications",
-      "scope": "both"
-    },
-    {
       "id": "built-in-microphone",
       "stock": true,
       "label": "Built-in microphone",

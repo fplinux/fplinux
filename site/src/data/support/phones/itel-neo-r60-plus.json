@@ -213,10 +213,6 @@
     "status": "untested",
     "note": "Display, keypad backlight and force-feedback interfaces are configured; the demo has not been tested on this phone."
   },
-  "tyrquake": {
-    "status": "untested",
-    "note": "TyrQuake has not been tested on this phone."
-  },
   "built-in-microphone": {
     "stock": "unknown",
     "hardware": "unknown",

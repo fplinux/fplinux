@@ -43,7 +43,7 @@ Comments explain an invariant, an unusual ordering requirement, an external ABI 
 | Unisoc UMS9117 platform | bootstrap flow, timers, MUSB, ADI, LCDC, keypad | `ums9117_` | `UMS9117_` |
 | One phone (target) | board wiring and phone-only policy | the board's short name, such as `ta1618_` or `inoi244_` | the same in capitals, such as `TA1618_` |
 | Separate chip | SC2720 registers and fields | chip-specific | `SC2720_` |
-| External ABI | bootstrap runtime, TyrQuake or Linux entry point | required spelling | required spelling |
+| External ABI | bootstrap runtime or Linux entry point | required spelling | required spelling |
 
 The directory does not decide ownership. A UMS9117 bootstrap helper remains `ums9117_*` when called by a Nokia target. Board values do not become platform data merely because all current phones happen to share a number.
 
@@ -172,7 +172,7 @@ Linux host-tool recipes produce static executables. Windows standalone archives 
 
 ## Code embedded into another project
 
-An adapter compiled inside TyrQuake or the bootstrap closure keeps the names and types required by that external ABI, such as TyrQuake's `VID_*`, `IN_*` and `Sys_*` entry points and the hooks the bootstrap runtime calls.
+An adapter compiled inside the bootstrap closure keeps the names and types of the hooks the bootstrap runtime calls.
 
 Keep required names at the boundary. Use normal project-style `static` helpers for separable operations inside the adapter, but do not force a naturally stateful upstream entry point into a one-line wrapper.
 

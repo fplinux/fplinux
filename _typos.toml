@@ -25,8 +25,6 @@ extend-ignore-re = [
 [default.extend-identifiers]
 # Names required by the phoneME native interface.
 AncBacklightState = "AncBacklightState"
-# Keep the spelling required by TyrQuake's C interface.
-COM_CheckParm = "COM_CheckParm"
 # This field name is part of the phone's original radio configuration.
 CoexExcutionMode = "CoexExcutionMode"
 FPLinux = "FPLinux"
@@ -63,7 +61,6 @@ gl_pathc = "gl_pathc"
 ki_filp = "ki_filp"
 mke2fs = "mke2fs"
 msg_controllen = "msg_controllen"
-parm = "parm"
 # Identifier retained in the SoundFont patch context.
 pigen = "pigen"
 pigenEnd = "pigenEnd"

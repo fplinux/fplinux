@@ -5,7 +5,7 @@ description: Install and remove optional FPLinux applications on a running phone
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-FPLinux starts with a set of applications already installed. You can remove each of those applications or install it again. The signed APK catalogue for your system includes those applications and additional packages such as TyrQuake. Check your phone's [application support](/fplinux/phones/#application-support) before choosing a package.
+FPLinux starts with a set of applications already installed. You can remove each of those applications or install it again. The signed APK catalogue for your system also includes optional applications. Check your phone's [application support](/fplinux/phones/#application-support) before choosing a package.
 
 ## How long a package stays
 
@@ -20,7 +20,7 @@ A card used only for personal files does not make a RAM installation permanent. 
 
 Bring the signed catalogue from the same build as the running system. The catalogue directory contains `Packages.adb`, `fplinux-build.rsa.pub` and the APKs. Alpine resolves the application's dependencies from this directory without network access. Run package commands in the phone's root SSH session.
 
-The example installs [TyrQuake](/fplinux/apps/tyrquake/) on the selected Nokia. Its application guide explains the required game data. General USB file transfer uses the Linux launcher. From Windows, you can copy the catalogue using a supported data card and open the phone's SSH shell.
+The example installs [FFmpeg](/fplinux/apps/ffmpeg/) on the selected Nokia. General USB file transfer uses the Linux launcher. From Windows, you can copy the catalogue using a supported data card and open the phone's SSH shell.
 
 <Tabs syncKey="source">
 <TabItem label="Source checkout">
@@ -64,18 +64,18 @@ for key in /etc/apk/keys/*.pub /lib/apk/keys/*.pub; do
 done
 cp "$repo/fplinux-build.rsa.pub" "$keys/"
 apk --no-network --no-cache --repositories-file /dev/null \
-    --keys-dir "$keys" --repository "$repo/Packages.adb" add fplinux-tyrquake
+    --keys-dir "$keys" --repository "$repo/Packages.adb" add fplinux-ffmpeg
 ```
 
 ## Remove a package
 
-Close the application through **Open applications** first. Remove it by its package name, without `.apk`, in the phone's SSH shell:
+Exit the application first. Remove it by its package name, without `.apk`, in the phone's SSH shell:
 
 ```sh title="Phone"
-apk del fplinux-tyrquake
+apk del fplinux-ffmpeg
 ```
 
-The same command can be run from Linux with `./fplinux console nokia-ta1618 --exec 'apk del fplinux-tyrquake'` or `sh Run.sh console nokia-ta1618 --exec 'apk del fplinux-tyrquake'`. Use the target of your connected phone.
+The same command can be run from Linux with `./fplinux console nokia-ta1618 --exec 'apk del fplinux-ffmpeg'` or `sh Run.sh console nokia-ta1618 --exec 'apk del fplinux-ffmpeg'`. Use the target of your connected phone.
 
 ## Java and MRE
 

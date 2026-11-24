@@ -47,7 +47,7 @@ The RGB565 display works at its native 240×320 size, including after blanking a
 
 The standard image starts the Weston/Wayland [phone interface](/fplinux/use/session/). Native output from Home, the application catalog, Notes and Settings works with the Pixman renderer and with the Panfrost GL renderer. These display results do not establish complete physical keypad support.
 
-The Mali-T820 MC1 GPU supports [GPU rendering in ARMADA and TyrQuake](/fplinux/apps/#choose-a-renderer).
+The Mali-T820 MC1 GPU supports [GPU rendering in ARMADA](/fplinux/apps/#choose-a-renderer).
 
 Use [Screen brightness](/fplinux/use/display-and-lights/#screen-brightness) to read or change the logical level from `0` to `10`. The default is `7`; the graphical session can restore its saved selection. Level `1` visibly dims the display, and restoring `7` works; other levels are not verified. For diagnostics, the native backlight is `sprd_backlight` with a raw range of `0` to `255`.
 
@@ -63,11 +63,7 @@ The rear speaker plays both channels of a stereo file. Default playback uses the
 
 ## Applications
 
-ARMADA and TyrQuake support [renderer selection](/fplinux/apps/#choose-a-renderer). Use the [direct-display procedure](/fplinux/use/session/#direct-display-applications) with the graphical session stopped.
-
-[ARMADA](/fplinux/apps/armada/) supports software and GPU rendering. Exit and termination restore its previous direct-display state, LCD brightness and keypad-light trigger and stop vibration. Physical soft-key operation is not verified.
-
-[TyrQuake](/fplinux/apps/tyrquake/) can use game data on an ext4 microSD data card or in RAM. Software and GPU rendering are available. Complete physical keypad operation is not verified. There is no game sound.
+[ARMADA](/fplinux/apps/armada/) offers software and GPU rendering. GPU output in its graphical window and operation with physical soft keys are unverified on the Qin.
 
 ## Storage and power
 

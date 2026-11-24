@@ -205,10 +205,6 @@
     "status": "partial",
     "note": "Synchronizes the display, keypad light and vibrator."
   },
-  "tyrquake": {
-    "status": "partial",
-    "note": "Game data can use the supported microSD path."
-  },
   "built-in-microphone": {
     "stock": "available",
     "hardware": "present",

@@ -202,10 +202,6 @@
     "status": "untested",
     "note": "Application use on this phone is unverified."
   },
-  "tyrquake": {
-    "status": "partial",
-    "note": "Native 320×240 landscape demo playback with a microSD system card. Physical game controls and full gameplay are unverified; there is no game sound."
-  },
   "built-in-microphone": {
     "stock": "available",
     "hardware": "present",

@@ -93,15 +93,14 @@ class SourceInventoryTests:
                 with pytest.raises(SystemExit, match="quality input must not be a symlink"):
                     workspace_module.quality_files(enforce_source_policy=True)
 
-    @pytest.mark.parametrize("name", ["pak0.pak", "pak0.part.00"], ids=("pak", "pak-part"))
-    def test_source_inventory_rejects_quake_game_data(self, name: str) -> None:
-        """Keep PAK data outside source and generated images."""
+    def test_source_inventory_rejects_binary_package_data(self) -> None:
+        """Keep binary asset archives outside the source tree."""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            (root / name).write_text("game data\n")
+            (root / "assets.pak").write_bytes(b"PACK")
             with (
                 mock.patch.object(source_check, "ROOT", root),
-                pytest.raises(SystemExit, match="Quake game data is not allowed"),
+                pytest.raises(SystemExit, match="binary artifact is not allowed"),
             ):
                 source_check.source_files(enforce_policy=True)
 

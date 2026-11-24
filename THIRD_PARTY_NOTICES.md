@@ -72,7 +72,6 @@ The native build environment uses LLVM, Clang, LLD, compiler-rt and libunwind 23
 | Bash 5.3.20                                       | Interactive local shell and Readline editing                         | GPL-3.0-or-later; upstream release built by the corresponding FPLinux aport                                                     |
 | OpenWrt uclient, libubox and ustream-ssl          | HTTP and HTTPS download client and libraries                         | ISC; exact source commits pinned in `sources.lock.toml`                                                                         |
 | CA certificates bundle                            | HTTPS certificate verification                                       | MPL-2.0; supplied by the pinned Alpine package set                                                                              |
-| TyrQuake 0.71                                     | Quake engine for FPLinux                                             | GPL-2.0-or-later; bundled decoders use MIT-0, CC0-1.0 and MIT                                                                   |
 | BusyBox 1.38.0                                    | Target shell and base userspace applets                              | GPL-2.0-only and ISC; upstream release built by the corresponding FPLinux aport                                                 |
 | musl                                              | Target C library                                                     | MIT; full notice packaged at `licenses/musl/COPYRIGHT`                                                                          |
 | fpdoom bootstrap closure                          | T117 bootstrap, relocation tool and USB helper                       | The Unlicense; pinned fpdoom source                                                                                             |
@@ -85,8 +84,6 @@ The native build environment uses LLVM, Clang, LLD, compiler-rt and libunwind 23
 | `fphelper_t117`                                   | Stock firmware table reader for board reports                        | The Unlicense; pinned spreadtrum_flash source                                                                                   |
 | BCH library                                       | Host correction of selected NAND main data                           | GPL-2.0-only; Copyright 2011 Parrot S.A.; pinned python-bchlib source                                                           |
 | `t117_fdl1.bin`                                   | T117 first-stage RAM loader                                          | The Unlicense; pinned spreadtrum_flash release asset                                                                            |
-
-The TyrQuake 0.71 source archive is pinned in `sources.lock.toml`; the APKBUILD records SHA-512 sums for local sources and patches. Its FLAC, MP3 and WAV decoders use MIT-0; the minimp3 portions of the MP3 decoder use CC0-1.0; and stb_vorbis uses MIT. Quake PAK files are separate game data. They are not part of the source tree, root filesystem, RAM image, source companion or release archive.
 
 The website's Noto Sans font retains its copyright and Open Font License
 notice in `site/public/fonts/OFL.txt`. The generated offline site carries the

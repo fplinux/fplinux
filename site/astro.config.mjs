@@ -115,7 +115,6 @@ export default defineConfig({
 						"apps",
 						"apps/api-demos",
 						"apps/armada",
-						"apps/tyrquake",
 						"apps/ffmpeg",
 						"apps/image-tools/rotate",
 						"apps/image-tools/jpeg",

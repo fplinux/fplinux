@@ -1088,13 +1088,6 @@ url = "https://raw.githubusercontent.com/schellingb/TinySoundFont/853a0a171759f1
 algorithm = "sha512"
 checksum = "c532ae980e316c92e84dc40ed274f1d92c498eab437c583bcd29fb305b1e6772d645695da9b0239b90c40c13449c9e324f97b081bf84ea4055becbe0c3489e73"
 
-[aport_tyrquake_0_71_tar_gz]
-version = "0.71"
-name = "tyrquake-0.71.tar.gz"
-url = "https://disenchant.net/files/engine/tyrquake-0.71.tar.gz"
-algorithm = "sha512"
-checksum = "ecceeecb43866c10c0669b4362ce2eda7a790c502764b3d644566e7637ffbde0548676c9dcea07963db0d91d83c248e3497603c0a3a2e1a12a1418a82c07179a"
-
 [aport_uclient_daad21fa2c17cae54d37149bf27bb3dd78e50a3f_tar_gz]
 version = "20260607"
 name = "uclient-daad21fa2c17cae54d37149bf27bb3dd78e50a3f.tar.gz"

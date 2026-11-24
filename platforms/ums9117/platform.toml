@@ -37,7 +37,6 @@ packages = [
   "fplinux-sbc",
   "fplinux-soundfont",
   "fplinux-soundfont-lite",
-  "fplinux-tyrquake",
 ]
 
 [uboot]

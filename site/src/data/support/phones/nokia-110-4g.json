@@ -201,10 +201,6 @@
     "status": "unsupported",
     "note": "No force-feedback device is enabled for this target."
   },
-  "tyrquake": {
-    "status": "partial",
-    "note": "Shareware demo playback with a microSD system root; the 320×256 render is downscaled to the 128×160 display. Physical game controls and full gameplay are unverified; there is no game sound."
-  },
   "built-in-microphone": {
     "stock": "available",
     "hardware": "present",

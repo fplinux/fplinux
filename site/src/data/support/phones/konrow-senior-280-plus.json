@@ -214,10 +214,6 @@
     "note": "ARMADA has not been tested on this handset.",
     "status": "untested"
   },
-  "tyrquake": {
-    "note": "TyrQuake has not been tested on this handset.",
-    "status": "untested"
-  },
   "built-in-microphone": {
     "hardware": "unknown",
     "note": "Built-in microphone input is disabled.",
