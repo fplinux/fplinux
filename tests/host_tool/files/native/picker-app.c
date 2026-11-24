@@ -13,6 +13,7 @@ struct application {
 	struct fplinux_ui_file_picker *picker;
 	struct fplinux_ui_file_picker_options options;
 	const char *pending_operation;
+	bool dismiss_on_resume;
 };
 
 static void result(struct fplinux_ui_file_picker *picker,
@@ -64,7 +65,15 @@ static void event(struct fplinux_ui *ui, const struct fplinux_ui_event *event,
 	if (event->type == FPLINUX_UI_EVENT_CLOSE)
 		fplinux_ui_quit(ui);
 	else if (event->type == FPLINUX_UI_EVENT_ACTIVATION &&
-		 app->pending_operation && !app->picker) {
+		 event->activation == FPLINUX_UI_ACTIVATION_RESUME &&
+		 app->dismiss_on_resume && app->picker) {
+		app->dismiss_on_resume = false;
+		fplinux_ui_file_picker_close(app->picker);
+		app->picker = NULL;
+		assert(fplinux_ui_screen_set_title(app->base,
+						   "Picker dismissed"));
+	} else if (event->type == FPLINUX_UI_EVENT_ACTIVATION &&
+		   app->pending_operation && !app->picker) {
 		bool eject = !strcmp(app->pending_operation, "eject");
 
 		app->pending_operation = NULL;
@@ -87,6 +96,8 @@ int main(void)
 	static const char *const extensions[] = { "jar", "vxp", NULL };
 	struct application app = {
 		.pending_operation = getenv("FPLINUX_PICKER_PENDING_OPERATION"),
+		.dismiss_on_resume =
+			!!getenv("FPLINUX_PICKER_DISMISS_ON_RESUME"),
 	};
 	struct fplinux_ui_file_picker_options options = {
 		.mode = FPLINUX_UI_FILE_PICKER_FILE,

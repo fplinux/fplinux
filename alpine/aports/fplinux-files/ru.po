@@ -135,6 +135,9 @@ msgstr "Папка пуста."
 msgid "Open"
 msgstr "Открыть"
 
+msgid "Opening files…"
+msgstr "Открываем файлы…"
+
 msgid "Reading folder"
 msgstr "Чтение папки"
 

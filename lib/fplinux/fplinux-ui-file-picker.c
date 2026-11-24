@@ -44,6 +44,7 @@ struct picker_folder {
 struct fplinux_ui_file_picker {
 	struct fplinux_ui *ui;
 	struct fplinux_ui_screen *base;
+	struct fplinux_ui_screen *opening_wait;
 	struct fplinux_ui_screen *places;
 	struct picker_folder *folder;
 	struct picker_folder *pending;
@@ -693,20 +694,6 @@ static void request_storage(struct fplinux_ui_file_picker *picker,
 				      NULL, picker) != NULL;
 }
 
-static void refresh_storage(struct fplinux_ui_file_picker *picker)
-{
-	enum fplinux_volume_operation operation;
-
-	picker->storage_request =
-		fplinux_ui_storage_pending(picker->ui, &operation);
-	if (picker->storage_request) {
-		picker->refresh_after_request = operation !=
-						FPLINUX_VOLUME_REFRESH;
-		return;
-	}
-	request_storage(picker, FPLINUX_VOLUME_REFRESH, NULL);
-}
-
 static void places_command(struct fplinux_ui *ui,
 			   struct fplinux_ui_screen *screen, int id,
 			   void *context)
@@ -769,6 +756,82 @@ static void storage_present(struct fplinux_ui *ui, void *context)
 		show_error(picker, picker->storage_error);
 }
 
+static void opening_present(struct fplinux_ui *ui, void *context)
+{
+	struct fplinux_ui_file_picker *picker = context;
+	struct fplinux_ui_screen *screen = fplinux_ui_list_new(
+		ui, picker->title, FPLINUX_UI_LIST_IMPLICIT);
+
+	picker->opening_wait = NULL;
+	if (!screen) {
+		picker->callback(picker, FPLINUX_UI_FILE_PICKER_ERROR, NULL,
+				 errno, picker->context);
+		return;
+	}
+	picker->places = screen;
+	fill_places(picker);
+	add_command(screen, PICKER_BACK, FPLINUX_UI_COMMAND_BACK, _("Cancel"));
+	add_command(screen, PICKER_REFRESH, FPLINUX_UI_COMMAND_SCREEN,
+		    _("Refresh"));
+	fplinux_ui_list_set_select_label(screen, _("Open"));
+	fplinux_ui_screen_set_listener(screen, places_command, NULL, picker);
+	fplinux_ui_list_set_focus_listener(screen, places_focused, picker);
+	if (!fplinux_ui_push(ui, screen)) {
+		int error = errno;
+
+		fplinux_ui_screen_delete(screen);
+		picker->places = NULL;
+		picker->callback(picker, FPLINUX_UI_FILE_PICKER_ERROR, NULL,
+				 error, picker->context);
+		return;
+	}
+	if (picker->storage_error && picker->storage_error != EOPNOTSUPP)
+		show_error(picker, picker->storage_error);
+}
+
+static void opening_cancelled(struct fplinux_ui *ui, void *context)
+{
+	struct fplinux_ui_file_picker *picker = context;
+
+	(void)ui;
+	picker->opening_wait = NULL;
+	picker->callback(picker, FPLINUX_UI_FILE_PICKER_CANCELLED, NULL, 0,
+			 picker->context);
+}
+
+static void cancel_opening(struct fplinux_ui *ui, void *context)
+{
+	struct fplinux_ui_file_picker *picker = context;
+
+	/* The session may still finish the read after the picker closes. */
+	picker->storage_request = 0;
+	fplinux_ui_wait_end(ui, opening_cancelled, picker);
+}
+
+static void finish_opening(struct fplinux_ui_file_picker *picker, int error)
+{
+	picker->storage_error = error;
+	if (!fplinux_ui_wait_end(picker->ui, opening_present, picker))
+		opening_cancelled(picker->ui, picker);
+}
+
+static void refresh_opening_storage(struct fplinux_ui_file_picker *picker)
+{
+	enum fplinux_volume_operation operation;
+
+	picker->storage_request =
+		fplinux_ui_storage_pending(picker->ui, &operation);
+	if (picker->storage_request) {
+		picker->refresh_after_request = operation !=
+						FPLINUX_VOLUME_REFRESH;
+		return;
+	}
+	picker->storage_request = fplinux_ui_storage_request(
+		picker->ui, FPLINUX_VOLUME_REFRESH, 0);
+	if (!picker->storage_request)
+		finish_opening(picker, errno);
+}
+
 void fplinux_ui_file_picker_storage_result(
 	struct fplinux_ui_file_picker *picker,
 	const struct fplinux_volume_result *result)
@@ -779,12 +842,23 @@ void fplinux_ui_file_picker_storage_result(
 		return;
 	own = result->request_id &&
 	      result->request_id == picker->storage_request;
+	if (picker->opening_wait && !own)
+		return;
 	if (own)
 		picker->storage_request = 0;
 	picker->volumes = result->snapshot;
 	/* A failed scan can leave the same snapshot as a RAM home. */
 	if (!result->error)
 		picker->home_detail = home_detail(&result->snapshot);
+	if (picker->opening_wait) {
+		if (picker->refresh_after_request) {
+			picker->refresh_after_request = false;
+			refresh_opening_storage(picker);
+		} else {
+			finish_opening(picker, result->error);
+		}
+		return;
+	}
 	if (own && picker->card_read_failed) {
 		picker->card_read_failed = false;
 		if (picker->folder && picker->folder->volume_id &&
@@ -799,11 +873,6 @@ void fplinux_ui_file_picker_storage_result(
 		picker->storage_error = result->error;
 		if (!fplinux_ui_wait_end(picker->ui, storage_present, picker))
 			storage_present(picker->ui, picker);
-		return;
-	}
-	if (own && picker->refresh_after_request) {
-		picker->refresh_after_request = false;
-		refresh_storage(picker);
 		return;
 	}
 	if (picker->folder && picker->folder->volume_id && !picker->waiting &&
@@ -882,23 +951,11 @@ struct fplinux_ui_file_picker *fplinux_ui_file_picker_open(
 	if (!fplinux_ui_watch_fd(ui, picker->pipe[0], POLLIN, fd_event, picker))
 		goto failed;
 	picker->watching = true;
-	picker->places = fplinux_ui_list_new(ui, picker->title,
-					     FPLINUX_UI_LIST_IMPLICIT);
-	if (!picker->places)
+	picker->opening_wait = fplinux_ui_wait_begin(
+		ui, _("Opening files…"), NULL, cancel_opening, picker);
+	if (!picker->opening_wait)
 		goto failed;
-	fill_places(picker);
-	add_command(picker->places, PICKER_BACK, FPLINUX_UI_COMMAND_BACK,
-		    _("Cancel"));
-	add_command(picker->places, PICKER_REFRESH, FPLINUX_UI_COMMAND_SCREEN,
-		    _("Refresh"));
-	fplinux_ui_list_set_select_label(picker->places, _("Open"));
-	fplinux_ui_screen_set_listener(picker->places, places_command, NULL,
-				       picker);
-	fplinux_ui_list_set_focus_listener(picker->places, places_focused,
-					   picker);
-	if (!fplinux_ui_push(ui, picker->places))
-		goto failed;
-	refresh_storage(picker);
+	refresh_opening_storage(picker);
 	return picker;
 
 failed:
@@ -914,6 +971,8 @@ void fplinux_ui_file_picker_close(struct fplinux_ui_file_picker *picker)
 		return;
 	if (picker->watching)
 		fplinux_ui_unwatch_fd(picker->ui, picker->pipe[0]);
+	if (picker->opening_wait)
+		fplinux_ui_wait_abandon(picker->ui, picker->opening_wait);
 	if (picker->base)
 		fplinux_ui_pop_to(picker->ui, picker->base);
 	if (picker->running) {

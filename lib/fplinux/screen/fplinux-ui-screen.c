@@ -2003,6 +2003,23 @@ bool fplinux_ui_wait_end(struct fplinux_ui *ui, fplinux_ui_wait_cb done,
 	return true;
 }
 
+void fplinux_ui_wait_abandon(struct fplinux_ui *ui,
+			     const struct fplinux_ui_screen *alert)
+{
+	struct fplinux_ui_screens *layer = *fplinux_ui_screens_slot(ui);
+
+	if (!alert || !layer || layer->wait.alert != alert)
+		return;
+	layer->wait.cancel = NULL;
+	layer->wait.done = NULL;
+	if (!layer->wait.shown || layer->top == alert) {
+		finish_wait(layer);
+	} else {
+		layer->wait.ending = true;
+		schedule_wait(layer, 0);
+	}
+}
+
 /* Lists */
 
 static bool is_list(const struct fplinux_ui_screen *screen)

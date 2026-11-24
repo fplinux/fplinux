@@ -238,9 +238,10 @@ def run_scenario(
 
 @pytest.mark.parametrize("app", ["files", "picker-app"])
 @pytest.mark.parametrize("storage", ["system", "persistent", "ram"])
-def test_places_wait_for_storage_reply_before_showing_home_detail(
+def test_first_places_frame_has_home_detail_and_available_volumes(
     files_native: Path, tmp_path: Path, app: str, storage: str
 ) -> None:
+    """A held storage reply leaves the initial screen intact even when a wait appears."""
     (tmp_path / "Files").mkdir()
     report = run_scenario(
         files_native,
@@ -249,7 +250,39 @@ def test_places_wait_for_storage_reply_before_showing_home_detail(
         name=f"actual {app} home detail with {storage} storage",
         app=app,
     )
-    assert report == "places-home: the first storage reply supplies the My files detail\n"
+    assert report == "places-home: the first list already shows My files with its storage detail\n"
+
+
+@pytest.mark.parametrize("scenario", ["picker-open-cancel", "picker-open-dismiss"])
+def test_picker_can_close_before_its_initial_storage_reply(
+    files_native: Path, tmp_path: Path, scenario: str
+) -> None:
+    """User Cancel and owner close both keep late replies from opening the dialog."""
+    (tmp_path / "Files").mkdir()
+    report = run_scenario(
+        files_native,
+        tmp_path,
+        scenario,
+        name=f"actual shared picker: {scenario}",
+        app="picker-app",
+    )
+    assert report == (
+        "picker-open-cancel: the late storage reply leaves the origin; reopening shows Places\n"
+    )
+
+
+def test_picker_can_browse_home_when_initial_storage_scan_fails(
+    files_native: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "Files").mkdir()
+    report = run_scenario(
+        files_native,
+        tmp_path,
+        "picker-open-error",
+        name="actual shared picker after a failed storage scan",
+        app="picker-app",
+    )
+    assert report == "picker-open-error: a failed snapshot still allows opening My files\n"
 
 
 def test_files_folder_changes_show_one_screen_and_keep_focus(
@@ -313,7 +346,7 @@ def test_files_return_to_picker_after_conflict_keeps_refresh_available(
         name="actual Files destination refresh after a copy conflict",
     )
     assert report == (
-        "files-conflict-refresh: Refresh finds the card after returning to the picker\n"
+        "files-conflict-refresh: the picker finds the card and Files shows it on return to Places\n"
     )
     assert (populated_home / "Files/b-dir/large.bin").read_text() == "Existing destination"
 

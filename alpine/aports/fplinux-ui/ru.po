@@ -151,6 +151,9 @@ msgstr "На карте памяти"
 msgid "Open"
 msgstr "Открыть"
 
+msgid "Opening files…"
+msgstr "Открываем файлы…"
+
 msgid "Please wait…"
 msgstr "Подождите…"
 

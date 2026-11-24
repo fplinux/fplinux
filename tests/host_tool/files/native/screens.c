@@ -50,7 +50,12 @@ struct capture {
 	/* A refresh held until the scenario chooses its result and delivery. */
 	bool hold_refresh;
 	uint32_t refresh_serial;
-	bool expect_unknown_home;
+	int storage_error;
+	bool check_places_frame;
+	bool expect_opening_wait;
+	const char *expected_home_detail;
+	size_t expected_places_rows;
+	bool dismiss_picker_on_resume;
 	const char *picker_pending_operation;
 	bool hold_eject;
 	uint32_t eject_serial;
@@ -106,6 +111,7 @@ static void reply_storage(struct capture *capture, uint32_t serial)
 		.type = FPLINUX_UI_SESSION_STORAGE_RESULT,
 		.serial = serial,
 		.volume_result = { .request_id = serial,
+				   .error = capture->storage_error,
 				   .snapshot = capture->volumes },
 	};
 
@@ -157,12 +163,20 @@ static void pump(struct capture *capture)
 			     sizeof(observation), MSG_DONTWAIT)) > 0) {
 		assert(bytes == (ssize_t)sizeof(observation));
 		capture->observed = observation;
-		if (capture->expect_unknown_home &&
-		    has_label(capture, "My files")) {
-			assert(!has_label(capture,
-					  "Temporary: lost after reboot"));
-			assert(!has_label(capture, "Home directory"));
-			assert(!has_label(capture, "On the memory card"));
+		if (capture->check_places_frame) {
+			if (has_label(capture, "Opening files…"))
+				assert(capture->expect_opening_wait);
+			if (capture->observed.count &&
+			    has_label(capture, "Files") &&
+			    has_label(capture, "My files")) {
+				assert(capture->expected_home_detail);
+				assert(!*capture->expected_home_detail ||
+				       has_label(capture,
+						 capture->expected_home_detail));
+				assert(capture->observed.count ==
+				       capture->expected_places_rows);
+				capture->check_places_frame = false;
+			}
 		}
 		if (capture->recording)
 			record_frame(capture);
@@ -269,6 +283,16 @@ static void wait_label(struct capture *capture, const char *text, bool menu)
 		"Files expected [%s], menu=%d; actual menu=%d, labels:%s\n",
 		text, menu, capture->observed.menu, capture->observed.labels);
 	assert(false);
+}
+
+static void wait_legend(struct capture *capture, const char *legend,
+			const char *expected)
+{
+	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
+
+	while (strcmp(legend, expected) && fplinux_ui_frame_now_ms() < deadline)
+		pump(capture);
+	assert(!strcmp(legend, expected));
 }
 
 static void press(struct capture *capture, unsigned int code)
@@ -527,6 +551,9 @@ static void start(struct capture *capture, char **arguments)
 			assert(setenv("FPLINUX_PICKER_PENDING_OPERATION",
 				      capture->picker_pending_operation,
 				      1) == 0);
+		if (capture->dismiss_picker_on_resume)
+			assert(setenv("FPLINUX_PICKER_DISMISS_ON_RESUME", "1",
+				      1) == 0);
 		if (capture->gate_copy) {
 			close(capture->copy_gate[1]);
 			snprintf(descriptor, sizeof(descriptor), "%d",
@@ -582,6 +609,8 @@ static void start(struct capture *capture, char **arguments)
 		activate(capture, true, 118);
 		return;
 	}
+	if (capture->check_places_frame)
+		return;
 	wait_label(capture, word(capture, "Files", "Файлы"), false);
 	assert(!has_label(capture,
 			  word(capture, "Memory card", "Карта памяти")));
@@ -621,6 +650,7 @@ static void start_copy(struct capture *capture)
 	wait_label(capture, "a-dir", false);
 	move_to(capture, 2);
 	option(capture, word(capture, "Copy", "Копировать"));
+	wait_label(capture, word(capture, "Copy to", "Копировать в"), false);
 	press(capture, KEY_ENTER);
 	wait_label(capture, "b-dir", false);
 	move_to(capture, 1);
@@ -1058,10 +1088,10 @@ static void home_storage_detail(struct capture *capture, const char *storage)
 	size_t rows = 1;
 
 	wait_refresh_request(capture);
-	assert(has_label(capture, "My files"));
-	assert(capture->observed.count == 1 && capture->observed.focused == 0);
-	assert(!strcmp(capture->centre, "Open"));
+	assert(!has_label(capture, "My files"));
 	if (!strcmp(storage, "storage-home-system")) {
+		wait_label(capture, "Opening files…", false);
+		assert(!has_label(capture, "My files"));
 		capture->volumes = (struct fplinux_volume_snapshot){
 			.count = 1,
 			.home_persistent = true,
@@ -1078,13 +1108,16 @@ static void home_storage_detail(struct capture *capture, const char *storage)
 	} else {
 		assert(!strcmp(storage, "storage-home-ram"));
 	}
-	capture->expect_unknown_home = false;
+	capture->expected_home_detail = detail;
+	capture->expected_places_rows = rows;
 	deliver_refresh(capture);
 	wait_conflict_list(capture, detail, rows, 0);
+	assert(!capture->check_places_frame);
+	wait_legend(capture, capture->centre, "Open");
 	if (rows == 2)
 		assert(has_label(capture, "Shared files"));
 	close_and_reap(capture);
-	puts("places-home: the first storage reply supplies the My files detail");
+	puts("places-home: the first list already shows My files with its storage detail");
 }
 
 static void copy_conflict_keeps_refresh(struct capture *capture)
@@ -1092,8 +1125,10 @@ static void copy_conflict_keeps_refresh(struct capture *capture)
 	char path[1024];
 	FILE *file;
 
-	wait_refresh_request(capture);
 	start_copy(capture);
+	capture->hold_refresh = true;
+	activate(capture, false, 119);
+	wait_refresh_request(capture);
 	/* Each activation can send a refresh once Files has processed the reply. */
 	for (uint32_t serial = 120; serial <= 121; serial++) {
 		reply_storage(capture, capture->refresh_serial);
@@ -1122,8 +1157,16 @@ static void copy_conflict_keeps_refresh(struct capture *capture)
 	deliver_refresh(capture);
 	wait_label(capture, "Home directory", false);
 	set_card(capture);
+	press(capture, KEY_ESC);
+	wait_label(capture, "large.bin", false);
+	capture->check_places_frame = true;
+	capture->expected_home_detail = "Temporary: lost after reboot";
+	capture->expected_places_rows = 2;
+	option(capture, "Places");
+	wait_conflict_list(capture, "Memory card", 2, 0);
+	assert(!capture->check_places_frame);
 	close_and_reap(capture);
-	puts("files-conflict-refresh: Refresh finds the card after returning to the picker");
+	puts("files-conflict-refresh: the picker finds the card and Files shows it on return to Places");
 }
 
 static void places_continuity(struct capture *capture)
@@ -1407,7 +1450,9 @@ static void picker_refresh_join(struct capture *capture, bool eject)
 	strcpy(volume->label, "Documents");
 	set_mounted_card(capture, volume);
 
-	wait_label(capture, "My files", false);
+	wait_label(capture, "Opening files…", false);
+	assert(has_label(capture, "Done"));
+	assert(!has_label(capture, "My files"));
 	pump_for(capture, 100);
 	if (eject) {
 		uint32_t serial = capture->eject_serial;
@@ -1421,7 +1466,7 @@ static void picker_refresh_join(struct capture *capture, bool eject)
 		press(capture, KEY_ESC);
 		wait_label(capture, "Picker closed", false);
 		activate(capture, true, 120);
-		wait_label(capture, "My files", false);
+		assert(!has_label(capture, "My files"));
 		assert(!capture->refresh_serial);
 		assert(fplinux_ui_session_send(capture->session, &reply));
 		pump_for(capture, 100);
@@ -1437,6 +1482,58 @@ static void picker_refresh_join(struct capture *capture, bool eject)
 	activate(capture, false, 119);
 	close_and_reap(capture);
 	puts("picker-refresh-join: one snapshot and no error from another operation");
+}
+
+static void picker_open_cancel(struct capture *capture)
+{
+	char result[1024];
+
+	wait_refresh_request(capture);
+	if (capture->dismiss_picker_on_resume) {
+		activate(capture, false, 118);
+		wait_label(capture, "Picker dismissed", false);
+		assert(snprintf(result, sizeof(result), "%s/result",
+				capture->directory) < (int)sizeof(result));
+		assert(access(result, F_OK) < 0 && errno == ENOENT);
+	} else {
+		wait_label(capture, "Opening files…", false);
+		assert(has_label(capture, "Done"));
+		wait_legend(capture, capture->right, "Cancel");
+		fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
+		press(capture, KEY_ESC);
+	}
+	capture->volumes.home_persistent = true;
+	deliver_refresh(capture);
+	if (!capture->dismiss_picker_on_resume)
+		wait_label(capture, "Picker closed", false);
+	assert(!has_label(capture, "My files"));
+	assert(capture->check_places_frame);
+	capture->expected_home_detail = "Home directory";
+	capture->expected_places_rows = 1;
+	activate(capture, true, 119);
+	wait_conflict_list(capture, "Home directory", 1, 0);
+	assert(!capture->check_places_frame);
+	close_and_reap(capture);
+	puts("picker-open-cancel: the late storage reply leaves the origin; reopening shows Places");
+}
+
+static void picker_open_error(struct capture *capture)
+{
+	wait_refresh_request(capture);
+	capture->storage_error = EIO;
+	capture->expected_home_detail = "";
+	capture->expected_places_rows = 1;
+	deliver_refresh(capture);
+	wait_label(capture, "The file or storage is no longer available.",
+		   false);
+	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
+	press(capture, KEY_ESC);
+	wait_conflict_list(capture, "My files", 1, 0);
+	assert(!capture->check_places_frame);
+	press(capture, KEY_ENTER);
+	wait_label(capture, "This folder is empty.", false);
+	close_and_reap(capture);
+	puts("picker-open-error: a failed snapshot still allows opening My files");
 }
 
 static void picker_cancel(struct capture *capture, bool slow)
@@ -1580,6 +1677,7 @@ int main(int argc, char **argv)
 {
 	struct capture capture = { 0 };
 	struct fplinux_ui_session_message message;
+	bool storage_home = false, picker_opening = false;
 	size_t first;
 
 	assert(argc == 9 || argc == 10);
@@ -1591,11 +1689,18 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[9], "picker-refresh-join"))
 			capture.picker_pending_operation = "refresh";
 		capture.gate_copy = !strcmp(argv[9], "conflict-refresh");
-		capture.expect_unknown_home = !strncmp(
-			argv[9], "storage-home-", sizeof("storage-home-") - 1);
+		storage_home = !strncmp(argv[9], "storage-home-",
+					sizeof("storage-home-") - 1);
+		picker_opening = !strncmp(argv[9], "picker-open-",
+					  sizeof("picker-open-") - 1);
+		capture.check_places_frame = storage_home || picker_opening;
+		capture.expect_opening_wait =
+			!strcmp(argv[9], "storage-home-system") ||
+			!strcmp(argv[9], "picker-open-cancel");
+		capture.dismiss_picker_on_resume =
+			!strcmp(argv[9], "picker-open-dismiss");
 		capture.hold_refresh = capture.picker_pending_operation ||
-				       capture.gate_copy ||
-				       capture.expect_unknown_home;
+				       capture.check_places_frame;
 	}
 	capture.slow_reads = argc == 10 && (!strcmp(argv[9], "slow") ||
 					    !strcmp(argv[9], "picker-slow"));
@@ -1606,8 +1711,12 @@ int main(int argc, char **argv)
 		assert(pipe(capture.copy_gate) == 0);
 	start(&capture, argv);
 	if (argc == 10) {
-		if (capture.expect_unknown_home)
+		if (storage_home)
 			home_storage_detail(&capture, argv[9]);
+		else if (!strcmp(argv[9], "picker-open-error"))
+			picker_open_error(&capture);
+		else if (picker_opening)
+			picker_open_cancel(&capture);
 		else if (!strcmp(argv[9], "shared-card") ||
 			 !strcmp(argv[9], "picker-shared-card"))
 			shared_card(&capture,

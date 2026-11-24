@@ -137,6 +137,9 @@ msgstr "এই ফোল্ডার খালি।"
 msgid "Open"
 msgstr "খুলুন"
 
+msgid "Opening files…"
+msgstr "ফাইল খোলা হচ্ছে…"
+
 msgid "Reading folder"
 msgstr "ফোল্ডার পড়া হচ্ছে"
 

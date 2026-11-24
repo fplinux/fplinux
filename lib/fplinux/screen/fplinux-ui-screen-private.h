@@ -189,8 +189,6 @@ struct fplinux_ui_screens {
 FPLINUX_UI_INTERNAL struct fplinux_ui_screen *
 fplinux_ui_screen_new(struct fplinux_ui *ui, enum screen_kind kind,
 		      const char *title);
-FPLINUX_UI_INTERNAL void
-fplinux_ui_screen_delete(struct fplinux_ui_screen *screen);
 FPLINUX_UI_INTERNAL bool
 fplinux_ui_screen_is_alive(const struct fplinux_ui_screens *layer,
 			   const struct fplinux_ui_screen *screen);

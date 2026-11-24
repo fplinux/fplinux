@@ -257,6 +257,15 @@ FPLINUX_UI_INTERNAL void fplinux_ui_scrollbar_caps(lv_obj_t *object, bool top,
 struct fplinux_ui_screens;
 struct fplinux_ui_screen;
 
+/* Release an unstacked screen. */
+FPLINUX_UI_INTERNAL void
+fplinux_ui_screen_delete(struct fplinux_ui_screen *screen);
+
+/* End this specific wait without calling its callbacks. */
+FPLINUX_UI_INTERNAL void
+fplinux_ui_wait_abandon(struct fplinux_ui *ui,
+			const struct fplinux_ui_screen *alert);
+
 enum fplinux_ui_key_route {
 	FPLINUX_UI_KEY_UNHANDLED,
 	FPLINUX_UI_KEY_HANDLED,

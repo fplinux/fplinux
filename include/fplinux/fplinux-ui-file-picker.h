@@ -43,6 +43,7 @@ typedef void (*fplinux_ui_file_picker_cb)(
 	enum fplinux_ui_file_picker_status status, const char *path, int error,
 	void *context);
 
+/* Keeps the current screen until the initial storage snapshot is ready. */
 struct fplinux_ui_file_picker *fplinux_ui_file_picker_open(
 	struct fplinux_ui *ui,
 	const struct fplinux_ui_file_picker_options *options,

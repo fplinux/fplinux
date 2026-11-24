@@ -1603,7 +1603,7 @@ static bool request_storage(struct files_app *app,
 	app->storage_request =
 		fplinux_ui_storage_request(app->ui, operation, id);
 	app->storage_operation = operation;
-	if (!app->storage_request && errno != EOPNOTSUPP)
+	if (!app->storage_request && errno != EOPNOTSUPP && app->places)
 		show_error(app, errno);
 	return app->storage_request != 0;
 }
@@ -1909,6 +1909,28 @@ static void show_volume_result(struct files_app *app)
 	show_wait_error(app);
 }
 
+static void show_initial_places(struct files_app *app)
+{
+	show_places(app);
+	show_wait_error(app);
+}
+
+static void open_initial_places(struct files_app *app)
+{
+	struct fplinux_ui_screen *origin = fplinux_ui_form_new(app->ui, NULL);
+
+	if (!origin || !fplinux_ui_push(app->ui, origin) ||
+	    !begin_wait(app, _("Opening files…"), NULL, false)) {
+		show_places(app);
+		request_storage(app, FPLINUX_VOLUME_REFRESH, 0);
+		return;
+	}
+	if (!request_storage(app, FPLINUX_VOLUME_REFRESH, 0)) {
+		app->error = errno == EOPNOTSUPP ? 0 : errno;
+		end_wait(app, show_initial_places);
+	}
+}
+
 static void storage_result(struct fplinux_ui *ui,
 			   const struct fplinux_volume_result *result,
 			   void *context)
@@ -1916,6 +1938,9 @@ static void storage_result(struct fplinux_ui *ui,
 	struct files_app *app = context;
 
 	(void)ui;
+	app->volumes = result->snapshot;
+	if (!result->error)
+		app->home_detail = home_detail(&result->snapshot);
 	if (app->file_picker) {
 		bool joined = result->request_id == app->picker_joined_request;
 
@@ -1937,9 +1962,11 @@ static void storage_result(struct fplinux_ui *ui,
 	if (result->request_id != app->storage_request)
 		return;
 	app->storage_request = 0;
-	app->volumes = result->snapshot;
-	if (!result->error)
-		app->home_detail = home_detail(&result->snapshot);
+	if (!app->places && app->waiting) {
+		app->error = result->error == EOPNOTSUPP ? 0 : result->error;
+		end_wait(app, show_initial_places);
+		return;
+	}
 	if (app->read_storage_waiting) {
 		app->read_storage_waiting = false;
 		end_wait(app, show_read_error);
@@ -2250,6 +2277,8 @@ static void app_event(struct fplinux_ui *ui,
 			focused(ui, screen, fplinux_ui_list_get_focused(screen),
 				app->folder);
 	} else if (event->type == FPLINUX_UI_EVENT_ACTIVATION) {
+		if (!app->places)
+			return;
 		if (event->activation == FPLINUX_UI_ACTIVATION_OPEN &&
 		    !app->job.active && !app->waiting && !app->name_box &&
 		    !app->decision && !app->picker && !app->document_request &&
@@ -2330,8 +2359,7 @@ int main(int argc, char **argv)
 	app.preview = files_preview_new();
 	if (app.preview)
 		app.preview_timer = lv_timer_create(preview_tick, 150, &app);
-	show_places(&app);
-	request_storage(&app, FPLINUX_VOLUME_REFRESH, 0);
+	open_initial_places(&app);
 	result = fplinux_ui_run(app.ui);
 	fplinux_ui_unwatch_fd(app.ui, app.job.pipe[0]);
 	if (app.file_picker)
