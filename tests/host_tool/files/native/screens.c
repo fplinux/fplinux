@@ -1673,228 +1673,266 @@ static void check_folder_details(struct capture *capture)
 	assert(has_label(capture, word(capture, "Path", "Путь")));
 }
 
-int main(int argc, char **argv)
+static void capture_directory(struct capture *capture)
 {
-	struct capture capture = { 0 };
-	struct fplinux_ui_session_message message;
-	bool storage_home = false, picker_opening = false;
-	size_t first;
+	press(capture, KEY_ENTER);
+	wait_label(capture, "a-dir", false);
+	assert(capture->observed.count == 24);
+	assert(capture->observed.glyphs > 0);
+	save_frame(capture, "files-directory");
+}
 
-	assert(argc == 9 || argc == 10);
-	if (argc == 10) {
-		capture.hold_eject =
-			!strcmp(argv[9], "picker-refresh-after-eject");
-		if (capture.hold_eject)
-			capture.picker_pending_operation = "eject";
-		else if (!strcmp(argv[9], "picker-refresh-join"))
-			capture.picker_pending_operation = "refresh";
-		capture.gate_copy = !strcmp(argv[9], "conflict-refresh");
-		storage_home = !strncmp(argv[9], "storage-home-",
-					sizeof("storage-home-") - 1);
-		picker_opening = !strncmp(argv[9], "picker-open-",
-					  sizeof("picker-open-") - 1);
-		capture.check_places_frame = storage_home || picker_opening;
-		capture.expect_opening_wait =
-			!strcmp(argv[9], "storage-home-system") ||
-			!strcmp(argv[9], "picker-open-cancel");
-		capture.dismiss_picker_on_resume =
-			!strcmp(argv[9], "picker-open-dismiss");
-		capture.hold_refresh = capture.picker_pending_operation ||
-				       capture.check_places_frame;
-	}
-	capture.slow_reads = argc == 10 && (!strcmp(argv[9], "slow") ||
-					    !strcmp(argv[9], "picker-slow"));
-	capture.fail_reads = argc == 10 && !strcmp(argv[9], "picker-error");
-	if (capture.slow_reads)
-		assert(pipe(capture.read_gate) == 0);
-	if (capture.gate_copy)
-		assert(pipe(capture.copy_gate) == 0);
-	start(&capture, argv);
-	if (argc == 10) {
-		if (storage_home)
-			home_storage_detail(&capture, argv[9]);
-		else if (!strcmp(argv[9], "picker-open-error"))
-			picker_open_error(&capture);
-		else if (picker_opening)
-			picker_open_cancel(&capture);
-		else if (!strcmp(argv[9], "shared-card") ||
-			 !strcmp(argv[9], "picker-shared-card"))
-			shared_card(&capture,
-				    !strcmp(argv[9], "picker-shared-card"));
-		else if (!strcmp(argv[9], "picker-error"))
-			picker_error(&capture);
-		else if (!strcmp(argv[9], "picker-card"))
-			picker_removed_card(&capture);
-		else if (capture.picker_pending_operation)
-			picker_refresh_join(&capture, capture.hold_eject);
-		else if (capture.gate_copy)
-			copy_conflict_keeps_refresh(&capture);
-		else if (!strcmp(argv[9], "picker-connect"))
-			picker_connect_and_eject(&capture);
-		else if (!strcmp(argv[9], "picker-jar") ||
-			 !strcmp(argv[9], "picker-vxp"))
-			picker_selection(&capture,
-					 !strcmp(argv[9], "picker-vxp"));
-		else if (!strcmp(argv[9], "picker-filter-empty"))
-			picker_filter_empty(&capture);
-		else if (!strcmp(argv[9], "picker-cancel") ||
-			 !strcmp(argv[9], "picker-slow"))
-			picker_cancel(&capture,
-				      !strcmp(argv[9], "picker-slow"));
-		else if (!strcmp(argv[9], "stop"))
-			stop_and_close(&capture);
-		else if (!strcmp(argv[9], "transitions"))
-			folder_transitions(&capture);
-		else if (!strcmp(argv[9], "positions"))
-			keep_positions(&capture);
-		else if (!strcmp(argv[9], "cancel-copy"))
-			cancel_copy(&capture);
-		else if (!strcmp(argv[9], "question"))
-			question_survives_copy(&capture);
-		else if (!strcmp(argv[9], "places"))
-			places_without_system_cards(&capture);
-		else if (!strcmp(argv[9], "places-continuity"))
-			places_continuity(&capture);
-		else if (!strcmp(argv[9], "removed-card"))
-			removed_card(&capture, true);
-		else if (!strcmp(argv[9], "removed-card-open"))
-			removed_card(&capture, false);
-		else if (!strcmp(argv[9], "copy-return") ||
-			 !strcmp(argv[9], "move-return"))
-			return_after_transfer(&capture,
-					      !strcmp(argv[9], "move-return"));
-		else if (!strcmp(argv[9], "special"))
-			inspect_special_files(&capture);
-		else if (!strcmp(argv[9], "slow"))
-			slow_folder(&capture);
-		else {
-			assert(!strcmp(argv[9], "conflict"));
-			conflict_and_cancel(&capture);
-		}
-		return 0;
-	}
-	press(&capture, KEY_ENTER);
-	wait_label(&capture, "a-dir", false);
-	assert(capture.observed.count == 24);
-	assert(capture.observed.glyphs > 0);
-	save_frame(&capture, "files-directory");
+static void capture_rows(struct capture *capture)
+{
+	capture_directory(capture);
+	assert(capture->observed.first_visible == 0);
 	/* Every focused row down to the last entry and back to the first. */
 	for (size_t row = 1; row < 24; ++row) {
 		char name[48];
 
-		move_to(&capture, row);
+		move_to(capture, row);
 		snprintf(name, sizeof(name), "files-rows-down-%02zu", row);
-		save_frame(&capture, name);
+		save_frame(capture, name);
 	}
+	assert(capture->observed.first_visible > 0);
+	/* The long name must remain recognizable in the compact list. */
+	if (capture->russian)
+		assert(strstr(capture->observed.labels, "\nЁЖИК"));
 	for (size_t row = 23; row-- > 0;) {
 		char name[48];
 
-		move_up_to(&capture, row);
+		move_up_to(capture, row);
 		snprintf(name, sizeof(name), "files-rows-up-%02zu", row);
-		save_frame(&capture, name);
+		save_frame(capture, name);
 	}
-	move_to(&capture, 1);
-	first = capture.observed.first_visible;
-	press(&capture, KEY_ENTER);
-	wait_label(&capture,
-		   word(&capture, "This folder is empty.", "Папка пуста."),
+	assert(capture->observed.first_visible == 0);
+	close_and_reap(capture);
+}
+
+static void capture_navigation(struct capture *capture)
+{
+	size_t first;
+
+	move_to(capture, 1);
+	first = capture->observed.first_visible;
+	press(capture, KEY_ENTER);
+	wait_label(capture,
+		   word(capture, "This folder is empty.", "Папка пуста."),
 		   false);
-	press(&capture, KEY_ESC);
-	wait_label(&capture, "a-dir", false);
-	assert(capture.observed.focused == 1 &&
-	       capture.observed.first_visible == first);
-	check_folder_details(&capture);
-	press(&capture, KEY_ESC);
-	wait_label(&capture, word(&capture, "Details", "Сведения"), true);
-	assert(capture.observed.menu_glyphs > 0);
-	check_directory_menu_actions(&capture);
-	save_frame(&capture, "files-menu");
-	press(&capture, KEY_ESC);
-	option(&capture, word(&capture, "Find in folder", "Найти в папке"));
-	wait_label(&capture, word(&capture, "Find in folder", "Найти в папке"),
+	press(capture, KEY_ESC);
+	wait_label(capture, "a-dir", false);
+	assert(capture->observed.focused == 1 &&
+	       capture->observed.first_visible == first);
+	check_folder_details(capture);
+	press(capture, KEY_ESC);
+	wait_label(capture, word(capture, "Details", "Сведения"), true);
+	assert(capture->observed.menu_glyphs > 0);
+	check_directory_menu_actions(capture);
+	save_frame(capture, "files-menu");
+	press(capture, KEY_ESC);
+	option(capture, word(capture, "Find in folder", "Найти в папке"));
+	wait_label(capture, word(capture, "Find in folder", "Найти в папке"),
 		   false);
-	press(&capture, KEY_Z);
-	press(&capture, KEY_Z);
-	wait_editor_text(&capture, "zz");
-	assert(!strcmp(capture.left, word(&capture, "Options", "Опции")));
-	assert(!strcmp(capture.right, word(&capture, "Clear", "Стереть")));
-	fplinux_ui_frame_focus_keyboard(&capture.peer.keyboards[1]);
-	fplinux_ui_frame_send_key(&capture.peer.keyboards[1], KEY_F14, true);
-	fplinux_ui_frame_send_key(&capture.peer.keyboards[1], KEY_F14, false);
-	wait_editor_text(&capture, "z");
-	fplinux_ui_frame_focus_keyboard(&capture.peer.keyboards[0]);
-	press(&capture, KEY_Z);
-	wait_editor_text(&capture, "zz");
-	activate(&capture, true, 51);
-	assert(!strcmp(capture.observed.text, "zz"));
-	save_frame(&capture, "files-input");
-	press(&capture, KEY_COMPOSE);
-	assert(capture.observed.menu);
-	assert(menu_has(&capture, word(&capture, "Find", "Найти")));
-	assert_menu_icon(&capture, word(&capture, "Find", "Найти"));
-	press(&capture, KEY_ENTER);
-	wait_label(&capture, "unknown.zzz", false);
-	assert(capture.observed.count == 1);
-	save_frame(&capture, "files-results");
-	press(&capture, KEY_ESC);
-	assert(!strcmp(capture.observed.text, "zz"));
-	option(&capture, word(&capture, "Back", "Назад"));
-	if (capture.observed.menu)
-		press(&capture, KEY_ESC);
-	wait_label(&capture, "a-dir", false);
-	move_to(&capture, 2);
-	option(&capture, word(&capture, "Copy", "Копировать"));
-	wait_label(&capture, word(&capture, "Copy to", "Копировать в"), false);
-	assert(capture.observed.count == 1);
-	press(&capture, KEY_ENTER);
-	wait_label(&capture, "b-dir", false);
-	assert(capture.observed.count == 2);
-	assert(!strcmp(capture.left,
-		       word(&capture, "Copy here", "Копировать")));
-	assert(!strcmp(capture.centre, word(&capture, "Open", "Открыть")));
-	save_frame(&capture, "files-destination");
-	move_to(&capture, 1);
-	press(&capture, KEY_ENTER);
-	wait_label(&capture,
-		   word(&capture, "No subfolders.", "Нет вложенных папок."),
+	press(capture, KEY_Z);
+	press(capture, KEY_Z);
+	wait_editor_text(capture, "zz");
+	assert(!strcmp(capture->left, word(capture, "Options", "Опции")));
+	assert(!strcmp(capture->right, word(capture, "Clear", "Стереть")));
+	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[1]);
+	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], KEY_F14, true);
+	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], KEY_F14, false);
+	wait_editor_text(capture, "z");
+	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
+	press(capture, KEY_Z);
+	wait_editor_text(capture, "zz");
+	activate(capture, true, 51);
+	assert(!strcmp(capture->observed.text, "zz"));
+	save_frame(capture, "files-input");
+	press(capture, KEY_COMPOSE);
+	assert(capture->observed.menu);
+	assert(menu_has(capture, word(capture, "Find", "Найти")));
+	assert_menu_icon(capture, word(capture, "Find", "Найти"));
+	press(capture, KEY_ENTER);
+	wait_label(capture, "unknown.zzz", false);
+	assert(capture->observed.count == 1);
+	save_frame(capture, "files-results");
+	press(capture, KEY_ESC);
+	assert(!strcmp(capture->observed.text, "zz"));
+	option(capture, word(capture, "Back", "Назад"));
+	if (capture->observed.menu)
+		press(capture, KEY_ESC);
+	wait_label(capture, "a-dir", false);
+}
+
+static void capture_copy(struct capture *capture)
+{
+	struct fplinux_ui_session_message message;
+	uint64_t deadline;
+
+	move_to(capture, 2);
+	option(capture, word(capture, "Copy", "Копировать"));
+	wait_label(capture, word(capture, "Copy to", "Копировать в"), false);
+	assert(capture->observed.count == 1);
+	press(capture, KEY_ENTER);
+	wait_label(capture, "b-dir", false);
+	assert(capture->observed.count == 2);
+	assert(!strcmp(capture->left,
+		       word(capture, "Copy here", "Копировать")));
+	assert(!strcmp(capture->centre, word(capture, "Open", "Открыть")));
+	save_frame(capture, "files-destination");
+	move_to(capture, 1);
+	press(capture, KEY_ENTER);
+	wait_label(capture,
+		   word(capture, "No subfolders.", "Нет вложенных папок."),
 		   false);
-	press(&capture, KEY_COMPOSE);
-	wait_label(&capture, word(&capture, "Copying", "Копирование"), false);
-	save_frame(&capture, "files-progress");
+	press(capture, KEY_COMPOSE);
+	wait_label(capture, word(capture, "Copying", "Копирование"), false);
+	save_frame(capture, "files-progress");
 	message = (struct fplinux_ui_session_message){
 		.type = FPLINUX_UI_SESSION_LIFECYCLE,
 		.lifecycle = FPLINUX_UI_SESSION_BACKGROUND,
 	};
-	assert(fplinux_ui_session_send(capture.session, &message));
-	activate(&capture, false, 52);
-	wait_label(&capture, word(&capture, "Copying", "Копирование"), false);
+	assert(fplinux_ui_session_send(capture->session, &message));
+	activate(capture, false, 52);
+	wait_label(capture, word(capture, "Copying", "Копирование"), false);
 	message = (struct fplinux_ui_session_message){
 		.type = FPLINUX_UI_SESSION_PREPARE_CLOSE,
 		.serial = 77,
 	};
 	strcpy(message.reason, "user");
-	assert(fplinux_ui_session_send(capture.session, &message));
-	wait_label(&capture, word(&capture, "Close Files?", "Закрыть «Файлы»?"),
+	assert(fplinux_ui_session_send(capture->session, &message));
+	wait_label(capture, word(capture, "Close Files?", "Закрыть «Файлы»?"),
 		   false);
-	assert(capture.close_waits == 1);
-	press(&capture, KEY_ESC);
-	assert(capture.close_cancels == 1);
-	wait_copy_result(&capture);
-	assert(capture.observed.count == 24 && capture.observed.focused == 2);
-	activate(&capture, true, 53);
-	wait_label(&capture, word(&capture, "Files", "Файлы"), false);
-	option(&capture, word(&capture, "System files", "Системные файлы"));
-	wait_label(&capture, word(&capture, "System files", "Системные файлы"),
+	deadline = fplinux_ui_frame_now_ms() + 3000;
+	while (!capture->close_waits && fplinux_ui_frame_now_ms() < deadline)
+		pump(capture);
+	assert(capture->close_waits == 1 && !capture->close_cancels &&
+	       !capture->close_ready);
+	press(capture, KEY_ESC);
+	deadline = fplinux_ui_frame_now_ms() + 3000;
+	while (!capture->close_cancels && fplinux_ui_frame_now_ms() < deadline)
+		pump(capture);
+	assert(capture->close_cancels == 1 && !capture->close_ready);
+	/* Let the pending writes complete after the close was cancelled. */
+	assert(close(capture->copy_gate[1]) == 0);
+	wait_copy_result(capture);
+}
+
+static void capture_system_menu(struct capture *capture)
+{
+	activate(capture, true, 53);
+	wait_label(capture, word(capture, "Files", "Файлы"), false);
+	option(capture, word(capture, "System files", "Системные файлы"));
+	wait_label(capture, word(capture, "System files", "Системные файлы"),
 		   false);
-	open_menu(&capture);
-	assert(!menu_has(&capture, word(&capture, "Copy", "Копировать")));
-	assert(!menu_has(&capture, word(&capture, "Move", "Переместить")));
-	assert(!menu_has(&capture, word(&capture, "Rename", "Переименовать")));
-	assert(!menu_has(&capture, word(&capture, "Delete", "Удалить")));
-	assert(!menu_has(&capture,
-			 word(&capture, "New folder", "Новая папка")));
-	save_frame(&capture, "files-system-menu");
-	close_and_reap(&capture);
-	puts("files-screens: no card; parent focus; returning Options; retained search; explicit copy destination; background progress; close WAIT/Cancel; readonly system view");
+	open_menu(capture);
+	assert(!menu_has(capture, word(capture, "Copy", "Копировать")));
+	assert(!menu_has(capture, word(capture, "Move", "Переместить")));
+	assert(!menu_has(capture, word(capture, "Rename", "Переименовать")));
+	assert(!menu_has(capture, word(capture, "Delete", "Удалить")));
+	assert(!menu_has(capture, word(capture, "New folder", "Новая папка")));
+	save_frame(capture, "files-system-menu");
+}
+
+int main(int argc, char **argv)
+{
+	struct capture capture = { 0 };
+	bool storage_home, picker_opening;
+	const char *scenario;
+
+	assert(argc == 10);
+	scenario = argv[9];
+	storage_home = !strncmp(scenario, "storage-home-",
+				sizeof("storage-home-") - 1);
+	picker_opening =
+		!strncmp(scenario, "picker-open-", sizeof("picker-open-") - 1);
+	capture.hold_eject = !strcmp(scenario, "picker-refresh-after-eject");
+	if (capture.hold_eject)
+		capture.picker_pending_operation = "eject";
+	else if (!strcmp(scenario, "picker-refresh-join"))
+		capture.picker_pending_operation = "refresh";
+	capture.gate_copy = !strcmp(scenario, "copy") ||
+			    !strcmp(scenario, "conflict-refresh");
+	capture.check_places_frame = storage_home || picker_opening;
+	capture.expect_opening_wait =
+		!strcmp(scenario, "storage-home-system") ||
+		!strcmp(scenario, "picker-open-cancel");
+	capture.dismiss_picker_on_resume =
+		!strcmp(scenario, "picker-open-dismiss");
+	capture.hold_refresh = capture.picker_pending_operation ||
+			       capture.check_places_frame;
+	capture.slow_reads = !strcmp(scenario, "slow") ||
+			     !strcmp(scenario, "picker-slow");
+	capture.fail_reads = !strcmp(scenario, "picker-error");
+	if (capture.slow_reads)
+		assert(pipe(capture.read_gate) == 0);
+	if (capture.gate_copy)
+		assert(pipe(capture.copy_gate) == 0);
+	start(&capture, argv);
+	if (!strcmp(scenario, "rows")) {
+		capture_rows(&capture);
+	} else if (!strcmp(scenario, "copy")) {
+		capture_directory(&capture);
+		capture_navigation(&capture);
+		capture_copy(&capture);
+		capture_system_menu(&capture);
+		close_and_reap(&capture);
+	} else if (storage_home) {
+		home_storage_detail(&capture, scenario);
+	} else if (!strcmp(scenario, "picker-open-error")) {
+		picker_open_error(&capture);
+	} else if (picker_opening) {
+		picker_open_cancel(&capture);
+	} else if (!strcmp(scenario, "shared-card") ||
+		   !strcmp(scenario, "picker-shared-card")) {
+		shared_card(&capture, !strcmp(scenario, "picker-shared-card"));
+	} else if (!strcmp(scenario, "picker-error")) {
+		picker_error(&capture);
+	} else if (!strcmp(scenario, "picker-card")) {
+		picker_removed_card(&capture);
+	} else if (capture.picker_pending_operation) {
+		picker_refresh_join(&capture, capture.hold_eject);
+	} else if (!strcmp(scenario, "conflict-refresh")) {
+		copy_conflict_keeps_refresh(&capture);
+	} else if (!strcmp(scenario, "picker-connect")) {
+		picker_connect_and_eject(&capture);
+	} else if (!strcmp(scenario, "picker-jar") ||
+		   !strcmp(scenario, "picker-vxp")) {
+		picker_selection(&capture, !strcmp(scenario, "picker-vxp"));
+	} else if (!strcmp(scenario, "picker-filter-empty")) {
+		picker_filter_empty(&capture);
+	} else if (!strcmp(scenario, "picker-cancel") ||
+		   !strcmp(scenario, "picker-slow")) {
+		picker_cancel(&capture, !strcmp(scenario, "picker-slow"));
+	} else if (!strcmp(scenario, "stop")) {
+		stop_and_close(&capture);
+	} else if (!strcmp(scenario, "transitions")) {
+		folder_transitions(&capture);
+	} else if (!strcmp(scenario, "positions")) {
+		keep_positions(&capture);
+	} else if (!strcmp(scenario, "cancel-copy")) {
+		cancel_copy(&capture);
+	} else if (!strcmp(scenario, "question")) {
+		question_survives_copy(&capture);
+	} else if (!strcmp(scenario, "places")) {
+		places_without_system_cards(&capture);
+	} else if (!strcmp(scenario, "places-continuity")) {
+		places_continuity(&capture);
+	} else if (!strcmp(scenario, "removed-card")) {
+		removed_card(&capture, true);
+	} else if (!strcmp(scenario, "removed-card-open")) {
+		removed_card(&capture, false);
+	} else if (!strcmp(scenario, "copy-return") ||
+		   !strcmp(scenario, "move-return")) {
+		return_after_transfer(&capture,
+				      !strcmp(scenario, "move-return"));
+	} else if (!strcmp(scenario, "special")) {
+		inspect_special_files(&capture);
+	} else if (!strcmp(scenario, "slow")) {
+		slow_folder(&capture);
+	} else {
+		assert(!strcmp(scenario, "conflict"));
+		conflict_and_cancel(&capture);
+	}
 	return 0;
 }

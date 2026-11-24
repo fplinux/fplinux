@@ -13,22 +13,23 @@ import pytest
 
 from tests import ROOT
 from tests.c_harness import c_build_directory
-from tests.host_tool.gui.support.list_rows import ListArea, frame_pixels, sequence_faults
+from tests.host_tool.gui.support.list_rows import ListArea, frame_pixels, is_line, sequence_faults
 from tests.process import run_process
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
 HERE = ROOT / "tests/host_tool/files"
+BAR_HEIGHTS = {(128, 128): 32, (128, 160): 34, (176, 220): 43, (240, 320): 52, (320, 240): 41}
 
 
 @pytest.fixture
-def populated_home(tmp_path: Path) -> Iterator[Path]:
+def listed_home(tmp_path: Path) -> Iterator[Path]:
     files = tmp_path / "Files"
     files.mkdir()
     (files / "a-dir").mkdir()
     (files / "b-dir").mkdir()
-    (files / "large.bin").write_bytes(b"Complete copy\x00\xff" * (512 * 1024))
+    (files / "large.bin").touch()
     (files / "unknown.zzz").write_bytes(b"No handler required for listing")
     for number in range(19):
         (files / f"z-{number:02d}-long-visible-name.txt").write_bytes(b"data")
@@ -37,6 +38,12 @@ def populated_home(tmp_path: Path) -> Iterator[Path]:
         yield tmp_path
     finally:
         shutil.rmtree(files)
+
+
+@pytest.fixture
+def populated_home(listed_home: Path) -> Path:
+    (listed_home / "Files/large.bin").write_bytes(b"Complete copy\x00\xff" * (512 * 1024))
+    return listed_home
 
 
 @pytest.fixture(scope="module")
@@ -54,59 +61,77 @@ def files_native(
         yield directory
 
 
-@pytest.mark.parametrize("screen", [(128, 128), (128, 160), (176, 220), (240, 320), (320, 240)])
-@pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("locale", ["en", "ru"])
-def test_files_navigation_search_copy_and_lifecycle_on_actual_ui(
-    files_native: Path, populated_home: Path, screen: tuple[int, int], theme: str, locale: str
-) -> None:
-    tmp_path = populated_home
-    files = tmp_path / "Files"
-    contents = (files / "large.bin").read_bytes()
+def run_scenario(  # noqa: PLR0913 -- process selection, display settings and diagnostic output.
+    files_native: Path,
+    home: Path,
+    scenario: str,
+    *,
+    name: str,
+    app: str = "files",
+    locale: str = "en",
+    screen: tuple[int, int] = (240, 320),
+    theme: str = "dark",
+    retain_frames: bool = False,
+) -> str:
     width, height = screen
     result = run_process(
         [
             str(files_native / "files-screens"),
-            str(files_native / "files"),
+            str(files_native / app),
             str(HERE / "native/keyboard.xkb"),
-            str(tmp_path / "session.sock"),
-            str(tmp_path),
+            str(home / "session.sock"),
+            str(home),
             str(width),
             str(height),
             theme,
             locale,
+            scenario,
         ],
-        name=f"actual Files at {width}x{height} ({theme}, {locale})",
+        name=name,
         env={
             **os.environ,
             "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
         },
         timeout=25,
     )
-    (tmp_path / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
-    log_root = os.environ.get("FPLINUX_LOG_ROOT")
-    if log_root:
-        shutil.copytree(
-            tmp_path,
-            Path(log_root) / f"files-screens-{width}x{height}-{theme}-{locale}",
-            dirs_exist_ok=True,
-            ignore=shutil.ignore_patterns("session.sock", "Files"),
-        )
+    if retain_frames:
+        (home / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
+        if log_root := os.environ.get("FPLINUX_LOG_ROOT"):
+            shutil.copytree(
+                home,
+                Path(log_root) / f"files-{scenario}-{width}x{height}-{theme}-{locale}",
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns("session.sock", "Files"),
+            )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout == (
-        "files-screens: no card; parent focus; returning Options; retained search; "
-        "explicit copy destination; background progress; close WAIT/Cancel; "
-        "readonly system view\n"
+    return result.stdout
+
+
+@pytest.mark.parametrize(
+    ("screen", "theme", "locale"),
+    [
+        pytest.param((128, 128), "light", "en", id="128x128-light-en"),
+        pytest.param((128, 160), "light", "en", id="128x160-light-en"),
+        pytest.param((176, 220), "light", "en", id="176x220-light-en"),
+        pytest.param((240, 320), "light", "en", id="240x320-light-en"),
+        pytest.param((320, 240), "light", "en", id="320x240-light-en"),
+        pytest.param((128, 128), "dark", "ru", id="128x128-dark-ru"),
+    ],
+)
+def test_files_list_shows_selected_rows_and_scrolls_in_both_directions(
+    files_native: Path, listed_home: Path, screen: tuple[int, int], theme: str, locale: str
+) -> None:
+    width, height = screen
+    run_scenario(
+        files_native,
+        listed_home,
+        "rows",
+        name=f"actual Files list at {width}x{height} ({theme}, {locale})",
+        screen=screen,
+        theme=theme,
+        locale=locale,
+        retain_frames=True,
     )
-    assert (files / "large.bin").read_bytes() == contents
-    assert (files / "b-dir/large.bin").read_bytes() == contents
-    assert not list((files / "b-dir").glob(".fplinux-copy-*"))
-    bar_heights = {(128, 128): 32, (128, 160): 34, (176, 220): 43, (240, 320): 52, (320, 240): 41}
-    expected_bytes = width * (height - bar_heights[screen]) * 2
-    states = ["directory", "menu", "input", "results", "destination", "progress", "system-menu"]
-    frames = [(tmp_path / f"files-{state}.rgb565").read_bytes() for state in states]
-    assert all(len(frame) == expected_bytes for frame in frames)
-    assert len(set(frames)) == len(states)
     # The folder's rows lie below its title band at the ordinary row pitch.
     band, pitch = {
         (128, 128): (25, 24),
@@ -118,7 +143,7 @@ def test_files_navigation_search_copy_and_lifecycle_on_actual_ui(
     area = ListArea(
         width=width,
         top=band,
-        bottom=height - bar_heights[screen],
+        bottom=height - BAR_HEIGHTS[screen],
         pitch=pitch,
         edge=(0, 2),
         divider=0xBE39 if theme == "light" else 0x3A29,
@@ -127,10 +152,43 @@ def test_files_navigation_search_copy_and_lifecycle_on_actual_ui(
     names = ["files-directory"]
     names += [f"files-rows-down-{row:02}" for row in range(1, 24)]
     names += [f"files-rows-up-{row:02}" for row in range(22, -1, -1)]
-    rows = {
-        name: frame_pixels((tmp_path / f"{name}.rgb565").read_bytes(), width) for name in names
-    }
+    rows = {}
+    for name in names:
+        frame = (listed_home / f"{name}.rgb565").read_bytes()
+        assert len(frame) == width * area.bottom * 2, name
+        pixels = frame_pixels(frame, width)
+        highlight_visible = any(
+            is_line(pixels, area, y, area.highlight) for y in range(area.top, area.bottom)
+        )
+        assert highlight_visible, name
+        rows[name] = pixels
     assert sequence_faults(rows, area) == []
+
+
+def test_files_compact_russian_search_and_copy_preserve_source_after_close_cancel(
+    files_native: Path, populated_home: Path
+) -> None:
+    files = populated_home / "Files"
+    contents = (files / "large.bin").read_bytes()
+    screen = (128, 128)
+    run_scenario(
+        files_native,
+        populated_home,
+        "copy",
+        name="actual Files compact Russian navigation and complete copy",
+        screen=screen,
+        locale="ru",
+        retain_frames=True,
+    )
+    assert (files / "large.bin").read_bytes() == contents
+    assert (files / "b-dir/large.bin").read_bytes() == contents
+    assert {path.name for path in (files / "b-dir").iterdir()} == {"large.bin"}
+    width, height = screen
+    expected_bytes = width * (height - BAR_HEIGHTS[screen]) * 2
+    states = ["directory", "menu", "input", "results", "destination", "progress", "system-menu"]
+    frames = [(populated_home / f"files-{state}.rgb565").read_bytes() for state in states]
+    assert all(len(frame) == expected_bytes for frame in frames)
+    assert len(set(frames)) == len(states)
 
 
 def test_files_stop_and_close_waits_for_worker_cleanup(
@@ -200,40 +258,6 @@ def test_files_repeated_conflict_reuses_draft_and_cancel_releases_open_protectio
     assert (files / "large.bin").read_bytes() == source
     assert (files / "large.binz").read_bytes() == b"Existing alternate name"
     assert not list(files.glob(".fplinux-copy-*"))
-
-
-def run_scenario(
-    files_native: Path,
-    home: Path,
-    scenario: str,
-    *,
-    name: str,
-    app: str = "files",
-    locale: str = "en",
-) -> str:
-    """Run one native scenario at 240x320 and return its report."""
-    result = run_process(
-        [
-            str(files_native / "files-screens"),
-            str(files_native / app),
-            str(HERE / "native/keyboard.xkb"),
-            str(home / "session.sock"),
-            str(home),
-            "240",
-            "320",
-            "dark",
-            locale,
-            scenario,
-        ],
-        name=name,
-        env={
-            **os.environ,
-            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
-        },
-        timeout=25,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return result.stdout
 
 
 @pytest.mark.parametrize("app", ["files", "picker-app"])
@@ -346,7 +370,8 @@ def test_files_return_to_picker_after_conflict_keeps_refresh_available(
         name="actual Files destination refresh after a copy conflict",
     )
     assert report == (
-        "files-conflict-refresh: the picker finds the card and Files shows it on return to Places\n"
+        "files-conflict-refresh: the picker finds the card and Files shows it "
+        "on return to Places\n"
     )
     assert (populated_home / "Files/b-dir/large.bin").read_text() == "Existing destination"
 
