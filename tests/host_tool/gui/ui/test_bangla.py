@@ -29,6 +29,4 @@ def test_indic_clusters_advances_and_ink_at_phone_sizes(
         ],
         name="link the shared text-shaping ABI into a native consumer",
     )
-    run_process(
-        [str(executable)], name="measure Indic clusters and masks", timeout=10, check=True
-    )
+    run_process([str(executable)], name="measure Indic clusters and masks", timeout=10, check=True)
