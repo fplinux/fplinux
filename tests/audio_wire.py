@@ -14,6 +14,7 @@ BLUETOOTH_LOST = b"\x0d"
 RADIO_READY = b"\x03"
 _CLASSES = {"MEDIA": 1, "ALARM": 2}
 _ACTIVITY = b"\x0b"
+_HEADPHONE_JACK = b"\x0e"
 _ACTIVITY_STATES = ("none", "paused", "held", "unavailable", "playing")
 _STATUS_FIELDS = (
     "media",
@@ -83,6 +84,16 @@ def activity(packet: bytes) -> tuple[int, int, str]:
     kind, pid, uid, state = struct.unpack("<BIIB", packet)
     assert kind == 11 and pid > 0 and uid < 2**32 - 1
     return pid, uid, _ACTIVITY_STATES[state]
+
+
+def is_headphone_jack(packet: bytes) -> bool:
+    return packet.startswith(_HEADPHONE_JACK)
+
+
+def headphone_jack(packet: bytes) -> bool:
+    kind, plugged = struct.unpack("<BB", packet)
+    assert kind == 14 and plugged in (0, 1)
+    return bool(plugged)
 
 
 def status(client: socket) -> dict[str, int]:

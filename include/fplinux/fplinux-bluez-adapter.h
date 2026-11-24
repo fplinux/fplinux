@@ -11,6 +11,7 @@
 #define FPLINUX_BLUEZ_UUID_BYTES 37
 #define FPLINUX_BLUEZ_DEVICE_COUNT 64
 #define FPLINUX_BLUEZ_UUID_COUNT 32
+#define FPLINUX_BLUEZ_A2DP_SINK_UUID "0000110b-0000-1000-8000-00805f9b34fb"
 
 enum fplinux_bluez_visibility {
 	FPLINUX_BLUEZ_HIDDEN,
@@ -42,7 +43,6 @@ enum fplinux_bluez_agent_kind {
 	FPLINUX_BLUEZ_AGENT_PASSKEY,
 	FPLINUX_BLUEZ_AGENT_CONFIRMATION,
 	FPLINUX_BLUEZ_AGENT_AUTHORIZATION,
-	FPLINUX_BLUEZ_AGENT_SERVICE,
 	FPLINUX_BLUEZ_AGENT_DISPLAY_PIN,
 	FPLINUX_BLUEZ_AGENT_DISPLAY_PASSKEY,
 };
@@ -54,7 +54,6 @@ struct fplinux_bluez_agent_request {
 	char pin[17];
 	uint32_t passkey;
 	uint16_t entered;
-	char uuid[FPLINUX_BLUEZ_UUID_BYTES];
 };
 
 /*
@@ -90,6 +89,11 @@ void fplinux_bluez_adapter_dispatch(struct fplinux_bluez_adapter *adapter);
 /* Only while BlueZ reports exactly one adapter. */
 bool fplinux_bluez_adapter_present(const struct fplinux_bluez_adapter *adapter);
 bool fplinux_bluez_adapter_powered(const struct fplinux_bluez_adapter *adapter);
+bool fplinux_bluez_adapter_audio_source(
+	const struct fplinux_bluez_adapter *adapter);
+bool fplinux_bluez_adapter_can_play_audio(
+	const struct fplinux_bluez_adapter *adapter,
+	const struct fplinux_bluez_device *device);
 bool fplinux_bluez_adapter_power_transition(
 	const struct fplinux_bluez_adapter *adapter);
 bool fplinux_bluez_adapter_connectable(
@@ -119,6 +123,9 @@ const char *
 fplinux_bluez_adapter_name(const struct fplinux_bluez_adapter *adapter);
 enum fplinux_bluez_visibility
 fplinux_bluez_adapter_visibility(const struct fplinux_bluez_adapter *adapter);
+/* Monotonic deadline in ms, or zero when the start was not observed. */
+uint64_t fplinux_bluez_adapter_visibility_deadline(
+	const struct fplinux_bluez_adapter *adapter);
 bool fplinux_bluez_adapter_discovering(
 	const struct fplinux_bluez_adapter *adapter);
 bool fplinux_bluez_adapter_discovery_owned(
@@ -171,6 +178,9 @@ bool fplinux_bluez_adapter_cancel_pairing(struct fplinux_bluez_adapter *adapter)
 /* Enable only while a UI can answer prompts. Also requests default-agent duty. */
 bool fplinux_bluez_adapter_set_agent_enabled(
 	struct fplinux_bluez_adapter *adapter, bool enabled);
+/* Registers a fallback agent that answers service authorization only. */
+void fplinux_bluez_adapter_enable_background_agent(
+	struct fplinux_bluez_adapter *adapter);
 bool fplinux_bluez_adapter_agent_ready(
 	const struct fplinux_bluez_adapter *adapter);
 const struct fplinux_bluez_agent_request *fplinux_bluez_adapter_agent_request(

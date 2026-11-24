@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/timerfd.h>
+#include <time.h>
 #include <unistd.h>
 
 #define BLUEZ_NAME "org.bluez"
@@ -21,6 +22,9 @@
 #define AGENT_PATH "/org/fplinux/BluetoothAgent"
 #define OBJECT_MANAGER "org.freedesktop.DBus.ObjectManager"
 #define PROPERTIES "org.freedesktop.DBus.Properties"
+#define A2DP_SOURCE_UUID "0000110a-0000-1000-8000-00805f9b34fb"
+#define A2DP_UUID "0000110d-0000-1000-8000-00805f9b34fb"
+#define OBJECT_PUSH_UUID "00001105-0000-1000-8000-00805f9b34fb"
 /* The D-Bus specification's system bus when the environment names none. */
 #define SYSTEM_BUS_ADDRESS "unix:path=/var/run/dbus/system_bus_socket"
 #define REQUEST_TIMEOUT_MS 10000
@@ -56,6 +60,8 @@ struct inventory {
 	bool pairable;
 	bool discoverable;
 	bool discovering;
+	bool a2dp_source;
+	bool object_push;
 	uint32_t discoverable_timeout;
 	size_t device_count;
 	struct fplinux_bluez_device devices[FPLINUX_BLUEZ_DEVICE_COUNT];
@@ -85,11 +91,13 @@ struct fplinux_bluez_adapter {
 	bool requested;
 	int timeout_ms;
 	enum fplinux_bluez_visibility visibility;
+	uint64_t visibility_deadline_ms;
 	size_t policy_step;
 	char operation_device[PATH_BYTES];
 	int error;
 	bool discovery_owned;
 	bool agent_enabled;
+	bool background_agent;
 	bool agent_registered;
 	bool agent_ready;
 	bool agent_default_pending;
@@ -295,6 +303,8 @@ static int reply_error(const char *name)
 	if (!strcmp(name, "org.bluez.Error.InProgress") ||
 	    !strcmp(name, "org.bluez.Error.Busy"))
 		return EBUSY;
+	if (!strcmp(name, "org.bluez.Error.AlreadyConnected"))
+		return EISCONN;
 	if (!strcmp(name, "org.bluez.Error.Canceled") ||
 	    !strcmp(name, "org.bluez.Error.AuthenticationCanceled"))
 		return ECANCELED;
@@ -381,6 +391,20 @@ static void replace_inventory(struct fplinux_bluez_adapter *adapter,
 	bool moved = strcmp(adapter->state.path, state->path);
 	bool different = memcmp(&adapter->state, state, sizeof(*state));
 
+	if (moved || state->adapters != 1 || !state->powered ||
+	    !state->discoverable || !state->discoverable_timeout) {
+		adapter->visibility_deadline_ms = 0;
+	} else if (!adapter->state.discoverable ||
+		   adapter->state.discoverable_timeout !=
+			   state->discoverable_timeout) {
+		struct timespec now;
+
+		if (clock_gettime(CLOCK_MONOTONIC, &now) == 0)
+			adapter->visibility_deadline_ms =
+				(uint64_t)now.tv_sec * 1000 +
+				now.tv_nsec / 1000000 +
+				(uint64_t)state->discoverable_timeout * 1000;
+	}
 	adapter->state = *state;
 	if (!state->powered || !state->discovering)
 		adapter->discovery_owned = false;
@@ -420,6 +444,25 @@ static void read_text(DBusMessageIter *value, char *result, size_t bytes)
 		snprintf(result, bytes, "%s", text);
 }
 
+static void read_adapter_uuids(DBusMessageIter *value, struct inventory *state)
+{
+	DBusMessageIter entry;
+
+	if (dbus_message_iter_get_arg_type(value) != DBUS_TYPE_ARRAY)
+		return;
+	state->a2dp_source = false;
+	state->object_push = false;
+	dbus_message_iter_recurse(value, &entry);
+	for (; dbus_message_iter_get_arg_type(&entry) == DBUS_TYPE_STRING;
+	     dbus_message_iter_next(&entry)) {
+		const char *uuid;
+
+		dbus_message_iter_get_basic(&entry, &uuid);
+		state->a2dp_source |= !strcasecmp(uuid, A2DP_SOURCE_UUID);
+		state->object_push |= !strcasecmp(uuid, OBJECT_PUSH_UUID);
+	}
+}
+
 static void read_properties(DBusMessageIter *properties,
 			    struct inventory *state,
 			    struct fplinux_bluez_device *device,
@@ -451,6 +494,8 @@ static void read_properties(DBusMessageIter *properties,
 			else if (!strcmp(name, "Address"))
 				read_text(&value, state->address,
 					  sizeof(state->address));
+			else if (!strcmp(name, "UUIDs"))
+				read_adapter_uuids(&value, state);
 			else if (!strcmp(name, "Powered") &&
 				 read_basic(&value, DBUS_TYPE_BOOLEAN,
 					    &boolean))
@@ -650,17 +695,20 @@ static void snapshot_done(DBusPendingCall *call, void *data)
 		dbus_message_unref(reply);
 }
 
+static DBusMessage *snapshot_message(struct fplinux_bluez_adapter *adapter)
+{
+	return dbus_message_new_method_call(adapter->owner, "/", OBJECT_MANAGER,
+					    "GetManagedObjects");
+}
+
 /* A newer snapshot replaces one still on its way. */
 static void query_adapters(struct fplinux_bluez_adapter *adapter)
 {
 	cancel_call(&adapter->snapshot);
 	if (!adapter->owner[0])
 		return;
-	if (!send_call(adapter,
-		       dbus_message_new_method_call(adapter->owner, "/",
-						    OBJECT_MANAGER,
-						    "GetManagedObjects"),
-		       REQUEST_TIMEOUT_MS, snapshot_done, &adapter->snapshot))
+	if (!send_call(adapter, snapshot_message(adapter), REQUEST_TIMEOUT_MS,
+		       snapshot_done, &adapter->snapshot))
 		adapter->error = ENOMEM;
 }
 
@@ -696,6 +744,26 @@ static DBusMessage *property_message(struct fplinux_bluez_adapter *adapter,
 }
 
 static void mutation_done(DBusPendingCall *call, void *data);
+
+static void pair_readback_done(DBusPendingCall *call, void *data)
+{
+	struct fplinux_bluez_adapter *adapter = data;
+	const struct fplinux_bluez_device *device;
+	DBusMessage *reply;
+	int error;
+
+	(void)call;
+	reply = take_reply(&adapter->mutation, &error);
+	read_snapshot(adapter, reply);
+	if (reply)
+		dbus_message_unref(reply);
+	device = fplinux_bluez_adapter_device(adapter,
+					      adapter->operation_device);
+	clear_agent_request(adapter, "org.bluez.Error.Canceled");
+	end_operation(adapter, error			? error :
+			       device && device->paired ? 0 :
+							  EIO);
+}
 
 static void close_pairing_if_idle(struct fplinux_bluez_adapter *adapter)
 {
@@ -777,6 +845,29 @@ next_mode_change(struct fplinux_bluez_adapter *adapter)
 
 static void connectable_done(DBusPendingCall *call, void *data);
 
+static void visibility_done(DBusPendingCall *call, void *data)
+{
+	struct fplinux_bluez_adapter *adapter = data;
+	DBusMessage *reply;
+	int error;
+
+	(void)call;
+	reply = take_reply(&adapter->mutation, &error);
+	if (!error &&
+	    (!reply || !dbus_message_has_signature(reply, "a{oa{sa{sv}}}")))
+		error = EPROTO;
+	if (!error) {
+		read_snapshot(adapter, reply);
+		if (!fplinux_bluez_adapter_powered(adapter) ||
+		    fplinux_bluez_adapter_visibility(adapter) !=
+			    adapter->visibility)
+			error = EIO;
+	}
+	if (reply)
+		dbus_message_unref(reply);
+	end_operation(adapter, error);
+}
+
 static DBusMessage *connectable_message(struct fplinux_bluez_adapter *adapter)
 {
 	const char *interface = BLUEZ_ADAPTER, *property = "Connectable";
@@ -822,6 +913,14 @@ static void continue_mutation(struct fplinux_bluez_adapter *adapter, int error)
 				return;
 			error = ENOMEM;
 		}
+		if (!error && adapter->operation == OP_VISIBILITY) {
+			cancel_call(&adapter->snapshot);
+			if (send_call(adapter, snapshot_message(adapter),
+				      adapter->timeout_ms, visibility_done,
+				      &adapter->mutation))
+				return;
+			error = ENOMEM;
+		}
 		if (!error && adapter->operation == OP_POWER &&
 		    adapter->state.powered != adapter->requested) {
 			adapter->state.powered = adapter->requested;
@@ -853,6 +952,14 @@ static void mutation_done(DBusPendingCall *call, void *data)
 	reply = take_reply(&adapter->mutation, &error);
 	if (reply)
 		dbus_message_unref(reply);
+	if (!error && adapter->operation == OP_PAIR) {
+		cancel_call(&adapter->snapshot);
+		if (send_call(adapter, snapshot_message(adapter),
+			      REQUEST_TIMEOUT_MS, pair_readback_done,
+			      &adapter->mutation))
+			return;
+		error = ENOMEM;
+	}
 	continue_mutation(adapter, error);
 }
 
@@ -960,14 +1067,16 @@ static void agent_done(DBusPendingCall *call, void *data)
 		dbus_message_unref(reply);
 	if (!error && !adapter->agent_default_pending) {
 		adapter->agent_registered = true;
-		adapter->agent_default_pending = true;
-		if (send_call(adapter,
-			      agent_manager_message(adapter,
-						    "RequestDefaultAgent"),
-			      REQUEST_TIMEOUT_MS, agent_done,
-			      &adapter->agent_call))
-			return;
-		error = ENOMEM;
+		if (!adapter->background_agent) {
+			adapter->agent_default_pending = true;
+			if (send_call(adapter,
+				      agent_manager_message(
+					      adapter, "RequestDefaultAgent"),
+				      REQUEST_TIMEOUT_MS, agent_done,
+				      &adapter->agent_call))
+				return;
+			error = ENOMEM;
+		}
 	} else if (!error) {
 		adapter->agent_ready = true;
 	}
@@ -983,6 +1092,22 @@ static void abort_pair(struct fplinux_bluez_adapter *adapter)
 		cancel_call(&adapter->mutation);
 		end_operation(adapter, ECANCELED);
 	}
+}
+
+static bool can_authorize_service(struct fplinux_bluez_adapter *adapter,
+				  const char *path, const char *uuid)
+{
+	const struct fplinux_bluez_device *device =
+		fplinux_bluez_adapter_device(adapter, path);
+
+	if (!adapter->state.powered || !device || !device->paired)
+		return false;
+	if (!strcasecmp(uuid, OBJECT_PUSH_UUID))
+		return adapter->state.object_push;
+	/* AVDTP's incoming connection uses the shared A2DP UUID. */
+	return (!strcasecmp(uuid, A2DP_UUID) ||
+		!strcasecmp(uuid, A2DP_SOURCE_UUID)) &&
+	       fplinux_bluez_adapter_can_play_audio(adapter, device);
 }
 
 static DBusHandlerResult agent_message(DBusConnection *connection,
@@ -1045,14 +1170,14 @@ static DBusHandlerResult agent_message(DBusConnection *connection,
 					      DBUS_TYPE_OBJECT_PATH, &device,
 					      DBUS_TYPE_INVALID);
 	} else if (dbus_message_has_member(message, "AuthorizeService")) {
-		request.kind = FPLINUX_BLUEZ_AGENT_SERVICE;
-		valid = dbus_message_get_args(message, NULL,
-					      DBUS_TYPE_OBJECT_PATH, &device,
-					      DBUS_TYPE_STRING, &text,
-					      DBUS_TYPE_INVALID);
-		if (valid)
-			snprintf(request.uuid, sizeof(request.uuid), "%s",
-				 text);
+		if (!dbus_message_get_args(message, NULL, DBUS_TYPE_OBJECT_PATH,
+					   &device, DBUS_TYPE_STRING, &text,
+					   DBUS_TYPE_INVALID))
+			goto invalid;
+		if (!can_authorize_service(adapter, device, text))
+			goto rejected;
+		send_reply(adapter, dbus_message_new_method_return(message));
+		return DBUS_HANDLER_RESULT_HANDLED;
 	} else if (dbus_message_has_member(message, "DisplayPinCode")) {
 		display = true;
 		request.kind = FPLINUX_BLUEZ_AGENT_DISPLAY_PIN;
@@ -1079,6 +1204,8 @@ static DBusHandlerResult agent_message(DBusConnection *connection,
 	}
 	if (!valid || request.passkey > 999999 || request.entered > 6)
 		goto invalid;
+	if (adapter->background_agent)
+		goto rejected;
 	/* An incoming request can follow InterfacesAdded before its query returns. */
 	if (strlen(device) >= sizeof(request.device) ||
 	    strncmp(device, adapter->state.path, strlen(adapter->state.path)) ||
@@ -1156,6 +1283,7 @@ static void set_owner(struct fplinux_bluez_adapter *adapter, const char *owner)
 	adapter->close_pairing = false;
 	adapter->discovery_owned = false;
 	snprintf(adapter->owner, sizeof(adapter->owner), "%s", owner);
+	adapter->visibility_deadline_ms = 0;
 	memset(&adapter->state, 0, sizeof(adapter->state));
 	if (requested)
 		end_operation(adapter, ENODEV);
@@ -1521,6 +1649,24 @@ bool fplinux_bluez_adapter_powered(const struct fplinux_bluez_adapter *adapter)
 	return fplinux_bluez_adapter_present(adapter) && adapter->state.powered;
 }
 
+bool fplinux_bluez_adapter_audio_source(
+	const struct fplinux_bluez_adapter *adapter)
+{
+	return adapter->state.a2dp_source;
+}
+
+bool fplinux_bluez_adapter_can_play_audio(
+	const struct fplinux_bluez_adapter *adapter,
+	const struct fplinux_bluez_device *device)
+{
+	if (!fplinux_bluez_adapter_audio_source(adapter) || !device)
+		return false;
+	for (size_t i = 0; i < device->uuid_count; ++i)
+		if (!strcasecmp(device->uuids[i], FPLINUX_BLUEZ_A2DP_SINK_UUID))
+			return true;
+	return false;
+}
+
 bool fplinux_bluez_adapter_power_transition(
 	const struct fplinux_bluez_adapter *adapter)
 {
@@ -1555,7 +1701,7 @@ fplinux_bluez_adapter_owner(const struct fplinux_bluez_adapter *adapter)
 
 bool fplinux_bluez_adapter_pending(const struct fplinux_bluez_adapter *adapter)
 {
-	return adapter->mutation != NULL;
+	return adapter->operation != OP_NONE;
 }
 
 static bool can_mutate(struct fplinux_bluez_adapter *adapter,
@@ -1563,10 +1709,10 @@ static bool can_mutate(struct fplinux_bluez_adapter *adapter,
 {
 	adapter->error =
 		!fplinux_bluez_adapter_present(adapter) ? ENODEV :
-		adapter->mutation			? EBUSY :
+		fplinux_bluez_adapter_pending(adapter)	? EBUSY :
 		device && !fplinux_bluez_adapter_device(adapter, device) ?
-				    ENODEV :
-				    0;
+							 ENODEV :
+							 0;
 	return !adapter->error;
 }
 
@@ -1646,6 +1792,15 @@ fplinux_bluez_adapter_visibility(const struct fplinux_bluez_adapter *adapter)
 	return adapter->state.discoverable_timeout ?
 		       FPLINUX_BLUEZ_VISIBLE_TIMED :
 		       FPLINUX_BLUEZ_VISIBLE_ALWAYS;
+}
+
+uint64_t fplinux_bluez_adapter_visibility_deadline(
+	const struct fplinux_bluez_adapter *adapter)
+{
+	return fplinux_bluez_adapter_visibility(adapter) ==
+			       FPLINUX_BLUEZ_VISIBLE_TIMED ?
+		       adapter->visibility_deadline_ms :
+		       0;
 }
 
 bool fplinux_bluez_adapter_discovering(
@@ -1931,6 +2086,13 @@ bool fplinux_bluez_adapter_set_agent_enabled(
 	close_pairing_if_idle(adapter);
 	changed(adapter);
 	return true;
+}
+
+void fplinux_bluez_adapter_enable_background_agent(
+	struct fplinux_bluez_adapter *adapter)
+{
+	adapter->background_agent = true;
+	fplinux_bluez_adapter_set_agent_enabled(adapter, true);
 }
 
 bool fplinux_bluez_adapter_agent_ready(

@@ -453,6 +453,10 @@ static bool acknowledge(struct fplinux_session_audio *audio,
 			const struct fplinux_audio_control *message,
 			uint64_t now_ms)
 {
+	if (message->type == FPLINUX_AUDIO_HEADPHONE_JACK) {
+		audio->headphones_plugged = message->headphones_plugged;
+		return true;
+	}
 	if (message->type == FPLINUX_AUDIO_VOLUME_APPLIED) {
 		enum fplinux_session_audio_class class =
 			message->volume.class == FPLINUX_AUDIO_MEDIA ?
@@ -494,9 +498,11 @@ static bool acknowledge(struct fplinux_session_audio *audio,
 		audio->output_waiting = false;
 		audio->output_known = true;
 		audio->applied_output = message->route;
-		if (message->route == FPLINUX_AUDIO_ROUTE_BLUETOOTH)
+		if (message->route == FPLINUX_AUDIO_ROUTE_BLUETOOTH) {
+			/* An earlier loss may belong to the output this replaces. */
+			audio->bluetooth_lost = false;
 			strcpy(audio->applied_bluetooth, audio->sent_bluetooth);
-		else {
+		} else {
 			audio->local_output = message->route;
 			audio->applied_bluetooth[0] = '\0';
 		}

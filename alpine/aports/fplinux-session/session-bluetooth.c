@@ -81,7 +81,8 @@ start_worker(const struct fplinux_session_options *options, int control,
 }
 
 struct fplinux_session_bluetooth *
-fplinux_session_bluetooth_create(const struct fplinux_session_options *options)
+fplinux_session_bluetooth_create(const struct fplinux_session_options *options,
+				 bool receive_enabled)
 {
 	if (access(FPLINUX_BLUETOOTH_RECEIVE_EXECUTABLE, X_OK) < 0)
 		return NULL;
@@ -109,6 +110,11 @@ fplinux_session_bluetooth_create(const struct fplinux_session_options *options)
 	close(listener);
 	*bluetooth = (struct fplinux_session_bluetooth){ .fd = pair[0],
 							 .worker = worker };
+	if (!fplinux_session_bluetooth_set_receive(bluetooth,
+						   receive_enabled)) {
+		fplinux_session_bluetooth_destroy(bluetooth);
+		return NULL;
+	}
 	return bluetooth;
 close_listener:
 	close(listener);
@@ -159,14 +165,14 @@ bool fplinux_session_bluetooth_receive(
 	return true;
 }
 
-bool fplinux_session_bluetooth_decide(
-	struct fplinux_session_bluetooth *bluetooth, uint32_t id, bool accept)
+static bool send_decision(struct fplinux_session_bluetooth *bluetooth,
+			  uint32_t id, bool accept)
 {
 	struct fplinux_bluetooth_receive_decision decision = {
 		.id = id,
 		.accept = accept,
 	};
-	if (bluetooth == NULL || bluetooth->fd < 0 || id == 0)
+	if (bluetooth == NULL || bluetooth->fd < 0)
 		return false;
 	ssize_t size;
 	do {
@@ -174,4 +180,16 @@ bool fplinux_session_bluetooth_decide(
 			    MSG_NOSIGNAL);
 	} while (size < 0 && errno == EINTR);
 	return size == sizeof(decision);
+}
+
+bool fplinux_session_bluetooth_decide(
+	struct fplinux_session_bluetooth *bluetooth, uint32_t id, bool accept)
+{
+	return id != 0 && send_decision(bluetooth, id, accept);
+}
+
+bool fplinux_session_bluetooth_set_receive(
+	struct fplinux_session_bluetooth *bluetooth, bool enabled)
+{
+	return send_decision(bluetooth, 0, enabled);
 }

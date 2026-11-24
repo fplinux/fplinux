@@ -24,6 +24,7 @@ struct fplinux_session_bluealsa {
 	struct playback_pcm *pcms;
 	char owner[DBUS_MAXIMUM_NAME_LENGTH + 1];
 	dbus_uint32_t snapshot_serial;
+	uint64_t arrivals;
 	bool known;
 };
 
@@ -120,6 +121,7 @@ static void add_pcm(struct fplinux_session_bluealsa *monitor, const char *path,
 	strcpy(pcm->path, path);
 	pcm->next = monitor->pcms;
 	monitor->pcms = pcm;
+	++monitor->arrivals;
 }
 
 static void add_object(struct fplinux_session_bluealsa *monitor,
@@ -358,4 +360,18 @@ bool fplinux_session_bluealsa_available(
 		if (!strcasecmp(address, pcm->address))
 			return true;
 	return false;
+}
+
+const char *fplinux_session_bluealsa_first_available(
+	const struct fplinux_session_bluealsa *monitor)
+{
+	return fplinux_session_bluealsa_known(monitor) && monitor->pcms ?
+		       monitor->pcms->address :
+		       NULL;
+}
+
+uint64_t fplinux_session_bluealsa_arrivals(
+	const struct fplinux_session_bluealsa *monitor)
+{
+	return monitor ? monitor->arrivals : 0;
 }

@@ -24,6 +24,7 @@ static const uint8_t packet_sizes[] = {
 	[FPLINUX_AUDIO_CONTROL_ACTIVITY] = 10,
 	[FPLINUX_AUDIO_SET_BLUETOOTH] = CONTROL_PACKET_BYTES,
 	[FPLINUX_AUDIO_BLUETOOTH_LOST] = 1,
+	[FPLINUX_AUDIO_HEADPHONE_JACK] = 2,
 };
 
 static const char *const route_names[] = {
@@ -146,6 +147,9 @@ static bool encode(uint8_t *packet, const struct fplinux_audio_control *message)
 	case FPLINUX_AUDIO_CONTROL_SYNC:
 	case FPLINUX_AUDIO_BLUETOOTH_LOST:
 		return true;
+	case FPLINUX_AUDIO_HEADPHONE_JACK:
+		packet[1] = message->headphones_plugged;
+		return true;
 	case FPLINUX_AUDIO_SET_BLUETOOTH:
 		if (!fplinux_audio_bluetooth_address_valid(
 			    message->bluetooth_address))
@@ -203,6 +207,9 @@ static bool decode(const uint8_t *packet, struct fplinux_audio_control *message)
 	case FPLINUX_AUDIO_CONTROL_SYNC:
 	case FPLINUX_AUDIO_BLUETOOTH_LOST:
 		return true;
+	case FPLINUX_AUDIO_HEADPHONE_JACK:
+		message->headphones_plugged = packet[1];
+		return packet[1] <= 1;
 	case FPLINUX_AUDIO_SET_BLUETOOTH:
 		memcpy(message->bluetooth_address, packet + 1,
 		       sizeof(message->bluetooth_address));

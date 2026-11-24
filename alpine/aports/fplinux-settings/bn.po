@@ -692,3 +692,37 @@ msgstr "উপলব্ধ নেটওয়ার্ক"
 
 msgid "Cancelling…"
 msgstr "বাতিল করা হচ্ছে…"
+
+msgid "Visible"
+msgstr "দৃশ্যমান"
+
+#, c-format
+msgid "Visible · %u:%02u"
+msgstr "দৃশ্যমান · %u:%02u"
+
+msgid "Audio active"
+msgstr "হেডফোনে শব্দ"
+
+msgid "Receive files"
+msgstr "ফাইল গ্রহণ"
+
+msgid "File reception unavailable"
+msgstr "ফাইল গ্রহণ করা যাচ্ছে না"
+
+msgid "Could not save setting."
+msgstr "সেটিংস সংরক্ষণ করা যায়নি।"
+
+msgid "Details"
+msgstr "বিস্তারিত"
+
+msgid "Select"
+msgstr "নির্বাচন"
+
+msgid "Send"
+msgstr "পাঠান"
+
+msgid "Stop"
+msgstr "থামান"
+
+msgid "Choose Refresh to find devices."
+msgstr "যন্ত্র খুঁজতে ‘হালনাগাদ’ বেছে নিন।"

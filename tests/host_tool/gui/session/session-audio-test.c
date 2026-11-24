@@ -168,6 +168,7 @@ static void exercise_bluetooth_selection(struct fplinux_session_audio *audio,
 	acknowledge(server, PACKET("\x09\x03"));
 	fplinux_session_audio_dispatch(audio, 8);
 	assert(!strcmp(audio->applied_bluetooth, "02:00:00:00:00:0B"));
+	assert(!audio->bluetooth_lost);
 	expect_none(server);
 
 	acknowledge(server, PACKET("\x0d"));

@@ -529,10 +529,10 @@ def test_actual_settings_bluetooth_devices_use_live_paths_and_pairing_consent(
         )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout == (
-        "settings-bluetooth-devices: real paths retain focus; pairing, connection and trust "
-        "are distinct; hiding releases only owned discovery and the agent\n"
+        "settings-bluetooth-devices: nearby action pairs the selected device; "
+        "visibility waits for BlueZ\n"
     )
-    for state in ("nearby", "pairing", "device", "services", "visible", "receiving-ready"):
+    for state in ("nearby", "pairing", "device", "visible"):
         assert (tmp_path / f"settings-bluetooth-{state}.rgb565").stat().st_size == (
             width * (height - ROOT_ROWS[screen][2]) * 2
         )
@@ -565,8 +565,7 @@ def test_actual_settings_bluetooth_audio_waits_for_session_and_tracks_selected_o
             check=True,
         )
     assert result.stdout == (
-        "settings-bluetooth-audio: paired profile requires Session confirmation "
-        "and live output follows the selected peer\n"
+        "settings-bluetooth-audio: pairing and reconnect use A2DP and await Session confirmation\n"
     )
 
 

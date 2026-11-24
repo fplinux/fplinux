@@ -1581,6 +1581,7 @@ enum bluetooth_command {
 	BLUETOOTH_ACCEPT = 1,
 	BLUETOOTH_DECLINE,
 	BLUETOOTH_HIDE,
+	BLUETOOTH_CANCEL,
 	BLUETOOTH_CLOSE,
 	BLUETOOTH_OPEN,
 	BLUETOOTH_FOLDER,
@@ -1593,7 +1594,8 @@ static void bluetooth_command(struct fplinux_ui *ui,
 	static const char *const actions[] = {
 		[BLUETOOTH_ACCEPT] = "accept", [BLUETOOTH_DECLINE] = "decline",
 		[BLUETOOTH_HIDE] = "hide",     [BLUETOOTH_CLOSE] = "close",
-		[BLUETOOTH_OPEN] = "open",     [BLUETOOTH_FOLDER] = "folder",
+		[BLUETOOTH_CANCEL] = "cancel", [BLUETOOTH_OPEN] = "open",
+		[BLUETOOTH_FOLDER] = "folder",
 	};
 	struct launcher *launcher = context;
 	struct fplinux_ui_session_message reply = {
@@ -1702,6 +1704,9 @@ static void render_bluetooth(struct launcher *launcher)
 		case FPLINUX_UI_BLUETOOTH_RECEIVING:
 			bluetooth_button(alert, BLUETOOTH_HIDE,
 					 FPLINUX_UI_COMMAND_BACK, _("Hide"));
+			bluetooth_button(alert, BLUETOOTH_CANCEL,
+					 FPLINUX_UI_COMMAND_SCREEN,
+					 _("Cancel"));
 			break;
 		case FPLINUX_UI_BLUETOOTH_COMPLETE:
 			if (prompt->can_open)

@@ -91,6 +91,10 @@ def test_one_adapter_switches_and_follows_bluez_restarts(adapter_test: Path) -> 
             "pairing-agent",
             "bluez-adapter: authenticated pairing requests require real user replies\n",
         ),
+        (
+            "background-agent",
+            "bluez-adapter: background agent authorizes only supported paired services\n",
+        ),
     ],
 )
 def test_settings_bluez_protocol_behaviors(

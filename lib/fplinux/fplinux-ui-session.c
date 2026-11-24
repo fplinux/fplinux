@@ -230,6 +230,7 @@ static const char *const setting_names[] = {
 	[FPLINUX_UI_SETTING_TIME] = "time",
 	[FPLINUX_UI_SETTING_THEME] = "theme",
 	[FPLINUX_UI_SETTING_WIFI] = "wifi",
+	[FPLINUX_UI_SETTING_BLUETOOTH_RECEIVE] = "bluetooth_receive",
 	[FPLINUX_UI_SETTING_MIDI_SOUNDFONT] = "midi_soundfont",
 	[FPLINUX_UI_SETTING_BLUETOOTH_AUDIO] = "bluetooth_audio",
 	[FPLINUX_UI_SETTING_UNKNOWN] = "unknown",
@@ -1408,6 +1409,7 @@ setting_payload(const struct fplinux_ui_setting *setting)
 	case FPLINUX_UI_SETTING_THEME:
 		return SETTING_THEME;
 	case FPLINUX_UI_SETTING_WIFI:
+	case FPLINUX_UI_SETTING_BLUETOOTH_RECEIVE:
 		return SETTING_ENABLED;
 	case FPLINUX_UI_SETTING_MIDI_SOUNDFONT:
 		return SETTING_SOUNDFONT;
@@ -2071,7 +2073,8 @@ static bool bluetooth_fields_valid(const struct fplinux_ui_session_message *m)
 
 	if (m->type == FPLINUX_UI_SESSION_BLUETOOTH_ACTION) {
 		static const char *const actions[] = {
-			"accept", "decline", "hide", "close", "open", "folder",
+			"accept", "decline", "hide",   "cancel",
+			"close",  "open",    "folder",
 		};
 
 		if (!m->serial)
@@ -2093,6 +2096,9 @@ static bool bluetooth_fields_valid(const struct fplinux_ui_session_message *m)
 	       (!prompt->can_open ||
 		prompt->phase == FPLINUX_UI_BLUETOOTH_COMPLETE);
 }
+
+static bool get_bluetooth_bytes(struct json_object *object, const char *field,
+				uint64_t *value);
 
 static bool get_bluetooth_power(struct json_object *object,
 				struct fplinux_ui_session_message *message)
@@ -2119,7 +2125,11 @@ static bool get_bluetooth_power(struct json_object *object,
 	    !get_bool(state, "requested", &power->requested) ||
 	    !json_object_object_get_ex(state, "phase", &field) ||
 	    !get_int(state, "phase", &phase) ||
-	    !get_int(state, "error", &power->error))
+	    !get_int(state, "error", &power->error) ||
+	    (json_object_object_get_ex(state, "visibility_deadline_ms",
+				       &field) &&
+	     !get_bluetooth_bytes(state, "visibility_deadline_ms",
+				  &power->visibility_deadline_ms)))
 		return false;
 	power->phase = phase;
 	return true;
@@ -2143,6 +2153,10 @@ add_bluetooth_power(struct json_object *object,
 			       json_object_new_int(power->phase));
 	json_object_object_add(state, "error",
 			       json_object_new_int(power->error));
+	if (power->visibility_deadline_ms)
+		json_object_object_add(
+			state, "visibility_deadline_ms",
+			json_object_new_uint64(power->visibility_deadline_ms));
 	json_object_object_add(object, "bluetooth_power", state);
 }
 

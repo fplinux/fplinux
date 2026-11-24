@@ -3,6 +3,7 @@
 #define FPLINUX_SESSION_BLUEALSA_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 struct fplinux_session_bluealsa;
 
@@ -16,5 +17,9 @@ bool fplinux_session_bluealsa_known(
 	const struct fplinux_session_bluealsa *monitor);
 bool fplinux_session_bluealsa_available(
 	const struct fplinux_session_bluealsa *monitor, const char *address);
+const char *fplinux_session_bluealsa_first_available(
+	const struct fplinux_session_bluealsa *monitor);
+uint64_t fplinux_session_bluealsa_arrivals(
+	const struct fplinux_session_bluealsa *monitor);
 
 #endif

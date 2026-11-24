@@ -148,6 +148,7 @@ class Service:
         """Connect the manager and optionally commit its initial replay."""
         self.manager = self.socket("control.sock")
         self.cleanup.callback(self.manager.close)
+        audio_wire.headphone_jack(self.manager.recv(256))
         self.volume("MEDIA", 10)
         self.volume("ALARM", 10)
         if ready:
@@ -168,10 +169,13 @@ class Service:
         assert self.manager is not None
         while True:
             packet = self.manager.recv(256)
-            if not audio_wire.is_activity(packet):
+            if audio_wire.is_headphone_jack(packet) and packet != expected:
+                audio_wire.headphone_jack(packet)
+            elif audio_wire.is_activity(packet):
+                self.activities.append(audio_wire.activity(packet))
+            else:
                 assert packet == expected
                 return
-            self.activities.append(audio_wire.activity(packet))
 
     def announce(self, stream: Stream, *, background: bool = False, clock: bool = False) -> None:
         """Authorize the producer's credentials and assigned role."""
@@ -427,6 +431,7 @@ def test_headphone_loss_pauses_media_before_speaker_fallback_and_alarm_still_pla
     service.wait_read(media, 480)
     service.change_jack(b"U")
     paused = service.wait_state(media, state=1, reason=5)
+    service.expect_reply(b"\x0e\x00")
     service.wait_device_events("PCM OPEN", "PCM CLOSE", "ROUTE SPEAKER")
     clock = service.stream(clock=True)
     service.control(audio_wire.eligible(clock.pid, enabled=True))
@@ -478,6 +483,7 @@ def test_selected_missing_headphones_hold_new_media_until_connection_while_alarm
     service.wait_read(clock, 2400)
     assert media.state()[0] == 0
     service.change_jack(b"I")
+    service.expect_reply(b"\x0e\x01")
     service.wait_read(media, 12000)
     with service.socket("status.sock") as diagnostic:
         state = audio_wire.status(diagnostic)

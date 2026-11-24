@@ -206,6 +206,7 @@ class AudioService:
         """Connect a control socket owned by this fixture."""
         control = connect_unix_seqpacket(self.work / "control.sock")
         self.sockets.append(control)
+        audio_wire.headphone_jack(control.recv(256))
         for kind in ("MEDIA", "ALARM"):
             self.set_volume(control, kind, 10)
         if sync:

@@ -121,6 +121,7 @@ static void answer_query(struct capture *capture,
 {
 	struct fplinux_ui_session_message reply = {
 		.type = FPLINUX_UI_SESSION_SETTING,
+		.serial = query->serial,
 		.applied = true,
 		.storage_state = FPLINUX_STORAGE_DURABLE,
 		.setting = { .kind = query->setting.kind,
@@ -143,6 +144,9 @@ static void answer_query(struct capture *capture,
 	case FPLINUX_UI_SETTING_BLUETOOTH_AUDIO:
 		strcpy(reply.setting.value.bluetooth_address,
 		       capture->audio_address);
+		break;
+	case FPLINUX_UI_SETTING_BLUETOOTH_RECEIVE:
+		reply.setting.value.enabled = true;
 		break;
 	case FPLINUX_UI_SETTING_INPUT_LOCALE:
 		strcpy(reply.setting.value.locale, capture->input_locale);
@@ -1125,12 +1129,31 @@ static void bluetooth_switch(struct capture *capture)
 	press(capture, KEY_OK);
 	wait_legends(capture, "", "Turn on", "Back");
 	wait_label(capture, "Off");
-	wait_label(capture, "Power");
+	wait_label(capture, "Receive files");
+	assert(!has_label(capture, "Visibility"));
+	assert(!has_label(capture, "Unavailable"));
 	save_frame(capture, "settings-bluetooth-off");
 	press(capture, KEY_DOWN);
-	wait_legends(capture, "", "", "Back");
+	wait_legends(capture, "", "Turn off", "Back");
 	press(capture, KEY_OK);
-	wait_label(capture, "Power");
+	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
+	while (!capture->has_request && fplinux_ui_frame_now_ms() < deadline)
+		pump(capture);
+	assert(capture->has_request &&
+	       capture->request.setting.kind ==
+		       FPLINUX_UI_SETTING_BLUETOOTH_RECEIVE);
+	assert(!capture->request.setting.value.enabled);
+	assert(fplinux_ui_session_send(
+		capture->session,
+		&(const struct fplinux_ui_session_message){
+			.type = FPLINUX_UI_SESSION_SETTING,
+			.serial = capture->request.serial,
+			.applied = true,
+			.setting = { .kind = FPLINUX_UI_SETTING_BLUETOOTH_RECEIVE,
+				     .operation = FPLINUX_UI_SETTING_RESULT },
+		}));
+	capture->has_request = false;
+	wait_legends(capture, "", "Turn on", "Back");
 	press(capture, KEY_UP);
 	wait_legends(capture, "", "Turn on", "Back");
 
@@ -1184,7 +1207,9 @@ static void bluetooth_switch(struct capture *capture)
 	save_frame(capture, "settings-bluetooth-error");
 	status.phase = FPLINUX_UI_BLUETOOTH_POWER_IDLE;
 	publish_bluetooth(capture, 0, status);
-	wait_legends(capture, "", "Turn on", "Back");
+	wait_legends(capture, "Options", "Turn on", "Back");
+	press(capture, KEY_F13);
+	wait_label(capture, "Retry");
 	press(capture, KEY_OK);
 	request = wait_bluetooth_request(capture, true);
 	status.powered = true;
@@ -1201,12 +1226,12 @@ static void bluetooth_switch(struct capture *capture)
 	wait_legends(capture, "", "Turn off", "Back");
 	assert(bluez_fake_requests(capture->bluez) == 0);
 
-	/* Losing BlueZ disables its own controls and leaves the power row. */
+	/* Losing BlueZ leaves power and offline options without ghost rows. */
 	bluez_fake_stop(capture->bluez);
 	capture->bluez = NULL;
-	wait_label(capture, "Unavailable");
-	press(capture, KEY_DOWN);
-	wait_legends(capture, "", "", "Back");
+	pump_for(capture, 100);
+	assert(!has_label(capture, "Unavailable"));
+	assert(!has_label(capture, "Visibility"));
 	save_frame(capture, "settings-bluetooth-unavailable");
 	press(capture, KEY_F14);
 	wait_legends(capture, "", "Open", "Back");
@@ -1222,7 +1247,6 @@ static void wait_pairing(struct capture *capture, const char *path)
 	       fplinux_ui_frame_now_ms() < deadline)
 		pump(capture);
 	assert(bluez_fake_device_paired(capture->bluez, path));
-	wait_legends(capture, "", "Select", "Back");
 }
 
 static void wait_screen_hold(struct capture *capture, bool enabled)
@@ -1235,15 +1259,10 @@ static void wait_screen_hold(struct capture *capture, bool enabled)
 	assert(capture->keep_screen_on == enabled);
 }
 
-static void wait_scan_controls(struct capture *capture)
-{
-	wait_legends(capture, "Options", "Select", "Stop");
-}
-
 static void bluetooth_name_wait_retains_editor(struct capture *capture)
 {
-	press(capture, KEY_DOWN);
-	press(capture, KEY_DOWN);
+	for (size_t i = 0; i < 4; ++i)
+		press(capture, KEY_DOWN);
 	press(capture, KEY_OK);
 	wait_label(capture, "Name");
 	hold(capture, KEY_NUMERIC_POUND);
@@ -1284,8 +1303,6 @@ static void bluetooth_name_wait_retains_editor(struct capture *capture)
 	press(capture, KEY_OK);
 	wait_legends(capture, "", "Open", "Back");
 	wait_label(capture, "Test adapter");
-	press(capture, KEY_UP);
-	press(capture, KEY_UP);
 }
 
 static void bluetooth_pair_with_passkey(struct capture *capture)
@@ -1313,22 +1330,11 @@ static void bluetooth_pair_with_passkey(struct capture *capture)
 	wait_legends(capture, "", "Open", "Back");
 }
 
-/* Navigate the real device inventory; only the radio daemon is replaced. */
 static void bluetooth_devices(struct capture *capture)
 {
 	struct fplinux_ui_session_message lifecycle = {
 		.type = FPLINUX_UI_SESSION_LIFECYCLE,
 		.lifecycle = FPLINUX_UI_SESSION_BACKGROUND,
-	};
-	const struct fplinux_ui_session_message receiver = {
-		.type = FPLINUX_UI_SESSION_BLUETOOTH_READY,
-		.enabled = true,
-	};
-	const char *const services[] = {
-		"00001105-0000-1000-8000-00805f9b34fb",
-		"0000110b-0000-1000-8000-00805f9b34fb",
-		"0000180f-0000-1000-8000-00805f9b34fb",
-		"dc02a3f0-6d83-49ef-8c6c-7523a533beba",
 	};
 	uint64_t deadline;
 
@@ -1338,42 +1344,33 @@ static void bluetooth_devices(struct capture *capture)
 			      "Visitor", false);
 	bluez_fake_set_device_rssi(capture->bluez, VISITOR, -52, true);
 	bluez_fake_set_device_battery(capture->bluez, VISITOR, 73, true);
-	bluez_fake_set_device_uuids(capture->bluez, VISITOR, services, 4);
-	bluez_fake_add_device(capture->bluez, SPEAKER, "33:44:55:66:77:88",
-			      "Desk speaker", true);
 	bluez_fake_set_external_discovery(capture->bluez, HCI0, true);
-	pump_for(capture, 150);
 	press(capture, KEY_DOWN);
 	press(capture, KEY_DOWN);
 	wait_bluetooth(capture, "On");
 	press(capture, KEY_OK);
-	wait_label(capture, "Power");
+	wait_legends(capture, "", "Turn off", "Back");
 	bluetooth_name_wait_retains_editor(capture);
-	save_frame(capture, "settings-bluetooth-root");
 	for (size_t i = 0; i < 3; ++i)
-		press(capture, KEY_DOWN);
+		press(capture, KEY_UP);
+	wait_label(capture, "Nearby devices");
 	bluez_fake_answer(capture->bluez, BLUEZ_FAKE_APPLY, 700);
 	press(capture, KEY_OK);
 	wait_label(capture, "Starting search…");
 	wait_label(capture, "Office phone");
-	wait_scan_controls(capture);
+	wait_legends(capture, "Stop", "Pair", "Back");
 	assert(bluez_fake_discovery_requests(capture->bluez) == 1);
 	save_frame(capture, "settings-bluetooth-nearby");
 	press(capture, KEY_DOWN);
 	bluez_fake_remove_device(capture->bluez, PHONE);
-	pump_for(capture, 150);
-	press(capture, KEY_OK);
-	wait_label(capture, "Address");
-	wait_label(capture, "22:33:44:55:66:77");
+	wait_label(capture, "Visitor");
+	assert(!has_label(capture, "Trusted"));
+	assert(!has_label(capture, "Rename device"));
+	assert(!has_label(capture, "Forget device"));
 
-	/* The focus remains on Visitor when another inventory row disappears. */
-	for (size_t i = 0; i < 5; ++i)
-		press(capture, KEY_DOWN);
-	wait_label(capture, "Pair");
 	bluez_fake_set_pairing_request(capture->bluez,
 				       BLUEZ_FAKE_AGENT_CONFIRMATION, 123456);
 	press(capture, KEY_OK);
-	wait_label(capture, "Pairing…");
 	wait_label(capture, "Does this code match on Visitor?\n123456");
 	wait_screen_hold(capture, true);
 	wait_legends(capture, "", "Accept", "Reject");
@@ -1381,60 +1378,11 @@ static void bluetooth_devices(struct capture *capture)
 	save_frame(capture, "settings-bluetooth-pairing");
 	press(capture, KEY_OK);
 	wait_pairing(capture, VISITOR);
+	wait_label(capture, "No nearby devices");
 	wait_screen_hold(capture, false);
-	assert(bluez_fake_agent_answered(capture->bluez));
+	assert(!bluez_fake_device_trusted(capture->bluez, VISITOR));
 	assert(!bluez_fake_agent_rejected(capture->bluez));
-	assert(!bluez_fake_device_connected(capture->bluez, VISITOR));
-	save_frame(capture, "settings-bluetooth-device");
 
-	/* A pair is separate from a connection and from trust. */
-	for (size_t i = 0; i < 5; ++i)
-		press(capture, KEY_DOWN);
-	press(capture, KEY_OK);
-	wait_label(capture, "Connecting…");
-	deadline = fplinux_ui_frame_now_ms() + 3000;
-	while (!bluez_fake_device_connected(capture->bluez, VISITOR) &&
-	       fplinux_ui_frame_now_ms() < deadline)
-		pump(capture);
-	assert(bluez_fake_device_connected(capture->bluez, VISITOR));
-	wait_legends(capture, "", "Select", "Back");
-	press(capture, KEY_DOWN);
-	press(capture, KEY_OK);
-	wait_label(capture, "Changing trust…");
-	deadline = fplinux_ui_frame_now_ms() + 3000;
-	while (!bluez_fake_device_trusted(capture->bluez, VISITOR) &&
-	       fplinux_ui_frame_now_ms() < deadline)
-		pump(capture);
-	assert(bluez_fake_device_trusted(capture->bluez, VISITOR));
-	wait_legends(capture, "", "Select", "Back");
-	bluez_fake_answer(capture->bluez, BLUEZ_FAKE_APPLY, 0);
-	press(capture, KEY_UP);
-	press(capture, KEY_UP);
-	press(capture, KEY_OK);
-	wait_label(capture, "Object Push");
-	wait_legends(capture, "", "", "Back");
-	save_frame(capture, "settings-bluetooth-services");
-	press(capture, KEY_DOWN);
-	wait_legends(capture, "", "Connect", "Back");
-	press(capture, KEY_DOWN);
-	wait_legends(capture, "", "", "Back");
-	unsigned int requests = bluez_fake_requests(capture->bluez);
-	press(capture, KEY_OK);
-	pump_for(capture, 80);
-	assert(bluez_fake_requests(capture->bluez) == requests);
-	press(capture, KEY_DOWN);
-	wait_legends(capture, "", "", "Back");
-	press(capture, KEY_OK);
-	pump_for(capture, 80);
-	assert(bluez_fake_requests(capture->bluez) == requests);
-	press(capture, KEY_F14);
-	press(capture, KEY_F14);
-	wait_label(capture,
-		   capture->peer.width <= 128 ? "Search" : "Searching…");
-	assert(bluez_fake_discovery_owned(capture->bluez, HCI0));
-	assert(bluez_fake_agent_registered(capture->bluez));
-
-	/* Hide releases the local scan and agent while the external scan stays active. */
 	assert(fplinux_ui_session_send(capture->session, &lifecycle));
 	deadline = fplinux_ui_frame_now_ms() + 3000;
 	while ((bluez_fake_discovery_owned(capture->bluez, HCI0) ||
@@ -1450,20 +1398,32 @@ static void bluetooth_devices(struct capture *capture)
 	bluez_fake_set_external_discovery(capture->bluez, HCI0, false);
 	lifecycle.lifecycle = FPLINUX_UI_SESSION_FOREGROUND;
 	assert(fplinux_ui_session_send(capture->session, &lifecycle));
-	pump_for(capture, 150);
-	assert(bluez_fake_agent_registered(capture->bluez));
-	wait_legends(capture, "Options", "Select", "Back");
+	wait_label(capture, "No nearby devices");
 	press(capture, KEY_F14);
-	wait_label(capture, "Bluetooth");
+	wait_label(capture, "Nearby devices");
+	press(capture, KEY_DOWN);
+	wait_label(capture, "Paired devices");
 	wait_legends(capture, "", "Open", "Back");
-	press(capture, KEY_UP);
-	press(capture, KEY_UP);
+	press(capture, KEY_OK);
+	wait_label(capture, "Visitor");
+	wait_legends(capture, "", "Details", "Back");
+	press(capture, KEY_OK);
+	wait_label(capture, "22:33:44:55:66:77");
+	save_frame(capture, "settings-bluetooth-device");
+	press(capture, KEY_F14);
+	press(capture, KEY_F14);
+	press(capture, KEY_DOWN);
+	wait_label(capture, "Visibility");
 	press(capture, KEY_OK);
 	wait_label(capture, "Hidden");
+	bluez_fake_answer(capture->bluez, BLUEZ_FAKE_APPLY, 650);
 	press(capture, KEY_DOWN);
 	press(capture, KEY_OK);
+	wait_label(capture, "Applying…");
+	assert(!has_label(capture, "Phone name"));
+	wait_label(capture, "Changing visibility…");
 	wait_legends(capture, "", "Open", "Back");
-	wait_label(capture, "2 minutes");
+	assert(strstr(capture->observed.labels, "\nVisible · "));
 	wait_screen_hold(capture, true);
 	assert(bluez_fake_connectable(capture->bluez, HCI0));
 	assert(bluez_fake_pairable(capture->bluez, HCI0));
@@ -1474,42 +1434,14 @@ static void bluetooth_devices(struct capture *capture)
 				 VISITOR, 0, 0, NULL);
 	wait_label(capture, "Allow pairing with Visitor?");
 	press(capture, KEY_F14);
-	pump_for(capture, 150);
+	wait_legends(capture, "", "Open", "Back");
 	assert(bluez_fake_agent_rejected(capture->bluez));
 	bluez_fake_expire_visibility(capture->bluez, HCI0);
 	wait_label(capture, "Hidden");
 	wait_screen_hold(capture, false);
-	pump_for(capture, 150);
 	assert(bluez_fake_powered(capture->bluez, HCI0));
 	assert(bluez_fake_connectable(capture->bluez, HCI0));
-	assert(!bluez_fake_pairable(capture->bluez, HCI0));
-	assert(!bluez_fake_agent_registered(capture->bluez));
-	press(capture, KEY_OK);
-	wait_legends(capture, "", "Select", "Back");
-	wait_label(capture, "Hidden");
-	requests = bluez_fake_requests(capture->bluez);
-	bluez_fake_answer(capture->bluez, BLUEZ_FAKE_SILENT, 0);
-	press(capture, KEY_OK);
-	wait_legends(capture, "", "Open", "Back");
-	wait_label(capture, "Hidden");
-	assert(bluez_fake_requests(capture->bluez) == requests);
-	bluez_fake_answer(capture->bluez, BLUEZ_FAKE_APPLY, 0);
-	for (size_t i = 0; i < 4; ++i)
-		press(capture, KEY_DOWN);
-	wait_label(capture, "File reception");
-	wait_label(capture, "Service unavailable");
-	assert(fplinux_ui_session_send(capture->session, &receiver));
-	wait_label(capture, "Ready");
-	wait_legends(capture, "", "", "Back");
-	save_frame(capture, "settings-bluetooth-receiving-ready");
-	press(capture, KEY_F14);
-	wait_label(capture, "Settings");
-	pump_for(capture, 150);
-	assert(!bluez_fake_agent_registered(capture->bluez));
-	assert(!bluez_fake_pairable(capture->bluez, HCI0));
-	assert(bluez_fake_connectable(capture->bluez, HCI0));
-	assert(bluez_fake_powered(capture->bluez, HCI0));
-	puts("settings-bluetooth-devices: real paths retain focus; pairing, connection and trust are distinct; hiding releases only owned discovery and the agent");
+	puts("settings-bluetooth-devices: nearby action pairs the selected device; visibility waits for BlueZ");
 }
 
 static void publish_audio_outputs(struct capture *capture)
@@ -1550,12 +1482,12 @@ static void bluetooth_audio(struct capture *capture)
 		.type = FPLINUX_UI_SESSION_ERROR,
 		.setting.kind = FPLINUX_UI_SETTING_BLUETOOTH_AUDIO,
 		.setting.operation = FPLINUX_UI_SETTING_SET,
-		.reason = "failed",
+		.reason = "unavailable",
 	};
-	uint64_t deadline;
 
+	bluez_fake_set_adapter_profiles(capture->bluez, HCI0, true, false);
 	bluez_fake_add_device(capture->bluez, SPEAKER, address,
-			      "Desk headphones", true);
+			      "Desk headphones", false);
 	bluez_fake_set_device_uuids(capture->bluez, SPEAKER, services, 1);
 	bluez_fake_add_device(capture->bluez, VISITOR, "22:33:44:55:66:77",
 			      "Travel headphones", true);
@@ -1564,35 +1496,38 @@ static void bluetooth_audio(struct capture *capture)
 	press(capture, KEY_DOWN);
 	wait_bluetooth(capture, "On");
 	press(capture, KEY_OK);
-	wait_label(capture, "Power");
-	for (size_t i = 0; i < 4; ++i)
-		press(capture, KEY_DOWN);
+	wait_legends(capture, "", "Turn off", "Back");
+	press(capture, KEY_DOWN);
 	press(capture, KEY_OK);
 	wait_label(capture, "Desk headphones");
+	wait_legends(capture, "Stop", "Pair", "Back");
+	bluez_fake_set_pairing_request(capture->bluez,
+				       BLUEZ_FAKE_AGENT_CONFIRMATION, 123456);
 	press(capture, KEY_OK);
-	wait_label(capture, address);
-	for (size_t i = 0; i < 4; ++i)
-		press(capture, KEY_DOWN);
-	wait_label(capture, "Connect audio");
+	wait_label(capture, "Does this code match on Desk headphones?\n123456");
 	press(capture, KEY_OK);
 	reply.serial = wait_headphone_request(capture, address, services[0]);
-	wait_label(capture, "Connecting audio…");
+	assert(bluez_fake_device_paired(capture->bluez, SPEAKER));
+	wait_label(capture, "Connecting…");
 	assert(bluez_fake_device_connected(capture->bluez, SPEAKER));
 	publish_audio_outputs(capture);
 	pump_for(capture, 100);
-	assert(has_label(capture, "Connecting audio…"));
-	assert(!has_label(capture, "Ready to play"));
+	assert(has_label(capture, "Connecting…"));
+	assert(!has_label(capture, "Audio active"));
 	strcpy(reply.setting.value.bluetooth_address, address);
 	assert(fplinux_ui_session_send(capture->session, &reply));
 	capture->has_request = false;
-	wait_label(capture, "Cannot use this device for audio. Try again.");
+	wait_label(capture, "The device did not respond. Try again.");
+	assert(bluez_fake_device_paired(capture->bluez, SPEAKER));
 	press(capture, KEY_F14);
-	wait_label(capture, "Connect audio");
-	press(capture, KEY_UP);
-	press(capture, KEY_UP);
+	wait_label(capture, "No nearby devices");
+	press(capture, KEY_F14);
+	press(capture, KEY_DOWN);
+	wait_label(capture, "Paired devices");
+	wait_legends(capture, "", "Open", "Back");
 	press(capture, KEY_OK);
-	wait_label(capture, "Audio sink");
-	wait_legends(capture, "", "Connect audio", "Back");
+	wait_label(capture, "Desk headphones");
+	wait_legends(capture, "Options", "Connect", "Back");
 	press(capture, KEY_OK);
 	reply.serial = wait_headphone_request(capture, address, services[0]);
 	reply.type = FPLINUX_UI_SESSION_SETTING;
@@ -1601,15 +1536,17 @@ static void bluetooth_audio(struct capture *capture)
 	reply.reason[0] = '\0';
 	assert(fplinux_ui_session_send(capture->session, &reply));
 	capture->has_request = false;
-	wait_label(capture, "Ready to play");
+	wait_label(capture, "Audio active");
+	wait_legends(capture, "Options", "Disconnect", "Back");
+	press(capture, KEY_F14);
+	wait_label(capture, "Audio active");
 
 	strcpy(capture->audio_address, address);
 	capture->audio_outputs |=
 		FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_BLUETOOTH);
 	capture->audio_output = FPLINUX_AUDIO_ROUTE_BLUETOOTH;
 	publish_audio_outputs(capture);
-	for (size_t i = 0; i < 5; ++i)
-		press(capture, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Settings");
 	press(capture, KEY_UP);
 	press(capture, KEY_OK);
@@ -1619,22 +1556,13 @@ static void bluetooth_audio(struct capture *capture)
 	press(capture, KEY_OK);
 	wait_label(capture, "Headphones");
 	wait_label(capture, "Desk headphones");
-	/* Down from the current Bluetooth route wraps to Automatic. */
-	press(capture, KEY_DOWN);
-	press(capture, KEY_OK);
-	assert(wait_setting_change(capture, FPLINUX_UI_SETTING_AUDIO_OUTPUT)
-		       ->route == FPLINUX_AUDIO_ROUTE_AUTO);
-	capture->has_request = false;
-	capture->audio_output = FPLINUX_AUDIO_ROUTE_AUTO;
-	publish_audio_outputs(capture);
-	wait_label(capture, "Automatic");
-	press(capture, KEY_OK);
-	wait_label(capture, "Desk headphones");
-	/* Losing the remote output updates the open selector. */
+	/* A loss report updates the currently open output selector. */
 	capture->audio_address[0] = '\0';
 	capture->audio_outputs = WIRED_OUTPUTS;
+	capture->audio_output = FPLINUX_AUDIO_ROUTE_AUTO;
 	publish_audio_outputs(capture);
-	deadline = fplinux_ui_frame_now_ms() + 3000;
+	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
+
 	while ((has_label(capture, "Desk headphones") ||
 		has_label(capture, "Bluetooth audio")) &&
 	       fplinux_ui_frame_now_ms() < deadline)
@@ -1642,7 +1570,7 @@ static void bluetooth_audio(struct capture *capture)
 	assert(!has_label(capture, "Desk headphones"));
 	assert(!has_label(capture, "Bluetooth audio"));
 	assert(has_label(capture, "Headphones"));
-	puts("settings-bluetooth-audio: paired profile requires Session confirmation and live output follows the selected peer");
+	puts("settings-bluetooth-audio: pairing and reconnect use A2DP and await Session confirmation");
 }
 
 static pid_t start_obex(struct capture *capture, const char *mode,
@@ -2238,8 +2166,10 @@ int main(int argc, char **argv)
 					!strcmp(argv[6], "root-sound");
 	if (capture.bluetooth) {
 		capture.bluez = bluez_fake_start();
-		if (strcmp(argv[6], "bluetooth"))
+		if (strcmp(argv[6], "bluetooth")) {
 			bluez_fake_add_adapter(capture.bluez, HCI0, true);
+			bluez_fake_set_connectable(capture.bluez, HCI0, true);
+		}
 	}
 	start(&capture, argv);
 	if (capture.bluetooth) {

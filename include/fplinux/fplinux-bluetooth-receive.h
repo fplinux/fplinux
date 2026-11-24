@@ -39,6 +39,7 @@ struct fplinux_session_bluetooth_event {
 };
 
 struct fplinux_bluetooth_receive_decision {
+	/* Zero sets whether to offer new files to the user. */
 	uint32_t id;
 	bool accept;
 };

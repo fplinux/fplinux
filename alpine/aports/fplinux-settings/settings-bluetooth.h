@@ -23,6 +23,9 @@ bool fplinux_settings_bluetooth_send(
 	struct fplinux_settings_bluetooth *bluetooth, const char *path);
 void fplinux_settings_bluetooth_receive_status(
 	struct fplinux_settings_bluetooth *bluetooth, bool ready);
+void fplinux_settings_bluetooth_receive_result(
+	struct fplinux_settings_bluetooth *bluetooth,
+	const struct fplinux_ui_session_message *message);
 void fplinux_settings_bluetooth_receive_power(
 	struct fplinux_settings_bluetooth *bluetooth,
 	const struct fplinux_ui_session_message *message);

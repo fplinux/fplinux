@@ -28,8 +28,10 @@ struct worker {
 	int lease;
 	bool lease_granted;
 	bool registered;
+	bool receive_enabled;
 	bool stopped;
 	bool offer_invalidated;
+	bool offer_cancelled;
 	bool status_known;
 	enum fplinux_session_bluetooth_state status;
 	enum fplinux_bluetooth_opp_consent consent;
@@ -122,11 +124,22 @@ static bool cancelled(void *data)
 	while ((bytes = recv(FPLINUX_BLUETOOTH_RECEIVE_CONTROL_FD, &decision,
 			     sizeof(decision), MSG_TRUNC)) ==
 	       sizeof(decision)) {
-		if (worker->offer.id != 0 && worker->offer.id == decision.id &&
-		    worker->consent == FPLINUX_BLUETOOTH_OPP_PENDING)
+		if (!decision.id) {
+			worker->receive_enabled = decision.accept;
+			if (!worker->receive_enabled && worker->offer.id &&
+			    worker->consent == FPLINUX_BLUETOOTH_OPP_PENDING)
+				worker->consent = FPLINUX_BLUETOOTH_OPP_REJECT;
+			continue;
+		}
+		if (worker->offer.id == 0 || worker->offer.id != decision.id)
+			continue;
+		if (worker->consent == FPLINUX_BLUETOOTH_OPP_PENDING)
 			worker->consent = decision.accept ?
 						  FPLINUX_BLUETOOTH_OPP_ACCEPT :
 						  FPLINUX_BLUETOOTH_OPP_REJECT;
+		else if (!decision.accept &&
+			 worker->consent == FPLINUX_BLUETOOTH_OPP_ACCEPT)
+			worker->offer_cancelled = true;
 	}
 	if (bytes >= 0 ||
 	    (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
@@ -196,7 +209,7 @@ static bool peer_allowed(const char *local, const char *remote, char *name,
 		return false;
 	const char *owner = fplinux_bluez_adapter_owner(worker->adapter);
 	if (name == NULL)
-		return !worker->offer_invalidated &&
+		return !worker->offer_cancelled && !worker->offer_invalidated &&
 		       strcmp(worker->owner, owner) == 0;
 	if (owner[0] == '\0')
 		return false;
@@ -204,6 +217,7 @@ static bool peer_allowed(const char *local, const char *remote, char *name,
 	snprintf(worker->local, sizeof(worker->local), "%s", local);
 	snprintf(worker->remote, sizeof(worker->remote), "%s", remote);
 	worker->offer_invalidated = false;
+	worker->offer_cancelled = false;
 	const char *label = device->alias[0] ? device->alias : device->name;
 	if (!label[0] || !dbus_validate_utf8(label, NULL))
 		label = remote;
@@ -220,6 +234,8 @@ authorize(const struct fplinux_bluetooth_opp_offer *offer, void *data)
 			mkdir(worker->files_directory, 0700);
 		return worker->consent;
 	}
+	if (!worker->receive_enabled)
+		return FPLINUX_BLUETOOTH_OPP_REJECT;
 	if (++worker->next_id == 0)
 		++worker->next_id;
 	worker->offer = (struct fplinux_session_bluetooth_event){
@@ -271,7 +287,7 @@ static void finished(bool accepted,
 	worker->remote[0] = '\0';
 	if (worker->offer.id == 0)
 		return;
-	if (!accepted) {
+	if (!accepted || (worker->offer_cancelled && !result->published)) {
 		worker->offer.state = FPLINUX_SESSION_BLUETOOTH_CLEARED;
 	} else if (result->outcome == FPLINUX_BLUETOOTH_OPP_SUCCEEDED) {
 		worker->offer.state = FPLINUX_SESSION_BLUETOOTH_COMPLETE;

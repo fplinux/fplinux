@@ -2334,6 +2334,11 @@ static void handle_event(struct fplinux_ui *ui,
 		}
 		if (kind == FPLINUX_UI_SETTING_NONE)
 			break;
+		if (kind == FPLINUX_UI_SETTING_BLUETOOTH_RECEIVE) {
+			fplinux_settings_bluetooth_receive_result(
+				app->bluetooth_view, message);
+			break;
+		}
 		if (kind == FPLINUX_UI_SETTING_BLUETOOTH_AUDIO) {
 			if (message->type == FPLINUX_UI_SESSION_SETTING) {
 				snprintf(app->bluetooth_address,

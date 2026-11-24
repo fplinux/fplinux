@@ -32,6 +32,8 @@ void bluez_fake_remove_adapter(struct bluez_fake *fake, const char *path);
 /* A change made by another client, such as bluetoothctl. */
 void bluez_fake_set_powered(struct bluez_fake *fake, const char *path,
 			    bool powered);
+void bluez_fake_set_adapter_profiles(struct bluez_fake *fake, const char *path,
+				     bool a2dp_source, bool object_push);
 bool bluez_fake_powered(const struct bluez_fake *fake, const char *path);
 /* How the following Set requests are answered, after delay_ms. */
 void bluez_fake_answer(struct bluez_fake *fake, enum bluez_fake_answer answer,

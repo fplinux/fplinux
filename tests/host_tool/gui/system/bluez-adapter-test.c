@@ -462,13 +462,18 @@ static void pairing_agent(void)
 {
 	struct driver driver = { 0 };
 	const struct fplinux_bluez_agent_request *request;
+	const char *const profiles[] = {
+		"0000110b-0000-1000-8000-00805f9b34fb"
+	};
 	uint64_t serial, end;
 
 	open_driver(&driver);
 	driver.fake = bluez_fake_start();
 	bluez_fake_add_adapter(driver.fake, HCI0, true);
+	bluez_fake_set_adapter_profiles(driver.fake, HCI0, true, true);
 	bluez_fake_add_device(driver.fake, DEVICE, "10:20:30:40:50:60",
 			      "Keyboard", false);
+	bluez_fake_set_device_uuids(driver.fake, DEVICE, profiles, 1);
 	fplinux_bluez_adapter_connect(driver.adapter);
 	expect_state(&driver, true, true);
 	expect_device(&driver, DEVICE);
@@ -518,11 +523,9 @@ static void pairing_agent(void)
 
 	bluez_fake_request_agent(driver.fake, BLUEZ_FAKE_AGENT_SERVICE, DEVICE,
 				 0, 0, "00001105-0000-1000-8000-00805f9b34fb");
-	request = expect_agent(&driver, FPLINUX_BLUEZ_AGENT_SERVICE);
-	assert(!strcmp(request->uuid, "00001105-0000-1000-8000-00805f9b34fb"));
-	assert(fplinux_bluez_adapter_agent_reply(driver.adapter,
-						 request->serial, true, NULL));
-	expect_agent_answer(&driver, false);
+	expect_agent_answer(&driver, true);
+	assert(fplinux_bluez_adapter_agent_request(driver.adapter)->kind ==
+	       FPLINUX_BLUEZ_AGENT_NONE);
 
 	bluez_fake_request_agent(driver.fake, BLUEZ_FAKE_AGENT_DISPLAY_PASSKEY,
 				 DEVICE, 4271, 3, NULL);
@@ -553,6 +556,12 @@ static void pairing_agent(void)
 						 request->serial, true, NULL));
 	expect_answer(&driver, true, 2000);
 	assert(bluez_fake_device_paired(driver.fake, DEVICE));
+	assert(fplinux_bluez_adapter_device(driver.adapter, DEVICE)->paired);
+	bluez_fake_request_agent(driver.fake, BLUEZ_FAKE_AGENT_SERVICE, DEVICE,
+				 0, 0, "0000110d-0000-1000-8000-00805f9b34fb");
+	expect_agent_answer(&driver, false);
+	assert(fplinux_bluez_adapter_agent_request(driver.adapter)->kind ==
+	       FPLINUX_BLUEZ_AGENT_NONE);
 
 	assert(fplinux_bluez_adapter_pair(driver.adapter, DEVICE, 2000));
 	request = expect_agent(&driver, FPLINUX_BLUEZ_AGENT_CONFIRMATION);
@@ -618,6 +627,64 @@ static void pairing_agent(void)
 	puts("bluez-adapter: authenticated pairing requests require real user replies");
 }
 
+static void background_agent(void)
+{
+	struct driver driver = { 0 };
+	uint64_t deadline = now_ms() + 2000;
+	const char *const profiles[] = {
+		"0000110b-0000-1000-8000-00805f9b34fb"
+	};
+	const char *a2dp = "0000110d-0000-1000-8000-00805f9b34fb";
+	const char *opp = "00001105-0000-1000-8000-00805f9b34fb";
+	const char *input = "00001124-0000-1000-8000-00805f9b34fb";
+
+	open_driver(&driver);
+	driver.fake = bluez_fake_start();
+	bluez_fake_add_adapter(driver.fake, HCI0, true);
+	bluez_fake_set_adapter_profiles(driver.fake, HCI0, true, true);
+	bluez_fake_add_device(driver.fake, DEVICE, "10:20:30:40:50:60",
+			      "Headphones", true);
+	bluez_fake_set_device_uuids(driver.fake, DEVICE, profiles, 1);
+	fplinux_bluez_adapter_enable_background_agent(driver.adapter);
+	fplinux_bluez_adapter_connect(driver.adapter);
+	expect_state(&driver, true, true);
+	expect_device(&driver, DEVICE);
+	while (!bluez_fake_agent_registered(driver.fake) && now_ms() < deadline)
+		step(&driver, 5);
+	assert(bluez_fake_agent_registered(driver.fake));
+	bluez_fake_request_agent(driver.fake, BLUEZ_FAKE_AGENT_SERVICE, DEVICE,
+				 0, 0, a2dp);
+	expect_agent_answer(&driver, false);
+	bluez_fake_request_agent(driver.fake, BLUEZ_FAKE_AGENT_SERVICE, DEVICE,
+				 0, 0, opp);
+	expect_agent_answer(&driver, false);
+	bluez_fake_request_agent(driver.fake, BLUEZ_FAKE_AGENT_SERVICE, DEVICE,
+				 0, 0, input);
+	expect_agent_answer(&driver, true);
+	bluez_fake_request_agent(driver.fake, BLUEZ_FAKE_AGENT_AUTHORIZATION,
+				 DEVICE, 0, 0, NULL);
+	expect_agent_answer(&driver, true);
+	assert(fplinux_bluez_adapter_agent_request(driver.adapter)->kind ==
+	       FPLINUX_BLUEZ_AGENT_NONE);
+	bluez_fake_set_adapter_profiles(driver.fake, HCI0, false, true);
+	deadline = now_ms() + 2000;
+	while (fplinux_bluez_adapter_can_play_audio(
+		       driver.adapter,
+		       fplinux_bluez_adapter_device(driver.adapter, DEVICE)) &&
+	       now_ms() < deadline)
+		step(&driver, 5);
+	assert(!fplinux_bluez_adapter_can_play_audio(
+		driver.adapter,
+		fplinux_bluez_adapter_device(driver.adapter, DEVICE)));
+	bluez_fake_request_agent(driver.fake, BLUEZ_FAKE_AGENT_SERVICE, DEVICE,
+				 0, 0, a2dp);
+	expect_agent_answer(&driver, true);
+	assert(!bluez_fake_device_trusted(driver.fake, DEVICE));
+	fplinux_bluez_adapter_close(driver.adapter);
+	bluez_fake_stop(driver.fake);
+	puts("bluez-adapter: background agent authorizes only supported paired services");
+}
+
 int main(int argc, char **argv)
 {
 	assert(argc == 2);
@@ -631,6 +698,8 @@ int main(int argc, char **argv)
 		settings_inventory();
 	else if (!strcmp(argv[1], "pairing-agent"))
 		pairing_agent();
+	else if (!strcmp(argv[1], "background-agent"))
+		background_agent();
 	else
 		return 2;
 	return 0;

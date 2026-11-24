@@ -55,7 +55,7 @@ int main(int argc, char **argv)
 		.app_gid = getgid(),
 	};
 	struct fplinux_session_bluetooth *bluetooth =
-		fplinux_session_bluetooth_create(&options);
+		fplinux_session_bluetooth_create(&options, true);
 	if (bluetooth == NULL)
 		return 2;
 	struct pollfd descriptors[] = {
@@ -71,11 +71,21 @@ int main(int argc, char **argv)
 			int accept;
 			if (!fgets(line, sizeof(line), stdin))
 				break;
-			if (sscanf(line, "%" SCNu32 " %d", &id, &accept) != 2 ||
-			    !fplinux_session_bluetooth_decide(bluetooth, id,
-							      accept)) {
+			if (sscanf(line, "%" SCNu32 " %d", &id, &accept) != 2) {
 				status = 2;
 				break;
+			}
+			bool sent = id ? fplinux_session_bluetooth_decide(
+						 bluetooth, id, accept) :
+					 fplinux_session_bluetooth_set_receive(
+						 bluetooth, accept);
+			if (!sent) {
+				status = 2;
+				break;
+			}
+			if (!id) {
+				printf("receive %d\n", accept);
+				fflush(stdout);
 			}
 		}
 		if (descriptors[1].revents) {

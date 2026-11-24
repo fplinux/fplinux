@@ -4,6 +4,7 @@
 
 #include "fplinux-bluetooth-opp.h"
 #include "fplinux-bluez-adapter.h"
+#include "fplinux-system-info.h"
 #include <fplinux/fplinux-ui-screen.h>
 #include <fplinux/fplinux-ui-session.h>
 #include <errno.h>
@@ -24,7 +25,6 @@
 #define REQUEST_TIMEOUT_MS 15000
 #define PAIR_TIMEOUT_MS 90000
 #define HISTORY_COUNT 8
-#define A2DP_SINK_UUID "0000110b-0000-1000-8000-00805f9b34fb"
 
 enum command {
 	COMMAND_BACK,
@@ -38,17 +38,19 @@ enum command {
 	COMMAND_TRANSFER,
 	COMMAND_HISTORY,
 	COMMAND_CLOSE_TRANSFER,
-	COMMAND_CONNECT_PROFILE,
 	COMMAND_RETRY_POWER,
+	COMMAND_DEVICE_DETAILS,
 };
 
 enum root_row {
 	ROOT_POWER,
+	ROOT_AUDIO,
 	ROOT_VISIBILITY,
 	ROOT_NAME,
 	ROOT_NEARBY,
 	ROOT_PAIRED,
 	ROOT_RECEIVE_STATUS,
+	ROOT_ROW_COUNT,
 };
 
 enum device_row {
@@ -56,11 +58,8 @@ enum device_row {
 	DEVICE_STATUS,
 	DEVICE_SIGNAL,
 	DEVICE_BATTERY,
-	DEVICE_SERVICES,
 	DEVICE_PAIR,
 	DEVICE_CONNECTION,
-	DEVICE_CONNECT_AUDIO,
-	DEVICE_TRUST,
 	DEVICE_RENAME,
 	DEVICE_FORGET,
 };
@@ -71,11 +70,9 @@ enum mutation {
 	MUTATION_VISIBILITY,
 	MUTATION_SCAN,
 	MUTATION_PAIR,
-	MUTATION_CONNECT,
 	MUTATION_CONNECT_AUDIO,
 	MUTATION_SELECT_AUDIO,
 	MUTATION_DISCONNECT,
-	MUTATION_TRUST,
 	MUTATION_ALIAS,
 	MUTATION_FORGET,
 };
@@ -116,9 +113,12 @@ struct fplinux_settings_bluetooth {
 	struct fplinux_ui *ui;
 	struct fplinux_bluez_adapter *adapter;
 	struct fplinux_ui_screen *root;
+	lv_timer_t *visibility_timer;
+	enum root_row root_rows[ROOT_ROW_COUNT];
+	size_t root_count;
+	char phone_name[FPLINUX_BLUEZ_NAME_BYTES];
 	struct fplinux_ui_screen *devices;
 	struct fplinux_ui_screen *device;
-	struct fplinux_ui_screen *services;
 	struct fplinux_ui_screen *visibility;
 	struct fplinux_ui_screen *editor;
 	struct fplinux_ui_screen *agent;
@@ -138,17 +138,21 @@ struct fplinux_settings_bluetooth {
 	enum peer_selection peer_selection;
 	enum device_row device_rows[16];
 	size_t device_row_count;
-	char service_uuids[FPLINUX_BLUEZ_UUID_COUNT][FPLINUX_BLUEZ_UUID_BYTES];
-	size_t service_count;
 	enum editor_kind editor_kind;
 	enum mutation mutation;
 	int mutation_error;
 	bool mutation_failed;
 	uint32_t audio_serial;
 	char audio_address[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
+	char active_audio_address[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
+	char audio_failed_path[FPLINUX_BLUEZ_PATH_BYTES];
 	bool stop_discovery;
 	bool visible;
 	bool receive_ready;
+	bool receive_known;
+	bool receive_enabled;
+	uint32_t receive_serial;
+	uint32_t receive_pending;
 	struct fplinux_ui_bluetooth_power_status power;
 	uint32_t power_serial;
 	uint32_t power_pending;
@@ -179,6 +183,8 @@ struct fplinux_settings_bluetooth {
 static void root_refresh(struct fplinux_settings_bluetooth *bluetooth);
 static void devices_refresh(struct fplinux_settings_bluetooth *bluetooth);
 static void device_refresh(struct fplinux_settings_bluetooth *bluetooth);
+static void connect_audio(struct fplinux_settings_bluetooth *bluetooth,
+			  const struct fplinux_bluez_device *device);
 static void agent_refresh(struct fplinux_settings_bluetooth *bluetooth);
 static void transfer_refresh(struct fplinux_settings_bluetooth *bluetooth);
 static void history_refresh(struct fplinux_settings_bluetooth *bluetooth,
@@ -199,6 +205,7 @@ static void add_command(struct fplinux_settings_bluetooth *bluetooth,
 		.type = type,
 		.label = label,
 		.priority = priority,
+		.direct = id == COMMAND_SEARCH,
 	};
 
 	switch (id) {
@@ -220,9 +227,6 @@ static void add_command(struct fplinux_settings_bluetooth *bluetooth,
 		break;
 	case COMMAND_HISTORY:
 		glyph = "history";
-		break;
-	case COMMAND_CONNECT_PROFILE:
-		glyph = "bluetooth";
 		break;
 	case COMMAND_CLOSE_TRANSFER:
 		glyph = "exit";
@@ -271,14 +275,20 @@ static void forget_screen(struct fplinux_settings_bluetooth *bluetooth,
 			  struct fplinux_ui_screen *screen)
 {
 	struct fplinux_ui_screen **fields[] = {
-		&bluetooth->root,	    &bluetooth->devices,
-		&bluetooth->device,	    &bluetooth->services,
-		&bluetooth->visibility,	    &bluetooth->editor,
-		&bluetooth->agent,	    &bluetooth->notice,
-		&bluetooth->confirm,	    &bluetooth->history,
-		&bluetooth->history_detail, &bluetooth->transfer,
+		&bluetooth->root,     &bluetooth->devices,
+		&bluetooth->device,   &bluetooth->visibility,
+		&bluetooth->editor,   &bluetooth->agent,
+		&bluetooth->notice,   &bluetooth->confirm,
+		&bluetooth->history,  &bluetooth->history_detail,
+		&bluetooth->transfer,
 	};
 
+	if (screen == bluetooth->root) {
+		if (bluetooth->visibility_timer)
+			lv_timer_delete(bluetooth->visibility_timer);
+		bluetooth->visibility_timer = NULL;
+		bluetooth->root_count = 0;
+	}
 	for (size_t i = 0; i < ARRAY_SIZE(fields); ++i)
 		if (*fields[i] == screen)
 			*fields[i] = NULL;
@@ -350,12 +360,33 @@ static bool
 can_connect_audio(const struct fplinux_settings_bluetooth *bluetooth,
 		  const struct fplinux_bluez_device *device)
 {
-	if (!device || !device->paired || !usable(bluetooth))
-		return false;
-	for (size_t i = 0; i < device->uuid_count; ++i)
-		if (!strcasecmp(device->uuids[i], A2DP_SINK_UUID))
-			return access("/usr/bin/bluealsad", X_OK) == 0;
-	return false;
+	return device && device->paired && usable(bluetooth) &&
+	       fplinux_bluez_adapter_can_play_audio(bluetooth->adapter, device);
+}
+
+static bool
+can_request_audio(const struct fplinux_settings_bluetooth *bluetooth,
+		  const struct fplinux_bluez_device *device)
+{
+	return can_connect_audio(bluetooth, device) ||
+	       (device && device->paired && !device->services_resolved &&
+		!device->uuid_count && usable(bluetooth) &&
+		fplinux_bluez_adapter_audio_source(bluetooth->adapter));
+}
+
+static bool audio_active(const struct fplinux_settings_bluetooth *bluetooth,
+			 const struct fplinux_bluez_device *device)
+{
+	return device->connected && bluetooth->active_audio_address[0] &&
+	       !strcasecmp(device->address, bluetooth->active_audio_address);
+}
+
+static bool can_disconnect(const struct fplinux_settings_bluetooth *bluetooth,
+			   const struct fplinux_bluez_device *device)
+{
+	return device->paired && device->connected &&
+	       (audio_active(bluetooth, device) ||
+		strcmp(device->path, bluetooth->audio_failed_path));
 }
 
 static bool can_answer(const struct fplinux_settings_bluetooth *bluetooth)
@@ -563,8 +594,44 @@ static void mutation_done(struct fplinux_ui *ui, void *context)
 	bluetooth->wait = NULL;
 	bluetooth->mutation = MUTATION_NONE;
 	bluetooth->mutation_failed = false;
+	if (!failed && mutation == MUTATION_PAIR) {
+		const struct fplinux_bluez_device *device =
+			fplinux_bluez_adapter_device(bluetooth->adapter,
+						     bluetooth->device_path);
+
+		if (can_connect_audio(bluetooth, device)) {
+			connect_audio(bluetooth, device);
+			return;
+		}
+	}
+	if (mutation == MUTATION_CONNECT_AUDIO ||
+	    mutation == MUTATION_SELECT_AUDIO) {
+		if (failed)
+			snprintf(bluetooth->audio_failed_path,
+				 sizeof(bluetooth->audio_failed_path), "%s",
+				 bluetooth->device_path);
+		else
+			bluetooth->audio_failed_path[0] = '\0';
+	}
 	if (mutation == MUTATION_VISIBILITY && failed)
 		bluetooth->incoming_pairing = INCOMING_PAIRING_CLOSED;
+	if (mutation == MUTATION_VISIBILITY && bluetooth->visibility) {
+		struct fplinux_ui_screen *list = bluetooth->visibility;
+
+		if (!failed) {
+			root_refresh(bluetooth);
+			close_screen(bluetooth, &bluetooth->visibility);
+		} else {
+			fplinux_ui_screen_set_header_status(list, NULL, NULL);
+			fplinux_ui_list_set_selected(
+				list,
+				fplinux_bluez_adapter_visibility(
+					bluetooth->adapter),
+				true);
+			fplinux_ui_list_set_select_label(list, _("Select"));
+			add_back(bluetooth, list);
+		}
+	}
 	update_answering(bluetooth);
 	if (!failed &&
 	    (mutation == MUTATION_NAME || mutation == MUTATION_ALIAS))
@@ -572,17 +639,6 @@ static void mutation_done(struct fplinux_ui *ui, void *context)
 	root_refresh(bluetooth);
 	devices_refresh(bluetooth);
 	device_refresh(bluetooth);
-	if (mutation == MUTATION_SELECT_AUDIO) {
-		const char *text =
-			failed ?
-				_("Cannot use this device for audio. Try again.") :
-				_("Ready to play");
-
-		if (bluetooth->device)
-			show_notice(bluetooth, _("Bluetooth audio"), text,
-				    failed);
-		return;
-	}
 	if (!failed || error == ECANCELED)
 		return;
 	show_error(bluetooth, error);
@@ -636,22 +692,28 @@ static void scan(struct fplinux_settings_bluetooth *bluetooth, bool start)
 		       start ? _("Starting search…") : _("Stopping search…"));
 }
 
-static const char *receive_status(struct fplinux_settings_bluetooth *bluetooth)
+static bool
+root_connections_ready(const struct fplinux_settings_bluetooth *bluetooth)
 {
-	if (!bluetooth->adapter ||
-	    !fplinux_bluez_adapter_present(bluetooth->adapter))
-		return _("Unavailable");
-	if (!usable(bluetooth))
-		return _("Bluetooth is off");
-	if (!fplinux_bluez_adapter_connectable(bluetooth->adapter))
-		return _("Connections disabled");
-	return bluetooth->receive_ready ? _("Ready") : _("Service unavailable");
+	return bluetooth->power.powered && usable(bluetooth) &&
+	       fplinux_bluez_adapter_connectable(bluetooth->adapter) &&
+	       !bluetooth->power_pending &&
+	       bluetooth->power.phase == FPLINUX_UI_BLUETOOTH_POWER_IDLE;
+}
+
+static enum root_row
+root_row_at(const struct fplinux_settings_bluetooth *bluetooth, size_t index)
+{
+	return index < bluetooth->root_count ? bluetooth->root_rows[index] :
+					       ROOT_ROW_COUNT;
 }
 
 static bool
 can_open_root_row(const struct fplinux_settings_bluetooth *bluetooth,
-		  size_t row)
+		  enum root_row row)
 {
+	if (row == ROOT_RECEIVE_STATUS)
+		return bluetooth->receive_known && !bluetooth->receive_pending;
 	if (!bluetooth->adapter ||
 	    !fplinux_bluez_adapter_present(bluetooth->adapter) ||
 	    bluetooth->mutation != MUTATION_NONE ||
@@ -659,21 +721,70 @@ can_open_root_row(const struct fplinux_settings_bluetooth *bluetooth,
 	    bluetooth->power_pending ||
 	    bluetooth->power.phase != FPLINUX_UI_BLUETOOTH_POWER_IDLE)
 		return false;
-	return row == ROOT_NAME || row == ROOT_PAIRED ||
-	       ((row == ROOT_VISIBILITY || row == ROOT_NEARBY) &&
-		usable(bluetooth));
+	return row == ROOT_NAME ||
+	       ((row == ROOT_VISIBILITY || row == ROOT_NEARBY ||
+		 row == ROOT_PAIRED || row == ROOT_AUDIO) &&
+		root_connections_ready(bluetooth));
+}
+
+static const char *
+visibility_detail(struct fplinux_settings_bluetooth *bluetooth, char *text,
+		  size_t capacity)
+{
+	enum fplinux_bluez_visibility visibility =
+		fplinux_bluez_adapter_visibility(bluetooth->adapter);
+	uint64_t deadline =
+		fplinux_bluez_adapter_visibility_deadline(bluetooth->adapter);
+	struct timespec time;
+	uint64_t now, remaining;
+
+	if (visibility != FPLINUX_BLUEZ_VISIBLE_TIMED)
+		return visibility_value(visibility);
+	if (!deadline)
+		deadline = bluetooth->power.visibility_deadline_ms;
+	if (!deadline || clock_gettime(CLOCK_MONOTONIC, &time) < 0)
+		return _("Visible");
+	now = (uint64_t)time.tv_sec * 1000 + time.tv_nsec / 1000000;
+	if (deadline <= now)
+		return _("Visible");
+	remaining = (deadline - now + 999) / 1000;
+	snprintf(text, capacity, _("Visible · %u:%02u"),
+		 (unsigned int)(remaining / 60),
+		 (unsigned int)(remaining % 60));
+	return text;
 }
 
 static void root_refresh(struct fplinux_settings_bluetooth *bluetooth)
 {
+	static const char *const labels[] = {
+		[ROOT_POWER] = "Bluetooth",
+		[ROOT_VISIBILITY] = "Visibility",
+		[ROOT_NAME] = "Phone name",
+		[ROOT_NEARBY] = "Nearby devices",
+		[ROOT_PAIRED] = "Paired devices",
+		[ROOT_RECEIVE_STATUS] = "Receive files",
+	};
+	static const char *const glyphs[] = {
+		[ROOT_POWER] = "bluetooth",	[ROOT_AUDIO] = "music",
+		[ROOT_VISIBILITY] = "view",	[ROOT_NAME] = "edit",
+		[ROOT_NEARBY] = "search",	[ROOT_PAIRED] = "check",
+		[ROOT_RECEIVE_STATUS] = "file",
+	};
+	enum root_row rows[ROOT_ROW_COUNT];
+	const char *values[ROOT_ROW_COUNT] = { 0 };
+	const char *active_name = NULL;
+	bool ready = root_connections_ready(bluetooth);
 	char nearby[32];
 	char paired[32];
+	char visibility[64];
 	size_t nearby_count = 0;
 	size_t paired_count = 0;
+	size_t count = 0;
 	bool present = bluetooth->adapter &&
 		       fplinux_bluez_adapter_present(bluetooth->adapter);
-	size_t focus;
-	const char *name;
+	enum root_row focus, first;
+	bool rebuild;
+	const char *problem;
 
 	if (!bluetooth->root)
 		return;
@@ -696,32 +807,88 @@ static void root_refresh(struct fplinux_settings_bluetooth *bluetooth)
 			++paired_count;
 		else
 			++nearby_count;
+		if (audio_active(bluetooth, device))
+			active_name = device_name(device);
 	}
+	if (present && *fplinux_bluez_adapter_name(bluetooth->adapter))
+		snprintf(bluetooth->phone_name, sizeof(bluetooth->phone_name),
+			 "%s", fplinux_bluez_adapter_name(bluetooth->adapter));
 	snprintf(nearby, sizeof(nearby), "%zu", nearby_count);
 	snprintf(paired, sizeof(paired), "%zu", paired_count);
-	name = present ? fplinux_bluez_adapter_name(bluetooth->adapter) : NULL;
-	fplinux_ui_list_set(bluetooth->root, ROOT_POWER, _("Power"),
-			    fplinux_settings_bluetooth_power_value(bluetooth));
-	fplinux_ui_screen_set_header_status(bluetooth->root,
-					    power_problem(bluetooth), NULL);
-	fplinux_ui_list_set(
-		bluetooth->root, ROOT_VISIBILITY, _("Visibility"),
-		usable(bluetooth) ?
-			visibility_value(fplinux_bluez_adapter_visibility(
-				bluetooth->adapter)) :
-			_("Unavailable"));
-	fplinux_ui_list_set(bluetooth->root, ROOT_NAME, _("Phone name"),
-			    name && *name ? name : _("Unavailable"));
-	fplinux_ui_list_set(bluetooth->root, ROOT_NEARBY, _("Nearby devices"),
-			    usable(bluetooth) ? nearby : _("Unavailable"));
-	fplinux_ui_list_set(bluetooth->root, ROOT_PAIRED, _("Paired devices"),
-			    present ? paired : _("Unavailable"));
-	fplinux_ui_list_set(bluetooth->root, ROOT_RECEIVE_STATUS,
-			    _("File reception"), receive_status(bluetooth));
-	focus = fplinux_ui_list_get_focused(bluetooth->root);
+	rows[count++] = ROOT_POWER;
+	values[ROOT_POWER] = fplinux_settings_bluetooth_power_value(bluetooth);
+	if (ready) {
+		if (active_name) {
+			rows[count++] = ROOT_AUDIO;
+			values[ROOT_AUDIO] = _("Audio active");
+		}
+		rows[count++] = ROOT_NEARBY;
+		rows[count++] = ROOT_PAIRED;
+		rows[count++] = ROOT_VISIBILITY;
+		values[ROOT_NEARBY] = nearby;
+		values[ROOT_PAIRED] = paired;
+		values[ROOT_VISIBILITY] = visibility_detail(
+			bluetooth, visibility, sizeof(visibility));
+	}
+	if (*bluetooth->phone_name) {
+		rows[count++] = ROOT_NAME;
+		values[ROOT_NAME] = bluetooth->phone_name;
+	}
+	if (bluetooth->receive_known) {
+		rows[count++] = ROOT_RECEIVE_STATUS;
+		values[ROOT_RECEIVE_STATUS] =
+			bluetooth->receive_enabled ? _("On") : _("Off");
+	}
+	problem = power_problem(bluetooth);
+	if (!problem && ready && bluetooth->receive_known &&
+	    bluetooth->receive_enabled && !bluetooth->receive_ready)
+		problem = _("File reception unavailable");
+	fplinux_ui_screen_set_header_status(bluetooth->root, problem, NULL);
+	focus = root_row_at(bluetooth,
+			    fplinux_ui_list_get_focused(bluetooth->root));
+	first = root_row_at(bluetooth,
+			    fplinux_ui_list_get_first_visible(bluetooth->root));
+	rebuild = bluetooth->root_count != count ||
+		  memcmp(bluetooth->root_rows, rows, count * sizeof(rows[0]));
+	if (rebuild) {
+		bluetooth->root_count = count;
+		memcpy(bluetooth->root_rows, rows, count * sizeof(rows[0]));
+		fplinux_ui_list_delete_all(bluetooth->root);
+	}
+	for (size_t i = 0; i < count; ++i) {
+		enum root_row row = rows[i];
+		const char *label = row == ROOT_AUDIO ? active_name :
+							_(labels[row]);
+
+		if (rebuild) {
+			fplinux_ui_list_append(bluetooth->root, label,
+					       values[row]);
+			set_glyph(bluetooth, bluetooth->root, i, glyphs[row]);
+		} else {
+			fplinux_ui_list_set(bluetooth->root, i, label,
+					    values[row]);
+		}
+	}
+	if (rebuild) {
+		for (size_t i = 0; i < count; ++i)
+			if (first == rows[i])
+				fplinux_ui_list_set_first_visible(
+					bluetooth->root, i);
+		for (size_t i = 0; i < count; ++i)
+			if (focus == rows[i])
+				fplinux_ui_list_set_focused(bluetooth->root, i);
+	}
+	focus = root_row_at(bluetooth,
+			    fplinux_ui_list_get_focused(bluetooth->root));
 	if (focus == ROOT_POWER && can_change_power(bluetooth))
 		fplinux_ui_list_set_select_label(bluetooth->root,
 						 bluetooth->power.powered ?
+							 _("Turn off") :
+							 _("Turn on"));
+	else if (focus == ROOT_RECEIVE_STATUS &&
+		 can_open_root_row(bluetooth, focus))
+		fplinux_ui_list_set_select_label(bluetooth->root,
+						 bluetooth->receive_enabled ?
 							 _("Turn off") :
 							 _("Turn on"));
 	else
@@ -729,13 +896,27 @@ static void root_refresh(struct fplinux_settings_bluetooth *bluetooth)
 			bluetooth->root,
 			can_open_root_row(bluetooth, focus) ? _("Open") : "");
 	if (focus == ROOT_POWER && can_change_power(bluetooth) &&
-	    bluetooth->power.error &&
-	    bluetooth->power.requested == bluetooth->power.powered)
+	    bluetooth->power.error)
 		add_command(bluetooth, bluetooth->root, COMMAND_RETRY_POWER,
 			    FPLINUX_UI_COMMAND_SCREEN, _("Retry"), 0);
 	else
 		fplinux_ui_screen_remove_command(bluetooth->root,
 						 COMMAND_RETRY_POWER);
+}
+
+static void visibility_tick(lv_timer_t *timer)
+{
+	struct fplinux_settings_bluetooth *bluetooth =
+		lv_timer_get_user_data(timer);
+	char text[64];
+
+	if (fplinux_ui_current(bluetooth->ui) != bluetooth->root)
+		return;
+	for (size_t i = 0; i < bluetooth->root_count; ++i)
+		if (bluetooth->root_rows[i] == ROOT_VISIBILITY)
+			fplinux_ui_list_set(bluetooth->root, i, _("Visibility"),
+					    visibility_detail(bluetooth, text,
+							      sizeof(text)));
 }
 
 static void root_focused(struct fplinux_ui *ui, struct fplinux_ui_screen *list,
@@ -753,9 +934,49 @@ static bool matches_list(const struct fplinux_settings_bluetooth *bluetooth,
 	return device->paired == bluetooth->paired_only;
 }
 
+static const struct fplinux_bluez_device *
+selected_peer(const struct fplinux_settings_bluetooth *bluetooth)
+{
+	size_t row = fplinux_ui_list_get_focused(bluetooth->devices);
+
+	return row < bluetooth->row_count ?
+		       fplinux_bluez_adapter_device(bluetooth->adapter,
+						    bluetooth->row_paths[row]) :
+		       NULL;
+}
+
+static void devices_focused(struct fplinux_ui *ui,
+			    struct fplinux_ui_screen *list, size_t row,
+			    void *context)
+{
+	struct fplinux_settings_bluetooth *bluetooth = context;
+	const struct fplinux_bluez_device *device = selected_peer(bluetooth);
+	const char *action = "";
+
+	(void)ui;
+	(void)row;
+	fplinux_ui_screen_remove_command(list, COMMAND_DEVICE_DETAILS);
+	if (device && bluetooth->mutation == MUTATION_NONE) {
+		if (bluetooth->peer_selection == PEER_SEND)
+			action = _("Send");
+		else if (!device->paired)
+			action = _("Pair");
+		else if (can_disconnect(bluetooth, device) ||
+			 can_request_audio(bluetooth, device)) {
+			action = can_disconnect(bluetooth, device) ?
+					 _("Disconnect") :
+					 _("Connect");
+			add_command(bluetooth, list, COMMAND_DEVICE_DETAILS,
+				    FPLINUX_UI_COMMAND_SCREEN, _("Details"), 0);
+		} else {
+			action = _("Details");
+		}
+	}
+	fplinux_ui_list_set_select_label(list, action);
+}
+
 static void devices_refresh(struct fplinux_settings_bluetooth *bluetooth)
 {
-	char detail[384];
 	bool scanning;
 
 	if (!bluetooth->devices)
@@ -799,15 +1020,18 @@ static void devices_refresh(struct fplinux_settings_bluetooth *bluetooth)
 			fplinux_ui_list_append(bluetooth->devices,
 					       device_name(device), NULL);
 			set_glyph(bluetooth, bluetooth->devices, row,
-				  "bluetooth");
+				  can_connect_audio(bluetooth, device) ?
+					  "music" :
+					  "bluetooth");
 			++bluetooth->row_count;
 		}
-		snprintf(detail, sizeof(detail), "%s · %s", device->address,
-			 device->connected ? _("Connected") :
-			 device->paired	   ? _("Paired") :
-					     _("Not paired"));
 		fplinux_ui_list_set(bluetooth->devices, row,
-				    device_name(device), detail);
+				    device_name(device),
+				    audio_active(bluetooth, device) ?
+					    _("Audio active") :
+				    device->connected ? _("Connected") :
+				    device->paired    ? _("Paired") :
+							NULL);
 	}
 	scanning = fplinux_bluez_adapter_discovery_owned(bluetooth->adapter);
 	fplinux_ui_screen_set_header_status(bluetooth->devices,
@@ -816,9 +1040,8 @@ static void devices_refresh(struct fplinux_settings_bluetooth *bluetooth)
 	fplinux_ui_screen_remove_command(bluetooth->devices, COMMAND_SEARCH);
 	if (!bluetooth->paired_only)
 		add_command(bluetooth, bluetooth->devices, COMMAND_SEARCH,
-			    scanning ? FPLINUX_UI_COMMAND_STOP :
-				       FPLINUX_UI_COMMAND_SCREEN,
-			    scanning ? NULL : _("Search"), 0);
+			    FPLINUX_UI_COMMAND_SCREEN,
+			    scanning ? _("Stop") : _("Refresh"), 0);
 	if (!bluetooth->row_count) {
 		fplinux_ui_list_append(
 			bluetooth->devices,
@@ -828,10 +1051,11 @@ static void devices_refresh(struct fplinux_settings_bluetooth *bluetooth)
 			bluetooth->paired_only ?
 				NULL :
 			usable(bluetooth) ?
-				_("Choose Options, then Search to find devices.") :
+				_("Choose Refresh to find devices.") :
 				_("Turn Bluetooth on to search."));
 		bluetooth->devices_empty = true;
 	}
+	devices_focused(bluetooth->ui, bluetooth->devices, 0, bluetooth);
 }
 
 static size_t device_append(struct fplinux_settings_bluetooth *bluetooth,
@@ -876,9 +1100,10 @@ static void device_refresh(struct fplinux_settings_bluetooth *bluetooth)
 	device_append(bluetooth, DEVICE_ADDRESS, _("Address"), device->address,
 		      "bluetooth");
 	device_append(bluetooth, DEVICE_STATUS, _("Status"),
-		      device->connected ? _("Connected") :
-		      device->paired	? _("Paired") :
-					  _("Not paired"),
+		      audio_active(bluetooth, device) ? _("Audio active") :
+		      device->connected		      ? _("Connected") :
+		      device->paired		      ? _("Paired") :
+							_("Not paired"),
 		      "about");
 	if (device->rssi_known) {
 		snprintf(value, sizeof(value), _("%d dBm"), device->rssi);
@@ -890,24 +1115,21 @@ static void device_refresh(struct fplinux_settings_bluetooth *bluetooth)
 		device_append(bluetooth, DEVICE_BATTERY, _("Battery"), value,
 			      "about");
 	}
-	snprintf(value, sizeof(value), "%zu", device->uuid_count);
-	device_append(bluetooth, DEVICE_SERVICES, _("Services"),
-		      device->services_resolved ? value : _("Not resolved"),
-		      "list");
-	if (!device->paired)
+	if (!device->paired) {
 		device_append(bluetooth, DEVICE_PAIR, _("Pair"), NULL, "add");
-	device_append(bluetooth, DEVICE_CONNECTION,
-		      device->connected ? _("Disconnect") : _("Connect"), NULL,
-		      device->connected ? "cancel" : "bluetooth");
-	if (can_connect_audio(bluetooth, device))
-		device_append(bluetooth, DEVICE_CONNECT_AUDIO,
-			      _("Connect audio"), NULL, "bluetooth");
-	device_append(bluetooth, DEVICE_TRUST, _("Trusted"),
-		      device->trusted ? _("Yes") : _("No"), "check");
-	device_append(bluetooth, DEVICE_RENAME, _("Rename device"), NULL,
-		      "edit");
-	device_append(bluetooth, DEVICE_FORGET, _("Forget device"), NULL,
-		      "delete");
+	} else {
+		bool disconnect = can_disconnect(bluetooth, device);
+
+		if (disconnect || can_request_audio(bluetooth, device))
+			device_append(
+				bluetooth, DEVICE_CONNECTION,
+				disconnect ? _("Disconnect") : _("Connect"),
+				NULL, disconnect ? "cancel" : "bluetooth");
+		device_append(bluetooth, DEVICE_RENAME, _("Rename device"),
+			      NULL, "edit");
+		device_append(bluetooth, DEVICE_FORGET, _("Forget device"),
+			      NULL, "delete");
+	}
 	for (size_t i = 0; i < bluetooth->device_row_count; ++i)
 		if (bluetooth->device_rows[i] == focused) {
 			fplinux_ui_list_set_focused(bluetooth->device, i);
@@ -917,53 +1139,17 @@ static void device_refresh(struct fplinux_settings_bluetooth *bluetooth)
 		fplinux_ui_list_set_first_visible(bluetooth->device, first);
 }
 
-static const char *service_name(const char *uuid)
-{
-	if (!strcasecmp(uuid, "00001105-0000-1000-8000-00805f9b34fb"))
-		return _("Object Push");
-	if (!strcasecmp(uuid, "0000110a-0000-1000-8000-00805f9b34fb"))
-		return _("Audio source");
-	if (!strcasecmp(uuid, A2DP_SINK_UUID))
-		return _("Audio sink");
-	if (!strcasecmp(uuid, "0000111e-0000-1000-8000-00805f9b34fb"))
-		return _("Hands-free");
-	if (!strcasecmp(uuid, "00001124-0000-1000-8000-00805f9b34fb"))
-		return _("Input device");
-	if (!strcasecmp(uuid, "0000180f-0000-1000-8000-00805f9b34fb"))
-		return _("Battery service");
-	return _("Bluetooth service");
-}
-
-static bool service_connectable(const char *uuid)
-{
-	static const char *const profiles[] = {
-		"00001108-0000-1000-8000-00805f9b34fb",
-		"0000110a-0000-1000-8000-00805f9b34fb",
-		A2DP_SINK_UUID,
-		"00001112-0000-1000-8000-00805f9b34fb",
-		"0000111e-0000-1000-8000-00805f9b34fb",
-		"0000111f-0000-1000-8000-00805f9b34fb",
-		"00001124-0000-1000-8000-00805f9b34fb",
-	};
-
-	for (size_t i = 0; i < ARRAY_SIZE(profiles); ++i)
-		if (!strcasecmp(uuid, profiles[i]))
-			return true;
-	return false;
-}
-
 static void connect_audio(struct fplinux_settings_bluetooth *bluetooth,
 			  const struct fplinux_bluez_device *device)
 {
-	if (!can_connect_audio(bluetooth, device))
-		return;
+	bool queued = fplinux_bluez_adapter_connect_profile(
+		bluetooth->adapter, device->path, FPLINUX_BLUEZ_A2DP_SINK_UUID,
+		REQUEST_TIMEOUT_MS);
+
 	snprintf(bluetooth->audio_address, sizeof(bluetooth->audio_address),
 		 "%s", device->address);
-	mutation_begin(bluetooth, MUTATION_CONNECT_AUDIO,
-		       fplinux_bluez_adapter_connect_profile(
-			       bluetooth->adapter, device->path, A2DP_SINK_UUID,
-			       REQUEST_TIMEOUT_MS),
-		       _("Connecting audio…"));
+	mutation_begin(bluetooth, MUTATION_CONNECT_AUDIO, queued,
+		       _("Connecting…"));
 }
 
 static void select_audio(struct fplinux_settings_bluetooth *bluetooth)
@@ -983,93 +1169,6 @@ static void select_audio(struct fplinux_settings_bluetooth *bluetooth)
 	bluetooth->mutation = MUTATION_SELECT_AUDIO;
 	if (!fplinux_ui_send(bluetooth->ui, &message))
 		mutation_finish(bluetooth, false, errno);
-}
-
-static void services_command(struct fplinux_ui *ui,
-			     struct fplinux_ui_screen *list, int id,
-			     void *context)
-{
-	struct fplinux_settings_bluetooth *bluetooth = context;
-	size_t row = fplinux_ui_screen_get_command_item(list);
-	const struct fplinux_bluez_device *device;
-
-	(void)ui;
-	if (id == COMMAND_BACK) {
-		close_screen(bluetooth, &bluetooth->services);
-		return;
-	}
-	if (row == SIZE_MAX)
-		row = fplinux_ui_list_get_focused(list);
-	if (id != COMMAND_CONNECT_PROFILE || row >= bluetooth->service_count ||
-	    !service_connectable(bluetooth->service_uuids[row]) ||
-	    !usable(bluetooth) || bluetooth->mutation != MUTATION_NONE ||
-	    fplinux_bluez_adapter_pending(bluetooth->adapter))
-		return;
-	device = fplinux_bluez_adapter_device(bluetooth->adapter,
-					      bluetooth->device_path);
-	if (!strcasecmp(bluetooth->service_uuids[row], A2DP_SINK_UUID) &&
-	    can_connect_audio(bluetooth, device)) {
-		connect_audio(bluetooth, device);
-		return;
-	}
-	mutation_begin(bluetooth, MUTATION_CONNECT,
-		       fplinux_bluez_adapter_connect_profile(
-			       bluetooth->adapter, bluetooth->device_path,
-			       bluetooth->service_uuids[row],
-			       REQUEST_TIMEOUT_MS),
-		       _("Connecting service…"));
-}
-
-static void open_services(struct fplinux_settings_bluetooth *bluetooth)
-{
-	const struct fplinux_bluez_device *device =
-		fplinux_bluez_adapter_device(bluetooth->adapter,
-					     bluetooth->device_path);
-	bool audio;
-
-	if (!device)
-		return;
-	bluetooth->services = fplinux_ui_list_new(bluetooth->ui, _("Services"),
-						  FPLINUX_UI_LIST_IMPLICIT);
-	if (!bluetooth->services)
-		return;
-	audio = can_connect_audio(bluetooth, device);
-	bluetooth->service_count = device->uuid_count;
-	for (size_t i = 0; i < device->uuid_count; ++i) {
-		snprintf(bluetooth->service_uuids[i],
-			 sizeof(bluetooth->service_uuids[i]), "%s",
-			 device->uuids[i]);
-		fplinux_ui_list_append(bluetooth->services,
-				       service_name(device->uuids[i]),
-				       device->uuids[i]);
-		set_glyph(bluetooth, bluetooth->services, i, "bluetooth");
-		if (service_connectable(device->uuids[i])) {
-			const bool audio_sink =
-				audio &&
-				!strcasecmp(device->uuids[i], A2DP_SINK_UUID);
-			const struct fplinux_ui_command connect = {
-				.id = COMMAND_CONNECT_PROFILE,
-				.type = FPLINUX_UI_COMMAND_OK,
-				.label = audio_sink ? _("Connect audio") :
-						      _("Connect"),
-				.icon = fplinux_ui_glyph(bluetooth->ui,
-							 "bluetooth",
-							 FPLINUX_UI_GLYPH_ROW),
-			};
-
-			fplinux_ui_list_add_item_command(bluetooth->services, i,
-							 &connect);
-		}
-	}
-	if (!device->uuid_count)
-		fplinux_ui_list_append(
-			bluetooth->services, _("No services reported"),
-			_("Connect the device to resolve services."));
-	fplinux_ui_list_set_select_label(bluetooth->services, "");
-	add_back(bluetooth, bluetooth->services);
-	fplinux_ui_screen_set_listener(bluetooth->services, services_command,
-				       NULL, bluetooth);
-	push_screen(bluetooth, bluetooth->services);
 }
 
 static void editor_command(struct fplinux_ui *ui,
@@ -1187,6 +1286,52 @@ static void confirm_forget(struct fplinux_settings_bluetooth *bluetooth)
 	push_screen(bluetooth, bluetooth->confirm);
 }
 
+static void remember_device(struct fplinux_settings_bluetooth *bluetooth,
+			    const char *path)
+{
+	if (path != bluetooth->device_path)
+		snprintf(bluetooth->device_path, sizeof(bluetooth->device_path),
+			 "%s", path);
+}
+
+static void pair_device(struct fplinux_settings_bluetooth *bluetooth,
+			const struct fplinux_bluez_device *device)
+{
+	if (!device || device->paired || !usable(bluetooth) ||
+	    bluetooth->mutation != MUTATION_NONE ||
+	    fplinux_bluez_adapter_pending(bluetooth->adapter))
+		return;
+	if (!fplinux_bluez_adapter_agent_ready(bluetooth->adapter)) {
+		show_notice(bluetooth, _("Pair"),
+			    _("Pairing is unavailable. Try again."), true);
+		return;
+	}
+	remember_device(bluetooth, device->path);
+	mutation_begin(bluetooth, MUTATION_PAIR,
+		       fplinux_bluez_adapter_pair(bluetooth->adapter,
+						  device->path,
+						  PAIR_TIMEOUT_MS),
+		       _("Pairing…"));
+}
+
+static void connect_device(struct fplinux_settings_bluetooth *bluetooth,
+			   const struct fplinux_bluez_device *device)
+{
+	if (!device || !device->paired || !usable(bluetooth) ||
+	    bluetooth->mutation != MUTATION_NONE ||
+	    fplinux_bluez_adapter_pending(bluetooth->adapter))
+		return;
+	remember_device(bluetooth, device->path);
+	if (can_disconnect(bluetooth, device))
+		mutation_begin(bluetooth, MUTATION_DISCONNECT,
+			       fplinux_bluez_adapter_disconnect_device(
+				       bluetooth->adapter, device->path,
+				       REQUEST_TIMEOUT_MS),
+			       _("Disconnecting…"));
+	else if (can_request_audio(bluetooth, device))
+		connect_audio(bluetooth, device);
+}
+
 static void device_command(struct fplinux_ui *ui,
 			   struct fplinux_ui_screen *list, int id,
 			   void *context)
@@ -1208,54 +1353,19 @@ static void device_command(struct fplinux_ui *ui,
 	    fplinux_bluez_adapter_pending(bluetooth->adapter))
 		return;
 	switch (bluetooth->device_rows[row]) {
-	case DEVICE_SERVICES:
-		open_services(bluetooth);
-		break;
 	case DEVICE_PAIR:
-		if (!fplinux_bluez_adapter_agent_ready(bluetooth->adapter)) {
-			show_notice(bluetooth, _("Pair"),
-				    _("Pairing is unavailable. Try again."),
-				    true);
-			break;
-		}
-		mutation_begin(bluetooth, MUTATION_PAIR,
-			       fplinux_bluez_adapter_pair(
-				       bluetooth->adapter,
-				       bluetooth->device_path, PAIR_TIMEOUT_MS),
-			       _("Pairing…"));
+		pair_device(bluetooth, device);
 		break;
 	case DEVICE_CONNECTION:
-		mutation_begin(bluetooth,
-			       device->connected ? MUTATION_DISCONNECT :
-						   MUTATION_CONNECT,
-			       device->connected ?
-				       fplinux_bluez_adapter_disconnect_device(
-					       bluetooth->adapter,
-					       bluetooth->device_path,
-					       REQUEST_TIMEOUT_MS) :
-				       fplinux_bluez_adapter_connect_device(
-					       bluetooth->adapter,
-					       bluetooth->device_path,
-					       REQUEST_TIMEOUT_MS),
-			       device->connected ? _("Disconnecting…") :
-						   _("Connecting…"));
-		break;
-	case DEVICE_TRUST:
-		mutation_begin(bluetooth, MUTATION_TRUST,
-			       fplinux_bluez_adapter_set_trusted(
-				       bluetooth->adapter,
-				       bluetooth->device_path, !device->trusted,
-				       REQUEST_TIMEOUT_MS),
-			       _("Changing trust…"));
+		connect_device(bluetooth, device);
 		break;
 	case DEVICE_RENAME:
-		open_editor(bluetooth, EDITOR_ALIAS);
+		if (device->paired)
+			open_editor(bluetooth, EDITOR_ALIAS);
 		break;
 	case DEVICE_FORGET:
-		confirm_forget(bluetooth);
-		break;
-	case DEVICE_CONNECT_AUDIO:
-		connect_audio(bluetooth, device);
+		if (device->paired)
+			confirm_forget(bluetooth);
 		break;
 	default:
 		break;
@@ -1265,8 +1375,7 @@ static void device_command(struct fplinux_ui *ui,
 static void open_device(struct fplinux_settings_bluetooth *bluetooth,
 			const char *path)
 {
-	snprintf(bluetooth->device_path, sizeof(bluetooth->device_path), "%s",
-		 path);
+	remember_device(bluetooth, path);
 	bluetooth->device = fplinux_ui_list_new(bluetooth->ui, _("Device"),
 						FPLINUX_UI_LIST_IMPLICIT);
 	if (!bluetooth->device)
@@ -1284,9 +1393,10 @@ static void devices_command(struct fplinux_ui *ui,
 			    void *context)
 {
 	struct fplinux_settings_bluetooth *bluetooth = context;
-	size_t row = fplinux_ui_list_get_focused(list);
+	const struct fplinux_bluez_device *device;
 
 	(void)ui;
+	(void)list;
 	if (id == COMMAND_BACK) {
 		if (!bluetooth->paired_only)
 			release_discovery(bluetooth);
@@ -1301,12 +1411,22 @@ static void devices_command(struct fplinux_ui *ui,
 					bluetooth->adapter));
 		return;
 	}
-	if (id != FPLINUX_UI_SELECT_COMMAND || row >= bluetooth->row_count)
+	device = selected_peer(bluetooth);
+	if (!device || bluetooth->mutation != MUTATION_NONE)
 		return;
-	if (bluetooth->peer_selection == PEER_INSPECT)
-		open_device(bluetooth, bluetooth->row_paths[row]);
-	else
-		start_transfer(bluetooth, bluetooth->row_paths[row]);
+	if (id == COMMAND_DEVICE_DETAILS)
+		open_device(bluetooth, device->path);
+	else if (id == FPLINUX_UI_SELECT_COMMAND) {
+		if (bluetooth->peer_selection == PEER_SEND)
+			start_transfer(bluetooth, device->path);
+		else if (!device->paired)
+			pair_device(bluetooth, device);
+		else if (can_disconnect(bluetooth, device) ||
+			 can_request_audio(bluetooth, device))
+			connect_device(bluetooth, device);
+		else
+			open_device(bluetooth, device->path);
+	}
 }
 
 static bool open_devices(struct fplinux_settings_bluetooth *bluetooth,
@@ -1327,6 +1447,8 @@ static bool open_devices(struct fplinux_settings_bluetooth *bluetooth,
 	add_back(bluetooth, bluetooth->devices);
 	fplinux_ui_screen_set_listener(bluetooth->devices, devices_command,
 				       NULL, bluetooth);
+	fplinux_ui_list_set_focus_listener(bluetooth->devices, devices_focused,
+					   bluetooth);
 	devices_refresh(bluetooth);
 	push_screen(bluetooth, bluetooth->devices);
 	if (!bluetooth->devices)
@@ -1352,22 +1474,29 @@ static void visibility_command(struct fplinux_ui *ui,
 		close_screen(bluetooth, &bluetooth->visibility);
 		return;
 	}
-	if (id != FPLINUX_UI_SELECT_COMMAND ||
+	if (bluetooth->mutation != MUTATION_NONE ||
+	    id != FPLINUX_UI_SELECT_COMMAND ||
 	    row > FPLINUX_BLUEZ_VISIBLE_ALWAYS)
 		return;
-	close_screen(bluetooth, &bluetooth->visibility);
-	/* BlueZ may leave an unchanged Connectable request pending. */
-	if (row == FPLINUX_BLUEZ_HIDDEN && usable(bluetooth) &&
-	    fplinux_bluez_adapter_visibility(adapter) == FPLINUX_BLUEZ_HIDDEN &&
+	/* Choosing the current mode leaves its existing timer in place. */
+	if (usable(bluetooth) &&
+	    fplinux_bluez_adapter_visibility(adapter) == row &&
 	    fplinux_bluez_adapter_connectable(adapter) &&
-	    !fplinux_bluez_adapter_pairable(adapter)) {
-		bluetooth->incoming_pairing = INCOMING_PAIRING_CLOSED;
+	    fplinux_bluez_adapter_pairable(adapter) ==
+		    (row != FPLINUX_BLUEZ_HIDDEN)) {
+		bluetooth->incoming_pairing = row == FPLINUX_BLUEZ_HIDDEN ?
+						      INCOMING_PAIRING_CLOSED :
+						      INCOMING_PAIRING_VISIBLE;
 		update_answering(bluetooth);
+		close_screen(bluetooth, &bluetooth->visibility);
 		return;
 	}
 	queued = fplinux_bluez_adapter_set_visibility(adapter, row,
 						      REQUEST_TIMEOUT_MS);
 	if (queued) {
+		fplinux_ui_screen_set_header_status(list, _("Applying…"), NULL);
+		fplinux_ui_list_set_select_label(list, "");
+		fplinux_ui_screen_remove_command(list, COMMAND_BACK);
 		bluetooth->incoming_pairing = row == FPLINUX_BLUEZ_HIDDEN ?
 						      INCOMING_PAIRING_CLOSED :
 						      INCOMING_PAIRING_OPENING;
@@ -1525,10 +1654,6 @@ static void agent_refresh(struct fplinux_settings_bluetooth *bluetooth)
 			snprintf(message, sizeof(message),
 				 _("Does this code match on %s?\n%06u"), name,
 				 request->passkey);
-		else if (request->kind == FPLINUX_BLUEZ_AGENT_SERVICE)
-			snprintf(message, sizeof(message),
-				 _("Allow %s to use this service?\n%s"), name,
-				 service_name(request->uuid));
 		else
 			snprintf(message, sizeof(message),
 				 _("Allow pairing with %s?"), name);
@@ -1942,11 +2067,36 @@ static void set_power(struct fplinux_settings_bluetooth *bluetooth,
 	root_refresh(bluetooth);
 }
 
+static bool request_receive(struct fplinux_settings_bluetooth *bluetooth,
+			    bool set)
+{
+	struct fplinux_ui_session_message message = {
+		.type = FPLINUX_UI_SESSION_SETTING,
+		.setting = {
+			.kind = FPLINUX_UI_SETTING_BLUETOOTH_RECEIVE,
+			.operation = set ? FPLINUX_UI_SETTING_SET : FPLINUX_UI_SETTING_GET,
+			.value.enabled = !bluetooth->receive_enabled,
+		},
+	};
+
+	if (!++bluetooth->receive_serial)
+		++bluetooth->receive_serial;
+	message.serial = bluetooth->receive_serial;
+	if (!fplinux_ui_send(bluetooth->ui, &message))
+		return false;
+	if (set) {
+		bluetooth->receive_pending = message.serial;
+		root_refresh(bluetooth);
+	}
+	return true;
+}
+
 static void root_command(struct fplinux_ui *ui, struct fplinux_ui_screen *list,
 			 int id, void *context)
 {
 	struct fplinux_settings_bluetooth *bluetooth = context;
-	size_t row = fplinux_ui_list_get_focused(list);
+	enum root_row row =
+		root_row_at(bluetooth, fplinux_ui_list_get_focused(list));
 
 	(void)ui;
 	if (id == COMMAND_BACK) {
@@ -1975,12 +2125,15 @@ static void root_command(struct fplinux_ui *ui, struct fplinux_ui_screen *list,
 		return;
 	if (row == ROOT_NAME)
 		open_editor(bluetooth, EDITOR_NAME);
-	else if (row == ROOT_PAIRED)
+	else if (row == ROOT_PAIRED || row == ROOT_AUDIO)
 		open_devices(bluetooth, true, PEER_INSPECT);
 	else if (row == ROOT_VISIBILITY)
 		open_visibility(bluetooth);
 	else if (row == ROOT_NEARBY)
 		open_devices(bluetooth, false, PEER_INSPECT);
+	else if (row == ROOT_RECEIVE_STATUS &&
+		 !request_receive(bluetooth, true))
+		show_error(bluetooth, errno);
 }
 
 struct fplinux_settings_bluetooth *
@@ -1999,6 +2152,9 @@ fplinux_settings_bluetooth_new(struct fplinux_ui *ui,
 		return NULL;
 	bluetooth->ui = ui;
 	bluetooth->adapter = adapter;
+	fplinux_system_info_read_line("/proc/device-tree/model",
+				      bluetooth->phone_name,
+				      sizeof(bluetooth->phone_name));
 	bluetooth->event_fd = -1;
 	atomic_init(&bluetooth->cancelled, false);
 	error = pthread_mutex_init(&bluetooth->mutex, NULL);
@@ -2029,12 +2185,12 @@ fail:
 void fplinux_settings_bluetooth_show(
 	struct fplinux_settings_bluetooth *bluetooth)
 {
-	static const char *const labels[] = {
-		"Power",	  "Visibility",	    "Phone name",
-		"Nearby devices", "Paired devices", "File reception",
-	};
-	static const char *const glyphs[] = {
-		"bluetooth", "view", "edit", "search", "check", "file",
+	const struct fplinux_ui_session_message audio_query = {
+		.type = FPLINUX_UI_SESSION_SETTING,
+		.setting = {
+			.kind = FPLINUX_UI_SETTING_BLUETOOTH_AUDIO,
+			.operation = FPLINUX_UI_SETTING_GET,
+		},
 	};
 
 	if (!bluetooth || bluetooth->root)
@@ -2044,10 +2200,6 @@ void fplinux_settings_bluetooth_show(
 	if (!bluetooth->root)
 		return;
 	fplinux_ui_list_set_value_details(bluetooth->root);
-	for (size_t i = 0; i < ARRAY_SIZE(labels); ++i) {
-		fplinux_ui_list_append(bluetooth->root, _(labels[i]), NULL);
-		set_glyph(bluetooth, bluetooth->root, i, glyphs[i]);
-	}
 	add_back(bluetooth, bluetooth->root);
 	bluetooth->transfer_options = false;
 	fplinux_ui_screen_set_listener(bluetooth->root, root_command, NULL,
@@ -2056,6 +2208,12 @@ void fplinux_settings_bluetooth_show(
 					   bluetooth);
 	root_refresh(bluetooth);
 	push_screen(bluetooth, bluetooth->root);
+	if (bluetooth->root) {
+		bluetooth->visibility_timer =
+			lv_timer_create(visibility_tick, 1000, bluetooth);
+		request_receive(bluetooth, false);
+		fplinux_ui_send(bluetooth->ui, &audio_query);
+	}
 	update_answering(bluetooth);
 }
 
@@ -2102,6 +2260,29 @@ void fplinux_settings_bluetooth_receive_status(
 	root_refresh(bluetooth);
 }
 
+void fplinux_settings_bluetooth_receive_result(
+	struct fplinux_settings_bluetooth *bluetooth,
+	const struct fplinux_ui_session_message *message)
+{
+	if (!bluetooth || !message->serial)
+		return;
+	if (message->applied) {
+		bluetooth->receive_known = true;
+		bluetooth->receive_enabled = message->setting.value.enabled;
+	}
+	if (message->serial == bluetooth->receive_pending) {
+		bluetooth->receive_pending = 0;
+		if (bluetooth->root &&
+		    message->type == FPLINUX_UI_SESSION_ERROR)
+			show_notice(bluetooth, _("Receive files"),
+				    message->applied ?
+					    _("Could not save setting.") :
+					    _("File reception unavailable"),
+				    true);
+	}
+	root_refresh(bluetooth);
+}
+
 void fplinux_settings_bluetooth_receive_power(
 	struct fplinux_settings_bluetooth *bluetooth,
 	const struct fplinux_ui_session_message *message)
@@ -2138,15 +2319,18 @@ bool fplinux_settings_bluetooth_shown(
 void fplinux_settings_bluetooth_finished(
 	struct fplinux_settings_bluetooth *bluetooth, bool applied)
 {
+	int error;
+
 	if (!bluetooth)
 		return;
-	if (bluetooth->mutation == MUTATION_CONNECT_AUDIO && applied)
+	error = fplinux_bluez_adapter_error(bluetooth->adapter);
+	if (bluetooth->mutation == MUTATION_CONNECT_AUDIO &&
+	    (applied || error == EBUSY || error == EISCONN ||
+	     error == EOPNOTSUPP))
 		select_audio(bluetooth);
 	else if (bluetooth->mutation != MUTATION_NONE &&
 		 bluetooth->mutation != MUTATION_SELECT_AUDIO)
-		mutation_finish(
-			bluetooth, applied,
-			fplinux_bluez_adapter_error(bluetooth->adapter));
+		mutation_finish(bluetooth, applied, error);
 	if (bluetooth->stop_discovery)
 		release_discovery(bluetooth);
 }
@@ -2155,17 +2339,21 @@ void fplinux_settings_bluetooth_audio_result(
 	struct fplinux_settings_bluetooth *bluetooth,
 	const struct fplinux_ui_session_message *message)
 {
-	if (!bluetooth || bluetooth->mutation != MUTATION_SELECT_AUDIO ||
-	    message->serial != bluetooth->audio_serial)
+	if (!bluetooth)
 		return;
-	if (message->type == FPLINUX_UI_SESSION_SETTING)
-		mutation_finish(
-			bluetooth,
-			!strcmp(message->setting.value.bluetooth_address,
-				bluetooth->audio_address),
-			0);
-	else if (message->type == FPLINUX_UI_SESSION_ERROR)
-		mutation_finish(bluetooth, false, 0);
+	if (message->type == FPLINUX_UI_SESSION_SETTING) {
+		snprintf(bluetooth->active_audio_address,
+			 sizeof(bluetooth->active_audio_address), "%s",
+			 message->setting.value.bluetooth_address);
+		root_refresh(bluetooth);
+		devices_refresh(bluetooth);
+		device_refresh(bluetooth);
+	}
+	if (bluetooth->mutation == MUTATION_SELECT_AUDIO &&
+	    message->serial == bluetooth->audio_serial)
+		mutation_finish(bluetooth,
+				message->type == FPLINUX_UI_SESSION_SETTING,
+				ETIMEDOUT);
 }
 
 void fplinux_settings_bluetooth_event(
@@ -2205,7 +2393,6 @@ void fplinux_settings_bluetooth_reset(
 	}
 	bluetooth->devices = NULL;
 	bluetooth->device = NULL;
-	bluetooth->services = NULL;
 	bluetooth->visibility = NULL;
 	bluetooth->editor = NULL;
 	bluetooth->agent = NULL;

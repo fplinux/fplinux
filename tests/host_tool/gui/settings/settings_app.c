@@ -2085,6 +2085,14 @@ void fplinux_settings_bluetooth_receive_status(
 	no_adapter(bluetooth);
 }
 
+void fplinux_settings_bluetooth_receive_result(
+	struct fplinux_settings_bluetooth *bluetooth,
+	const struct fplinux_ui_session_message *message)
+{
+	(void)message;
+	no_adapter(bluetooth);
+}
+
 void fplinux_settings_bluetooth_receive_power(
 	struct fplinux_settings_bluetooth *bluetooth,
 	const struct fplinux_ui_session_message *message)
@@ -2175,7 +2183,8 @@ fplinux_settings_wifi_power(const struct fplinux_settings_wifi *wifi)
 	return FPLINUX_UI_WIFI_UNAVAILABLE;
 }
 
-const char *fplinux_settings_wifi_power_value(const struct fplinux_settings_wifi *wifi)
+const char *
+fplinux_settings_wifi_power_value(const struct fplinux_settings_wifi *wifi)
 {
 	assert(!wifi);
 	assert(!"the synthetic Settings boundary has no Wi-Fi power");

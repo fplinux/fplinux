@@ -30,6 +30,7 @@ static const char *const setting_names[] = {
 	[FPLINUX_SESSION_SETTING_MIDI_SOUNDFONT] = "midi_soundfont",
 	[FPLINUX_SESSION_SETTING_WIFI_ENABLED] = "wifi_enabled",
 	[FPLINUX_SESSION_SETTING_BLUETOOTH_ENABLED] = "bluetooth_enabled",
+	[FPLINUX_SESSION_SETTING_BLUETOOTH_RECEIVE] = "bluetooth_receive",
 };
 
 static const char *const theme_names[] = {
@@ -220,12 +221,15 @@ bool fplinux_session_settings_parse(struct fplinux_session_settings *settings,
 		return true;
 	case FPLINUX_SESSION_SETTING_WIFI_ENABLED:
 	case FPLINUX_SESSION_SETTING_BLUETOOTH_ENABLED:
+	case FPLINUX_SESSION_SETTING_BLUETOOTH_RECEIVE:
 		if (strcmp(value, "0") && strcmp(value, "1"))
 			return false;
 		if (setting == FPLINUX_SESSION_SETTING_WIFI_ENABLED)
 			settings->wifi_enabled = value[0] == '1';
-		else
+		else if (setting == FPLINUX_SESSION_SETTING_BLUETOOTH_ENABLED)
 			settings->bluetooth_enabled = value[0] == '1';
+		else
+			settings->bluetooth_receive_disabled = value[0] == '0';
 		return true;
 	case FPLINUX_SESSION_SETTING_SCREEN_OFF:
 		if (!parse_decimal(value, &number))
@@ -333,6 +337,9 @@ fplinux_session_settings_value(const struct fplinux_session_settings *settings,
 	case FPLINUX_UI_SETTING_MIDI_SOUNDFONT:
 		strcpy(value.soundfont, settings->midi_soundfont);
 		break;
+	case FPLINUX_UI_SETTING_BLUETOOTH_RECEIVE:
+		value.enabled = !settings->bluetooth_receive_disabled;
+		break;
 	default:
 		break;
 	}
@@ -394,6 +401,10 @@ bool fplinux_session_settings_format(
 	case FPLINUX_SESSION_SETTING_BLUETOOTH_ENABLED:
 		length = snprintf(value, capacity, "%d",
 				  settings->bluetooth_enabled);
+		break;
+	case FPLINUX_SESSION_SETTING_BLUETOOTH_RECEIVE:
+		length = snprintf(value, capacity, "%d",
+				  !settings->bluetooth_receive_disabled);
 		break;
 	default:
 		return false;
@@ -523,10 +534,12 @@ fplinux_session_settings_save(const struct fplinux_session_settings *settings,
 	length = snprintf(
 		text, sizeof(text),
 		"screen_off_seconds=%s\nauto_lock_seconds=%s\nlocale=%s\n"
-		"input_locale=%s\ntheme=%s\n%s%s",
+		"input_locale=%s\ntheme=%s\n%s%s%s",
 		screen_off, auto_lock, settings->locale, settings->input_locale,
 		theme, settings->wifi_enabled ? "wifi_enabled=1\n" : "",
-		settings->bluetooth_enabled ? "bluetooth_enabled=1\n" : "");
+		settings->bluetooth_enabled ? "bluetooth_enabled=1\n" : "",
+		settings->bluetooth_receive_disabled ? "bluetooth_receive=0\n" :
+						       "");
 	if (strcmp(settings->audio_output, "AUTO") && length >= 0 &&
 	    (size_t)length < sizeof(text))
 		length += snprintf(text + length, sizeof(text) - length,

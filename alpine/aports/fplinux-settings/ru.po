@@ -690,3 +690,37 @@ msgstr "Доступные сети"
 
 msgid "Cancelling…"
 msgstr "Отменяем…"
+
+msgid "Visible"
+msgstr "Виден"
+
+#, c-format
+msgid "Visible · %u:%02u"
+msgstr "Виден · %u:%02u"
+
+msgid "Audio active"
+msgstr "Звук в наушниках"
+
+msgid "Receive files"
+msgstr "Принимать файлы"
+
+msgid "File reception unavailable"
+msgstr "Приём файлов недоступен"
+
+msgid "Could not save setting."
+msgstr "Не удалось сохранить настройку."
+
+msgid "Details"
+msgstr "Сведения"
+
+msgid "Select"
+msgstr "Выбрать"
+
+msgid "Send"
+msgstr "Отправить"
+
+msgid "Stop"
+msgstr "Стоп"
+
+msgid "Choose Refresh to find devices."
+msgstr "Выберите «Обновить» для поиска устройств."

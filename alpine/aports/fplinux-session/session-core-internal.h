@@ -353,7 +353,13 @@ struct fplinux_session {
 	enum fplinux_audio_route output_restore;
 	char output_request_bluetooth[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
 	char bluetooth_audio_peer[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
-	uint64_t bluetooth_pcm_deadline_ms;
+	char bluetooth_audio_active[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
+	char bluetooth_audio_failed[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
+	bool bluetooth_audio_manual;
+	uint64_t bluetooth_arrivals_at_loss;
+	struct setting_request bluetooth_connect_request;
+	char bluetooth_connect_address[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
+	uint64_t bluetooth_connect_deadline_ms;
 	struct fplinux_session_bluealsa *bluealsa;
 	struct setting_request capabilities_request;
 	int audio_status_fd;

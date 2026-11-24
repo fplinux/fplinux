@@ -428,6 +428,41 @@ class FplinuxBluetoothHostToolTests:
 
         assert list((bluetooth_case.root / "Files/Bluetooth").iterdir()) == []
 
+    def test_disabling_file_reception_rejects_pending_and_new_offers(
+        self, bluetooth_case: BluetoothContext
+    ) -> None:
+        bluetooth_case.start_service("receive-session")
+        session = bluetooth_case.start_session()
+        assert session.stdin is not None
+        request = bluetooth_case.service_directory / "push"
+
+        request.touch()
+        first = bluetooth_case.session_event(session, "offer").split()[1]
+        session.stdin.write("0 0\n")
+        session.stdin.flush()
+        assert bluetooth_case.session_event(session, "receive") == "receive 0"
+        assert bluetooth_case.session_event(session, "cleared") == f"cleared {first}"
+        bluetooth_case.push_result("rejected")
+
+        request.touch()
+        bluetooth_case.push_result("rejected")
+        assert not (bluetooth_case.root / "Files").exists()
+
+        session.stdin.write("0 1\n")
+        session.stdin.flush()
+        assert bluetooth_case.session_event(session, "receive") == "receive 1"
+        request.touch()
+        second = bluetooth_case.session_event(session, "offer").split()[1]
+        assert int(second) == int(first) + 1
+        session.stdin.write(f"{second} 1\n")
+        session.stdin.flush()
+        destination = bluetooth_case.root / "Files/Bluetooth/incoming.txt"
+        assert (
+            bluetooth_case.session_event(session, "complete") == f"complete {second} {destination}"
+        )
+        bluetooth_case.push_result("written")
+        assert destination.read_bytes() == b"fixture"
+
     @pytest.mark.parametrize(
         "arguments",
         [

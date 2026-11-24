@@ -285,6 +285,16 @@ static void drop_manager(struct audio_service *service)
 	printf("fplinux-audiod: manager disconnected; streams paused\n");
 }
 
+static bool headphone_jack(struct audio_service *service)
+{
+	const struct fplinux_audio_control state = {
+		.type = FPLINUX_AUDIO_HEADPHONE_JACK,
+		.headphones_plugged = service->device.jack_present,
+	};
+
+	return fplinux_audio_control_send(service->manager, &state) == 0;
+}
+
 /* A second peer cannot replace the trusted manager. */
 static void accept_manager(struct audio_service *service, uint64_t now)
 {
@@ -302,6 +312,10 @@ static void accept_manager(struct audio_service *service, uint64_t now)
 			continue;
 		}
 		service->manager = fd;
+		if (!headphone_jack(service)) {
+			drop_manager(service);
+			continue;
+		}
 		fplinux_audio_streams_manager(&service->streams, true, now);
 		printf("fplinux-audiod: manager connected\n");
 	}
@@ -1060,6 +1074,7 @@ static int serve(struct audio_service *service)
 		if (fds[POLL_RADIO_LISTEN].revents & POLLIN)
 			accept_radio(service);
 		if (fds[POLL_CONTROLS].revents) {
+			bool plugged = service->device.jack_present;
 			bool private_output =
 				!service->bluetooth_address[0] &&
 				service->device.applied_route ==
@@ -1092,6 +1107,10 @@ static int serve(struct audio_service *service)
 					"fplinux-audiod: route update: %s\n",
 					fplinux_audio_device_error(
 						service->device_error));
+			if (service->manager >= 0 &&
+			    plugged != service->device.jack_present &&
+			    !headphone_jack(service))
+				drop_manager(service);
 		}
 		for (i = 0; i < FPLINUX_AUDIO_CONNECTIONS; ++i) {
 			short revents = fds[POLL_CONNECTIONS + i].revents;

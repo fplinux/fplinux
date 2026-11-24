@@ -251,6 +251,7 @@ fplinux_session_bluetooth_power_create(void)
 		return NULL;
 	}
 	power->fitted = has_lazy_device();
+	fplinux_bluez_adapter_enable_background_agent(power->adapter);
 	fplinux_bluez_adapter_connect(power->adapter);
 	return power;
 }
@@ -284,6 +285,9 @@ struct fplinux_ui_bluetooth_power_status fplinux_session_bluetooth_power_state(
 		state.available = power->fitted ||
 				  fplinux_bluez_adapter_present(power->adapter);
 		state.powered = fplinux_bluez_adapter_powered(power->adapter);
+		state.visibility_deadline_ms =
+			fplinux_bluez_adapter_visibility_deadline(
+				power->adapter);
 		state.requested = power->deadline_ms || power->error ?
 					  power->requested :
 					  state.powered;

@@ -100,6 +100,7 @@ struct fplinux_ui_bluetooth_power_status {
 	bool requested;
 	enum fplinux_ui_bluetooth_power_phase phase;
 	int error;
+	uint64_t visibility_deadline_ms;
 };
 
 enum fplinux_ui_bluetooth_phase {
@@ -296,6 +297,7 @@ enum fplinux_ui_setting_kind {
 	FPLINUX_UI_SETTING_WIFI,
 	FPLINUX_UI_SETTING_MIDI_SOUNDFONT,
 	FPLINUX_UI_SETTING_BLUETOOTH_AUDIO,
+	FPLINUX_UI_SETTING_BLUETOOTH_RECEIVE,
 	FPLINUX_UI_SETTING_UNKNOWN,
 };
 

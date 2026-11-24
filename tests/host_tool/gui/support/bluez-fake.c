@@ -30,6 +30,8 @@ struct fake_adapter {
 	bool discoverable;
 	uint32_t discoverable_timeout;
 	bool pairable;
+	bool a2dp_source;
+	bool object_push;
 	uint32_t pairable_timeout;
 	bool external_discovery;
 	char discovery_owner[256];
@@ -138,7 +140,7 @@ static void append_value(DBusMessageIter *properties, const char *name,
 static void append_properties(DBusMessageIter *parent,
 			      const struct fake_adapter *adapter)
 {
-	DBusMessageIter properties;
+	DBusMessageIter properties, entry, variant, uuids;
 	dbus_bool_t powered = adapter->powered;
 	dbus_bool_t connectable = adapter->connectable;
 	dbus_bool_t visible = adapter->discoverable;
@@ -147,6 +149,9 @@ static void append_properties(DBusMessageIter *parent,
 				  adapter->discovery_owner[0];
 	const char *alias = adapter->alias;
 	const char *address = "66:55:44:33:22:11";
+	const char *property = "UUIDs";
+	const char *source = "0000110a-0000-1000-8000-00805f9b34fb";
+	const char *opp = "00001105-0000-1000-8000-00805f9b34fb";
 
 	assert(dbus_message_iter_open_container(parent, DBUS_TYPE_ARRAY, "{sv}",
 						&properties));
@@ -163,6 +168,23 @@ static void append_properties(DBusMessageIter *parent,
 	append_value(&properties, "Pairable", DBUS_TYPE_BOOLEAN, &pairable);
 	append_value(&properties, "PairableTimeout", DBUS_TYPE_UINT32,
 		     &adapter->pairable_timeout);
+	assert(dbus_message_iter_open_container(
+		&properties, DBUS_TYPE_DICT_ENTRY, NULL, &entry));
+	assert(dbus_message_iter_append_basic(&entry, DBUS_TYPE_STRING,
+					      &property));
+	assert(dbus_message_iter_open_container(&entry, DBUS_TYPE_VARIANT, "as",
+						&variant));
+	assert(dbus_message_iter_open_container(&variant, DBUS_TYPE_ARRAY, "s",
+						&uuids));
+	if (adapter->a2dp_source)
+		assert(dbus_message_iter_append_basic(&uuids, DBUS_TYPE_STRING,
+						      &source));
+	if (adapter->object_push)
+		assert(dbus_message_iter_append_basic(&uuids, DBUS_TYPE_STRING,
+						      &opp));
+	assert(dbus_message_iter_close_container(&variant, &uuids));
+	assert(dbus_message_iter_close_container(&entry, &variant));
+	assert(dbus_message_iter_close_container(&properties, &entry));
 	assert(dbus_message_iter_close_container(parent, &properties));
 }
 
@@ -759,6 +781,17 @@ void bluez_fake_set_powered(struct bluez_fake *fake, const char *path,
 	assert(adapter);
 	adapter->powered = powered;
 	signal_powered(fake, path, powered);
+}
+
+void bluez_fake_set_adapter_profiles(struct bluez_fake *fake, const char *path,
+				     bool a2dp_source, bool object_push)
+{
+	struct fake_adapter *adapter = find(fake, path);
+
+	assert(adapter);
+	adapter->a2dp_source = a2dp_source;
+	adapter->object_push = object_push;
+	signal_interfaces(fake, path, true);
 }
 
 bool bluez_fake_powered(const struct bluez_fake *fake, const char *path)

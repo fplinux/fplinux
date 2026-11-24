@@ -90,6 +90,7 @@ struct fplinux_session_audio {
 	char sent_bluetooth[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
 	char applied_bluetooth[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
 	bool bluetooth_lost;
+	bool headphones_plugged;
 	bool output_waiting;
 	bool output_known;
 	int output_error;
