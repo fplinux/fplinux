@@ -53,6 +53,7 @@ def phoneme_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 str(PORT / "vm/fplinux-pm-jar.c"),
                 str(ROOT / "lib/fplinux-shared/fplinux-cli.c"),
                 str(ROOT / "lib/fplinux/fplinux-ui-prefs.c"),
+                str(ROOT / "lib/fplinux/fplinux-ui-program-settings.c"),
                 str(ROOT / "lib/fplinux/fplinux-ui-recent.c"),
                 str(ROOT / "lib/fplinux/fplinux-ui-view-settings.c"),
                 str(ROOT / "lib/fplinux/fplinux-utf8.c"),
@@ -187,6 +188,21 @@ def test_picker_waits_for_storage_snapshot(phoneme_app: Path, tmp_path: Path) ->
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout == "picker waits for the storage snapshot\n"
+
+
+@pytest.mark.parametrize("scenario", ["storage-picker-settings", "storage-picker-settings-back"])
+def test_settings_supersede_queued_picker(
+    phoneme_app: Path, tmp_path: Path, scenario: str
+) -> None:
+    result = run_process(
+        [str(phoneme_app)],
+        name=f"phoneME {scenario}",
+        env=os.environ
+        | {"FPLINUX_PM_TEST_SCENARIO": scenario, "FPLINUX_PM_TEST_ROOT": str(tmp_path)},
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout == "picker respects the latest Home action\n"
 
 
 @pytest.mark.parametrize(
@@ -675,6 +691,73 @@ def test_game_profile_applies_before_vm_and_shares_identity_with_jad(
     assert not run("game-profile-reset", jar)
     assert "Canvas 176x208, 0, numeric=0" in run("game-profile-launch", descriptor)
     assert record.read_bytes() == b"saved game"
+
+
+def test_java_launch_inherits_numeric_keys_and_tempo_until_explicitly_disabled(
+    phoneme_app: Path, tmp_path: Path
+) -> None:
+    jar = tmp_path / "game.jar"
+    other = tmp_path / "other.jar"
+    write_suite(jar)
+    write_suite(other, suite_name="Other suite")
+    (tmp_path / "preferences").write_text("canvas-size=3\n", encoding="utf-8")
+
+    def run(scenario: str, path: Path = jar) -> list[str]:
+        result = run_process(
+            [str(phoneme_app)],
+            name=f"phoneME {scenario} {path.name}",
+            env=os.environ
+            | {
+                "FPLINUX_PM_TEST_SCENARIO": scenario,
+                "FPLINUX_PM_TEST_JAR": str(path),
+                "FPLINUX_PM_TEST_ROOT": str(tmp_path),
+            },
+            timeout=10,
+            check=True,
+        )
+        return result.stdout.splitlines()
+
+    run("game-profile-pacing-defaults")
+    assert "Canvas 176x208, 30, numeric=1" in run("game-profile-launch")
+
+    run("game-profile-pacing-off")
+    (profile,) = tmp_path.glob("programs/*/preferences")
+    assert set(profile.read_text(encoding="utf-8").splitlines()) == {
+        "numeric-keys=0",
+        "canvas-tempo=0",
+    }
+    assert "Canvas 176x208, 0, numeric=0" in run("game-profile-launch")
+    assert "Canvas 176x208, 30, numeric=1" in run("game-profile-launch", other)
+
+    run("game-profile-pacing-inherit")
+    assert not profile.read_text(encoding="utf-8")
+    assert "Canvas 176x208, 30, numeric=1" in run("game-profile-launch")
+
+
+def test_java_updates_only_effective_active_view_and_keeps_external_profile_separate(
+    phoneme_app: Path, tmp_path: Path
+) -> None:
+    jar = tmp_path / "game.jar"
+    other = tmp_path / "other.jar"
+    write_suite(jar)
+    write_suite(other, suite_name="Other suite")
+    result = run_process(
+        [str(phoneme_app)],
+        name="phoneME live view and external profile",
+        env=os.environ
+        | {
+            "FPLINUX_PM_TEST_SCENARIO": "game-profile-live-view",
+            "FPLINUX_PM_TEST_JAR": str(jar),
+            "FPLINUX_PM_TEST_SECOND_JAR": str(other),
+            "FPLINUX_PM_TEST_ROOT": str(tmp_path),
+        },
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    profiles = [
+        path.read_text(encoding="utf-8") for path in tmp_path.glob("programs/*/preferences")
+    ]
+    assert sorted(profiles) == ["", 'view-settings={"rotation":"270"}\nnumeric-keys=1\n']
 
 
 def test_descriptor_opens_named_local_jar_and_is_saved_in_recent(

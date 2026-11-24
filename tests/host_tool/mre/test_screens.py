@@ -18,6 +18,7 @@ from tests.host_tool.guest_runtime.menu_frames import (
     check_settings_cross_scope,
     check_settings_roundtrip,
     check_settings_save_retry,
+    preference_values,
 )
 from tests.process import run_process
 
@@ -357,6 +358,54 @@ def test_mre_pointer_survives_home_and_releases_held_pen(
         f"PEN\t1\t{x}\t{y}",
         f"PEN\t2\t{x}\t{y}",
     ]
+
+
+def test_mre_temporary_pointer_mode_survives_scale_and_masked_global_change(
+    mre_native: Path, tmp_path: Path
+) -> None:
+    document = tmp_path / "first.vxp"
+    document.write_bytes(b"T execution-peer fixture")
+    prefs = tmp_path / "state/fplinux/org.fplinux.mre"
+    identity = hashlib.sha256(os.fsencode(document)).hexdigest()
+    program = prefs / "programs" / identity
+    prefs.mkdir(parents=True, mode=0o700)
+    program.mkdir(parents=True, mode=0o700)
+    (prefs / "preferences").write_text("pointer-mode=1\n", encoding="utf-8")
+    (program / "preferences").write_text("pointer-mode=0\n", encoding="utf-8")
+    keys = tmp_path / "keys.log"
+    result = run_process(
+        [
+            str(mre_native / "mre-screens"),
+            str(mre_native / "mre"),
+            str(ROOT / "tests/host_tool/files/native/keyboard.xkb"),
+            str(tmp_path / "session.sock"),
+            str(tmp_path),
+            "240",
+            "320",
+            "en",
+            "pointer-settings",
+        ],
+        name="MRE guest input across temporary, masked and inherited pointer settings",
+        env={
+            **os.environ,
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_UI_LOCALE_DIRECTORY": str(mre_native / "locale"),
+            "FPLINUX_MRE_TEST_ENGINE": str(mre_native / "engine-peer"),
+            "FPLINUX_MRE_ENGINE_RECORD": str(tmp_path / "engine.log"),
+            "FPLINUX_MRE_KEY_RECORD": str(keys),
+            "FPLINUX_APP_FRAME_RECORD": str(tmp_path / "frames.log"),
+            "XDG_STATE_HOME": str(tmp_path / "state"),
+        },
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    key = ["KEY\t2\t-5", "KEY\t1\t-5"]
+    pen = ["PEN\t1\t120\t160", "PEN\t2\t120\t160"]
+    assert keys.read_text(encoding="utf-8").splitlines() == key + pen * 3 + key
+    assert preference_values(prefs / "preferences")["pointer-mode"] == "0"
+    program_values = preference_values(program / "preferences")
+    assert "pointer-mode" not in program_values
+    assert json.loads(program_values["view-settings"]) == {"scale": "integer"}
 
 
 def test_mre_recent_remove_only_available_for_existing_entry(

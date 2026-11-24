@@ -367,6 +367,15 @@ static void dismiss_save_error(struct capture *capture, char operation)
 	assert(has_label(capture, "Unsaved"));
 }
 
+static void dismiss_java_restart(struct capture *capture)
+{
+	if (capture->mre)
+		return;
+	wait_label(capture, "Restart program");
+	press(capture, KEY_ESC);
+	wait_label(capture, "Size");
+}
+
 static void snapshot_preferences(struct capture *capture)
 {
 	char path[4096], buffer[1024];
@@ -403,9 +412,10 @@ static void settings_scenario(struct capture *capture, const char *document,
 				capture->mre ? "On" : "176x208");
 		press(capture, KEY_ESC);
 		open_running_settings(capture, document, true);
-		choose_value(capture, 2, capture->mre ? 1 : 3, 0);
-		choose_value(capture, 0, 2, 1);
-		choose_value(capture, 1, 1, 2);
+		choose_value(capture, 2, capture->mre ? 2 : 8, 0);
+		dismiss_java_restart(capture);
+		choose_value(capture, 0, 3, 1);
+		choose_value(capture, 1, 3, 2);
 		assert_settings(capture, "1:1", "270°",
 				capture->mre ? "Off" : "Auto");
 	} else if (!strcmp(scenario, "roundtrip-reset-one")) {
@@ -413,7 +423,8 @@ static void settings_scenario(struct capture *capture, const char *document,
 		choose_value(capture, 0, 1, 3);
 		assert_settings(capture, "Integer", "270°",
 				capture->mre ? "Off" : "Auto");
-		choose_value(capture, 2, 0, capture->mre ? 2 : 7);
+		choose_value(capture, 2, 0, capture->mre ? 2 : 8);
+		dismiss_java_restart(capture);
 		assert_settings(capture, "Integer", "270°",
 				capture->mre ? "On" : "176x208");
 	} else if (!strcmp(scenario, "roundtrip-reset")) {
@@ -450,7 +461,7 @@ static void settings_scenario(struct capture *capture, const char *document,
 		assert(has_label(capture, "Unsaved"));
 	} else if (!strcmp(scenario, "rotation-only")) {
 		open_running_settings(capture, document, true);
-		choose_value(capture, 1, 0, 2);
+		choose_value(capture, 1, 3, 2);
 		assert_settings(capture, "Fit", "270°",
 				capture->mre ? "Off" : "Auto");
 		press(capture, KEY_ESC);
@@ -460,6 +471,7 @@ static void settings_scenario(struct capture *capture, const char *document,
 		capture->setting_row = 0;
 		choose_value(capture, 0, 0, 2);
 		choose_value(capture, 2, 0, capture->mre ? 1 : 3);
+		dismiss_java_restart(capture);
 		assert_settings(capture, "Integer", "0°",
 				capture->mre ? "On" : "176x208");
 	} else if (!strcmp(scenario, "rotation-reopen")) {
@@ -472,6 +484,22 @@ static void settings_scenario(struct capture *capture, const char *document,
 					JSON_C_TO_STRING_PLAIN));
 		assert_settings(capture, "Integer", "270°",
 				capture->mre ? "On" : "176x208");
+	} else if (!strcmp(scenario, "recent-settings-back")) {
+		running_home(capture, document);
+		press(capture, KEY_DOWN);
+		press(capture, KEY_DOWN);
+		press(capture, KEY_ENTER);
+		wait_label(capture, "Recent");
+		press(capture, KEY_COMPOSE);
+		wait_label(capture, "Game settings");
+		press(capture, KEY_ENTER);
+		wait_label(capture, "Size");
+		capture->setting_row = 0;
+		choose_value(capture, 0, 3, 2);
+		assert_settings(capture, "Integer", "0°", "Auto");
+		press(capture, KEY_ESC);
+		wait_label(capture, "Remove");
+		assert(has_label(capture, "Game settings"));
 	} else if (!strncmp(scenario, "retry-", 6)) {
 		char operation = scenario[6];
 
@@ -493,14 +521,14 @@ static void settings_scenario(struct capture *capture, const char *document,
 		assert(program || !strcmp(scenario, "cross-global"));
 		open_running_settings(capture, document, program);
 		set_fault('f');
-		choose_value(capture, 0, 0, 2);
+		choose_value(capture, 0, program ? 3 : 0, 2);
 		dismiss_save_error(capture, 'f');
 		assert(unlink(getenv("FPLINUX_APP_SAVE_FAULT")) == 0);
 		press(capture, KEY_ESC);
 		press(capture, program ? KEY_DOWN : KEY_UP);
 		press(capture, KEY_ENTER);
 		capture->setting_row = 0;
-		choose_value(capture, 1, 0, 1);
+		choose_value(capture, 1, program ? 0 : 3, 1);
 		wait_label(capture, third_label(capture));
 		assert(!has_label(capture, "Unsaved"));
 		press(capture, KEY_ESC);

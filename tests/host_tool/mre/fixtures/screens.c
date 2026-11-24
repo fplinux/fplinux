@@ -317,6 +317,90 @@ static void assert_frame(struct capture *capture, uint16_t expected)
 		assert(row[left - 1] == 0xf7be && row[0] == 0xf7be);
 }
 
+static void open_pointer_settings(struct capture *capture, uint32_t serial,
+				  bool program)
+{
+	const struct fplinux_ui_session_message activation = {
+		.type = FPLINUX_UI_SESSION_ACTIVATION,
+		.activation = FPLINUX_UI_SESSION_ACTIVATION_OPEN,
+		.serial = serial,
+	};
+
+	assert(fplinux_ui_session_send(capture->session, &activation));
+	wait_label(capture, "Continue");
+	for (int row = 0; row < 3; ++row)
+		press(capture, KEY_DOWN);
+	press(capture, KEY_ENTER);
+	wait_label(capture, "This program");
+	if (!program)
+		press(capture, KEY_DOWN);
+	press(capture, KEY_ENTER);
+	wait_label(capture, "Pointer");
+}
+
+static void resume_pointer_guest(struct capture *capture)
+{
+	press(capture, KEY_ESC);
+	press(capture, KEY_ESC);
+	wait_label(capture, "Continue");
+	for (int row = 0; row < 3; ++row)
+		press(capture, KEY_UP);
+	press(capture, KEY_ENTER);
+
+	uint64_t until = fplinux_ui_frame_now_ms() + 5000;
+	do {
+		pump(capture);
+		if (capture->peer.height == capture->height &&
+		    !capture->peer.configure_pending)
+			return;
+	} while (fplinux_ui_frame_now_ms() < until);
+	assert(false);
+}
+
+static void pointer_settings(struct capture *capture, const char *directory)
+{
+	document(capture, directory, "first.vxp", 1);
+	wait_result(capture, 1, FPLINUX_UI_DOCUMENT_ACCEPTED);
+	press(capture, KEY_ENTER);
+	press_keypad(capture, KEY_NUMERIC_POUND);
+	press(capture, KEY_ENTER);
+
+	/* An inherited Scale starts on the final Use default choice. */
+	open_pointer_settings(capture, 6, true);
+	press(capture, KEY_ENTER);
+	wait_label(capture, "Integer");
+	press(capture, KEY_UP);
+	press(capture, KEY_ENTER);
+	resume_pointer_guest(capture);
+	press(capture, KEY_ENTER);
+
+	/* The running program's explicit Off masks the global change. */
+	open_pointer_settings(capture, 7, false);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_ENTER);
+	wait_label(capture, "On");
+	press(capture, KEY_UP);
+	press(capture, KEY_ENTER);
+	resume_pointer_guest(capture);
+	press(capture, KEY_ENTER);
+
+	/* Setting On and then inheriting global Off changes the active mode. */
+	open_pointer_settings(capture, 8, true);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_ENTER);
+	wait_label(capture, "On");
+	press(capture, KEY_DOWN);
+	press(capture, KEY_ENTER);
+	press(capture, KEY_ENTER);
+	wait_label(capture, "Use default");
+	press(capture, KEY_DOWN);
+	press(capture, KEY_ENTER);
+	resume_pointer_guest(capture);
+	press(capture, KEY_ENTER);
+}
+
 /* The editor keeps its legends from Replace until the new VXP's frame. */
 static void replace_editor(struct capture *capture, const char *centre,
 			   const char *right)
@@ -914,6 +998,8 @@ int main(int argc, char **argv)
 			       !capture.peer.configure_pending &&
 			       capture.peer.commits > previous_commits);
 			press(&capture, KEY_ENTER);
+		} else if (!strcmp(argv[8], "pointer-settings")) {
+			pointer_settings(&capture, argv[4]);
 		} else if (!strcmp(argv[8], "rotation")) {
 			document(&capture, argv[4], "first.vxp", 1);
 			wait_result(&capture, 1, FPLINUX_UI_DOCUMENT_ACCEPTED);

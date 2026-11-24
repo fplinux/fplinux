@@ -21,15 +21,15 @@ Use the [shared application controls](/fplinux/use/session/#home-and-application
 
 Choosing the runtime's tile again opens its home screen and pauses the current program. Choose **Continue** to return to it. Resuming from Tasks returns directly to the program. Neither action starts a second copy.
 
-## Display settings
+## Program settings
 
-Open **Settings** on the runtime's home screen. With no program running, this opens the defaults for all programs. With a program running, choose **This program** or **All programs**. Choosing a value saves it and returns to Settings. In **This program**, choose **Options → Reset** to remove its overrides and use the current defaults.
+Open **Settings** on the runtime's home screen. **All programs** sets the defaults for that runtime. Java and MRE keep separate defaults. With a program running, **This program** lets you override any setting for that title. Choose **Use default** in a field to follow the current default again. **Options → Reset** restores inheritance for all the program's settings.
 
 **Scale → Fit** preserves the image's proportions, **1:1** centres it without scaling and clips any part outside the screen, and **Integer** uses whole-number enlargement or reduction. **Rotation** changes the image and directional controls together. These settings apply to the running image.
 
 In phoneME, **Size → Auto** uses the phone's available area. Choose a preset or select **Custom** and enter a width and height between 64 and 640 pixels, with a maximum area of 230,400 pixels. The size takes effect the next time the Java program starts. MRE offers **Pointer → Off / On** for programs that support pointer input.
 
-If saving fails, the chosen value remains applied and Settings shows **Unsaved** with an error message. Choose the value again to retry saving. A successful save in another settings scope does not clear the failed scope's marker. Settings follow the [home directory's lifetime](/fplinux/use/files/); a successful save during RAM boot does not preserve them after power-off.
+If saving a regular setting fails, the chosen value remains applied and Settings shows **Unsaved** with an error message. Choose the value again to retry saving. A successful save clears the marker for the scope that was saved. For a JIT change, the error dialog offers **Retry** and either **Cancel** before the new value reaches the settings file or **Close** after it reaches the file but still needs synchronization. Settings follow the [home directory's lifetime](/fplinux/use/files/).
 
 ## Java programs
 

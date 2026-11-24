@@ -84,6 +84,23 @@ def test_actual_phoneme_rotation_only_inherits_changed_global_settings_on_reopen
     check_rotation_only_inherits_global_settings(phoneme_native, tmp_path, "phoneme", document)
 
 
+def test_actual_phoneme_game_settings_returns_to_recent_options_after_edit(
+    phoneme_native: Path, tmp_path: Path
+) -> None:
+    document = tmp_path / "example.jar"
+    write_jar(document)
+    capture_menu_frames(
+        phoneme_native,
+        tmp_path,
+        (240, 320),
+        "en",
+        "light",
+        application="phoneme",
+        document=document,
+        scenario="recent-settings-back",
+    )
+
+
 @pytest.mark.parametrize("operation", ["file", "directory"])
 def test_actual_phoneme_same_choice_retries_failed_save_and_clears_unsaved(
     phoneme_native: Path, tmp_path: Path, operation: str

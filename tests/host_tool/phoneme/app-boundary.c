@@ -33,6 +33,7 @@ struct fplinux_ui {
 
 struct fplinux_ui_screen {
 	bool alert;
+	bool exclusive;
 	char title[256];
 	char text[512];
 	char status[128];
@@ -75,6 +76,7 @@ static unsigned int busy_notifications, quit_requests, back_requests;
 static bool busy, fail_file_sync, fail_directory_sync;
 static unsigned int directory_syncs;
 static unsigned int resize_notifications;
+static unsigned int view_changes, key_cancellations;
 static int navigation_error;
 static struct fplinux_ui_document_result reply;
 static char running_jar[4096], running_class[256];
@@ -226,6 +228,7 @@ uint32_t fplinux_ui_open_file(struct fplinux_ui *ui, const char *path)
 
 void fplinux_pm_canvas_view_changed(void)
 {
+	++view_changes;
 }
 
 struct fplinux_ui *fplinux_ui_open(const char *id, fplinux_ui_event_cb callback,
@@ -360,6 +363,12 @@ bool fplinux_ui_push(struct fplinux_ui *ui, struct fplinux_ui_screen *screen)
 	assert(depth < 16);
 	stack[depth++] = screen;
 	return true;
+}
+
+bool fplinux_ui_navigate(struct fplinux_ui *ui,
+			 struct fplinux_ui_screen *screen)
+{
+	return fplinux_ui_push(ui, screen);
 }
 
 bool fplinux_ui_replace(struct fplinux_ui *ui, struct fplinux_ui_screen *screen)
@@ -521,10 +530,13 @@ struct fplinux_ui_screen *fplinux_ui_list_new(struct fplinux_ui *ui,
 					      const char *title,
 					      enum fplinux_ui_list_kind kind)
 {
+	struct fplinux_ui_screen *screen = new_screen(title);
+
 	(void)ui;
 	assert(kind == FPLINUX_UI_LIST_IMPLICIT ||
 	       kind == FPLINUX_UI_LIST_EXCLUSIVE);
-	return new_screen(title);
+	screen->exclusive = kind == FPLINUX_UI_LIST_EXCLUSIVE;
+	return screen;
 }
 
 size_t fplinux_ui_list_append(struct fplinux_ui_screen *list, const char *text,
@@ -647,6 +659,8 @@ void fplinux_ui_list_set_selected(struct fplinux_ui_screen *list, size_t index,
 				  bool selected)
 {
 	assert(index < list->row_count);
+	if (selected && list->exclusive)
+		memset(list->selected, 0, sizeof(list->selected));
 	list->selected[index] = selected;
 }
 
@@ -843,6 +857,7 @@ int fplinux_pm_vm_exit_code(void)
 void fplinux_pm_keys_cancel(enum fplinux_ui_key_source source)
 {
 	(void)source;
+	++key_cancellations;
 }
 
 static void advance(void)
@@ -979,13 +994,15 @@ static void fill_size(const char *width, const char *height)
 
 static void configure_game(const char *path, bool cancelled)
 {
+	unsigned int starts_before = starts;
+
 	select_row(named_row("Configure JAR/JAD"));
 	assert(picker_callback);
 	picker_callback((struct fplinux_ui_file_picker *)&runtime,
 			cancelled ? FPLINUX_UI_FILE_PICKER_CANCELLED :
 				    FPLINUX_UI_FILE_PICKER_SELECTED,
 			cancelled ? NULL : path, 0, picker_context);
-	assert(!starts && !requested_path[0]);
+	assert(starts == starts_before && !requested_path[0]);
 }
 
 static void exercise_game_profile(const char *path)
@@ -1034,6 +1051,21 @@ static void exercise_game_profile(const char *path)
 	assert(!strcmp(fplinux_ui_current(&runtime)->title, "phoneME"));
 }
 
+static void choose_pacing(const char *current_keys, const char *keys,
+			  const char *current_tempo, const char *tempo)
+{
+	struct fplinux_ui_screen *choice;
+
+	select_row(named_row("D-pad and OK as digits"));
+	choice = fplinux_ui_current(&runtime);
+	assert(choice->selected[named_row(current_keys)]);
+	choose_value(named_row(keys));
+	select_row(named_row("Canvas tempo"));
+	choice = fplinux_ui_current(&runtime);
+	assert(choice->selected[named_row(current_tempo)]);
+	choose_value(named_row(tempo));
+}
+
 static void choose_vm_mode(const char *current, const char *mode)
 {
 	const struct fplinux_ui_screen *screen = fplinux_ui_current(&runtime);
@@ -1068,6 +1100,56 @@ static void open_global_settings(void)
 	assert(!strcmp(fplinux_ui_current(&runtime)->rows[1], "All programs"));
 	select_row(1);
 	assert(!strcmp(fplinux_ui_current(&runtime)->title, "All programs"));
+}
+
+static void exercise_live_and_external_view(struct fplinux_ui *ui)
+{
+	const char *other = getenv("FPLINUX_PM_TEST_SECOND_JAR");
+	unsigned int cancelled;
+	struct fplinux_ui_view_settings view;
+
+	assert(other);
+	open_program_settings(ui);
+	cancelled = key_cancellations;
+	select_row(named_row("Rotation"));
+	assert(fplinux_ui_current(ui)->selected[named_row("Use default")]);
+	choose_value(named_row("0°"));
+	assert(!view_changes && key_cancellations == cancelled);
+
+	command(FPLINUX_UI_COMMAND_BACK);
+	select_row(named_row("All programs"));
+	select_row(named_row("Rotation"));
+	choose_value(named_row("90°"));
+	assert(!view_changes && key_cancellations == cancelled);
+	assert(fplinux_pm_app_view_settings().rotation ==
+	       FPLINUX_RGB565_ROTATE_0);
+	select_row(named_row("Scale"));
+	choose_value(named_row("Integer"));
+	assert(view_changes == 1 && key_cancellations == cancelled + 2);
+	assert(fplinux_pm_app_view_settings().scale == FPLINUX_RGB565_INTEGER);
+
+	command(FPLINUX_UI_COMMAND_BACK);
+	select_row(named_row("This program"));
+	select_row(named_row("Rotation"));
+	assert(fplinux_ui_current(ui)->selected[named_row("0°")]);
+	choose_value(named_row("Use default"));
+	assert(view_changes == 2 && key_cancellations == cancelled + 4);
+	assert(fplinux_pm_app_view_settings().rotation ==
+	       FPLINUX_RGB565_ROTATE_90);
+
+	command(FPLINUX_UI_COMMAND_BACK);
+	command(FPLINUX_UI_COMMAND_BACK);
+	configure_game(other, false);
+	select_row(named_row("Rotation"));
+	choose_value(named_row("270°"));
+	select_row(named_row("D-pad and OK as digits"));
+	choose_value(named_row("On"));
+	assert(!fplinux_ui_current(ui)->alert);
+	assert(view_changes == 2 && key_cancellations == cancelled + 4);
+	view = fplinux_pm_app_view_settings();
+	assert(view.rotation == FPLINUX_RGB565_ROTATE_90);
+	assert(!fplinux_pm_app_numeric_keys());
+	assert(starts == 1 && !destroys);
 }
 
 static void resolve_vm_save_fault(struct fplinux_ui *ui, bool program,
@@ -1107,7 +1189,7 @@ static void resolve_vm_save_fault(struct fplinux_ui *ui, bool program,
 		assert(!screen->alert);
 		if (running)
 			assert(!strcmp(screen->details[named_row("JIT")],
-				       published ? "On" : "Use default"));
+				       published ? "On" : "Off"));
 	}
 }
 
@@ -1207,6 +1289,25 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 			       "Off"));
 		return 0;
 	}
+	if (!strcmp(scenario, "game-profile-pacing-defaults")) {
+		select_row(named_row("Settings"));
+		choose_pacing("Off", "On", "Off", "30");
+		command(FPLINUX_UI_COMMAND_BACK);
+		assert(!starts);
+		return 0;
+	}
+	if (!strcmp(scenario, "game-profile-pacing-off")) {
+		configure_game(jar, false);
+		choose_pacing("Use default", "Off", "Use default", "Off");
+		command(FPLINUX_UI_COMMAND_BACK);
+		return 0;
+	}
+	if (!strcmp(scenario, "game-profile-pacing-inherit")) {
+		configure_game(jar, false);
+		choose_pacing("Off", "Use default", "Off", "Use default");
+		command(FPLINUX_UI_COMMAND_BACK);
+		return 0;
+	}
 	if (!strcmp(scenario, "storage-picker")) {
 		struct fplinux_volume_result volume = {
 			.request_id = 42,
@@ -1222,6 +1323,31 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		storage_callback(ui, &volume, storage_context);
 		assert(!screen->details[0][0] && picker_callback);
 		puts("picker waits for the storage snapshot");
+		return 0;
+	}
+	if (!strncmp(scenario, "storage-picker-settings", 23)) {
+		struct fplinux_volume_result volume = { .request_id = 42 };
+		struct fplinux_ui_screen *home = fplinux_ui_current(ui);
+		bool back_first =
+			!strcmp(scenario, "storage-picker-settings-back");
+
+		select_row(named_row("Configure JAR/JAD"));
+		assert(!picker_callback);
+		select_row(named_row("Settings"));
+		screen = fplinux_ui_current(ui);
+		assert(screen != home && !strcmp(screen->title, "Settings"));
+		if (back_first)
+			command(FPLINUX_UI_COMMAND_BACK);
+		assert(storage_callback);
+		storage_callback(ui, &volume, storage_context);
+		assert(!picker_callback);
+		assert(fplinux_ui_current(ui) == (back_first ? home : screen));
+		if (!back_first)
+			command(FPLINUX_UI_COMMAND_BACK);
+		assert(fplinux_ui_current(ui) == home);
+		select_row(named_row("Configure JAR/JAD"));
+		assert(picker_callback);
+		puts("picker respects the latest Home action");
 		return 0;
 	}
 	if (!strcmp(scenario, "picker-single")) {
@@ -1398,6 +1524,10 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 	}
 	if (!strcmp(scenario, "chooser-start"))
 		assert(!strcmp(running_class, "example.Second"));
+	if (!strcmp(scenario, "game-profile-live-view")) {
+		exercise_live_and_external_view(ui);
+		return 0;
+	}
 	if (!strcmp(scenario, "vm-settings-override")) {
 		open_program_settings(ui);
 		select_row(named_row("JIT"));
@@ -1478,7 +1608,13 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		       !strcmp(screen->details[2], "176x208"));
 		fail_file_sync = fail_directory_sync = false;
 		choose_setting(2, 3);
+		assert(fplinux_ui_current(ui)->alert &&
+		       !strcmp(fplinux_ui_current(ui)->title,
+			       "Restart program"));
+		assert(fplinux_ui_pop(ui));
 		assert(!fplinux_ui_current(ui)->status[0]);
+		choose_setting(2, 3);
+		assert(!fplinux_ui_current(ui)->alert);
 		disk = fplinux_ui_prefs_open_directory(
 			getenv("FPLINUX_PM_TEST_ROOT"));
 		assert(disk &&
@@ -1524,7 +1660,7 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		assert(!strcmp(screen->title, "Recent") &&
 		       screen->row_count == 1);
 		assert(has_remove(screen));
-		command(FPLINUX_UI_COMMAND_SCREEN);
+		named_screen_command("Remove");
 		assert(!screen->row_count && !has_remove(screen));
 		assert(starts == 1 && !destroys);
 		puts("removing last Recent entry removes its action");
