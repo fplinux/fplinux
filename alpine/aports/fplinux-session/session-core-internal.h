@@ -361,6 +361,7 @@ struct fplinux_session {
 	char bluetooth_connect_address[FPLINUX_AUDIO_BLUETOOTH_ADDRESS_BYTES];
 	uint64_t bluetooth_connect_deadline_ms;
 	struct fplinux_session_bluealsa *bluealsa;
+	bool bluealsa_installed;
 	struct setting_request capabilities_request;
 	int audio_status_fd;
 	uint64_t audio_status_deadline_ms;

@@ -14,6 +14,11 @@
 #define HCI0 "/org/bluez/hci0"
 #define HELPER_STARTED "helper-started"
 #define HELPER_RESULT "helper-result"
+#define AUDIO_STARTED "audio-started"
+#define AUDIO_STOPPED "audio-stopped"
+#define AUDIO_REFUSE_STOP "audio-refuse-stop"
+#define AUDIO_STOP_FAILED "audio-stop-failed"
+#define AUDIO_RESULT "audio-result"
 
 struct driver {
 	struct fplinux_session_bluetooth_power *power;
@@ -70,12 +75,19 @@ static void request(struct driver *driver, bool on,
 	assert(state(driver).requested == on);
 }
 
-static int enable_helper(void)
+static void mark_helper(const char *path)
 {
-	FILE *started = fopen(HELPER_STARTED, "w");
+	FILE *started = fopen(path, "w");
+
 	assert(started);
 	assert(!fclose(started));
-	FILE *result = fopen(HELPER_RESULT, "r");
+}
+
+static int held_helper(const char *started_path, const char *result_path)
+{
+	mark_helper(started_path);
+	FILE *result = fopen(result_path, "r");
+
 	assert(result);
 	int status = fgetc(result);
 	assert(!fclose(result));
@@ -83,15 +95,47 @@ static int enable_helper(void)
 	return status - '0';
 }
 
-static void release_helper(struct driver *driver, int status)
+static void wait_for_helper(struct driver *driver, const char *path)
 {
-	for (int i = 0; i < 400 && access(HELPER_STARTED, F_OK); ++i)
+	for (int i = 0; i < 400 && access(path, F_OK); ++i)
 		step(driver);
-	assert(!access(HELPER_STARTED, F_OK));
-	FILE *result = fopen(HELPER_RESULT, "w");
+	if (access(path, F_OK)) {
+		fprintf(stderr, "Helper did not mark %s\n", path);
+		assert(false);
+	}
+}
+
+static void send_helper_result(const char *path, int status)
+{
+	FILE *result = fopen(path, "w");
+
 	assert(result);
 	assert(fputc('0' + status, result) != EOF);
 	assert(!fclose(result));
+}
+
+static void wait_for_retried_helper(struct driver *driver, const char *path)
+{
+	for (int i = 0; i < 400; ++i) {
+		uint64_t next = fplinux_session_bluetooth_power_advance(
+			driver->power, driver->now_ms);
+
+		if (next > driver->now_ms + 1000) {
+			assert(access(path, F_OK) && errno == ENOENT);
+			driver->now_ms += 6000;
+			wait_for_helper(driver, path);
+			return;
+		}
+		step(driver);
+	}
+	fputs("Audio service retry was not scheduled\n", stderr);
+	assert(false);
+}
+
+static void release_helper(struct driver *driver, int status)
+{
+	wait_for_helper(driver, HELPER_STARTED);
+	send_helper_result(HELPER_RESULT, status);
 }
 
 static void lazy_lifecycle(struct driver *driver, bool adapter_late)
@@ -166,11 +210,113 @@ static void late_power(struct driver *driver)
 	assert(access(HELPER_STARTED, F_OK) && errno == ENOENT);
 }
 
+static void audio_lifecycle(struct driver *driver, bool saved_on,
+			    bool initially_powered, int helper_status)
+{
+	if (saved_on)
+		request(driver, true, FPLINUX_UI_BLUETOOTH_POWER_IDLE);
+	bluez_fake_add_adapter(driver->fake, HCI0, initially_powered);
+	if (!saved_on) {
+		expect_state(driver, true, false,
+			     FPLINUX_UI_BLUETOOTH_POWER_IDLE, 0);
+		wait_for_helper(driver, AUDIO_STOPPED);
+		assert(!unlink(AUDIO_STOPPED));
+		assert(access(AUDIO_STARTED, F_OK) && errno == ENOENT);
+		request(driver, true, FPLINUX_UI_BLUETOOTH_POWER_STARTING);
+	}
+	wait_for_helper(driver, AUDIO_STARTED);
+	for (int i = 0; i < 20; ++i)
+		step(driver);
+	assert(state(driver).phase == FPLINUX_UI_BLUETOOTH_POWER_STARTING);
+	assert(bluez_fake_powered(driver->fake, HCI0) == initially_powered);
+	assert(!bluez_fake_requests(driver->fake));
+	assert(!bluez_fake_connectable(driver->fake, HCI0));
+	assert(access(AUDIO_STOPPED, F_OK) && errno == ENOENT);
+	send_helper_result(AUDIO_RESULT, helper_status);
+	expect_state(driver, true, true, FPLINUX_UI_BLUETOOTH_POWER_IDLE, 0);
+	assert(bluez_fake_connectable(driver->fake, HCI0));
+	if (helper_status) {
+		assert(!unlink(AUDIO_STARTED));
+		bluez_fake_remove_adapter(driver->fake, HCI0);
+		expect_state(driver, false, false,
+			     FPLINUX_UI_BLUETOOTH_POWER_IDLE, 0);
+		assert(!fplinux_session_bluetooth_power_advance(
+			driver->power, driver->now_ms));
+		bluez_fake_add_adapter(driver->fake, HCI0, true);
+		expect_state(driver, true, true,
+			     FPLINUX_UI_BLUETOOTH_POWER_IDLE, 0);
+		wait_for_retried_helper(driver, AUDIO_STARTED);
+		send_helper_result(AUDIO_RESULT, 0);
+	}
+
+	bluez_fake_answer(driver->fake, BLUEZ_FAKE_FAIL, 0);
+	request(driver, false, FPLINUX_UI_BLUETOOTH_POWER_STOPPING);
+	expect_state(driver, true, true, FPLINUX_UI_BLUETOOTH_POWER_IDLE, EIO);
+	for (int i = 0; i < 20; ++i)
+		step(driver);
+	assert(bluez_fake_powered(driver->fake, HCI0));
+	assert(access(AUDIO_STOPPED, F_OK) && errno == ENOENT);
+	bluez_fake_answer(driver->fake, BLUEZ_FAKE_APPLY, 0);
+	request(driver, false, FPLINUX_UI_BLUETOOTH_POWER_STOPPING);
+	expect_state(driver, true, false, FPLINUX_UI_BLUETOOTH_POWER_IDLE, 0);
+	wait_for_helper(driver, AUDIO_STOPPED);
+}
+
+static void audio_stop_retry(struct driver *driver)
+{
+	bluez_fake_add_adapter(driver->fake, HCI0, true);
+	wait_for_helper(driver, AUDIO_STARTED);
+	send_helper_result(AUDIO_RESULT, 0);
+	mark_helper(AUDIO_REFUSE_STOP);
+	request(driver, false, FPLINUX_UI_BLUETOOTH_POWER_STOPPING);
+	expect_state(driver, true, false, FPLINUX_UI_BLUETOOTH_POWER_IDLE, 0);
+	wait_for_helper(driver, AUDIO_STOP_FAILED);
+	wait_for_retried_helper(driver, AUDIO_STOPPED);
+	for (int i = 0; i < 400; ++i) {
+		if (!fplinux_session_bluetooth_power_advance(driver->power,
+							     driver->now_ms))
+			return;
+		step(driver);
+	}
+	fputs("Stopped audio service still needs a timer\n", stderr);
+	assert(false);
+}
+
+static void audio_readiness_timeout(struct driver *driver)
+{
+	request(driver, true, FPLINUX_UI_BLUETOOTH_POWER_IDLE);
+	bluez_fake_add_adapter(driver->fake, HCI0, false);
+	wait_for_helper(driver, AUDIO_STARTED);
+	assert(!bluez_fake_powered(driver->fake, HCI0));
+	/* Let the radio finish while the optional audio service is still busy. */
+	driver->now_ms += 25000;
+	expect_state(driver, true, true, FPLINUX_UI_BLUETOOTH_POWER_IDLE, 0);
+	assert(bluez_fake_connectable(driver->fake, HCI0));
+
+	request(driver, false, FPLINUX_UI_BLUETOOTH_POWER_STOPPING);
+	expect_state(driver, true, false, FPLINUX_UI_BLUETOOTH_POWER_IDLE, 0);
+	assert(access(AUDIO_STOPPED, F_OK) && errno == ENOENT);
+	send_helper_result(AUDIO_RESULT, 0);
+	wait_for_helper(driver, AUDIO_STOPPED);
+}
+
 int main(int argc, char **argv)
 {
+	if (argc == 3 && !strcmp(argv[1], "bluetooth")) {
+		if (!strcmp(argv[2], "start"))
+			return held_helper(AUDIO_STARTED, AUDIO_RESULT);
+		assert(!strcmp(argv[2], "stop"));
+		if (!unlink(AUDIO_REFUSE_STOP)) {
+			mark_helper(AUDIO_STOP_FAILED);
+			return 1;
+		}
+		assert(errno == ENOENT);
+		mark_helper(AUDIO_STOPPED);
+		return 0;
+	}
 	assert(argc == 2);
 	if (!strcmp(argv[1], "enable"))
-		return enable_helper();
+		return held_helper(HELPER_STARTED, HELPER_RESULT);
 	struct driver driver = {
 		.fake = bluez_fake_start(),
 		.power = fplinux_session_bluetooth_power_create(),
@@ -185,6 +331,16 @@ int main(int argc, char **argv)
 		helper_failure(&driver);
 	else if (!strcmp(argv[1], "late-power"))
 		late_power(&driver);
+	else if (!strcmp(argv[1], "audio-enable"))
+		audio_lifecycle(&driver, false, false, 0);
+	else if (!strcmp(argv[1], "audio-restore-powered"))
+		audio_lifecycle(&driver, true, true, 0);
+	else if (!strcmp(argv[1], "audio-failure"))
+		audio_lifecycle(&driver, true, false, 1);
+	else if (!strcmp(argv[1], "audio-stop-retry"))
+		audio_stop_retry(&driver);
+	else if (!strcmp(argv[1], "audio-readiness-timeout"))
+		audio_readiness_timeout(&driver);
 	else
 		assert(false);
 	fplinux_session_bluetooth_power_destroy(driver.power);

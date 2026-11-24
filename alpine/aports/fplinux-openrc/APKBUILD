@@ -79,6 +79,8 @@ package() {
 	# The main package contains ELF files despite its service-package suffix.
 	allpackages="$pkgname::$CARCH $subpackages"
 	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+	sed -i 's/^#rc_env_allow="VAR1 VAR2"$/rc_env_allow="FPLINUX_RADIO_SERVICE"/' \
+		"$pkgdir/etc/rc.conf"
 	rm -f "$pkgdir"/etc/runlevels/*/*
 	rm -f "$pkgdir/etc/conf.d/network" "$pkgdir/etc/init.d/network" \
 		"$pkgdir/etc/conf.d/hostname" "$pkgdir/etc/init.d/keymaps" \

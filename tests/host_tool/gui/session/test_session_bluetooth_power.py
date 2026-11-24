@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Session Bluetooth power against a private BlueZ service and a held helper."""
+"""Session Bluetooth power against a private BlueZ service and held helpers."""
 
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ def power_test(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 "-Werror",
                 '-DFPLINUX_BLUETOOTH_LAZY_DEVICE="radio"',
                 '-DFPLINUX_BLUETOOTH_POWER_EXECUTABLE="./fake-bluetooth"',
+                '-DFPLINUX_RADIO_SERVICE_EXECUTABLE="./fake-radio-service"',
                 f"-I{SESSION}",
                 f"-I{ROOT / 'include/fplinux'}",
                 f"-I{ROOT / 'tests/host_tool/gui/support'}",
@@ -48,6 +49,19 @@ def power_test(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
             name="compile the Session Bluetooth power controller and private BlueZ peer",
         )
         yield executable
+
+
+def run_power_test(scenario: str, power_test: Path, tmp_path: Path) -> None:
+    with private_bus() as bus:
+        result = run_process(
+            [str(power_test), scenario],
+            name=f"Session Bluetooth power {scenario}",
+            timeout=12,
+            cwd=tmp_path,
+            env=bus.environment(),
+            check=True,
+        )
+    assert result.stdout == "session Bluetooth power: OK\n"
 
 
 @pytest.mark.parametrize(
@@ -71,13 +85,23 @@ def test_bluetooth_power_tracks_async_adapter_and_helper(
         (tmp_path / "fake-bluetooth").symlink_to(power_test)
         os.mkfifo(tmp_path / "helper-result")
 
-    with private_bus() as bus:
-        result = run_process(
-            [str(power_test), scenario],
-            name=f"Session Bluetooth power {scenario}",
-            timeout=12,
-            cwd=tmp_path,
-            env=bus.environment(),
-            check=True,
-        )
-    assert result.stdout == "session Bluetooth power: OK\n"
+    run_power_test(scenario, power_test, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "audio-enable",
+        "audio-restore-powered",
+        "audio-failure",
+        "audio-stop-retry",
+        "audio-readiness-timeout",
+    ],
+)
+def test_bluetooth_audio_service_follows_radio_power(
+    scenario: str, power_test: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "fake-radio-service").symlink_to(power_test)
+    os.mkfifo(tmp_path / "audio-result")
+
+    run_power_test(scenario, power_test, tmp_path)

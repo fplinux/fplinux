@@ -1,0 +1,100 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+set -u
+umask 077
+
+case "${1-}" in
+wifi)
+	service=fplinux-wifi
+	bus_name=fi.w1.wpa_supplicant1
+	;;
+bluetooth)
+	service=bluealsa
+	bus_name=org.bluealsa
+	;;
+*) exit 2 ;;
+esac
+case "$#:${2-}" in
+2:start | 2:stop) ;;
+*) exit 2 ;;
+esac
+
+# The radio can be fitted without the optional Bluetooth audio package.
+if [ ! -x "/etc/init.d/$service" ]; then
+	[ "$service" = bluealsa ] || [ "$2" = stop ]
+	exit $?
+fi
+
+state_dir=/run/fplinux-radio-services
+claim=$state_dir/$service
+mkdir -p "$state_dir" || exit 1
+exec 9>"$state_dir/$service.lock"
+busybox timeout -k 1 12 busybox flock -x 9 || exit 124
+
+service_command() {
+	# The daemon and its supervisor must not inherit the transaction lock.
+	busybox timeout -k 1 10 /sbin/rc-service "$service" "$1" 9>&- && return 0
+	service_status=$?
+	case "$service_status" in
+	# BusyBox reports the signal that ended a timed-out command.
+	137 | 143) return 124 ;;
+	*) return "$service_status" ;;
+	esac
+}
+
+has_bus_owner() {
+	dbus-send --system --reply-timeout=200 --print-reply \
+		--dest=org.freedesktop.DBus /org/freedesktop/DBus \
+		org.freedesktop.DBus.GetNameOwner "string:$bus_name" >/dev/null 2>&1
+}
+
+ready() {
+	has_bus_owner || return 1
+	if [ "$service" = bluealsa ]; then
+		# BlueZ exposes Audio Source after registration of its first A2DP source endpoint.
+		dbus-send --system --reply-timeout=200 --print-reply \
+			--dest=org.bluez /org/bluez/hci0 org.freedesktop.DBus.Properties.Get \
+			string:org.bluez.Adapter1 string:UUIDs 2>/dev/null |
+			grep -Fq 0000110a-0000-1000-8000-00805f9b34fb
+	fi
+}
+
+stop_owned() {
+	[ -f "$claim" ] || return 0
+	if FPLINUX_RADIO_SERVICE="$service" service_command stop; then
+		rm -f -- "$claim"
+	else
+		stop_status=$?
+		# A manual stop and start may have replaced our service before OpenRC locked it.
+		[ ! -f "$claim" ] || return "$stop_status"
+	fi
+}
+
+if [ "$2" = stop ]; then
+	stop_owned
+	exit $?
+fi
+
+started=false
+if ! service_command status >/dev/null 2>&1 && ! has_bus_owner; then
+	if FPLINUX_RADIO_SERVICE="$service" service_command start; then
+		started=true
+	else
+		start_status=$?
+		stop_owned
+		exit "$start_status"
+	fi
+fi
+
+attempt=0
+until ready; do
+	attempt=$((attempt + 1))
+	if [ "$attempt" -eq 20 ]; then
+		if "$started"; then
+			stop_owned
+		fi
+		exit 124
+	fi
+	busybox sleep 0.1
+done

@@ -5076,6 +5076,7 @@ static void advance(struct fplinux_session *session)
 	struct itimerspec timer = { 0 };
 	struct fplinux_ui_session_clock_presentation clock_presentation;
 	struct fplinux_ui_status_bar status_bar;
+	struct fplinux_ui_bluetooth_power_status bluetooth;
 	uint64_t time = fplinux_session_now_ms(session);
 	uint64_t earliest = 0;
 	bool needs_tick = false;
@@ -5086,8 +5087,20 @@ static void advance(struct fplinux_session *session)
 
 	if (bluetooth_deadline)
 		consider(&earliest, bluetooth_deadline);
-	publish_bluetooth_power(session, fplinux_session_bluetooth_power_state(
-						 session->bluetooth_power));
+	bluetooth =
+		fplinux_session_bluetooth_power_state(session->bluetooth_power);
+	/* A powered adapter confirms that the system bus is available. */
+	if (bluetooth.powered && session->bluealsa_installed &&
+	    !session->bluealsa) {
+		session->bluealsa = fplinux_session_bluealsa_create();
+		if (session->bluealsa &&
+		    !add_fd(session,
+			    fplinux_session_bluealsa_fd(session->bluealsa))) {
+			fplinux_session_bluealsa_destroy(session->bluealsa);
+			session->bluealsa = NULL;
+		}
+	}
+	publish_bluetooth_power(session, bluetooth);
 	fplinux_session_power_advance(&session->power, time);
 	fplinux_session_bluealsa_dispatch(session->bluealsa);
 	fplinux_session_audio_dispatch(&session->audio, time);
@@ -5438,15 +5451,8 @@ fplinux_session_create(const struct fplinux_session_options *options)
 	fplinux_audio_route_parse(session->settings.audio_output, &route);
 	fplinux_session_audio_set_output(&session->audio, route,
 					 fplinux_session_now_ms(session));
-	if (session->has_audio && access("/usr/bin/bluealsad", X_OK) == 0) {
-		session->bluealsa = fplinux_session_bluealsa_create();
-		if (session->bluealsa &&
-		    !add_fd(session,
-			    fplinux_session_bluealsa_fd(session->bluealsa))) {
-			fplinux_session_bluealsa_destroy(session->bluealsa);
-			session->bluealsa = NULL;
-		}
-	}
+	session->bluealsa_installed = session->has_audio &&
+				      access("/usr/bin/bluealsad", X_OK) == 0;
 	session->wireless = fplinux_session_wireless_create();
 	if (session->wireless &&
 	    !add_fd(session, fplinux_session_wireless_fd(session->wireless))) {

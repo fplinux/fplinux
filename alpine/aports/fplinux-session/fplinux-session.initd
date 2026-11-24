@@ -22,7 +22,7 @@ depend() {
 		need fplinux-wifi
 	fi
 	after fplinux-input fplinux-brightness
-	after dbus bluealsa
+	after dbus
 }
 
 stop_post() {

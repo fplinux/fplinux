@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -17,10 +18,15 @@
 #ifndef FPLINUX_BLUETOOTH_POWER_EXECUTABLE
 #define FPLINUX_BLUETOOTH_POWER_EXECUTABLE "/usr/bin/fplinux-bluetooth"
 #endif
+#ifndef FPLINUX_RADIO_SERVICE_EXECUTABLE
+#define FPLINUX_RADIO_SERVICE_EXECUTABLE "/usr/libexec/fplinux/radio-service"
+#endif
 
 /* The slowest controller can spend 120 s on firmware before HCI setup. */
 #define START_TIMEOUT_MS 180000
 #define STOP_TIMEOUT_MS 15000
+#define AUDIO_READY_TIMEOUT_MS 20000
+#define AUDIO_RETRY_MS 5000
 #define CONNECTION_REQUEST_TIMEOUT_MS 5000
 #define CONNECTION_TIMEOUT_MS 12000
 #define RECONNECT_MS 2000
@@ -36,16 +42,35 @@ enum request_step {
 	REQUEST_LATE_CONNECTIONS,
 };
 
+enum audio_command {
+	AUDIO_NONE,
+	AUDIO_START,
+	AUDIO_STOP,
+};
+
+enum helper_result {
+	HELPER_UNCHANGED,
+	HELPER_SUCCEEDED,
+	HELPER_FAILED,
+};
+
 struct fplinux_session_bluetooth_power {
 	struct fplinux_bluez_adapter *adapter;
 	bool fitted;
 	bool requested;
 	bool helper_started;
+	bool radio_confirmed_off;
+	bool audio_failed;
 	enum request_step step;
+	enum audio_command audio_command;
 	int error;
 	pid_t helper;
+	pid_t audio_helper;
 	uint64_t deadline_ms;
 	uint64_t reap_ms;
+	uint64_t audio_reap_ms;
+	uint64_t audio_retry_ms;
+	uint64_t audio_wait_ms;
 	uint64_t reconnect_ms;
 };
 
@@ -60,10 +85,9 @@ static bool has_lazy_device(void)
 	       access(FPLINUX_BLUETOOTH_LAZY_DEVICE "/start", W_OK) == 0;
 }
 
-static int start_helper(pid_t *helper)
+static int spawn_helper(pid_t *helper, const char *executable,
+			char *const arguments[])
 {
-	char *arguments[] = { FPLINUX_BLUETOOTH_POWER_EXECUTABLE, "enable",
-			      NULL };
 	char *environment[] = { "PATH=/usr/sbin:/usr/bin:/sbin:/bin", NULL };
 	posix_spawnattr_t attributes;
 	sigset_t signals;
@@ -77,8 +101,8 @@ static int start_helper(pid_t *helper)
 		error = posix_spawnattr_setflags(&attributes,
 						 POSIX_SPAWN_SETSIGMASK);
 	if (!error)
-		error = posix_spawn(helper, FPLINUX_BLUETOOTH_POWER_EXECUTABLE,
-				    NULL, &attributes, arguments, environment);
+		error = posix_spawn(helper, executable, NULL, &attributes,
+				    arguments, environment);
 	posix_spawnattr_destroy(&attributes);
 	return error;
 }
@@ -87,33 +111,112 @@ static void finish(struct fplinux_session_bluetooth_power *power, int error,
 		   enum request_step next)
 {
 	power->deadline_ms = 0;
+	power->audio_wait_ms = 0;
 	power->error = error;
 	power->step = next;
 }
 
-static void reap_helper(struct fplinux_session_bluetooth_power *power,
-			uint64_t now_ms)
+static enum helper_result reap_helper(pid_t *child, uint64_t *reap_ms,
+				      uint64_t now_ms)
 {
 	int status;
 	pid_t result;
 
-	if (!power->helper || now_ms < power->reap_ms)
-		return;
+	if (!*child || now_ms < *reap_ms)
+		return HELPER_UNCHANGED;
 	do {
-		result = waitpid(power->helper, &status, WNOHANG);
+		result = waitpid(*child, &status, WNOHANG);
 	} while (result < 0 && errno == EINTR);
 	if (!result) {
-		power->reap_ms = now_ms + REAP_INTERVAL_MS;
+		*reap_ms = now_ms + REAP_INTERVAL_MS;
+		return HELPER_UNCHANGED;
+	}
+	*child = 0;
+	*reap_ms = 0;
+	return result > 0 && WIFEXITED(status) && !WEXITSTATUS(status) ?
+		       HELPER_SUCCEEDED :
+		       HELPER_FAILED;
+}
+
+static const char *audio_verb(enum audio_command command)
+{
+	return command == AUDIO_START ? "start" : "stop";
+}
+
+static void request_audio_service(struct fplinux_session_bluetooth_power *power,
+				  enum audio_command command, uint64_t now_ms)
+{
+	char *arguments[] = { FPLINUX_RADIO_SERVICE_EXECUTABLE, "bluetooth",
+			      command == AUDIO_START ? "start" : "stop", NULL };
+	int error;
+
+	if (power->audio_helper || power->audio_command == command)
+		return;
+	power->audio_command = command;
+	power->audio_failed = false;
+	power->audio_retry_ms = 0;
+	error = spawn_helper(&power->audio_helper,
+			     FPLINUX_RADIO_SERVICE_EXECUTABLE, arguments);
+	if (!error)
+		power->audio_reap_ms = now_ms + REAP_INTERVAL_MS;
+	else if (error != ENOENT) {
+		power->audio_failed = true;
+		fprintf(stderr,
+			"fplinux-session: Bluetooth audio %s failed: %d\n",
+			audio_verb(command), error);
+	}
+}
+
+static bool prepare_audio_service(struct fplinux_session_bluetooth_power *power,
+				  uint64_t now_ms)
+{
+	/* A2DP has to be registered before powering a reconnecting adapter. */
+	if (!power->audio_wait_ms)
+		power->audio_wait_ms = now_ms + AUDIO_READY_TIMEOUT_MS;
+	request_audio_service(power, AUDIO_START, now_ms);
+	if (power->audio_helper && now_ms < power->audio_wait_ms)
+		return false;
+
+	power->audio_wait_ms = 0;
+	return true;
+}
+
+static void
+reconcile_audio_service(struct fplinux_session_bluetooth_power *power,
+			uint64_t now_ms)
+{
+	bool powered = fplinux_bluez_adapter_powered(power->adapter);
+	bool transitioning =
+		fplinux_bluez_adapter_power_transition(power->adapter);
+	enum audio_command command;
+
+	if (transitioning || power->step == REQUEST_ADAPTER ||
+	    power->step == REQUEST_POWER ||
+	    power->step == REQUEST_LATE_ADAPTER ||
+	    power->step == REQUEST_LATE_POWER) {
+		if (transitioning)
+			power->radio_confirmed_off = false;
+		power->audio_retry_ms = 0;
 		return;
 	}
-	power->helper = 0;
-	power->reap_ms = 0;
-	if ((power->step == REQUEST_ADAPTER ||
-	     power->step == REQUEST_LATE_ADAPTER) &&
-	    !fplinux_bluez_adapter_present(power->adapter) &&
-	    (result < 0 || !WIFEXITED(status) || WEXITSTATUS(status)))
-		finish(power, power->deadline_ms ? EIO : ETIMEDOUT,
-		       REQUEST_NONE);
+
+	if (fplinux_bluez_adapter_present(power->adapter))
+		power->radio_confirmed_off = !powered;
+	/* A missing adapter or bus is not evidence that the radio is off. */
+	if (!powered && !power->radio_confirmed_off) {
+		power->audio_retry_ms = 0;
+		return;
+	}
+
+	command = powered ? AUDIO_START : AUDIO_STOP;
+	if (power->audio_failed && power->audio_command == command) {
+		if (!power->audio_retry_ms)
+			power->audio_retry_ms = now_ms + AUDIO_RETRY_MS;
+		if (now_ms < power->audio_retry_ms)
+			return;
+		power->audio_command = AUDIO_NONE;
+	}
+	request_audio_service(power, command, now_ms);
 }
 
 static bool power_confirmed(const struct fplinux_session_bluetooth_power *power)
@@ -150,28 +253,41 @@ static void allow_connections(struct fplinux_session_bluetooth_power *power,
 static void find_adapter(struct fplinux_session_bluetooth_power *power,
 			 uint64_t now_ms)
 {
+	bool present = fplinux_bluez_adapter_present(power->adapter);
 	bool late = !power->deadline_ms;
 
+	if (!present)
+		power->audio_wait_ms = 0;
+	if (present && power->requested &&
+	    !prepare_audio_service(power, now_ms))
+		return;
 	if (power_confirmed(power)) {
 		allow_connections(power, now_ms);
-	} else if (fplinux_bluez_adapter_present(power->adapter)) {
+	} else if (present) {
 		/* Active requests in this step still have their original budget. */
 		int timeout_ms = late ? START_TIMEOUT_MS :
 					(int)(power->deadline_ms - now_ms);
 
 		if (fplinux_bluez_adapter_set_powered_only(
-			    power->adapter, power->requested, timeout_ms))
+			    power->adapter, power->requested, timeout_ms)) {
+			if (power->requested)
+				power->radio_confirmed_off = false;
 			power->step = late ? REQUEST_LATE_POWER : REQUEST_POWER;
-		else
+		} else {
 			finish(power,
 			       late ? ETIMEDOUT :
 				      fplinux_bluez_adapter_error(
 					      power->adapter),
 			       REQUEST_NONE);
+		}
 	} else if (!power->requested) {
 		finish(power, 0, REQUEST_NONE);
 	} else if (!late && power->fitted && !power->helper_started) {
-		int error = start_helper(&power->helper);
+		char *arguments[] = { FPLINUX_BLUETOOTH_POWER_EXECUTABLE,
+				      "enable", NULL };
+		int error = spawn_helper(&power->helper,
+					 FPLINUX_BLUETOOTH_POWER_EXECUTABLE,
+					 arguments);
 
 		if (error) {
 			finish(power, error, REQUEST_NONE);
@@ -266,6 +382,9 @@ void fplinux_session_bluetooth_power_destroy(
 		kill(power->helper, SIGKILL);
 		waitpid(power->helper, NULL, WNOHANG);
 	}
+	/* Let an in-flight OpenRC transaction finish during Session restart. */
+	if (power->audio_helper)
+		waitpid(power->audio_helper, NULL, WNOHANG);
 	fplinux_bluez_adapter_close(power->adapter);
 	free(power);
 }
@@ -312,6 +431,7 @@ int fplinux_session_bluetooth_power_request(
 		return EBUSY;
 	power->requested = on;
 	power->deadline_ms = now_ms + (on ? START_TIMEOUT_MS : STOP_TIMEOUT_MS);
+	power->audio_wait_ms = 0;
 	power->helper_started = power->helper != 0;
 	power->step = REQUEST_ADAPTER;
 	power->error = 0;
@@ -341,11 +461,30 @@ uint64_t fplinux_session_bluetooth_power_advance(
 				0 :
 				now_ms + RECONNECT_MS;
 	}
-	reap_helper(power, now_ms);
+	if (reap_helper(&power->helper, &power->reap_ms, now_ms) ==
+		    HELPER_FAILED &&
+	    (power->step == REQUEST_ADAPTER ||
+	     power->step == REQUEST_LATE_ADAPTER) &&
+	    !fplinux_bluez_adapter_present(power->adapter))
+		finish(power, power->deadline_ms ? EIO : ETIMEDOUT,
+		       REQUEST_NONE);
+	if (reap_helper(&power->audio_helper, &power->audio_reap_ms, now_ms) ==
+	    HELPER_FAILED) {
+		power->audio_failed = true;
+		fprintf(stderr, "fplinux-session: Bluetooth audio %s failed\n",
+			audio_verb(power->audio_command));
+	}
 	drive_request(power, now_ms);
+	reconcile_audio_service(power, now_ms);
 	next = power->deadline_ms;
 	if (power->reap_ms && (!next || power->reap_ms < next))
 		next = power->reap_ms;
+	if (power->audio_reap_ms && (!next || power->audio_reap_ms < next))
+		next = power->audio_reap_ms;
+	if (power->audio_retry_ms && (!next || power->audio_retry_ms < next))
+		next = power->audio_retry_ms;
+	if (power->audio_wait_ms && (!next || power->audio_wait_ms < next))
+		next = power->audio_wait_ms;
 	if (power->reconnect_ms && (!next || power->reconnect_ms < next))
 		next = power->reconnect_ms;
 	return next;

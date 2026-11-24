@@ -24,3 +24,22 @@ start_pre() {
 		--dest=org.freedesktop.DBus /org/freedesktop/DBus \
 		org.freedesktop.DBus.ReloadConfig >/dev/null
 }
+
+start_post() {
+	# Record ownership only after the supervisor has started.
+	if [ "${FPLINUX_RADIO_SERVICE:-}" = bluealsa ]; then
+		: >/run/fplinux-radio-services/bluealsa
+	else
+		rm -f /run/fplinux-radio-services/bluealsa
+	fi
+}
+
+stop_pre() {
+	[ "${FPLINUX_RADIO_SERVICE:-}" != bluealsa ] ||
+		[ -f /run/fplinux-radio-services/bluealsa ]
+}
+
+stop_post() {
+	# A later manual start must not inherit Session's ownership.
+	rm -f /run/fplinux-radio-services/bluealsa
+}
