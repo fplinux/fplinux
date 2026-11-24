@@ -31,10 +31,7 @@ if TYPE_CHECKING:
     from typing import Any
 
 SCREENS = ROOT / "tests/host_tool/gui/apidemo/native"
-CAPTURES = (
-    "apidemo-no-results",
-    "apidemo-catalogue",
-    "apidemo-virtual-selection",
+EXAMPLE_CAPTURES = (
     "apidemo-choice",
     "apidemo-preferences",
     "apidemo-metrics",
@@ -135,6 +132,18 @@ def assert_menu_glyphs(  # noqa: PLR0913, PLR0917 -- capture, semantic expectati
         )
         assert row["icon"]
         assert bytes.fromhex(row["alpha"]) == image.alpha()
+
+
+def assert_rendered_frame(
+    output: Path, name: str, width: int, height: int, rgb565_png: ModuleType
+) -> None:
+    frame = output / f"{name}.rgb565"
+    pixels = frame.read_bytes()
+    assert len(pixels) == width * height * 2, name
+    colors = struct.iter_unpack("<H", pixels)
+    first = next(colors)
+    assert any(color != first for color in colors), name
+    rgb565_png.convert(width, height, frame, output / f"{name}.png")
 
 
 def run_canvas_scenario(  # noqa: PLR0913, PLR0917 -- each argument owns a native scenario input.
@@ -425,7 +434,7 @@ def test_actual_canvas_bounds_contain_frames_fields_and_moving_shape(  # noqa: P
         (320, 240): (4, [6, 58, 300, 132], (12, 5), 159),
     }[screen]
     assert frame["padding"] == [padding] * 4
-    for phase in ("first", "last"):
+    for phase in ("first", "first-after-edge", "last", "last-after-edge"):
         capture = json.loads(
             (tmp_path / f"apidemo-moving-{phase}.json").read_text(encoding="utf-8")
         )
@@ -446,13 +455,13 @@ def test_actual_canvas_bounds_contain_frames_fields_and_moving_shape(  # noqa: P
         assert (inner_width // square_width, inner_height // square_height) == cells
         expected = (
             (inner_x, inner_y)
-            if phase == "first"
+            if phase.startswith("first")
             else (
                 inner_x + inner_width - square_width,
                 inner_y + inner_height - square_height,
             )
         )
-        assert (square_x, square_y) == expected
+        assert (square_x, square_y) == expected, phase
     fields = json.loads((tmp_path / "apidemo-fields-geometry.json").read_text(encoding="utf-8"))
     assert tuple(fields["canvas"]) == canvas
     column = next(item for item in fields["canvas_objects"] if item["parent"] == -1)
@@ -570,25 +579,23 @@ def test_actual_apidemo_preferences_cancel_and_reset_preserve_other_values(
 
 
 @pytest.mark.parametrize(
-    ("screen", "surface", "locale"),
+    ("screen", "surface"),
     [
-        ((128, 128), (128, 96), "en"),
-        ((128, 160), (128, 126), "en"),
-        ((176, 220), (176, 177), "en"),
-        ((240, 320), (240, 268), "en"),
-        ((320, 240), (320, 199), "en"),
-        ((240, 320), (240, 268), "ru"),
+        ((128, 128), (128, 96)),
+        ((128, 160), (128, 126)),
+        ((176, 220), (176, 177)),
+        ((240, 320), (240, 268)),
+        ((320, 240), (320, 199)),
     ],
 )
-def test_actual_apidemo_search_choices_preferences_and_rendering(  # noqa: PLR0913, PLR0917 -- native inputs and diagnostic converter are independent resources.
+def test_actual_apidemo_form_preferences_fullscreen_errors_and_help(
     apidemo_native: Path,
     tmp_path_factory: pytest.TempPathFactory,
     rgb565_png: ModuleType,
     screen: tuple[int, int],
     surface: tuple[int, int],
-    locale: str,
 ) -> None:
-    output = tmp_path_factory.mktemp(f"apidemo-{screen[0]}-{screen[1]}-{locale}")
+    output = tmp_path_factory.mktemp(f"apidemo-{screen[0]}-{screen[1]}-en")
     try:
         result = run_process(
             [
@@ -598,56 +605,41 @@ def test_actual_apidemo_search_choices_preferences_and_rendering(  # noqa: PLR09
                 str(SCREENS / "apidemo-keyboard.xkb"),
                 str(output / "session.sock"),
                 str(output),
-                locale,
-                "all",
+                "en",
+                "examples",
             ],
-            name=f"exercise actual API Demos at {screen[0]}x{screen[1]} ({locale})",
+            name=f"exercise actual API Demos examples at {screen[0]}x{screen[1]} (en)",
             env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
             timeout=60,
         )
         (output / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
         assert result.returncode == 0, result.stdout + result.stderr
-        captures: tuple[str, ...]
-        if locale == "ru":
-            assert result.stdout.endswith(
-                "apidemo: Cyrillic uppercase search found translated list title\n"
-            )
-            captures = ("apidemo-russian-search",)
-        else:
-            for behavior in (
-                (
-                    "root and search remain available; category and result focus preserved; "
-                    "query reused"
-                ),
-                "virtual row 2 selected",
-                "real form choice changed to Large",
-                "preferences reopened at 1; saved 2; hidden/show/close preserved state",
-                "unavailable audio; asynchronous vibration error; close cleanup",
-            ):
-                assert behavior in result.stdout
-            preferences = output / "state/fplinux/org.fplinux.example.apidemo/preferences"
-            saved = dict(
-                line.split("=", 1) for line in preferences.read_text(encoding="utf-8").splitlines()
-            )
-            assert saved["locale.name"] == ""
-            assert saved["locale.count"] == "2"
-            assert preferences.stat().st_mode & 0o777 == 0o600
-            assert preferences.parent.stat().st_mode & 0o777 == 0o700
-            captures = CAPTURES
-        for name in captures:
+        for behavior in (
+            "real form choice changed to Large",
+            "preferences reopened at 1; saved 2; hidden/show/close preserved state",
+            "Canvas full screen and normal view keep content geometry and soft keys",
+            "unavailable audio; asynchronous vibration error; close cleanup",
+            "Help Close restores selected Options; result Close returns to its screen",
+        ):
+            assert behavior in result.stdout
+        preferences = output / "state/fplinux/org.fplinux.example.apidemo/preferences"
+        saved = dict(
+            line.split("=", 1) for line in preferences.read_text(encoding="utf-8").splitlines()
+        )
+        assert saved["locale.name"] == ""
+        assert saved["locale.count"] == "2"
+        assert preferences.stat().st_mode & 0o777 == 0o600
+        assert preferences.parent.stat().st_mode & 0o777 == 0o700
+        for name in EXAMPLE_CAPTURES:
             width, height = screen if name == "apidemo-fullscreen" else surface
-            frame = output / f"{name}.rgb565"
-            pixels = frame.read_bytes()
-            assert len(pixels) == width * height * 2
-            assert len(set(struct.iter_unpack("<H", pixels))) > 1
             assert f"{name}: {width}x{height}\n" in result.stdout
-            rgb565_png.convert(width, height, frame, output / f"{name}.png")
+            assert_rendered_frame(output, name, width, height, rgb565_png)
     finally:
         log_root = os.environ.get("FPLINUX_LOG_ROOT")
         if log_root:
             shutil.copytree(
                 output,
-                Path(log_root) / f"apidemo-screens-{screen[0]}x{screen[1]}-{locale}",
+                Path(log_root) / f"apidemo-screens-{screen[0]}x{screen[1]}-en",
                 dirs_exist_ok=True,
                 ignore=shutil.ignore_patterns("session.sock"),
             )
@@ -699,6 +691,16 @@ def test_actual_apidemo_catalogue_and_returning_search_profiles(  # noqa: PLR091
     (tmp_path / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
     try:
         assert result.returncode == 0, result.stdout + result.stderr
+        search_captures: tuple[str, ...]
+        if locale == "ru":
+            assert "Cyrillic uppercase search found translated list title" in result.stdout
+            search_captures = ("apidemo-russian-search",)
+        else:
+            assert (
+                "root and search remain available; category and result focus preserved; "
+                "query reused; virtual row 2 selected" in result.stdout
+            )
+            search_captures = ("apidemo-no-results", "apidemo-virtual-selection")
         assert (
             "real text, Form and both Canvas pickers; framed source images; "
             "Options icons and original callbacks" in result.stdout
@@ -752,16 +754,16 @@ def test_actual_apidemo_catalogue_and_returning_search_profiles(  # noqa: PLR091
             ("apidemo-long-options-end", long_menu),
         ):
             assert_menu_glyphs(tmp_path, name, expected, apidemo_native, icon_size, glyph_reader)
+        width, height = surface
         for name in (
             "apidemo-catalogue",
             "apidemo-search",
             "apidemo-search-results",
+            *search_captures,
             *POPUP_CAPTURES,
         ):
-            pixels = (tmp_path / f"{name}.rgb565").read_bytes()
-            assert len(pixels) == surface[0] * surface[1] * 2
-            assert len(set(struct.iter_unpack("<H", pixels))) > 1
-            rgb565_png.convert(*surface, tmp_path / f"{name}.rgb565", tmp_path / f"{name}.png")
+            assert f"{name}: {width}x{height}\n" in result.stdout
+            assert_rendered_frame(tmp_path, name, width, height, rgb565_png)
     finally:
         log_root = os.environ.get("FPLINUX_LOG_ROOT")
         if log_root:

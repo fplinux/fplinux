@@ -1370,29 +1370,76 @@ static void softkey_preview(struct capture *capture)
 	puts("apidemo: Soft-key preview accepts navigation, changes legends, leaves full screen by its mode and by Back");
 }
 
+static void move_shape(struct capture *capture, unsigned int horizontal,
+		       int horizontal_steps, unsigned int vertical,
+		       int vertical_steps)
+{
+	for (int step = 0; step < horizontal_steps || step < vertical_steps;
+	     ++step) {
+		if (step < horizontal_steps)
+			send_press(capture, 1, horizontal);
+		if (step < vertical_steps)
+			send_press(capture, 1, vertical);
+		/* An outward press at the edge may leave the frame unchanged. */
+		redraw(capture);
+	}
+}
+
+static void save_shape_after_edge(struct capture *capture,
+				  unsigned int horizontal,
+				  unsigned int vertical, const char *name)
+{
+	move_shape(capture, horizontal, 1, vertical, 1);
+	/* Refresh the layout after the first ACK drains the Wayland keys. */
+	redraw(capture);
+	save_geometry(capture, name);
+}
+
+static void moving_shape_corners(struct capture *capture)
+{
+	struct apidemo_rectangle grid = { 0 };
+	struct apidemo_rectangle square = { 0 };
+	int field_index = -1;
+
+	open_search(capture, "MOVING SHAPES",
+		    word(capture, "Moving shapes", "Перемещение фигур"),
+		    APIDEMO_CANVAS);
+	redraw(capture);
+	for (size_t index = 0; index < capture->frame.canvas_object_count;
+	     ++index) {
+		const struct apidemo_canvas_object_observation *item =
+			&capture->frame.canvas_objects[index];
+
+		if (item->border == 2) {
+			grid = item->content;
+			field_index = (int)index;
+		} else if (field_index >= 0 && item->parent == field_index) {
+			square = item->bounds;
+			break;
+		}
+	}
+	assert(square.width > 0 && square.height > 0);
+
+	move_shape(capture, KEY_LEFT, (square.left - grid.left) / square.width,
+		   KEY_UP, (square.top - grid.top) / square.height);
+	save_frame(capture, "apidemo-moving-first");
+	save_shape_after_edge(capture, KEY_LEFT, KEY_UP,
+			      "apidemo-moving-first-after-edge");
+
+	move_shape(capture, KEY_RIGHT, grid.width / square.width - 1, KEY_DOWN,
+		   grid.height / square.height - 1);
+	save_frame(capture, "apidemo-moving-last");
+	save_shape_after_edge(capture, KEY_RIGHT, KEY_DOWN,
+			      "apidemo-moving-last-after-edge");
+	close_and_reap(capture);
+}
+
 static void canvas_geometry(struct capture *capture)
 {
 	open_search(capture, "WHOLE SURFACE", "", APIDEMO_CANVAS);
 	save_frame(capture, "apidemo-whole-geometry");
 	close_and_reap(capture);
-	open_search(capture, "MOVING SHAPES",
-		    word(capture, "Moving shapes", "Перемещение фигур"),
-		    APIDEMO_CANVAS);
-	redraw(capture);
-	/* Drain each pair before the next: edge presses need no new frame. */
-	for (int index = 0; index < 32; ++index) {
-		send_press(capture, 1, KEY_LEFT);
-		send_press(capture, 1, KEY_UP);
-		redraw(capture);
-	}
-	save_frame(capture, "apidemo-moving-first");
-	for (int index = 0; index < 32; ++index) {
-		send_press(capture, 1, KEY_RIGHT);
-		send_press(capture, 1, KEY_DOWN);
-		redraw(capture);
-	}
-	save_frame(capture, "apidemo-moving-last");
-	close_and_reap(capture);
+	moving_shape_corners(capture);
 	open_search(capture, "CANVAS FIELDS",
 		    word(capture, "Canvas fields", "Поля на холсте"),
 		    APIDEMO_CANVAS);
@@ -1671,13 +1718,8 @@ int main(int argc, char **argv)
 		reader_pages(&capture);
 		return 0;
 	}
-	assert(!strcmp(argv[8], "all"));
-	if (!strcmp(capture.locale, "ru")) {
-		russian_search(&capture);
-		return 0;
-	}
+	assert(!strcmp(argv[8], "examples"));
 	assert(!strcmp(capture.locale, "en"));
-	catalogue_and_virtual(&capture);
 	form_choice(&capture);
 	preferences(&capture);
 	profile_metrics(&capture);
