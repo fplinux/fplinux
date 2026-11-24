@@ -373,7 +373,8 @@ struct fplinux_session {
 	bool wifi_connected;
 	enum fplinux_ui_wifi_power wifi_power_transition;
 	bool wifi_power_timed_out;
-	bool wifi_restore_pending;
+	unsigned int wifi_restore_attempts;
+	uint64_t wifi_restore_deadline_ms;
 	struct setting_request wireless_request;
 	struct setting_request wifi_request;
 	uint32_t wifi_ticket;

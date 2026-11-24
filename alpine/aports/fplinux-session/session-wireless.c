@@ -11,17 +11,26 @@
 #include <net/if.h>
 #include <poll.h>
 #include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
+
+#ifndef FPLINUX_RADIO_SERVICE_EXECUTABLE
+#define FPLINUX_RADIO_SERVICE_EXECUTABLE "/usr/libexec/fplinux/radio-service"
+#endif
 
 #define WIFI_CONFIG "/var/lib/fplinux/wifi/wpa_supplicant.conf"
 #define WIFI_ACTIVE_POLL_MS 250
 #define WIFI_IDLE_POLL_MS 1000
+#define WIFI_SERVICE_RETRY_MS 2000
 
 struct wireless_interface {
 	unsigned int index;
@@ -39,9 +48,18 @@ struct wifi_result {
 	struct fplinux_ui_wifi_network connected;
 };
 
+enum wifi_service_request {
+	WIFI_SERVICE_UNSET,
+	WIFI_SERVICE_STOPPED,
+	WIFI_SERVICE_STARTED,
+};
+
 struct wifi_worker {
 	struct fplinux_session_wifi_station *station;
 	unsigned int interface_index;
+	enum wifi_service_request service_applied;
+	enum wifi_service_request service_retry;
+	uint64_t service_retry_at;
 	bool enabled;
 	struct fplinux_session_wifi_dhcp *dhcp;
 	enum fplinux_session_wifi_dhcp_state dhcp_state;
@@ -172,15 +190,13 @@ static void snapshot(struct fplinux_session_wireless_state *state,
 static int operate(bool enabled, struct fplinux_session_wireless_state *state,
 		   struct wireless_interface *observed)
 {
-	struct wireless_interface interface;
-	int error = find_interface(&interface);
+	struct wireless_interface interface = *observed;
+	int error;
 
-	if (!error && !interface.index)
-		error = ENODEV;
-	if (!error)
-		error = enabled ?
-				enable_interface(&interface) :
-				interface_flags(&interface, true, false, NULL);
+	if (!state->known)
+		return state->error ? state->error : ENODEV;
+	error = enabled ? enable_interface(&interface) :
+			  interface_flags(&interface, true, false, NULL);
 	snapshot(state, observed);
 	if (error)
 		return error;
@@ -191,6 +207,87 @@ static int operate(bool enabled, struct fplinux_session_wireless_state *state,
 	if (!state->known || state->enabled != enabled)
 		return EIO;
 	return 0;
+}
+
+static int run_wifi_service(bool start)
+{
+	char *arguments[] = { FPLINUX_RADIO_SERVICE_EXECUTABLE, "wifi",
+			      start ? "start" : "stop", NULL };
+	char *environment[] = { "PATH=/usr/sbin:/usr/bin:/sbin:/bin", NULL };
+	posix_spawnattr_t attributes;
+	sigset_t signals;
+	pid_t child, reaped;
+	int status, error;
+
+	if (start && fplinux_session_wifi_station_has_manual_manager())
+		return EBUSY;
+	error = posix_spawnattr_init(&attributes);
+	if (error)
+		return error;
+	sigemptyset(&signals);
+	error = posix_spawnattr_setsigmask(&attributes, &signals);
+	if (!error)
+		error = posix_spawnattr_setflags(&attributes,
+						 POSIX_SPAWN_SETSIGMASK);
+	if (!error)
+		error = posix_spawn(&child, FPLINUX_RADIO_SERVICE_EXECUTABLE,
+				    NULL, &attributes, arguments, environment);
+	posix_spawnattr_destroy(&attributes);
+	if (error)
+		return error;
+	do {
+		reaped = waitpid(child, &status, 0);
+	} while (reaped < 0 && errno == EINTR);
+	if (reaped < 0)
+		return errno;
+	if (!WIFEXITED(status))
+		return EIO;
+	if (WEXITSTATUS(status) == 124)
+		return ETIMEDOUT;
+	return WEXITSTATUS(status) ? EIO : 0;
+}
+
+static uint64_t monotonic_ms(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int request_wifi_service(struct wifi_worker *wifi, bool start)
+{
+	enum wifi_service_request request = start ? WIFI_SERVICE_STARTED :
+						    WIFI_SERVICE_STOPPED;
+	int error = run_wifi_service(start);
+
+	if (error) {
+		wifi->service_retry = request;
+		wifi->service_retry_at = monotonic_ms() + WIFI_SERVICE_RETRY_MS;
+	} else {
+		wifi->service_applied = request;
+		wifi->service_retry = WIFI_SERVICE_UNSET;
+	}
+	return error;
+}
+
+static int wifi_service_wait(const struct wifi_worker *wifi,
+			     const struct fplinux_session_wireless_state *state,
+			     bool has_supplicant)
+{
+	enum wifi_service_request request;
+	uint64_t now;
+
+	if (!has_supplicant || state->error)
+		return -1;
+	request = state->known && state->enabled ? WIFI_SERVICE_STARTED :
+						   WIFI_SERVICE_STOPPED;
+	if (request != wifi->service_retry)
+		return request == wifi->service_applied ? -1 : 0;
+	now = monotonic_ms();
+	return now < wifi->service_retry_at ?
+		       (int)(wifi->service_retry_at - now) :
+		       0;
 }
 
 static void wake(int fd)
@@ -305,6 +402,18 @@ static struct wifi_result stop_wifi(struct wifi_worker *wifi)
 	return complete_wifi(wifi, FPLINUX_UI_WIFI_NETWORK_UNAVAILABLE);
 }
 
+static void create_wifi_station(struct wifi_worker *wifi,
+				const struct wireless_interface *interface,
+				bool enabled)
+{
+	wifi->station = fplinux_session_wifi_station_create(interface->name,
+							    WIFI_CONFIG);
+	if (wifi->station) {
+		wifi->interface_index = interface->index;
+		wifi->enabled = enabled;
+	}
+}
+
 static struct wifi_result refresh_wifi(
 	struct wifi_worker *wifi, const struct wireless_interface *interface,
 	const struct fplinux_session_wireless_state *state, bool has_supplicant)
@@ -315,18 +424,70 @@ static struct wifi_result refresh_wifi(
 			      wifi->enabled != state->enabled ||
 			      wifi->interface_index != interface->index))
 		result = stop_wifi(wifi);
+	if (wifi_service_wait(wifi, state, has_supplicant) == 0)
+		request_wifi_service(wifi, state->enabled);
 	if (!wifi->station && has_supplicant && state->known) {
-		wifi->station = fplinux_session_wifi_station_create(
-			interface->name, WIFI_CONFIG);
-		if (wifi->station) {
-			wifi->interface_index = interface->index;
-			wifi->enabled = state->enabled;
-			if (wifi->enabled)
-				fplinux_session_wifi_station_acquire(
-					wifi->station);
-		}
+		create_wifi_station(wifi, interface, state->enabled);
+		if (wifi->station && wifi->enabled)
+			fplinux_session_wifi_station_acquire(wifi->station);
 	}
 	return result;
+}
+
+static int change_wifi_power(struct wifi_worker *wifi, bool enabled,
+			     bool has_supplicant,
+			     struct fplinux_session_wireless_state *state,
+			     struct wireless_interface *interface,
+			     struct wifi_result *reply)
+{
+	unsigned int index;
+	bool was_enabled;
+	int error;
+
+	snapshot(state, interface);
+	if (!has_supplicant || !state->known)
+		return operate(enabled, state, interface);
+	index = interface->index;
+	was_enabled = state->enabled;
+	if (enabled) {
+		error = request_wifi_service(wifi, true);
+		snapshot(state, interface);
+		if (!error)
+			error = interface->index == index ?
+					operate(true, state, interface) :
+					ENODEV;
+		if (error && error != EBUSY && !was_enabled && !state->enabled)
+			request_wifi_service(wifi, false);
+		return error;
+	}
+	if (was_enabled) {
+		if (wifi->station && wifi->interface_index != index)
+			*reply = stop_wifi(wifi);
+		if (!wifi->station)
+			create_wifi_station(wifi, interface, true);
+		if (wifi->station &&
+		    fplinux_session_wifi_station_acquire(wifi->station) ==
+			    FPLINUX_UI_WIFI_BUSY)
+			return EBUSY;
+	}
+	if (wifi->station) {
+		struct wifi_result stopped = stop_wifi(wifi);
+
+		if (stopped.ticket)
+			*reply = stopped;
+	}
+	error = operate(false, state, interface);
+	if (error)
+		return error;
+	error = request_wifi_service(wifi, false);
+	if (error && was_enabled) {
+		snapshot(state, interface);
+		if (interface->index == index && state->known &&
+		    !state->enabled &&
+		    request_wifi_service(wifi, true) != EBUSY)
+			operate(true, state, interface);
+	}
+	return error;
 }
 
 static struct wifi_result request_wifi(struct wifi_worker *wifi,
@@ -522,7 +683,12 @@ static void *worker(void *context)
 				      (wifi.operation ? WIFI_ACTIVE_POLL_MS :
 							WIFI_IDLE_POLL_MS) :
 				      -1;
+		int service_wait =
+			wifi_service_wait(&wifi, &state, has_supplicant);
 
+		if (service_wait >= 0 &&
+		    (timeout < 0 || service_wait < timeout))
+			timeout = service_wait;
 		do {
 			ready = poll(fds, 2, timeout);
 		} while (ready < 0 && errno == EINTR);
@@ -567,11 +733,10 @@ static void *worker(void *context)
 			       sizeof(wireless->wifi_request));
 		pthread_mutex_unlock(&wireless->mutex);
 		if (stop) {
-			if (pending && !listener_error) {
-				if (!requested)
-					stop_wifi(&wifi);
-				operate(requested, &state, &interface);
-			}
+			if (pending && !listener_error)
+				change_wifi_power(&wifi, requested,
+						  has_supplicant, &state,
+						  &interface, &reply);
 			explicit_bzero(request.action.key,
 				       sizeof(request.action.key));
 			break;
@@ -598,15 +763,11 @@ static void *worker(void *context)
 				error = ENODEV;
 			} else if (listener_error) {
 				error = listener_error;
-			} else if (!enable && wifi.station && wifi.enabled &&
-				   fplinux_session_wifi_station_acquire(
-					   wifi.station) ==
-					   FPLINUX_UI_WIFI_BUSY) {
-				error = EBUSY;
 			} else {
-				if (!enable)
-					reply = stop_wifi(&wifi);
-				error = operate(enable, &state, &interface);
+				error = change_wifi_power(&wifi, enable,
+							  has_supplicant,
+							  &state, &interface,
+							  &reply);
 			}
 		}
 		updated =

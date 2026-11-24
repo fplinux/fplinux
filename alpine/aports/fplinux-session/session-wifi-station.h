@@ -15,6 +15,8 @@ void fplinux_session_wifi_station_destroy(
 
 enum fplinux_ui_wifi_result fplinux_session_wifi_station_acquire(
 	struct fplinux_session_wifi_station *station);
+/* Check for a separate station daemon or AP in the current namespace. */
+bool fplinux_session_wifi_station_has_manual_manager(void);
 /* Use the persisted profiles directly when the station has no interface. */
 enum fplinux_ui_wifi_result fplinux_session_wifi_station_forget_saved(
 	struct fplinux_session_wifi_station *station, uint32_t id);

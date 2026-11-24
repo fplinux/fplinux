@@ -832,11 +832,12 @@ done:
 	return ok;
 }
 
-static DBusMessage *bus_name_call(struct fplinux_session_wifi_station *station,
-				  const char *method, const char *name)
+static DBusMessage *bus_name_call(DBusConnection *bus, const char *method,
+				  const char *name)
 {
 	DBusMessage *request = dbus_message_new_method_call(
 		DBUS_SERVICE_DBUS, DBUS_PATH_DBUS, DBUS_INTERFACE_DBUS, method);
+	DBusMessage *reply;
 
 	if (!request)
 		return NULL;
@@ -845,7 +846,10 @@ static DBusMessage *bus_name_call(struct fplinux_session_wifi_station *station,
 		dbus_message_unref(request);
 		return NULL;
 	}
-	return call(station, request, NULL);
+	reply = dbus_connection_send_with_reply_and_block(bus, request,
+							  WPA_TIMEOUT_MS, NULL);
+	dbus_message_unref(request);
+	return reply;
 }
 
 static bool get_supplicant_owner(struct fplinux_session_wifi_station *station)
@@ -854,7 +858,7 @@ static bool get_supplicant_owner(struct fplinux_session_wifi_station *station)
 	const char *owner;
 	bool available = false;
 
-	reply = bus_name_call(station, "GetNameOwner", WPA_SERVICE);
+	reply = bus_name_call(station->bus, "GetNameOwner", WPA_SERVICE);
 	if (reply) {
 		available = dbus_message_get_args(reply, NULL, DBUS_TYPE_STRING,
 						  &owner, DBUS_TYPE_INVALID) &&
@@ -866,23 +870,29 @@ static bool get_supplicant_owner(struct fplinux_session_wifi_station *station)
 	return available;
 }
 
-static bool has_manual_manager(struct fplinux_session_wifi_station *station)
+static dbus_uint32_t supplicant_process_id(DBusConnection *bus,
+					   const char *name)
 {
-	DBusMessage *reply;
+	DBusMessage *reply =
+		bus_name_call(bus, "GetConnectionUnixProcessID", name);
 	dbus_uint32_t owner_pid = 0;
+
+	if (reply) {
+		dbus_message_get_args(reply, NULL, DBUS_TYPE_UINT32, &owner_pid,
+				      DBUS_TYPE_INVALID);
+		dbus_message_unref(reply);
+	}
+	return owner_pid;
+}
+
+static bool has_manual_manager(dbus_uint32_t owner_pid)
+{
 	struct dirent *entry;
 	struct stat own_namespace;
 	DIR *processes;
 	bool has_net_namespace;
 	bool found = false;
 
-	reply = bus_name_call(station, "GetConnectionUnixProcessID",
-			      station->owner);
-	if (reply) {
-		dbus_message_get_args(reply, NULL, DBUS_TYPE_UINT32, &owner_pid,
-				      DBUS_TYPE_INVALID);
-		dbus_message_unref(reply);
-	}
 	has_net_namespace = stat("/proc/self/ns/net", &own_namespace) == 0;
 	/* A kernel without network namespaces still exposes the directory. */
 	if (!has_net_namespace &&
@@ -923,6 +933,20 @@ static bool has_manual_manager(struct fplinux_session_wifi_station *station)
 	}
 	closedir(processes);
 	return found;
+}
+
+bool fplinux_session_wifi_station_has_manual_manager(void)
+{
+	DBusConnection *bus = dbus_bus_get_private(DBUS_BUS_SYSTEM, NULL);
+	dbus_uint32_t owner_pid = 0;
+
+	if (bus) {
+		dbus_connection_set_exit_on_disconnect(bus, FALSE);
+		owner_pid = supplicant_process_id(bus, WPA_SERVICE);
+		dbus_connection_close(bus);
+		dbus_connection_unref(bus);
+	}
+	return has_manual_manager(owner_pid);
 }
 
 static enum fplinux_ui_wifi_result
@@ -1004,14 +1028,18 @@ enum fplinux_ui_wifi_result fplinux_session_wifi_station_acquire(
 	station->next_poll_ms = monotonic_ms() + IDLE_POLL_MS;
 	station->bus = dbus_bus_get_private(DBUS_BUS_SYSTEM, NULL);
 	if (!station->bus)
-		return result;
+		return has_manual_manager(0) ? FPLINUX_UI_WIFI_BUSY : result;
 	dbus_connection_set_exit_on_disconnect(station->bus, FALSE);
-	if (!get_supplicant_owner(station))
+	if (!get_supplicant_owner(station)) {
+		if (has_manual_manager(0))
+			result = FPLINUX_UI_WIFI_BUSY;
 		goto failed;
+	}
 	result = check_interface(station);
 	if (result != FPLINUX_UI_WIFI_APPLIED)
 		goto failed;
-	if (has_manual_manager(station)) {
+	if (has_manual_manager(
+		    supplicant_process_id(station->bus, station->owner))) {
 		result = FPLINUX_UI_WIFI_BUSY;
 		goto failed;
 	}

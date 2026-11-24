@@ -31,6 +31,7 @@ static struct {
 	atomic_int entered_get;
 	atomic_int hold_set;
 	atomic_int entered_set;
+	atomic_int manual_manager;
 } network;
 
 static int events[2];
@@ -99,7 +100,14 @@ fplinux_session_wifi_station_acquire(struct fplinux_session_wifi_station *peer)
 {
 	(void)peer;
 	atomic_fetch_add(&station_acquisitions, 1);
-	return FPLINUX_UI_WIFI_APPLIED;
+	return fplinux_session_wifi_station_has_manual_manager() ?
+		       FPLINUX_UI_WIFI_BUSY :
+		       FPLINUX_UI_WIFI_APPLIED;
+}
+
+bool fplinux_session_wifi_station_has_manual_manager(void)
+{
+	return atomic_load(&network.manual_manager);
 }
 
 enum fplinux_ui_wifi_result fplinux_session_wifi_station_forget_saved(
@@ -442,6 +450,128 @@ static void scan_after_join(struct fplinux_session_wireless *wireless)
 		"refresh retains the existing connection");
 }
 
+static void touch(const char *path)
+{
+	FILE *file = fopen(path, "we");
+
+	require(file && fclose(file) == 0, "create radio peer marker");
+}
+
+static int radio_peer(const char *operation)
+{
+	if (!strcmp(operation, "start")) {
+		FILE *starts = fopen("wifi-starts", "ae");
+
+		require(starts && fputc('1', starts) != EOF &&
+				fclose(starts) == 0,
+			"record radio start");
+		if (access("fail-start", F_OK) == 0)
+			return 124;
+		touch("wifi-running");
+		return 0;
+	}
+	if (!strcmp(operation, "stop")) {
+		if (access("fail-stop", F_OK) == 0)
+			return 1;
+		if (unlink("wifi-running") == 0 || errno == ENOENT)
+			return 0;
+	}
+	return 2;
+}
+
+static long radio_starts(void)
+{
+	FILE *starts = fopen("wifi-starts", "re");
+	long count;
+
+	if (!starts && errno == ENOENT)
+		return 0;
+	require(starts && fseek(starts, 0, SEEK_END) == 0,
+		"read radio start count");
+	count = ftell(starts);
+	require(count >= 0 && fclose(starts) == 0, "read radio start log");
+	return count;
+}
+
+static bool radio_running(void)
+{
+	return access("wifi-running", F_OK) == 0;
+}
+
+static void wait_for_radio(bool running)
+{
+	struct timespec delay = { .tv_nsec = 10000000 };
+
+	for (int attempt = 0; attempt < 400; ++attempt) {
+		if (radio_running() == running)
+			return;
+		nanosleep(&delay, NULL);
+	}
+	require(false, running ? "service recovered without a link event" :
+				 "service stopped without a link event");
+}
+
+static void preserve_manual_radio(struct fplinux_session_wireless *wireless)
+{
+	atomic_store(&network.manual_manager, 1);
+	require(fplinux_session_wireless_request(wireless, true) == 0 &&
+			finish(wireless) == EBUSY,
+		"enable defers to the external manager");
+	expect_state(wireless, true, true, false, 0);
+	require(radio_starts() == 0,
+		"manual ownership suppresses explicit launch");
+
+	atomic_store(&network.up, 1);
+	expect_change(wireless, true, true, true, 0);
+	require(radio_starts() == 0,
+		"manual ownership suppresses automatic launch");
+	require(fplinux_session_wireless_request(wireless, false) == 0 &&
+			finish(wireless) == EBUSY,
+		"external manager retains interface");
+	expect_state(wireless, true, true, true, 0);
+
+	atomic_store(&network.manual_manager, 0);
+	wait_for_radio(true);
+	atomic_store(&network.up, 0);
+	expect_change(wireless, true, true, false, 0);
+	require(!radio_running(), "interface down stops the recovered service");
+}
+
+static void exercise_radio_service(struct fplinux_session_wireless *wireless)
+{
+	long count;
+
+	touch("fail-start");
+	require(fplinux_session_wireless_request(wireless, true) == 0 &&
+			finish(wireless) == ETIMEDOUT,
+		"daemon timeout is reported");
+	expect_state(wireless, true, true, false, 0);
+	require(unlink("fail-start") == 0, "allow daemon start again");
+
+	atomic_store(&network.ignore_set, 1);
+	require(fplinux_session_wireless_request(wireless, true) == 0 &&
+			finish(wireless) == EIO,
+		"unconfirmed interface is rejected");
+	require(!radio_running(), "interface enable failure stops the daemon");
+	atomic_store(&network.ignore_set, 0);
+
+	require(fplinux_session_wireless_request(wireless, true) == 0 &&
+			finish(wireless) == 0 && radio_running(),
+		"enable starts the daemon");
+	count = radio_starts();
+	expect_change(wireless, true, true, true, 0);
+	require(radio_starts() == count,
+		"unchanged link does not restart daemon");
+
+	touch("fail-stop");
+	require(fplinux_session_wireless_request(wireless, false) == 0 &&
+			finish(wireless) == EIO,
+		"daemon stop failure is reported");
+	expect_state(wireless, true, true, true, 0);
+	require(radio_running(), "enabled daemon is restored");
+	require(unlink("fail-stop") == 0, "allow daemon stop again");
+}
+
 static void forget_while_powered_off(struct fplinux_session_wireless *wireless)
 {
 	const struct fplinux_ui_wifi_request forget = {
@@ -467,16 +597,19 @@ static void forget_while_powered_off(struct fplinux_session_wireless *wireless)
 		"offline forget completes");
 	fplinux_session_wireless_wifi_state(wireless, &state);
 	require(state.power == FPLINUX_UI_WIFI_OFF && !state.saved_count &&
-			!atomic_load(&station_acquisitions),
+			!atomic_load(&station_acquisitions) && !radio_starts(),
 		"forget publishes the new list without acquiring the station");
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	struct fplinux_session_wireless *wireless;
 	struct timespec start, end;
 	int notification_fd;
 
+	if (argc == 3 && !strcmp(argv[1], "wifi"))
+		return radio_peer(argv[2]);
+	require(argc == 1, "worker uses the fixed radio helper command");
 	require(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC,
 			   0, events) == 0,
 		"fake link notification socket");
@@ -495,24 +628,31 @@ int main(void)
 	expect_change(wireless, true, true, false, 0);
 	forget_while_powered_off(wireless);
 	cancel_queued_connection(wireless);
-	require(fplinux_session_wireless_request(wireless, true) == 0,
-		"enable requested");
-	require(finish(wireless) == 0, "enable confirmed");
-	expect_state(wireless, true, true, true, 0);
+	preserve_manual_radio(wireless);
+	exercise_radio_service(wireless);
 	scan_after_join(wireless);
+	touch("fail-stop");
 	atomic_store(&network.up, 0);
 	expect_change(wireless, true, true, false, 0);
+	require(radio_running(), "failed stop leaves the daemon running");
+	require(unlink("fail-stop") == 0, "allow an automatic stop retry");
+	wait_for_radio(false);
 	atomic_store(&network.up, 1);
+	expect_change(wireless, true, true, true, 0);
+	require(radio_running(), "external enable starts the station service");
 	require(fplinux_session_wireless_request(wireless, false) == 0,
 		"disable requested");
 	require(finish(wireless) == 0, "disable confirmed");
 	expect_state(wireless, true, true, false, 0);
+	require(!radio_running(), "confirmed disable releases the service");
 
-	atomic_store(&network.set_error, EPERM);
+	atomic_store(&network.set_error, ERFKILL);
 	require(fplinux_session_wireless_request(wireless, true) == 0,
-		"failing request accepted");
-	require(finish(wireless) == EPERM, "ioctl errno preserved");
+		"request while blocked by rfkill is accepted");
+	require(finish(wireless) == ERFKILL,
+		"kernel rfkill error is preserved");
 	expect_state(wireless, true, true, false, 0);
+	require(!radio_running(), "blocked interface leaves no station daemon");
 	atomic_store(&network.set_error, 0);
 	atomic_store(&network.ignore_set, 1);
 	require(fplinux_session_wireless_request(wireless, true) == 0,
@@ -576,6 +716,7 @@ int main(void)
 		"removed interface cannot confirm a request");
 	expect_state(wireless, false, false, false, 0);
 	fplinux_session_wireless_destroy(wireless);
+	require(!radio_running(), "interface removal releases the service");
 	close(events[0]);
 	close(events[1]);
 	puts("session wireless: OK");

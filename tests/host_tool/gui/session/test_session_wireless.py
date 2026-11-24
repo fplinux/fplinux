@@ -24,6 +24,7 @@ def test_wireless_state_requests_and_external_changes(tmp_path: Path) -> None:
             "-Wextra",
             "-Werror",
             "-pthread",
+            '-DFPLINUX_RADIO_SERVICE_EXECUTABLE="./radio-service"',
             f"-I{session}",
             f"-I{ROOT / 'include/fplinux'}",
             str(ROOT / "tests/host_tool/gui/session/session-wireless-test.c"),
@@ -38,10 +39,12 @@ def test_wireless_state_requests_and_external_changes(tmp_path: Path) -> None:
         ],
         name="compile session wireless backend peer",
     )
+    (tmp_path / "radio-service").symlink_to(executable)
     result = run_process(
         [str(executable)],
         name="wireless administrative state and asynchronous requests",
         timeout=15,
+        cwd=tmp_path,
         check=True,
     )
     assert result.stdout == "session wireless: OK\n"

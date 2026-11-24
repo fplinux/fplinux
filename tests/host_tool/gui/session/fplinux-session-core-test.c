@@ -890,10 +890,11 @@ static struct fixture *create_fixture(const char *root, int width, int height,
 	CHECK(snprintf(
 		      settings, sizeof(settings),
 		      "screen_off_seconds=30\nauto_lock_seconds=%s\n"
-		      "locale=%s\ninput_locale=en\ntheme=light\nbrightness=7\n%s",
+		      "locale=%s\ninput_locale=en\ntheme=light\nbrightness=7\n%s%s",
 		      media ? "0" : "off", locale,
-		      getenv("FPLINUX_TEST_VOLUME_PRESET") ?
-			      "volume=4\n" :
+		      getenv("FPLINUX_TEST_VOLUME_PRESET") ? "volume=4\n" : "",
+		      getenv("FPLINUX_TEST_WIFI_PRESET") ?
+			      "wifi_enabled=1\n" :
 			      "") < (int)sizeof(settings));
 	write_file(fixture->settings, settings);
 	fixture->listener = listen_at(fixture->peer_socket);
@@ -4748,7 +4749,8 @@ static void test_wireless_controls(struct fixture *fixture, bool supported)
 				FPLINUX_UI_SETTING_WIFI);
 	CHECK(response.setting.value.enabled);
 	CHECK(fplinux_session_settings_load(&saved, fixture->languages,
-					    fixture->settings) && saved.wifi_enabled);
+					    fixture->settings) &&
+	      saved.wifi_enabled);
 	send_setting(fixture, launcher,
 		     (struct fplinux_ui_setting){
 			     .kind = FPLINUX_UI_SETTING_WIFI,
@@ -4907,6 +4909,54 @@ static void test_wifi_station_requests(struct fixture *fixture)
 	CHECK(response.serial == connect.serial &&
 	      response.wifi_result == FPLINUX_UI_WIFI_FAILED &&
 	      !test_wireless->wifi_request);
+}
+
+static void test_wifi_restore(struct fixture *fixture, const char *scenario)
+{
+	struct peer *launcher = start_launcher(fixture);
+	struct fplinux_session_settings saved;
+	struct fplinux_ui_session_message response;
+	bool cancel = !strcmp(scenario, "wifi-restore-disabled");
+	bool exhaust = !strcmp(scenario, "wifi-restore-exhausted");
+
+	CHECK(test_wireless->pending && test_wireless->requested);
+	finish_test_wireless(ETIMEDOUT);
+	pump(fixture, 10);
+	CHECK(!test_wireless->pending && !test_wireless->state.enabled);
+	if (cancel) {
+		set_quick_settings_view(fixture, launcher, true);
+		send_setting(fixture, launcher,
+			     (struct fplinux_ui_setting){
+				     .kind = FPLINUX_UI_SETTING_WIFI,
+				     .operation = FPLINUX_UI_SETTING_SET,
+				     .value.enabled = false,
+			     });
+		CHECK(test_wireless->pending && !test_wireless->requested);
+		finish_test_wireless(0);
+		response = wait_setting(fixture, launcher,
+					FPLINUX_UI_SESSION_SETTING,
+					FPLINUX_UI_SETTING_WIFI);
+		CHECK(!response.setting.value.enabled);
+	} else {
+		fixture->now_ms += 2000;
+		pump(fixture, 10);
+		CHECK(test_wireless->pending && test_wireless->requested);
+		finish_test_wireless(EIO);
+		pump(fixture, 10);
+		CHECK(!test_wireless->pending && !test_wireless->state.enabled);
+		fixture->now_ms += 2000;
+		pump(fixture, 10);
+		CHECK(test_wireless->pending && test_wireless->requested);
+		finish_test_wireless(exhaust ? EIO : 0);
+		pump(fixture, 10);
+	}
+	fixture->now_ms += 10000;
+	pump(fixture, 10);
+	CHECK(!test_wireless->pending);
+	CHECK(test_wireless->state.enabled == (!cancel && !exhaust));
+	CHECK(fplinux_session_settings_load(&saved, fixture->languages,
+					    fixture->settings) &&
+	      saved.wifi_enabled == !cancel);
 }
 
 static void test_wake_stays_dark_before_presentation(struct fixture *fixture)
@@ -8383,8 +8433,13 @@ int main(int argc, char **argv)
 	if (!strncmp(argv[1], "storage-", 8))
 		CHECK(setenv("FPLINUX_TEST_STORAGE", "1", 1) == 0);
 	if (!strcmp(argv[1], "wifi-controls") ||
-	    !strcmp(argv[1], "wifi-station-requests"))
+	    !strcmp(argv[1], "wifi-station-requests") ||
+	    !strncmp(argv[1], "wifi-restore-", 13))
 		CHECK(setenv("FPLINUX_TEST_WIFI", "1", 1) == 0);
+	if (!strncmp(argv[1], "wifi-restore-", 13)) {
+		CHECK(setenv("FPLINUX_TEST_WIFI_PRESET", "1", 1) == 0);
+		hold_wireless_result = true;
+	}
 	if (!strcmp(argv[1], "volume-loaded"))
 		CHECK(setenv("FPLINUX_TEST_VOLUME_PRESET", "1", 1) == 0);
 	CHECK(atexit(cleanup) == 0);
@@ -8514,6 +8569,8 @@ int main(int argc, char **argv)
 				       !strcmp(argv[1], "wifi-controls"));
 	else if (!strcmp(argv[1], "wifi-station-requests"))
 		test_wifi_station_requests(fixture);
+	else if (!strncmp(argv[1], "wifi-restore-", 13))
+		test_wifi_restore(fixture, argv[1]);
 	else if (!strcmp(argv[1], "storage-no-card"))
 		test_storage_no_card(fixture);
 	else if (!strcmp(argv[1], "storage-busy-lifecycle"))

@@ -64,6 +64,8 @@
 #define FPLINUX_SESSION_SETTINGS_RETRY_MS 2000U
 #define FPLINUX_SESSION_SETTINGS_RETRY_MAX_MS 30000U
 #define FPLINUX_SESSION_WIFI_NOTICE_MS 3000U
+#define FPLINUX_SESSION_WIFI_RESTORE_ATTEMPTS 3U
+#define FPLINUX_SESSION_WIFI_RESTORE_RETRY_MS 2000U
 
 static uint64_t system_ms(void)
 {
@@ -2948,6 +2950,39 @@ static void wifi_power_applied(struct fplinux_session *session, bool enabled)
 	fplinux_session_save_settings(session);
 }
 
+static void wifi_cancel_restore(struct fplinux_session *session)
+{
+	session->wifi_restore_attempts = 0;
+	session->wifi_restore_deadline_ms = 0;
+}
+
+static void wifi_advance_restore(struct fplinux_session *session, uint64_t time)
+{
+	struct fplinux_ui_wifi_state station;
+	int error;
+
+	if (!session->wireless_initialized || !session->wifi_restore_attempts ||
+	    time < session->wifi_restore_deadline_ms)
+		return;
+	session->wifi_restore_deadline_ms = 0;
+	if (session->wifi_power_transition || session->wifi_request.pending)
+		return;
+	fplinux_session_wireless_wifi_state(session->wireless, &station);
+	if (station.power == FPLINUX_UI_WIFI_ON) {
+		wifi_cancel_restore(session);
+		return;
+	}
+	if (station.power != FPLINUX_UI_WIFI_OFF)
+		return;
+	error = fplinux_session_wireless_request(session->wireless, true);
+	if (!error) {
+		--session->wifi_restore_attempts;
+		wifi_begin_power(session, true);
+	} else if (error != EBUSY) {
+		wifi_cancel_restore(session);
+	}
+}
+
 static void wireless_setting(struct fplinux_session *session,
 			     struct process *process,
 			     const struct fplinux_ui_session_message *message)
@@ -2981,6 +3016,7 @@ static void wireless_setting(struct fplinux_session *session,
 	fplinux_session_remember_setting_request(&session->wireless_request,
 						 process, message);
 	session->wireless_request.level = message->setting.value.enabled;
+	wifi_cancel_restore(session);
 	wifi_begin_power(session, message->setting.value.enabled);
 }
 
@@ -3103,8 +3139,10 @@ static void wifi_request(struct fplinux_session *session,
 	}
 	session->wifi_ticket = ticket;
 	fplinux_session_remember_setting_request(pending, process, message);
-	if (request.action == FPLINUX_UI_WIFI_SET_POWER)
+	if (request.action == FPLINUX_UI_WIFI_SET_POWER) {
+		wifi_cancel_restore(session);
 		wifi_begin_power(session, request.enabled);
+	}
 clear:
 	explicit_bzero(request.key, sizeof(request.key));
 }
@@ -3133,14 +3171,6 @@ static void dispatch_wireless(struct fplinux_session *session)
 		session->wireless, &ticket, &result, &connected);
 	fplinux_session_wireless_wifi_state(session->wireless, &station);
 	status_bar_set_wifi(session, station.power, station.link);
-	if (session->wifi_restore_pending &&
-	    station.power != FPLINUX_UI_WIFI_UNAVAILABLE) {
-		session->wifi_restore_pending = false;
-		if (station.power == FPLINUX_UI_WIFI_OFF &&
-		    !fplinux_session_wireless_request(session->wireless, true))
-			session->wifi_power_transition =
-				FPLINUX_UI_WIFI_STARTING;
-	}
 	if (session->wifi_notice_deadline_ms &&
 	    !wifi_connected_to(&station, &session->wifi_notice)) {
 		session->wifi_notice_deadline_ms = 0;
@@ -3191,6 +3221,15 @@ static void dispatch_wireless(struct fplinux_session *session)
 		session->wifi_power_timed_out = error == ETIMEDOUT;
 		if (request->pending && !error)
 			wifi_power_applied(session, state.enabled);
+		if (!request->pending && session->wifi_restore_attempts) {
+			if (!state.enabled &&
+			    (error == EIO || error == ETIMEDOUT))
+				session->wifi_restore_deadline_ms =
+					fplinux_session_now_ms(session) +
+					FPLINUX_SESSION_WIFI_RESTORE_RETRY_MS;
+			else
+				wifi_cancel_restore(session);
+		}
 		process = request->pending ?
 				  process_for_pid(session, request->pid) :
 				  NULL;
@@ -5213,6 +5252,9 @@ static void advance(struct fplinux_session *session)
 			consider(&earliest, session->wifi_notice_deadline_ms);
 		}
 	}
+	wifi_advance_restore(session, time);
+	if (session->wifi_restore_deadline_ms)
+		consider(&earliest, session->wifi_restore_deadline_ms);
 	if (needs_tick)
 		consider(&earliest, time + FPLINUX_SESSION_PROCESS_TICK_MS);
 	if (launch_in_progress(session) &&
@@ -5459,7 +5501,9 @@ fplinux_session_create(const struct fplinux_session_options *options)
 		fplinux_session_wireless_destroy(session->wireless);
 		session->wireless = NULL;
 	}
-	session->wifi_restore_pending = session->settings.wifi_enabled;
+	if (session->settings.wifi_enabled)
+		session->wifi_restore_attempts =
+			FPLINUX_SESSION_WIFI_RESTORE_ATTEMPTS;
 	session->bluetooth_power = fplinux_session_bluetooth_power_create();
 	if (session->bluetooth_power &&
 	    !add_fd(session, fplinux_session_bluetooth_power_fd(

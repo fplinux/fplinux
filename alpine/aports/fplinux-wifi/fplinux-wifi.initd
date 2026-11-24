@@ -14,3 +14,22 @@ retry="TERM/5/KILL/2"
 depend() {
 	need dbus fplinux-devices
 }
+
+start_post() {
+	# Record ownership only after the supervisor has started.
+	if [ "${FPLINUX_RADIO_SERVICE:-}" = fplinux-wifi ]; then
+		: >/run/fplinux-radio-services/fplinux-wifi
+	else
+		rm -f /run/fplinux-radio-services/fplinux-wifi
+	fi
+}
+
+stop_pre() {
+	[ "${FPLINUX_RADIO_SERVICE:-}" != fplinux-wifi ] ||
+		[ -f /run/fplinux-radio-services/fplinux-wifi ]
+}
+
+stop_post() {
+	# A later manual start must not inherit Session's ownership.
+	rm -f /run/fplinux-radio-services/fplinux-wifi
+}
