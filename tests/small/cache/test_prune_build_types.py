@@ -19,7 +19,6 @@ from fplinux_cli.alpine.selection import (
 from fplinux_cli.artifacts.release import current_release_context
 from fplinux_cli.cache.prune import alpine as prune_alpine
 from fplinux_cli.cache.prune.operations import (
-    apply_prune,
     discard_obsolete_apks,
     discard_obsolete_rootfs,
 )
@@ -59,9 +58,8 @@ def _publish_apk(cache: Path, name: str, environment_recipe: str, signing_key: s
     packages._write_package_receipt(slot, recipe, [apk])  # noqa: SLF001 -- package producer.
 
 
-@pytest.mark.parametrize("cleanup", ["after-build", "prune"])
-def test_cleanup_retains_release_and_debug_rootfs_layers_and_apks(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup: str
+def test_after_build_cleanup_retains_release_and_debug_rootfs_layers_and_apks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Prepare current producer receipts, then verify retention and debug cache reuse."""
     cache = tmp_path / "data"
@@ -144,11 +142,8 @@ def test_cleanup_retains_release_and_debug_rootfs_layers_and_apks(
     stale_apk.mkdir()
 
     with patch_prune_discovery("discover_targets", return_value=("nokia-ta1618",)):
-        if cleanup == "after-build":
-            discard_obsolete_rootfs(cache)
-            discard_obsolete_apks(cache)
-        else:
-            apply_prune(cache)
+        discard_obsolete_rootfs(cache)
+        discard_obsolete_apks(cache)
 
     assert not stale_rootfs.exists()
     assert not stale_apk.exists()

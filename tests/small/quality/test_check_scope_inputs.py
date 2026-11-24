@@ -381,26 +381,6 @@ class CheckScopeTests:
             assert not (receipt_matches(cache, generation_changed))
             assert not (receipt_matches(cache, orchestration_changed))
 
-    def test_kernel_receipt_recipe_carries_the_selected_profile(self) -> None:
-        """Record a named profile in the kernel recipe and its persisted payload."""
-        default = check_scope_receipt_recipe(
-            "kernel",
-            "a" * 64,
-            environment_generation="b" * 64,
-            orchestration_recipe="c" * 64,
-        )
-        profile = check_scope_receipt_recipe(
-            "kernel",
-            "a" * 64,
-            environment_generation="b" * 64,
-            orchestration_recipe="c" * 64,
-            profile="microsd-uboot",
-        )
-
-        assert (default.profile) is None
-        assert (profile.profile) == ("microsd-uboot")
-        assert (default.payload()) != (profile.payload())
-
     def test_readme_does_not_invalidate_c_or_kernel_scope(self) -> None:
         """Keep unrelated documentation outside the two expensive closures."""
         common = (

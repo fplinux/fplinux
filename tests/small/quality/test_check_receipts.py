@@ -15,6 +15,7 @@ from fplinux_cli import common
 from fplinux_cli.quality.receipts import (
     CheckReceiptRecipe,
     check_orchestration_recipe_digest,
+    check_scope_receipt_recipe,
     publish_success_receipt,
     receipt_matches,
     receipt_path,
@@ -101,8 +102,19 @@ class CheckReceiptTests:
         """A kernel check for a named profile starts with no cached success."""
         with tempfile.TemporaryDirectory() as temporary:
             cache = Path(temporary) / ".cache"
-            default = replace(recipe(), scope="kernel", build_type="release")
-            profile = replace(default, profile="microsd-uboot")
+            default = check_scope_receipt_recipe(
+                "kernel",
+                "a" * 64,
+                environment_generation="b" * 64,
+                orchestration_recipe="c" * 64,
+            )
+            profile = check_scope_receipt_recipe(
+                "kernel",
+                "a" * 64,
+                environment_generation="b" * 64,
+                orchestration_recipe="c" * 64,
+                profile="microsd-uboot",
+            )
 
             publish_success_receipt(cache, default)
             assert not receipt_matches(cache, profile)
