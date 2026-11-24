@@ -15,6 +15,9 @@ void fplinux_session_wifi_station_destroy(
 
 enum fplinux_ui_wifi_result fplinux_session_wifi_station_acquire(
 	struct fplinux_session_wifi_station *station);
+/* Use the persisted profiles directly when the station has no interface. */
+enum fplinux_ui_wifi_result fplinux_session_wifi_station_forget_saved(
+	struct fplinux_session_wifi_station *station, uint32_t id);
 
 /* A true return supplies an immediate result. Otherwise use take_result. */
 bool fplinux_session_wifi_station_request(

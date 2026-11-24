@@ -686,3 +686,9 @@ msgstr "Wi-Fi-এর কাজটি করা যায়নি"
 
 msgid "Enter another password"
 msgstr "অন্য পাসওয়ার্ড দিন"
+
+msgid "Available networks"
+msgstr "উপলব্ধ নেটওয়ার্ক"
+
+msgid "Cancelling…"
+msgstr "বাতিল করা হচ্ছে…"

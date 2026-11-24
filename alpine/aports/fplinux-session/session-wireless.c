@@ -42,6 +42,7 @@ struct wifi_result {
 struct wifi_worker {
 	struct fplinux_session_wifi_station *station;
 	unsigned int interface_index;
+	bool enabled;
 	struct fplinux_session_wifi_dhcp *dhcp;
 	enum fplinux_session_wifi_dhcp_state dhcp_state;
 	bool association;
@@ -310,17 +311,19 @@ static struct wifi_result refresh_wifi(
 {
 	struct wifi_result result = { 0 };
 
-	if (wifi->station &&
-	    (!has_supplicant || !state->known || !state->enabled ||
-	     wifi->interface_index != interface->index))
+	if (wifi->station && (!has_supplicant || !state->known ||
+			      wifi->enabled != state->enabled ||
+			      wifi->interface_index != interface->index))
 		result = stop_wifi(wifi);
-	if (!wifi->station && has_supplicant && state->known &&
-	    state->enabled) {
+	if (!wifi->station && has_supplicant && state->known) {
 		wifi->station = fplinux_session_wifi_station_create(
 			interface->name, WIFI_CONFIG);
 		if (wifi->station) {
 			wifi->interface_index = interface->index;
-			fplinux_session_wifi_station_acquire(wifi->station);
+			wifi->enabled = state->enabled;
+			if (wifi->enabled)
+				fplinux_session_wifi_station_acquire(
+					wifi->station);
 		}
 	}
 	return result;
@@ -337,6 +340,13 @@ static struct wifi_result request_wifi(struct wifi_worker *wifi,
 
 	if (!wifi->station)
 		goto clear;
+	if (!wifi->enabled) {
+		if (action.action == FPLINUX_UI_WIFI_FORGET)
+			reply.result =
+				fplinux_session_wifi_station_forget_saved(
+					wifi->station, action.target);
+		goto clear;
+	}
 	if (action.action == FPLINUX_UI_WIFI_CANCEL) {
 		if (!wifi->operation || action.target != wifi->operation)
 			goto clear;
@@ -400,9 +410,14 @@ update_wifi(struct wifi_worker *wifi,
 
 	if (!wifi->station)
 		return reply;
-	fplinux_session_wifi_station_update(wifi->station);
+	if (wifi->enabled)
+		fplinux_session_wifi_station_update(wifi->station);
 	station_state = fplinux_session_wifi_station_state(wifi->station);
 	*state = *station_state;
+	if (!wifi->enabled) {
+		state->power = FPLINUX_UI_WIFI_OFF;
+		return reply;
+	}
 	state->power = FPLINUX_UI_WIFI_ON;
 	if (fplinux_session_wifi_station_take_result(wifi->station, &ticket,
 						     &reply.result) &&
@@ -503,7 +518,7 @@ static void *worker(void *context)
 		struct wifi_result updated;
 		bool stop, pending, requested;
 		int ready, error = 0;
-		int timeout = wifi.station ?
+		int timeout = wifi.station && wifi.enabled ?
 				      (wifi.operation ? WIFI_ACTIVE_POLL_MS :
 							WIFI_IDLE_POLL_MS) :
 				      -1;
@@ -583,7 +598,7 @@ static void *worker(void *context)
 				error = ENODEV;
 			} else if (listener_error) {
 				error = listener_error;
-			} else if (!enable && wifi.station &&
+			} else if (!enable && wifi.station && wifi.enabled &&
 				   fplinux_session_wifi_station_acquire(
 					   wifi.station) ==
 					   FPLINUX_UI_WIFI_BUSY) {

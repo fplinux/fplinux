@@ -2981,12 +2981,14 @@ static void wifi_publish(struct fplinux_session *session,
 
 	if (!process)
 		return;
-	if (session->wifi_power_transition)
-		state = (struct fplinux_ui_wifi_state){
-			.power = session->wifi_power_transition,
-		};
-	else
-		fplinux_session_wireless_wifi_state(session->wireless, &state);
+	fplinux_session_wireless_wifi_state(session->wireless, &state);
+	if (session->wifi_power_transition) {
+		state.power = session->wifi_power_transition;
+		state.link = FPLINUX_UI_WIFI_DISCONNECTED;
+		state.scan = FPLINUX_UI_WIFI_SCAN_IDLE;
+		state.available_count = 0;
+		state.address[0] = '\0';
+	}
 	state.power_timed_out = session->wifi_power_timed_out;
 	if (process == &session->launcher)
 		wifi_status(process, &state);
@@ -3073,9 +3075,12 @@ static void dispatch_wireless(struct fplinux_session *session)
 	struct fplinux_ui_wifi_state station;
 	struct fplinux_ui_wifi_network connected;
 	struct process *process;
+	struct process *settings =
+		task_for_id(session, FPLINUX_SESSION_SETTINGS);
 	enum fplinux_ui_wifi_result result;
 	uint32_t ticket;
 	bool has_wifi_result;
+	bool settings_published = false;
 	int error;
 
 	fplinux_session_wireless_dispatch(session->wireless);
@@ -3116,8 +3121,13 @@ static void dispatch_wireless(struct fplinux_session *session)
 
 		process = process_for_pid(session, request->pid);
 		if (process && process->policy.token == request->token &&
-		    process->control_fd >= 0)
+		    process->control_fd >= 0) {
+			if (process == settings) {
+				wifi_publish(session, settings);
+				settings_published = true;
+			}
 			wifi_result(process, request->serial, result);
+		}
 		if (wifi_connected_to(&station, &connected) &&
 		    !session->power.locked && !clock_due(session) &&
 		    !notice_due(session) && !bluetooth_due(session) &&
@@ -3153,7 +3163,8 @@ static void dispatch_wireless(struct fplinux_session *session)
 		   fplinux_session_quick_settings_shown(session)) {
 		wireless_reply(&session->launcher, state, true, 0, &message);
 	}
-	wifi_publish(session, task_for_id(session, FPLINUX_SESSION_SETTINGS));
+	if (!settings_published)
+		wifi_publish(session, settings);
 	wifi_publish(session, &session->launcher);
 }
 

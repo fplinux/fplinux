@@ -684,3 +684,9 @@ msgstr "Ошибка Wi-Fi"
 
 msgid "Enter another password"
 msgstr "Ввести другой пароль"
+
+msgid "Available networks"
+msgstr "Доступные сети"
+
+msgid "Cancelling…"
+msgstr "Отменяем…"

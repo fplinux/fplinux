@@ -47,6 +47,8 @@ struct fplinux_session_wifi_dhcp {
 
 static struct fplinux_session_wifi_station station;
 static struct fplinux_session_wifi_dhcp dhcp;
+static atomic_int station_acquisitions;
+static bool saved_profile_removed;
 
 int __real_access(const char *path, int mode);
 int __real_socket(int domain, int type, int protocol);
@@ -73,6 +75,15 @@ fplinux_session_wifi_station_create(const char *ifname, const char *config_path)
 	(void)config_path;
 	require(!strcmp(ifname, "test0"),
 		"station receives the chosen interface");
+	if (!saved_profile_removed) {
+		station.state.saved[0] = (struct fplinux_ui_wifi_network){
+			.id = 23,
+			.profile_id = 23,
+			.security = FPLINUX_UI_WIFI_WPA2,
+			.name = "Saved network",
+		};
+		station.state.saved_count = 1;
+	}
 	return &station;
 }
 
@@ -87,6 +98,17 @@ enum fplinux_ui_wifi_result
 fplinux_session_wifi_station_acquire(struct fplinux_session_wifi_station *peer)
 {
 	(void)peer;
+	atomic_fetch_add(&station_acquisitions, 1);
+	return FPLINUX_UI_WIFI_APPLIED;
+}
+
+enum fplinux_ui_wifi_result fplinux_session_wifi_station_forget_saved(
+	struct fplinux_session_wifi_station *peer, uint32_t id)
+{
+	require(peer->state.saved_count == 1 && peer->state.saved[0].id == id,
+		"forget targets the saved profile");
+	peer->state.saved_count = 0;
+	saved_profile_removed = true;
 	return FPLINUX_UI_WIFI_APPLIED;
 }
 
@@ -420,6 +442,35 @@ static void scan_after_join(struct fplinux_session_wireless *wireless)
 		"refresh retains the existing connection");
 }
 
+static void forget_while_powered_off(struct fplinux_session_wireless *wireless)
+{
+	const struct fplinux_ui_wifi_request forget = {
+		.action = FPLINUX_UI_WIFI_FORGET,
+		.target = 23,
+	};
+	struct fplinux_ui_wifi_state state;
+	struct fplinux_ui_wifi_network connected;
+	enum fplinux_ui_wifi_result result;
+	uint32_t ticket;
+
+	fplinux_session_wireless_wifi_state(wireless, &state);
+	require(state.power == FPLINUX_UI_WIFI_OFF && state.saved_count == 1 &&
+			state.saved[0].profile_id == 23,
+		"the worker publishes profiles while radio is off");
+	require(fplinux_session_wireless_wifi_request(wireless, &forget, 18) ==
+			0,
+		"the worker accepts an offline forget request");
+	wait_notification(wireless);
+	require(fplinux_session_wireless_take_wifi_result(
+			wireless, &ticket, &result, &connected) &&
+			ticket == 18 && result == FPLINUX_UI_WIFI_APPLIED,
+		"offline forget completes");
+	fplinux_session_wireless_wifi_state(wireless, &state);
+	require(state.power == FPLINUX_UI_WIFI_OFF && !state.saved_count &&
+			!atomic_load(&station_acquisitions),
+		"forget publishes the new list without acquiring the station");
+}
+
 int main(void)
 {
 	struct fplinux_session_wireless *wireless;
@@ -442,6 +493,7 @@ int main(void)
 	expect_change(wireless, false, false, false, 0);
 	atomic_store(&network.wireless, 1);
 	expect_change(wireless, true, true, false, 0);
+	forget_while_powered_off(wireless);
 	cancel_queued_connection(wireless);
 	require(fplinux_session_wireless_request(wireless, true) == 0,
 		"enable requested");

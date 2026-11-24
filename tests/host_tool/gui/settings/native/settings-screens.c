@@ -1914,6 +1914,7 @@ static void wifi_screens(struct capture *capture)
 	const char *turn_off = ru ? "Выключить" : "Turn off";
 	const char *open_row = ru ? "Открыть" : "Open";
 	const char *refresh = ru ? "Обновить" : "Refresh";
+	const char *available = ru ? "Доступные сети" : "Available networks";
 	const char *saved = ru ? "Сохранённые сети" : "Saved networks";
 	const char *hidden = ru ? "Добавить скрытую сеть" :
 				  "Add hidden network";
@@ -1936,14 +1937,22 @@ static void wifi_screens(struct capture *capture)
 		.security = FPLINUX_UI_WIFI_WPA2,
 		.name = "Long name of 32 bytes for a WLAN",
 	};
+	const struct fplinux_ui_wifi_network office = {
+		.id = 435,
+		.profile_id = 435,
+		.security = FPLINUX_UI_WIFI_WPA2,
+		.name = "Saved office",
+	};
 	uint32_t serial, original;
 
-	capture->stage = "wifi capability and power-on scan";
+	capture->stage = "wifi saved profiles with radio off";
 	press(capture, KEY_DOWN);
 	press(capture, KEY_DOWN);
 	wait_label(capture, ru ? "Время и язык" : "Time & language");
 	assert(!has_label(capture, "Wi-Fi") && !capture->wifi_serial);
 	state.power = FPLINUX_UI_WIFI_OFF;
+	state.saved[0] = office;
+	state.saved_count = 1;
 	wifi_publish(capture, &state);
 	pump_for(capture, 100);
 	press(capture, KEY_OK);
@@ -1953,9 +1962,31 @@ static void wifi_screens(struct capture *capture)
 	press(capture, KEY_OK);
 	wait_label(capture, ru ? "Выкл." : "Off");
 	wait_legends(capture, "", turn_on, back);
-	assert(!has_label(capture, refresh) && !has_label(capture, saved) &&
+	assert(!has_label(capture, refresh) && !has_label(capture, available) &&
 	       !has_label(capture, hidden));
+	press(capture, KEY_DOWN);
+	wait_label(capture, saved);
+	press(capture, KEY_OK);
+	wait_label(capture, office.name);
+	wait_legends(capture, options, "", back);
+	wifi_choose_option(capture, ru ? "Забыть сеть" : "Forget network", 0);
+	wait_label(capture, ru ? "Забыть сохранённую сеть?" :
+				 "Forget this saved network?");
+	press(capture, KEY_OK);
+	serial = wifi_request(capture, FPLINUX_UI_WIFI_FORGET,
+			      office.profile_id, "");
+	state.saved_count = 0;
+	wifi_publish(capture, &state);
+	wifi_result(capture, serial, FPLINUX_UI_WIFI_APPLIED);
+	wait_label(capture, ru ? "Нет сохранённых сетей" : "No saved networks");
+	wait_legends(capture, "", "", back);
+	assert(!has_label(capture, office.name));
+	press(capture, KEY_F14);
+	wait_legends(capture, "", open_row, back);
+	press(capture, KEY_UP);
 	assert(!capture->wifi_serial);
+
+	capture->stage = "wifi enables without scanning on the root";
 	press(capture, KEY_OK);
 	serial = wifi_request(capture, FPLINUX_UI_WIFI_SET_POWER, 0, "");
 	assert(capture->wifi_request.enabled);
@@ -1972,7 +2003,7 @@ static void wifi_screens(struct capture *capture)
 	wifi_result(capture, serial, FPLINUX_UI_WIFI_POWER_TIMEOUT);
 	wait_label(capture, ru ? "Время переключения истекло" :
 				 "Power change timed out");
-	wait_legends(capture, "", turn_on, back);
+	wait_legends(capture, "", retry, back);
 	press(capture, KEY_OK);
 	serial = wifi_request(capture, FPLINUX_UI_WIFI_SET_POWER, 0, "");
 	assert(capture->wifi_request.enabled);
@@ -1980,15 +2011,21 @@ static void wifi_screens(struct capture *capture)
 	state.power_timed_out = false;
 	wifi_publish(capture, &state);
 	wifi_result(capture, serial, FPLINUX_UI_WIFI_APPLIED);
+	wait_legends(capture, "", turn_off, back);
+	assert(!has_label(capture, refresh) && !has_label(capture, hidden) &&
+	       !capture->wifi_serial);
+	save_frame(capture, "wifi-on");
+	press(capture, KEY_DOWN);
+	wait_label(capture, available);
+	wait_legends(capture, "", open_row, back);
+	press(capture, KEY_OK);
 	serial = wifi_request(capture, FPLINUX_UI_WIFI_SCAN, 0, "");
 	wait_label(capture, ru ? "Поиск…" : "Scanning…");
-	save_frame(capture, "wifi-on");
 	wifi_result(capture, serial, FPLINUX_UI_WIFI_BUSY);
 	wait_label(capture, ru ? "Wi-Fi занят" : "Wi-Fi busy");
-	wait_legends(capture, "", turn_off, back);
+	wait_legends(capture, "", refresh, back);
 
 	capture->stage = "wifi refresh is a visible list action";
-	press(capture, KEY_DOWN);
 	wait_label(capture, refresh);
 	wait_legends(capture, "", refresh, back);
 	press(capture, KEY_OK);
@@ -2007,7 +2044,6 @@ static void wifi_screens(struct capture *capture)
 
 	capture->stage = "wifi hidden network is a visible list action";
 	press(capture, KEY_DOWN);
-	press(capture, KEY_DOWN);
 	wait_label(capture, hidden);
 	wait_legends(capture, "", open_row, back);
 	press(capture, KEY_OK);
@@ -2018,11 +2054,10 @@ static void wifi_screens(struct capture *capture)
 
 	capture->stage = "wifi scan preserves the selected network on reorder";
 	press(capture, KEY_UP);
-	press(capture, KEY_UP);
 	wait_legends(capture, "", refresh, back);
 	press(capture, KEY_OK);
 	serial = wifi_request(capture, FPLINUX_UI_WIFI_SCAN, 0, "");
-	for (unsigned int i = 0; i < 4; ++i)
+	for (unsigned int i = 0; i < 3; ++i)
 		press(capture, KEY_DOWN);
 	wait_label(capture, long_name.name);
 	save_frame(capture, "wifi-available-long");
@@ -2075,6 +2110,7 @@ static void wifi_screens(struct capture *capture)
 	wait_label(capture, addressing);
 	press(capture, KEY_F14);
 	serial = wifi_request(capture, FPLINUX_UI_WIFI_CANCEL, original, "");
+	wait_label(capture, ru ? "Отменяем…" : "Cancelling…");
 	state.link = FPLINUX_UI_WIFI_DISCONNECTED;
 	wifi_publish(capture, &state);
 	wifi_result(capture, original, FPLINUX_UI_WIFI_BAD_PASSWORD);
@@ -2124,11 +2160,11 @@ static void wifi_screens(struct capture *capture)
 	state.available_count = 2;
 	wifi_publish(capture, &state);
 	wifi_result(capture, serial, FPLINUX_UI_WIFI_APPLIED);
+	wait_legends(capture, "", open_row, back);
 
 	capture->stage =
 		"wifi saved networks open directly with contextual forget";
-	press(capture, KEY_UP);
-	press(capture, KEY_UP);
+	press(capture, KEY_DOWN);
 	wait_label(capture, saved);
 	wait_legends(capture, "", open_row, back);
 	press(capture, KEY_OK);
@@ -2147,9 +2183,17 @@ static void wifi_screens(struct capture *capture)
 	wait_label(capture, ru ? "Сеть недоступна" : "Network unavailable");
 	press(capture, KEY_OK);
 	serial = wifi_request(capture, FPLINUX_UI_WIFI_CONNECT_SAVED, 1212, "");
-	state.power = FPLINUX_UI_WIFI_UNAVAILABLE;
+	state.link = FPLINUX_UI_WIFI_CONNECTED;
+	state.current = state.saved[0];
+	strcpy(state.address, "192.0.2.34");
 	wifi_publish(capture, &state);
 	wifi_result(capture, serial, FPLINUX_UI_WIFI_APPLIED);
+	wait_legends(capture, "", properties, back);
+	wait_label(capture, ru ? "Подключено" : "Connected");
+	state.power = FPLINUX_UI_WIFI_UNAVAILABLE;
+	state.link = FPLINUX_UI_WIFI_DISCONNECTED;
+	state.address[0] = '\0';
+	wifi_publish(capture, &state);
 	wait_label(capture, ru ? "Wi-Fi недоступен" : "Wi-Fi unavailable");
 	press(capture, KEY_F14);
 	pump_for(capture, 80);

@@ -356,6 +356,31 @@ static void check_station_without_netns(const char *config, pid_t peer)
 	fplinux_session_wifi_station_destroy(station);
 }
 
+static void check_saved_without_radio(const char *config)
+{
+	struct fplinux_session_wifi_station *station;
+	const struct fplinux_ui_wifi_state *state;
+
+	station = fplinux_session_wifi_station_create("testwlan", config);
+	assert(station);
+	state = fplinux_session_wifi_station_state(station);
+	assert(state->saved_count == 2);
+	assert(state->saved[0].profile_id == 0x23 &&
+	       !strcmp(state->saved[0].name, "Secret lab"));
+	assert(state->saved[1].profile_id == 0x42 &&
+	       !strcmp(state->saved[1].name, "Café"));
+	assert(fplinux_session_wifi_station_forget_saved(station, 0x23) ==
+	       FPLINUX_UI_WIFI_APPLIED);
+	assert(state->saved_count == 1 && state->saved[0].profile_id == 0x42);
+	fplinux_session_wifi_station_destroy(station);
+
+	station = fplinux_session_wifi_station_create("testwlan", config);
+	assert(station);
+	state = fplinux_session_wifi_station_state(station);
+	assert(state->saved_count == 1 && state->saved[0].profile_id == 0x42);
+	fplinux_session_wifi_station_destroy(station);
+}
+
 int main(int argc, char **argv)
 {
 	int ready[2], status;
@@ -363,6 +388,12 @@ int main(int argc, char **argv)
 	char started;
 
 	assert(argc == 4);
+	if (!strcmp(argv[3], "offline")) {
+		assert(setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/none",
+			      1) == 0);
+		check_saved_without_radio(argv[1]);
+		return 0;
+	}
 	processes = argv[2];
 	assert(setenv("DBUS_SYSTEM_BUS_ADDRESS",
 		      getenv("DBUS_SESSION_BUS_ADDRESS"), 1) == 0);
