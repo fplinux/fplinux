@@ -60,7 +60,7 @@ def source_checkout(tmp_path: Path) -> Path:
 
 
 def test_clean_source_identity_uses_the_exact_commit_and_its_prefix(source_checkout: Path) -> None:
-    """Target and host selection do not enter the prebuild source release identity."""
+    """Both source APIs report the clean checkout's full commit and release prefix."""
     commit = git(source_checkout, "rev-parse", "HEAD")
     captured = capture_public_sources(source_checkout)
     assert captured.release.release_id == commit[:12]
@@ -180,32 +180,41 @@ def test_checkout_placement_accepts_a_new_nested_data_directory(source_checkout:
 
 
 @pytest.mark.parametrize(
-    ("name", "neighbor"),
-    [("generated [data] ", "generated d"), ("!state?*", "!state-x"), ("back\\slash", "backslash")],
+    ("name", "neighbors"),
+    [
+        pytest.param("generated [data] ", ("generated d ",), id="brackets"),
+        pytest.param("!state?*", ("!statex*", "!state?x"), id="question-mark-and-asterisk"),
+        pytest.param("back\\slash", ("backslash",), id="backslash"),
+    ],
 )
 def test_git_source_inventory_excludes_literal_data_paths_and_preserves_neighbor_sources(
-    source_checkout: Path, monkeypatch: pytest.MonkeyPatch, name: str, neighbor: str
+    source_checkout: Path, monkeypatch: pytest.MonkeyPatch, name: str, neighbors: tuple[str, ...]
 ) -> None:
     """Git pattern syntax in a directory name cannot hide neighboring public sources."""
     selected = source_checkout / "scripts" / name
     selected.mkdir()
     (selected / "payload.py").write_bytes(b"generated data\n")
-    sibling_name = f"scripts/{neighbor}/source.py"
-    sibling = source_checkout / sibling_name
-    sibling.parent.mkdir()
-    sibling.write_bytes(b"public source\n")
+    siblings = [f"scripts/{neighbor}/source.py" for neighbor in neighbors]
+    for relative in siblings:
+        sibling = source_checkout / relative
+        sibling.parent.mkdir()
+        sibling.write_bytes(b"public source\n")
     monkeypatch.setenv("FPLINUX_DATA_DIR", str(selected))
     monkeypatch.setattr(quality_inputs, "ROOT", source_checkout)
 
     captured = capture_public_sources(source_checkout)
     quality = dict(quality_inputs.quality_files(enforce_source_policy=False))
 
-    assert sibling_name in {source.path for source in captured.files}
-    assert quality[sibling_name].read_bytes() == b"public source\n"
+    assert set(siblings) <= {source.path for source in captured.files}
+    for relative in siblings:
+        assert quality[relative].read_bytes() == b"public source\n"
     assert not any(source.path.startswith(f"scripts/{name}/") for source in captured.files)
     assert not any(path.startswith(f"scripts/{name}/") for path in quality)
-    sibling.write_bytes(b"changed public source\n")
-    assert capture_public_sources(source_checkout).release != captured.release
+    for relative in siblings:
+        (source_checkout / relative).write_bytes(b"changed public source\n")
+        changed = capture_public_sources(source_checkout)
+        assert changed.release != captured.release, relative
+        captured = changed
 
 
 @pytest.mark.parametrize("dirty", [False, True], ids=["clean", "dirty"])
