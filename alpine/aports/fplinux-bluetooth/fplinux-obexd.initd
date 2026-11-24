@@ -12,3 +12,13 @@ pidfile="/run/fplinux-obexd.pid"
 depend() {
 	need fplinux-bluetooth-setup dbus bluetooth
 }
+
+start_pre() {
+	if dbus-send --system --reply-timeout=1500 --print-reply \
+		--dest=org.freedesktop.DBus /org/freedesktop/DBus \
+		org.freedesktop.DBus.GetNameOwner string:org.bluez.obex \
+		>/dev/null 2>&1; then
+		eerror "OBEX is already running on the system bus"
+		return 1
+	fi
+}

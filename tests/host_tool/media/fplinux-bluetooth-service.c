@@ -48,6 +48,7 @@ struct service {
 	DBusPendingCall *agent_call;
 	DBusMessage *cancel_call;
 	bool agent_started;
+	bool push_held;
 	bool interrupted_authorization;
 	long long authorization_started_ms;
 	dbus_bool_t connected;
@@ -238,6 +239,16 @@ static void begin_authorization(struct service *service)
 	service->authorization_started_ms = milliseconds();
 }
 
+static void complete_push(struct service *service)
+{
+	const char *complete = "complete";
+	emit_property(service->connection, TRANSFER_PATH,
+		      "org.bluez.obex.Transfer1", "Status", DBUS_TYPE_STRING,
+		      &complete);
+	if (service->mode == RECEIVE_SESSION)
+		publish_marker("push-result", "written\n");
+}
+
 static void finish_authorization(struct service *service)
 {
 	DBusMessage *reply = dbus_pending_call_steal_reply(service->agent_call);
@@ -276,12 +287,10 @@ static void finish_authorization(struct service *service)
 		      DBUS_TYPE_UINT64, &transferred);
 	if (partial)
 		return;
-	const char *complete = "complete";
-	emit_property(service->connection, TRANSFER_PATH,
-		      "org.bluez.obex.Transfer1", "Status", DBUS_TYPE_STRING,
-		      &complete);
-	if (service->mode == RECEIVE_SESSION)
-		publish_marker("push-result", "written\n");
+	service->push_held = service->mode == RECEIVE_SESSION &&
+			     unlink("hold-push") == 0;
+	if (!service->push_held)
+		complete_push(service);
 }
 
 static DBusHandlerResult handle_property(DBusConnection *connection,
@@ -558,9 +567,11 @@ static enum mode parse_mode(const char *argument)
 
 int main(int argc, char **argv)
 {
+	bool activated = argc == 4 && strcmp(argv[3], "--activated") == 0;
 	if ((argc != 3 && argc != 4) ||
-	    (argc == 4 && strcmp(argv[3], "--obex-only") != 0)) {
-		fprintf(stderr, "usage: %s MODE READY_FILE [--obex-only]\n",
+	    (argc == 4 && !activated && strcmp(argv[3], "--obex-only") != 0)) {
+		fprintf(stderr,
+			"usage: %s MODE READY_FILE [--obex-only|--activated]\n",
 			argv[0]);
 		return 2;
 	}
@@ -586,7 +597,8 @@ int main(int argc, char **argv)
 		fail("cannot install SIGUSR1 handler");
 	DBusError error;
 	dbus_error_init(&error);
-	service.connection = dbus_bus_get(DBUS_BUS_SYSTEM, &error);
+	service.connection = dbus_bus_get(
+		activated ? DBUS_BUS_STARTER : DBUS_BUS_SYSTEM, &error);
 	if (service.connection == NULL ||
 	    dbus_bus_request_name(service.connection, OBEX_NAME, 0, &error) !=
 		    DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER ||
@@ -622,6 +634,10 @@ int main(int argc, char **argv)
 		if (service.agent_call != NULL &&
 		    dbus_pending_call_get_completed(service.agent_call))
 			finish_authorization(&service);
+		if (service.push_held && unlink("finish-push") == 0) {
+			service.push_held = false;
+			complete_push(&service);
+		}
 		if (service.cancel_call &&
 		    access("release-cancel", F_OK) == 0) {
 			complete_cancel(service.connection,

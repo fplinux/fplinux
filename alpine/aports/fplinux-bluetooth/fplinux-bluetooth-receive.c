@@ -17,8 +17,6 @@
 #include "fplinux-bluetooth-opp.h"
 #include "fplinux-bluez-adapter.h"
 
-#define LEASE_GRANTED 'G'
-#define LEASE_BUSY 'B'
 #define LEASE_TIMEOUT_MS 3000
 #define PROGRESS_INTERVAL_MS 250
 
@@ -84,11 +82,14 @@ int fplinux_bluetooth_receive_claim(int *lease,
 			char reply;
 			ssize_t bytes =
 				recv(fd, &reply, sizeof(reply), MSG_TRUNC);
-			if (bytes == sizeof(reply) && reply == LEASE_GRANTED) {
+			if (bytes == sizeof(reply) &&
+			    reply == FPLINUX_BLUETOOTH_RECEIVE_LEASE_GRANTED) {
 				*lease = fd;
 				return 0;
 			}
-			error = bytes == sizeof(reply) && reply == LEASE_BUSY ?
+			error = bytes == sizeof(reply) &&
+						reply ==
+							FPLINUX_BLUETOOTH_RECEIVE_LEASE_BUSY ?
 					EBUSY :
 					EIO;
 			goto close_fd;
@@ -114,6 +115,12 @@ static void send_event(struct worker *worker,
 		worker->stopped = true;
 }
 
+static bool retiring(const struct worker *worker)
+{
+	return worker->stopped || (!worker->receive_enabled &&
+				   !worker->offer.id && worker->lease < 0);
+}
+
 static bool cancelled(void *data)
 {
 	struct worker *worker = data;
@@ -125,6 +132,8 @@ static bool cancelled(void *data)
 			     sizeof(decision), MSG_TRUNC)) ==
 	       sizeof(decision)) {
 		if (!decision.id) {
+			if (decision.previous_id)
+				worker->next_id = decision.previous_id;
 			worker->receive_enabled = decision.accept;
 			if (!worker->receive_enabled && worker->offer.id &&
 			    worker->consent == FPLINUX_BLUETOOTH_OPP_PENDING)
@@ -144,7 +153,7 @@ static bool cancelled(void *data)
 	if (bytes >= 0 ||
 	    (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
 		worker->stopped = true;
-	return worker->stopped;
+	return retiring(worker);
 }
 
 static void update_status(struct worker *worker)
@@ -329,15 +338,16 @@ static bool suspended(bool busy, void *data)
 				NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
 	if (candidate >= 0) {
 		if (busy || worker->lease >= 0) {
-			send(candidate, (const char[]){ LEASE_BUSY }, 1,
-			     MSG_NOSIGNAL);
+			const char reply = FPLINUX_BLUETOOTH_RECEIVE_LEASE_BUSY;
+
+			send(candidate, &reply, sizeof(reply), MSG_NOSIGNAL);
 			close(candidate);
 		} else {
 			worker->lease = candidate;
 		}
 	}
 	update_status(worker);
-	return worker->lease >= 0;
+	return worker->lease >= 0 || retiring(worker);
 }
 
 static void registered(bool ready, void *data)
@@ -345,8 +355,10 @@ static void registered(bool ready, void *data)
 	struct worker *worker = data;
 	worker->registered = ready;
 	if (!ready && worker->lease >= 0 && !worker->lease_granted) {
-		if (send(worker->lease, (const char[]){ LEASE_GRANTED }, 1,
-			 MSG_NOSIGNAL) == 1)
+		const char reply = FPLINUX_BLUETOOTH_RECEIVE_LEASE_GRANTED;
+
+		if (send(worker->lease, &reply, sizeof(reply), MSG_NOSIGNAL) ==
+		    sizeof(reply))
 			worker->lease_granted = true;
 		else
 			shutdown(worker->lease, SHUT_RDWR);
@@ -357,6 +369,8 @@ static void registered(bool ready, void *data)
 static void wait_for_event(int bus_fd, int timeout_ms, void *data)
 {
 	struct worker *worker = data;
+	if (retiring(worker))
+		return;
 	struct pollfd descriptors[] = {
 		{ .fd = FPLINUX_BLUETOOTH_RECEIVE_CONTROL_FD,
 		  .events = POLLIN },
@@ -412,5 +426,5 @@ int fplinux_bluetooth_receive_worker(const char *home,
 	if (worker.lease >= 0)
 		close_lease(&worker);
 	fplinux_bluez_adapter_close(worker.adapter);
-	return 0;
+	return worker.stopped || *interrupted != 0;
 }

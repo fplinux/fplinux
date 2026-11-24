@@ -1,0 +1,151 @@
+Let the activated OBEX daemon exit after its last agent, client session or server transfer.
+
+--- a/obexd/src/main.c
++++ b/obexd/src/main.c
+@@ -40,10 +40,49 @@
+ #include "server.h"
+
+ #define DEFAULT_CAP_FILE CONFIGDIR "/capability.xml"
++#define IDLE_TIMEOUT_SECONDS 5
+
+ static GMainLoop *main_loop = NULL;
+ static DBusConnection *connection;
++static gboolean option_exit_on_idle;
++static guint idle_source;
++static unsigned int active_operations;
+
++static gboolean idle_timeout(gpointer user_data)
++{
++	idle_source = 0;
++	g_main_loop_quit(main_loop);
++	return G_SOURCE_REMOVE;
++}
++
++static void schedule_idle_timeout(void)
++{
++	/* Let pending D-Bus calls dispatch before deciding to exit. */
++	if (option_exit_on_idle && !active_operations && !idle_source)
++		idle_source = g_timeout_add_seconds_full(G_PRIORITY_LOW,
++				IDLE_TIMEOUT_SECONDS, idle_timeout, NULL, NULL);
++}
++
++void obex_idle_hold(void)
++{
++	if (!option_exit_on_idle)
++		return;
++
++	active_operations++;
++	if (idle_source) {
++		g_source_remove(idle_source);
++		idle_source = 0;
++	}
++}
++
++void obex_idle_release(void)
++{
++	if (!option_exit_on_idle)
++		return;
++
++	active_operations--;
++	schedule_idle_timeout();
++}
+
+ static gboolean signal_handler(GIOChannel *channel, GIOCondition cond,
+ 							gpointer user_data)
+@@ -170,6 +209,8 @@
+ 				"Automatically accept push requests" },
+ 	{ "system-bus", 's', 0, G_OPTION_ARG_NONE, &option_system_bus,
+ 				"Use System bus "},
++	{ "exit-on-idle", 0, 0, G_OPTION_ARG_NONE, &option_exit_on_idle,
++				"Exit when no transfers or agents need OBEX" },
+ 	{ NULL },
+ };
+
+@@ -327,8 +368,13 @@
+ 		exit(EXIT_FAILURE);
+ 	}
+
++	schedule_idle_timeout();
+ 	g_main_loop_run(main_loop);
+
++	option_exit_on_idle = FALSE;
++	if (idle_source)
++		g_source_remove(idle_source);
++
+ 	g_source_remove(signal);
+
+ 	client_manager_exit();
+--- a/obexd/src/obexd.h
++++ b/obexd/src/obexd.h
+@@ -26,6 +26,9 @@
+ gboolean manager_init(void);
+ void manager_cleanup(void);
+
++void obex_idle_hold(void);
++void obex_idle_release(void);
++
+ gboolean obex_option_auto_accept(void);
+ const char *obex_option_root_folder(void);
+ gboolean obex_option_symlinks(void);
+--- a/obexd/src/manager.c
++++ b/obexd/src/manager.c
+@@ -77,6 +77,7 @@
+ 	g_free(agent->bus_name);
+ 	g_free(agent->path);
+ 	g_free(agent);
++	obex_idle_release();
+ }
+
+ static inline DBusMessage *invalid_args(DBusMessage *msg)
+@@ -136,6 +137,7 @@
+
+ 	sender = dbus_message_get_sender(msg);
+ 	agent = g_new0(struct agent, 1);
++	obex_idle_hold();
+ 	agent->bus_name = g_strdup(sender);
+ 	agent->path = g_strdup(path);
+
+--- a/obexd/client/session.c
++++ b/obexd/client/session.c
+@@ -243,6 +243,7 @@
+ 	g_free(session->destination);
+ 	g_free(session->folder);
+ 	g_free(session);
++	obex_idle_release();
+ }
+
+ static void disconnect_complete(GObex *obex, GError *err, GObexPacket *rsp,
+@@ -600,6 +601,7 @@
+ 	if (session == NULL)
+ 		return NULL;
+
++	obex_idle_hold();
+ 	session->refcount = 1;
+ 	session->transport = transport;
+ 	session->driver = driver;
+--- a/obexd/src/obex.c
++++ b/obexd/src/obex.c
+@@ -124,6 +124,7 @@
+ 		if (os->aborted && os->cmd == G_OBEX_OP_PUT && os->path &&
+ 				os->driver->remove)
+ 			os->driver->remove(os->path);
++		obex_idle_release();
+ 	}
+
+ 	if (os->service && os->service->reset)
+@@ -692,6 +693,7 @@
+ 	}
+
+ 	os->object = object;
++	obex_idle_hold();
+ 	os->offset = 0;
+ 	os->size = size;
+
+@@ -718,6 +720,7 @@
+ 		return err;
+ 	}
+
++	obex_idle_hold();
+ 	os->path = g_strdup(filename);
+
+ 	return 0;

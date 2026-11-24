@@ -387,18 +387,29 @@ class AlpineRootfsTests:
         ("path", "alpine"),
         [
             pytest.param("/usr/lib/bluetooth/obexd", "bluez-obexd", id="daemon"),
+            pytest.param(
+                "/usr/share/dbus-1/system-services/org.bluez.obex.service",
+                "missing",
+                id="obex-activation",
+            ),
+            pytest.param("/usr/libexec/dbus-daemon-launch-helper", "missing", id="dbus-launcher"),
             pytest.param("/usr/lib/libfplinux-bluez-glib-2.0.so.0", "glib", id="glib-library"),
         ],
     )
-    def test_bluetooth_root_requires_project_daemon_and_library_owners(
+    def test_bluetooth_root_requires_daemon_activation_and_library_packages(
         self, alpine_source: AlpineSourceContext, path: str, alpine: str
     ) -> None:
-        """The selected Bluetooth root rejects stock daemon and GLib replacements."""
+        """Require the packaged Bluetooth daemon, activation files and GLib library."""
         root = verified_rootfs(alpine_source)
         base = ("fplinux-base",)
         with_bluetooth = (*base, "fplinux-bluetooth")
         replaced = {
             "/usr/lib/bluetooth/obexd": ("bluez-obexd", "fplinux-bluez"),
+            "/usr/share/dbus-1/system-services/org.bluez.obex.service": (
+                "missing",
+                "fplinux-bluez",
+            ),
+            "/usr/libexec/dbus-daemon-launch-helper": ("missing", "dbus-daemon-launch-helper"),
             "/usr/lib/libfplinux-bluez-glib-2.0.so.0": ("glib", "fplinux-bluez-glib"),
         }
         project_owners = {path: project for path, (_, project) in replaced.items()}

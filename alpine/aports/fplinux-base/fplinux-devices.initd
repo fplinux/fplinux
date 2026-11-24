@@ -11,6 +11,13 @@ depend() {
 
 start() {
 	/usr/libexec/fplinux/accounts || return 1
+	# Root filesystem archives normalize ownership. Restore the package permissions.
+	dbus_launcher=/usr/libexec/dbus-daemon-launch-helper
+	if [ -f "$dbus_launcher" ] &&
+		[ "$(stat -c '%u:%G:%a' "$dbus_launcher")" != 0:messagebus:4750 ]; then
+		chown root:messagebus "$dbus_launcher" || return 1
+		chmod 4750 "$dbus_launcher" || return 1
+	fi
 	# Rendering does not grant ownership of the display or its input devices.
 	for node in /dev/dri/renderD[0-9]*; do
 		[ -c "$node" ] || continue

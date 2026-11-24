@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -30,8 +31,7 @@ BLUEZ_FAKE = ROOT / "tests/host_tool/gui/support/bluez-fake.c"
 SESSION_APORT = ROOT / "alpine/aports/fplinux-session"
 PEER = "01:23:45:67:89:AB"
 CONNECTED = "connected 01:23:45:67:89:AB via bnep0; configure IP, DHCP and NAT separately\n"
-# No service directories: a request to an absent name fails instead of
-# activating a BlueZ or obexd service installed on the host.
+# Only the private directory can supply service activation files.
 BUS_CONFIG = ROOT / "tests/host_tool/media/fixtures/private-bus.conf.in"
 
 
@@ -231,10 +231,17 @@ class BluetoothContext:
         self.cleanup.callback(shutil.rmtree, self.driver_directory)
         return self.driver_directory
 
-    def start_session(self) -> subprocess.Popen[str]:
-        """Start the real receive worker through the session's child boundary."""
+    def start_session(
+        self, *, powered: bool = True, receive_enabled: bool = True
+    ) -> subprocess.Popen[str]:
+        """Start the real session receiver with controlled adapter and preference state."""
         session = subprocess.Popen(
-            [str(self.tools.session), str(self.root)],
+            [
+                str(self.tools.session),
+                str(self.root),
+                str(int(powered)),
+                str(int(receive_enabled)),
+            ],
             env=self.child_environment(),
             cwd=self.root,
             stdin=subprocess.PIPE,
@@ -244,7 +251,9 @@ class BluetoothContext:
             start_new_session=True,
         )
         self.cleanup.callback(self.stop_process, session)
-        self.session_event(session, "ready")
+        self.session_event(session, "listening")
+        if powered and receive_enabled:
+            self.session_event(session, "ready")
         return session
 
     @staticmethod
@@ -256,6 +265,15 @@ class BluetoothContext:
             line = read_process_line(session.stdout, deadline=deadline, name=state).strip()
             if line.split(maxsplit=1)[0] == state:
                 return line
+
+    @staticmethod
+    def session_children(session: subprocess.Popen[str]) -> list[str]:
+        """Observe the worker process at its parent boundary."""
+        return (
+            Path(f"/proc/{session.pid}/task/{session.pid}/children")
+            .read_text(encoding="ascii")
+            .split()
+        )
 
     def push_result(self, expected: str) -> None:
         """Wait for the peer's authorization result and clear its marker."""
@@ -283,7 +301,9 @@ def bluetooth_without_bus(bluetooth_tools: BluetoothTools) -> Iterator[Bluetooth
 
 
 @pytest.fixture
-def bluetooth_case(bluetooth_tools: BluetoothTools) -> Iterator[BluetoothContext]:
+def bluetooth_case(
+    bluetooth_tools: BluetoothTools, request: pytest.FixtureRequest
+) -> Iterator[BluetoothContext]:
     """Create and stop a private daemon separately for every scenario."""
     with ExitStack() as cleanup:
         if shutil.which("dbus-daemon") is None:
@@ -291,6 +311,25 @@ def bluetooth_case(bluetooth_tools: BluetoothTools) -> Iterator[BluetoothContext
             pytest.skip(message)
         temporary = cleanup.enter_context(tempfile.TemporaryDirectory())
         root = Path(temporary)
+        services = root / "services"
+        services.mkdir()
+        activation_mode = getattr(request, "param", None)
+        service_directory = root
+        if activation_mode is not None:
+            service_directory = root / "service"
+            service_directory.mkdir()
+            executable = shlex.join(
+                [
+                    str(bluetooth_tools.service),
+                    activation_mode,
+                    str(root / "service-ready"),
+                    "--activated",
+                ]
+            )
+            (services / "org.bluez.obex.service").write_text(
+                f"[D-BUS Service]\nName=org.bluez.obex\nExec={executable}\n",
+                encoding="utf-8",
+            )
         configuration = root / "bus.conf"
         configuration.write_text(
             BUS_CONFIG.read_text(encoding="utf-8").format(directory=temporary), encoding="utf-8"
@@ -301,6 +340,7 @@ def bluetooth_case(bluetooth_tools: BluetoothTools) -> Iterator[BluetoothContext
             stderr=subprocess.PIPE,
             text=True,
             start_new_session=True,
+            cwd=service_directory,
         )
         cleanup.callback(BluetoothContext.stop_process, bus)
         if bus.stdout is None:
@@ -314,6 +354,31 @@ def bluetooth_case(bluetooth_tools: BluetoothTools) -> Iterator[BluetoothContext
 
 class FplinuxBluetoothHostToolTests:
     """Exercise local admission and controlled D-Bus BlueZ/obexd behavior."""
+
+    @pytest.mark.parametrize(
+        ("bluetooth_case", "command"),
+        [("send-fast", "send"), ("receive", "receive")],
+        indirect=["bluetooth_case"],
+    )
+    def test_transfer_activates_obex_service(
+        self, bluetooth_case: BluetoothContext, command: str
+    ) -> None:
+        """Cold send and receive activate an available service over the bus."""
+        assert not (bluetooth_case.root / "service-ready").exists()
+        if command == "send":
+            payload = bluetooth_case.root / "payload"
+            payload.write_bytes(b"outgoing bytes")
+            result = bluetooth_case.run_client("send", PEER, str(payload))
+            assert result.returncode == 0, result.stderr
+            assert (bluetooth_case.service_directory / "sent-bytes").read_bytes() == (
+                b"outgoing bytes"
+            )
+        else:
+            destination = bluetooth_case.root / "received"
+            destination.mkdir()
+            result = bluetooth_case.run_client("receive", PEER, str(destination), "3")
+            assert result.returncode == 0, result.stderr
+            assert (destination / "incoming.txt").read_bytes() == b"fixture"
 
     @pytest.mark.parametrize("name", ["400a0000.bluetooth", "radio"])
     def test_enable_writes_one_start_without_a_bus_service(
@@ -415,7 +480,15 @@ class FplinuxBluetoothHostToolTests:
         bluetooth_case.push_result("rejected")
         assert not (bluetooth_case.root / "Files").exists()
 
+        session.stdin.write("power 0\n")
+        session.stdin.flush()
+        assert bluetooth_case.session_event(session, "power") == "power 0"
+        bluetooth_case.session_event(session, "stopped")
+        assert bluetooth_case.session_children(session) == []
+
         (directory / "power-on").touch()
+        session.stdin.write("power 1\n")
+        session.stdin.flush()
         bluetooth_case.session_event(session, "ready")
         (directory / "truncate-push").touch()
         (directory / "push").touch()
@@ -428,7 +501,7 @@ class FplinuxBluetoothHostToolTests:
 
         assert list((bluetooth_case.root / "Files/Bluetooth").iterdir()) == []
 
-    def test_disabling_file_reception_rejects_pending_and_new_offers(
+    def test_disabling_file_reception_rejects_pending_offer_and_retires_worker(
         self, bluetooth_case: BluetoothContext
     ) -> None:
         bluetooth_case.start_service("receive-session")
@@ -443,14 +516,14 @@ class FplinuxBluetoothHostToolTests:
         assert bluetooth_case.session_event(session, "receive") == "receive 0"
         assert bluetooth_case.session_event(session, "cleared") == f"cleared {first}"
         bluetooth_case.push_result("rejected")
-
-        request.touch()
-        bluetooth_case.push_result("rejected")
+        bluetooth_case.session_event(session, "stopped")
+        assert bluetooth_case.session_children(session) == []
         assert not (bluetooth_case.root / "Files").exists()
 
         session.stdin.write("0 1\n")
         session.stdin.flush()
         assert bluetooth_case.session_event(session, "receive") == "receive 1"
+        bluetooth_case.session_event(session, "ready")
         request.touch()
         second = bluetooth_case.session_event(session, "offer").split()[1]
         assert int(second) == int(first) + 1
@@ -461,6 +534,88 @@ class FplinuxBluetoothHostToolTests:
             bluetooth_case.session_event(session, "complete") == f"complete {second} {destination}"
         )
         bluetooth_case.push_result("written")
+        assert destination.read_bytes() == b"fixture"
+
+    @pytest.mark.parametrize(
+        ("powered", "receive_enabled"),
+        [(False, True), (True, False)],
+        ids=["radio-off", "receive-off"],
+    )
+    def test_idle_session_leaves_receive_worker_absent(
+        self, bluetooth_without_bus: BluetoothContext, *, powered: bool, receive_enabled: bool
+    ) -> None:
+        session = bluetooth_without_bus.start_session(
+            powered=powered, receive_enabled=receive_enabled
+        )
+
+        assert bluetooth_without_bus.session_children(session) == []
+
+    def test_direct_cli_receive_holds_lease_until_publication_before_gui_worker_starts(
+        self, bluetooth_case: BluetoothContext
+    ) -> None:
+        bluetooth_case.start_service("receive-session")
+        session = bluetooth_case.start_session(receive_enabled=False)
+        assert session.stdin is not None
+        destination = bluetooth_case.root / "cli-files"
+        destination.mkdir()
+        client = subprocess.Popen(
+            [str(bluetooth_case.tools.client), "receive", PEER, str(destination), "5"],
+            env=bluetooth_case.child_environment(),
+            cwd=bluetooth_case.root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        bluetooth_case.cleanup.callback(bluetooth_case.stop_process, client)
+        bluetooth_case.session_event(session, "busy")
+        assert bluetooth_case.session_children(session) == []
+
+        session.stdin.write("0 1\n")
+        session.stdin.flush()
+        assert bluetooth_case.session_event(session, "receive") == "receive 1"
+        assert bluetooth_case.session_children(session) == []
+        contender = bluetooth_case.run_client("receive", PEER, str(destination), "1")
+        assert contender.returncode == 1
+        assert "Bluetooth receive is busy" in contender.stderr
+
+        (bluetooth_case.service_directory / "push").touch()
+        stdout, stderr = client.communicate(timeout=3)
+        assert client.returncode == 0, stderr
+        received = destination / "incoming.txt"
+        assert f"received {received}\n" in stdout
+        assert received.read_bytes() == b"fixture"
+        bluetooth_case.session_event(session, "ready")
+
+    def test_disabling_file_reception_keeps_accepted_transfer_until_publication(
+        self, bluetooth_case: BluetoothContext
+    ) -> None:
+        bluetooth_case.start_service("receive-session")
+        session = bluetooth_case.start_session()
+        assert session.stdin is not None
+        directory = bluetooth_case.service_directory
+        worker = bluetooth_case.session_children(session)
+        assert len(worker) == 1
+        (directory / "hold-push").touch()
+        (directory / "push").touch()
+        offer = bluetooth_case.session_event(session, "offer").split()[1]
+        session.stdin.write(f"{offer} 1\n")
+        session.stdin.flush()
+        assert bluetooth_case.session_event(session, "transferring") == f"transferring {offer}"
+
+        session.stdin.write("0 0\n")
+        session.stdin.flush()
+        assert bluetooth_case.session_event(session, "receive") == "receive 0"
+        assert bluetooth_case.session_children(session) == worker
+
+        destination = bluetooth_case.root / "Files/Bluetooth/incoming.txt"
+        (directory / "finish-push").touch()
+        assert (
+            bluetooth_case.session_event(session, "complete") == f"complete {offer} {destination}"
+        )
+        bluetooth_case.push_result("written")
+        bluetooth_case.session_event(session, "stopped")
+        assert bluetooth_case.session_children(session) == []
         assert destination.read_bytes() == b"fixture"
 
     @pytest.mark.parametrize(

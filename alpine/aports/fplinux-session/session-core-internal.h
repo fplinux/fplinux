@@ -200,7 +200,7 @@ struct fplinux_session {
 	uint32_t bluetooth_hidden_id;
 	char bluetooth_received_path[FPLINUX_UI_SESSION_PATH_BYTES];
 	char bluetooth_handler_id[FPLINUX_UI_SESSION_ID_BYTES];
-	bool bluetooth_ready;
+	bool bluetooth_receive_ready;
 	struct fplinux_session_storage *storage;
 	struct fplinux_volume_snapshot storage_snapshot;
 	uint32_t storage_origin_token;

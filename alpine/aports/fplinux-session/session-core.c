@@ -1493,6 +1493,12 @@ static int compare_document_choices(const void *first, const void *second)
 	return order ? order : strcmp(left->app_id, right->app_id);
 }
 
+static bool bluetooth_powered(const struct fplinux_session *session)
+{
+	return session->bluetooth_power_status.available &&
+	       session->bluetooth_power_status.powered;
+}
+
 static void open_document(struct fplinux_session *session,
 			  struct process *origin,
 			  const struct fplinux_ui_session_message *message)
@@ -1529,7 +1535,7 @@ static void open_document(struct fplinux_session *session,
 		return;
 	}
 	if (message->type == FPLINUX_UI_SESSION_BLUETOOTH_SEND) {
-		if (!session->bluetooth_ready) {
+		if (!bluetooth_powered(session)) {
 			document_result(session, FPLINUX_UI_DOCUMENT_ERROR,
 					ENODEV);
 			return;
@@ -1592,14 +1598,19 @@ static void bluetooth_ready(struct fplinux_session *session,
 {
 	struct fplinux_ui_session_message ready = {
 		.type = FPLINUX_UI_SESSION_BLUETOOTH_READY,
-		.enabled = session->bluetooth_ready,
 	};
 
-	if (session->bluetooth && process && process->control_fd >= 0 &&
-	    !process->policy.closing &&
-	    (!strcmp(process->policy.app_id, FPLINUX_SESSION_SETTINGS) ||
-	     !strcmp(process->policy.app_id, FPLINUX_SESSION_FILES)))
-		fplinux_ui_session_send(process->control_fd, &ready);
+	if (!process || process->control_fd < 0 || process->policy.closing)
+		return;
+	if (!strcmp(process->policy.app_id, FPLINUX_SESSION_SETTINGS))
+		ready.enabled = bluetooth_powered(session) &&
+				!session->settings.bluetooth_receive_disabled &&
+				session->bluetooth_receive_ready;
+	else if (!strcmp(process->policy.app_id, FPLINUX_SESSION_FILES))
+		ready.enabled = bluetooth_powered(session);
+	else
+		return;
+	fplinux_ui_session_send(process->control_fd, &ready);
 }
 
 /* A single installed handler can be opened without a second selection. */
@@ -1647,17 +1658,23 @@ static void bluetooth_event(struct fplinux_session *session,
 			    const struct fplinux_session_bluetooth_event *event)
 {
 	struct fplinux_ui_bluetooth_prompt *prompt = &session->bluetooth_prompt;
-	bool old_ready = session->bluetooth_ready;
+	bool old_ready = session->bluetooth_receive_ready;
 
 	switch (event->state) {
 	case FPLINUX_SESSION_BLUETOOTH_READY:
-		session->bluetooth_ready = true;
+		session->bluetooth_receive_ready = true;
 		break;
 	case FPLINUX_SESSION_BLUETOOTH_OFF:
 	case FPLINUX_SESSION_BLUETOOTH_UNAVAILABLE:
 	case FPLINUX_SESSION_BLUETOOTH_BUSY:
-		session->bluetooth_ready = false;
+		session->bluetooth_receive_ready = false;
 		if (prompt->phase == FPLINUX_UI_BLUETOOTH_OFFER)
+			clear_bluetooth_prompt(session);
+		break;
+	case FPLINUX_SESSION_BLUETOOTH_STOPPED:
+		session->bluetooth_receive_ready = false;
+		if (prompt->phase == FPLINUX_UI_BLUETOOTH_OFFER ||
+		    prompt->phase == FPLINUX_UI_BLUETOOTH_RECEIVING)
 			clear_bluetooth_prompt(session);
 		break;
 	case FPLINUX_SESSION_BLUETOOTH_CLEARED:
@@ -1665,7 +1682,8 @@ static void bluetooth_event(struct fplinux_session *session,
 			clear_bluetooth_prompt(session);
 		break;
 	case FPLINUX_SESSION_BLUETOOTH_OFFER:
-		if (session->settings.bluetooth_receive_disabled) {
+		if (!bluetooth_powered(session) ||
+		    session->settings.bluetooth_receive_disabled) {
 			fplinux_session_bluetooth_decide(session->bluetooth,
 							 event->id, false);
 			break;
@@ -1716,12 +1734,9 @@ static void bluetooth_event(struct fplinux_session *session,
 		}
 		break;
 	}
-	if (old_ready != session->bluetooth_ready) {
+	if (old_ready != session->bluetooth_receive_ready)
 		bluetooth_ready(session,
 				task_for_id(session, FPLINUX_SESSION_SETTINGS));
-		bluetooth_ready(session,
-				task_for_id(session, FPLINUX_SESSION_FILES));
-	}
 }
 
 static void
@@ -1734,13 +1749,15 @@ bluetooth_receive_setting(struct fplinux_session *session,
 	bool enabled = setting->value.enabled;
 
 	if (set) {
-		if (!fplinux_session_bluetooth_set_receive(session->bluetooth,
-							   enabled)) {
+		if (!fplinux_session_bluetooth_configure(
+			    session->bluetooth, bluetooth_powered(session),
+			    enabled)) {
 			fplinux_session_setting_error(process, message,
 						      "unavailable");
 			return;
 		}
 		session->settings.bluetooth_receive_disabled = !enabled;
+		bluetooth_ready(session, process);
 		if (!enabled && session->bluetooth_prompt.phase ==
 					FPLINUX_UI_BLUETOOTH_OFFER) {
 			clear_bluetooth_prompt(session);
@@ -3294,6 +3311,15 @@ publish_bluetooth_power(struct fplinux_session *session,
 	bluetooth_power_reply(&session->launcher, status, 0);
 	bluetooth_power_reply(task_for_id(session, FPLINUX_SESSION_SETTINGS),
 			      status, 0);
+	if ((old.available && old.powered) != bluetooth_powered(session)) {
+		fplinux_session_bluetooth_configure(
+			session->bluetooth, bluetooth_powered(session),
+			!session->settings.bluetooth_receive_disabled);
+		bluetooth_ready(session,
+				task_for_id(session, FPLINUX_SESSION_SETTINGS));
+		bluetooth_ready(session,
+				task_for_id(session, FPLINUX_SESSION_FILES));
+	}
 }
 
 static void
@@ -5306,26 +5332,17 @@ void fplinux_session_dispatch(struct fplinux_session *session)
 		    events[event].data.fd ==
 			    fplinux_session_bluetooth_fd(session->bluetooth)) {
 			struct fplinux_session_bluetooth_event incoming;
+			bool received = false;
 
 			while (fplinux_session_bluetooth_receive(
-				session->bluetooth, &incoming))
+				session->bluetooth, &incoming)) {
 				bluetooth_event(session, &incoming);
-			if ((events[event].events & (EPOLLHUP | EPOLLERR)) ||
-			    fplinux_session_bluetooth_fd(session->bluetooth) <
-				    0) {
-				bluetooth_event(
-					session,
-					&(struct fplinux_session_bluetooth_event){
-						.state =
-							FPLINUX_SESSION_BLUETOOTH_UNAVAILABLE,
-					});
-				clear_bluetooth_prompt(session);
-				fplinux_session_bluetooth_destroy(
-					session->bluetooth);
-				session->bluetooth = NULL;
+				received = true;
 			}
-			send_active(session);
-			changed(session);
+			if (received) {
+				send_active(session);
+				changed(session);
+			}
 		}
 	}
 	read(session->timer_fd, &ticks, sizeof(ticks));
@@ -5518,14 +5535,16 @@ fplinux_session_create(const struct fplinux_session_options *options)
 			fplinux_session_now_ms(session));
 	session->bluetooth_power_status =
 		fplinux_session_bluetooth_power_state(session->bluetooth_power);
-	session->bluetooth = fplinux_session_bluetooth_create(
-		options, !session->settings.bluetooth_receive_disabled);
+	session->bluetooth = fplinux_session_bluetooth_create(options);
 	if (session->bluetooth &&
 	    !add_fd(session,
 		    fplinux_session_bluetooth_fd(session->bluetooth))) {
 		fplinux_session_bluetooth_destroy(session->bluetooth);
 		session->bluetooth = NULL;
 	}
+	fplinux_session_bluetooth_configure(
+		session->bluetooth, bluetooth_powered(session),
+		!session->settings.bluetooth_receive_disabled);
 	if (options->vibrate)
 		session->has_vibrator = true;
 	else if (options->input_dir) {

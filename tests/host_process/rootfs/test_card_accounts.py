@@ -28,7 +28,7 @@ def test_account_creation_keeps_the_shared_home_identity(
     tmp_path: Path, setup: str, *, dbus: bool
 ) -> None:
     install_shell(tmp_path)
-    for applet in ("addgroup", "adduser", "grep", "id"):
+    for applet in ("addgroup", "adduser", "chmod", "chown", "grep", "id", "stat"):
         (tmp_path / "bin" / applet).symlink_to("../libexec/busybox")
     devices = tmp_path / "etc" / "init.d"
     devices.mkdir(parents=True)
@@ -40,10 +40,13 @@ def test_account_creation_keeps_the_shared_home_identity(
     (tmp_path / "dev" / "null").touch()
     libexec = tmp_path / "usr" / "libexec" / "fplinux"
     libexec.mkdir(parents=True)
+    launcher = libexec.parent / "dbus-daemon-launch-helper"
     if dbus:
         daemon = tmp_path / "usr/bin/dbus-daemon"
         daemon.parent.mkdir()
         daemon.touch(mode=0o755)
+        launcher.touch()
+        launcher.chmod(0o4750)
 
     aports = ROOT / "alpine" / "aports"
     shutil.copyfile(aports / "fplinux-base" / "fplinux-accounts", libexec / "accounts")
@@ -79,3 +82,7 @@ def test_account_creation_keeps_the_shared_home_identity(
         assert bus_name == "messagebus"
         passwd = (account_files / "passwd").read_text().splitlines()
         assert sum(line.startswith("messagebus:") for line in passwd) == 1
+        permissions = launcher.stat()
+        assert permissions.st_uid == 0
+        assert permissions.st_gid == int(bus_group)
+        assert permissions.st_mode & 0o7777 == 0o4750

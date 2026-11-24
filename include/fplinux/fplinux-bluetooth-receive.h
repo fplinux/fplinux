@@ -14,6 +14,8 @@
 #define FPLINUX_BLUETOOTH_RECEIVE_LISTENER_FD 4
 #define FPLINUX_BLUETOOTH_RECEIVE_WORKER "--session-receive"
 #define FPLINUX_BLUETOOTH_RECEIVE_PATH_BYTES 4096
+#define FPLINUX_BLUETOOTH_RECEIVE_LEASE_GRANTED 'G'
+#define FPLINUX_BLUETOOTH_RECEIVE_LEASE_BUSY 'B'
 
 enum fplinux_session_bluetooth_state {
 	FPLINUX_SESSION_BLUETOOTH_READY,
@@ -25,6 +27,7 @@ enum fplinux_session_bluetooth_state {
 	FPLINUX_SESSION_BLUETOOTH_COMPLETE,
 	FPLINUX_SESSION_BLUETOOTH_FAILED,
 	FPLINUX_SESSION_BLUETOOTH_CLEARED,
+	FPLINUX_SESSION_BLUETOOTH_STOPPED,
 };
 
 struct fplinux_session_bluetooth_event {
@@ -41,6 +44,8 @@ struct fplinux_session_bluetooth_event {
 struct fplinux_bluetooth_receive_decision {
 	/* Zero sets whether to offer new files to the user. */
 	uint32_t id;
+	/* The first decision carries the last offer ID across worker restarts. */
+	uint32_t previous_id;
 	bool accept;
 };
 

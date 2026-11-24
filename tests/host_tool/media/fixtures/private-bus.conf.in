@@ -3,6 +3,7 @@
 <busconfig>
   <type>session</type>
   <listen>unix:dir={directory}</listen>
+  <servicedir>{directory}/services</servicedir>
   <policy context="default">
     <allow send_destination="*" eavesdrop="true"/>
     <allow eavesdrop="true"/>

@@ -215,9 +215,13 @@ def _verify_alpine_rootfs(
             "/usr/bin/bluetoothctl",
             "/usr/share/dbus-1/system.d/bluetooth.conf",
             "/usr/share/dbus-1/system.d/obex.conf",
+            "/usr/share/dbus-1/system-services/org.bluez.obex.service",
         ):
             _require_apk_owner(root, path, "fplinux-bluez")
         _require_apk_owner(root, "/usr/lib/libfplinux-bluez-glib-2.0.so.0", "fplinux-bluez-glib")
+        _require_apk_owner(
+            root, "/usr/libexec/dbus-daemon-launch-helper", "dbus-daemon-launch-helper"
+        )
     if "fplinux-alsa-lib" in packages:
         _require_apk_owner(root, "/usr/lib/libasound.so.2", "fplinux-alsa-lib")
     if "fplinux-apk-tools" in packages:

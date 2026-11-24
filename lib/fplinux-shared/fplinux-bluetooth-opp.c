@@ -323,6 +323,8 @@ static DBusHandlerResult monitor(DBusConnection *connection,
 {
 	(void)connection;
 	struct operation *operation = data;
+	if (operation->owner[0] == '\0')
+		return DBUS_HANDLER_RESULT_NOT_YET_HANDLED;
 	if (dbus_message_is_signal(message, DBUS_INTERFACE_DBUS,
 				   "NameOwnerChanged") &&
 	    dbus_message_has_sender(message, DBUS_SERVICE_DBUS)) {
@@ -387,41 +389,15 @@ static bool open_bus(struct operation *operation)
 		dbus_error_free(&error);
 		return false;
 	}
-	DBusMessage *message = dbus_message_new_method_call(DBUS_SERVICE_DBUS,
-							    DBUS_PATH_DBUS,
-							    DBUS_INTERFACE_DBUS,
-							    "GetNameOwner");
-	const char *name = OBEX_NAME;
-	if (message != NULL &&
-	    !dbus_message_append_args(message, DBUS_TYPE_STRING, &name,
-				      DBUS_TYPE_INVALID)) {
-		dbus_message_unref(message);
-		message = NULL;
-	}
-	DBusMessage *reply = call(operation, message, false);
-	if (reply == NULL)
-		return false;
-	const char *owner;
-	bool valid = dbus_message_get_args(reply, NULL, DBUS_TYPE_STRING,
-					   &owner, DBUS_TYPE_INVALID);
-	if (valid)
-		valid = snprintf(operation->owner, sizeof(operation->owner),
-				 "%s", owner) < (int)sizeof(operation->owner);
-	dbus_message_unref(reply);
-	if (!valid) {
-		fail(operation, EPROTO, "invalid OBEX owner reply");
-		return false;
-	}
 	static const char *rules[] = {
 		"type='signal',sender='org.bluez.obex',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',arg0='org.bluez.obex.Transfer1'",
 		"type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez.obex'",
 	};
 	for (size_t index = 0; index < sizeof(rules) / sizeof(rules[0]);
 	     ++index) {
-		message = dbus_message_new_method_call(DBUS_SERVICE_DBUS,
-						       DBUS_PATH_DBUS,
-						       DBUS_INTERFACE_DBUS,
-						       "AddMatch");
+		DBusMessage *message = dbus_message_new_method_call(
+			DBUS_SERVICE_DBUS, DBUS_PATH_DBUS, DBUS_INTERFACE_DBUS,
+			"AddMatch");
 		if (message != NULL &&
 		    !dbus_message_append_args(message, DBUS_TYPE_STRING,
 					      &rules[index],
@@ -429,7 +405,7 @@ static bool open_bus(struct operation *operation)
 			dbus_message_unref(message);
 			message = NULL;
 		}
-		reply = call(operation, message, false);
+		DBusMessage *reply = call(operation, message, false);
 		if (reply == NULL)
 			return false;
 		dbus_message_unref(reply);
@@ -442,6 +418,25 @@ static bool open_bus(struct operation *operation)
 	}
 	operation->monitor_installed = true;
 	return true;
+}
+
+static DBusMessage *call_initial(struct operation *operation,
+				 DBusMessage *message)
+{
+	/* The first request activates the service and pins its reply sender. */
+	DBusMessage *reply = call(operation, message, false);
+	if (reply == NULL)
+		return NULL;
+	const char *owner = dbus_message_get_sender(reply);
+	bool valid = owner != NULL && owner[0] == ':' &&
+		     snprintf(operation->owner, sizeof(operation->owner), "%s",
+			      owner) < (int)sizeof(operation->owner);
+	if (!valid) {
+		dbus_message_unref(reply);
+		fail(operation, EPROTO, "invalid OBEX owner reply");
+		return NULL;
+	}
+	return reply;
 }
 
 static void close_bus(struct operation *operation)
@@ -589,7 +584,7 @@ int fplinux_bluetooth_opp_send(
 		dbus_message_unref(message);
 		message = NULL;
 	}
-	DBusMessage *reply = call(&operation, message, false);
+	DBusMessage *reply = call_initial(&operation, message);
 	if (reply == NULL)
 		goto out;
 	const char *path;
@@ -1097,7 +1092,7 @@ static bool agent_method(struct receiver *receiver, const char *member,
 		cleanup_call(&receiver->operation, message);
 		return true;
 	}
-	DBusMessage *reply = call(&receiver->operation, message, false);
+	DBusMessage *reply = call_initial(&receiver->operation, message);
 	if (reply == NULL)
 		return false;
 	dbus_message_unref(reply);

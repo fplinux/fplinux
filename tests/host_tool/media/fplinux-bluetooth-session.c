@@ -3,6 +3,7 @@
 #include <inttypes.h>
 #include <poll.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 
 #include "session-bluetooth.h"
@@ -40,13 +41,16 @@ static void print_event(const struct fplinux_session_bluetooth_event *event)
 	case FPLINUX_SESSION_BLUETOOTH_CLEARED:
 		printf("cleared %" PRIu32 "\n", event->id);
 		break;
+	case FPLINUX_SESSION_BLUETOOTH_STOPPED:
+		puts("stopped");
+		break;
 	}
 	fflush(stdout);
 }
 
 int main(int argc, char **argv)
 {
-	if (argc != 2)
+	if (argc != 4)
 		return 2;
 	setvbuf(stdin, NULL, _IONBF, 0);
 	struct fplinux_session_options options = {
@@ -55,9 +59,17 @@ int main(int argc, char **argv)
 		.app_gid = getgid(),
 	};
 	struct fplinux_session_bluetooth *bluetooth =
-		fplinux_session_bluetooth_create(&options, true);
+		fplinux_session_bluetooth_create(&options);
 	if (bluetooth == NULL)
 		return 2;
+	bool powered = !strcmp(argv[2], "1");
+	bool receive = !strcmp(argv[3], "1");
+	if (!fplinux_session_bluetooth_configure(bluetooth, powered, receive)) {
+		fplinux_session_bluetooth_destroy(bluetooth);
+		return 2;
+	}
+	puts("listening");
+	fflush(stdout);
 	struct pollfd descriptors[] = {
 		{ .fd = STDIN_FILENO, .events = POLLIN },
 		{ .fd = fplinux_session_bluetooth_fd(bluetooth),
@@ -71,19 +83,34 @@ int main(int argc, char **argv)
 			int accept;
 			if (!fgets(line, sizeof(line), stdin))
 				break;
+			if (sscanf(line, "power %d", &accept) == 1) {
+				powered = accept;
+				if (!fplinux_session_bluetooth_configure(
+					    bluetooth, powered, receive)) {
+					status = 2;
+					break;
+				}
+				printf("power %d\n", accept);
+				fflush(stdout);
+				continue;
+			}
 			if (sscanf(line, "%" SCNu32 " %d", &id, &accept) != 2) {
 				status = 2;
 				break;
 			}
-			bool sent = id ? fplinux_session_bluetooth_decide(
-						 bluetooth, id, accept) :
-					 fplinux_session_bluetooth_set_receive(
-						 bluetooth, accept);
-			if (!sent) {
-				status = 2;
-				break;
-			}
-			if (!id) {
+			if (id) {
+				if (!fplinux_session_bluetooth_decide(
+					    bluetooth, id, accept)) {
+					status = 2;
+					break;
+				}
+			} else {
+				receive = accept;
+				if (!fplinux_session_bluetooth_configure(
+					    bluetooth, powered, receive)) {
+					status = 2;
+					break;
+				}
 				printf("receive %d\n", accept);
 				fflush(stdout);
 			}
@@ -93,10 +120,6 @@ int main(int argc, char **argv)
 			while (fplinux_session_bluetooth_receive(bluetooth,
 								 &event))
 				print_event(&event);
-			if (fplinux_session_bluetooth_fd(bluetooth) < 0) {
-				status = 2;
-				break;
-			}
 		}
 	}
 	fplinux_session_bluetooth_destroy(bluetooth);
