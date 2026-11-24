@@ -12,9 +12,6 @@ from tests import ROOT
 from tests.host_tool.media.decoder_fixtures import (
     media_decoder_args as media_decoder_args,  # noqa: PLC0414 -- pytest fixture dependency.
 )
-from tests.host_tool.media.decoder_fixtures import (
-    native_mpg123 as native_mpg123,  # noqa: PLC0414 -- pytest fixture dependency.
-)
 from tests.host_tool.media.test_midi_render import (
     native_midi as native_midi,  # noqa: PLC0414 -- pytest fixture dependency.
 )

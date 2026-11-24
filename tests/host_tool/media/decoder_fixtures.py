@@ -6,28 +6,11 @@ from __future__ import annotations
 import base64
 import shlex
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import pytest
 
 from tests import ROOT
-from tests.c_harness import c_build_directory
 from tests.process import run_process
-
-if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-
-@pytest.fixture(scope="module")
-def native_mpg123(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    with c_build_directory(tmp_path_factory, "native-mpg123") as directory:
-        run_process(
-            ["sh", str(Path(__file__).with_name("build-media-decoder.sh")), str(directory)],
-            name="build the pinned native MP3 decoder",
-            timeout=180,
-            check=True,
-        )
-        yield directory / "source"
 
 
 @pytest.fixture(scope="module")

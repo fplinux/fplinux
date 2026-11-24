@@ -63,6 +63,24 @@ def shared_build_directory(
 
 
 @pytest.fixture(scope="session")
+def native_mpg123(
+    request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[Path]:
+    """Build the pinned MP3 decoder once for native playback consumers."""
+
+    def build(directory: Path) -> None:
+        run_process(
+            ["sh", str(ROOT / "tests/host_tool/media/build-media-decoder.sh"), str(directory)],
+            name="build the pinned native MP3 decoder",
+            timeout=180,
+            check=True,
+        )
+
+    with shared_build_directory(request, tmp_path_factory, "native-mpg123", build) as directory:
+        yield directory / "source"
+
+
+@pytest.fixture(scope="session")
 def lvgl_library(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
 ) -> Iterator[tuple[Path, Path]]:

@@ -4,44 +4,47 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 
 from tests import ROOT
+from tests.c_harness import c_build_directory, compile_c
 from tests.process import run_process
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
-@pytest.fixture
-def preferences_executable(tmp_path: Path) -> Path:
-    executable = tmp_path / "preferences"
-    run_process(
-        [
-            "cc",
-            "-std=c11",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-I",
-            str(ROOT / "include/fplinux"),
-            str(Path(__file__).with_name("fplinux-ui-prefs.c")),
-            str(ROOT / "lib/fplinux/fplinux-ui-prefs.c"),
-            str(ROOT / "lib/fplinux/fplinux-utf8.c"),
-            "-Wl,--wrap=fsync",
-            "-Wl,--wrap=mkdir",
-            "-Wl,--wrap=fchmod",
-            "-Wl,--wrap=mkostemp",
-            "-Wl,--wrap=fflush",
-            "-Wl,--wrap=fclose",
-            "-Wl,--wrap=rename",
-            "-Wl,--wrap=fopen",
-            "-o",
-            str(executable),
-        ],
-        name="compile UI preferences harness",
-        timeout=30,
-        check=True,
-    )
-    return executable
+
+@pytest.fixture(scope="module")
+def preferences_executable(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """Reuse the linked peer while each run owns a separate preferences directory."""
+    with c_build_directory(tmp_path_factory, "ui-preferences") as directory:
+        executable = directory / "preferences"
+        compile_c(
+            executable,
+            [
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                str(ROOT / "include/fplinux"),
+                str(Path(__file__).with_name("fplinux-ui-prefs.c")),
+                str(ROOT / "lib/fplinux/fplinux-ui-prefs.c"),
+                str(ROOT / "lib/fplinux/fplinux-utf8.c"),
+                "-Wl,--wrap=fsync",
+                "-Wl,--wrap=mkdir",
+                "-Wl,--wrap=fchmod",
+                "-Wl,--wrap=mkostemp",
+                "-Wl,--wrap=fflush",
+                "-Wl,--wrap=fclose",
+                "-Wl,--wrap=rename",
+                "-Wl,--wrap=fopen",
+            ],
+            name="compile UI preferences harness",
+        )
+        yield executable
 
 
 def test_preferences_round_trip_validation_and_durable_save(
