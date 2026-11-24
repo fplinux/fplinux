@@ -241,14 +241,6 @@
     "status": "untested",
     "note": "Physical Bluetooth headsets have not been tested."
   },
-  "bluetooth-keyboard": {
-    "status": "untested",
-    "note": "Physical Bluetooth keyboard input has not been tested."
-  },
-  "bluetooth-mouse": {
-    "status": "untested",
-    "note": "Physical Bluetooth mouse input has not been tested."
-  },
   "mobile-calls": {
     "stock": "available",
     "status": "unsupported",

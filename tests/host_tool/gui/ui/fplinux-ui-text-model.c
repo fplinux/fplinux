@@ -42,25 +42,6 @@ static void hold(struct fplinux_ui_text_model *model, unsigned int code,
 	phone(model, code, false, time + 500);
 }
 
-static enum fplinux_ui_text_model_result
-keyboard(struct fplinux_ui_text_model *model, unsigned int code,
-	 const char *text, bool shortcut)
-{
-	struct fplinux_ui_text_model_key key = {
-		.keyboard = true,
-		.code = code,
-		.pressed = true,
-		.shortcut = shortcut,
-		.text = text,
-	};
-	enum fplinux_ui_text_model_result result =
-		fplinux_ui_text_model_key(model, &key, 0);
-
-	key.pressed = false;
-	fplinux_ui_text_model_key(model, &key, 0);
-	return result;
-}
-
 static void shows(const struct fplinux_ui_text_model *model,
 		  const char *display, size_t caret)
 {
@@ -434,9 +415,6 @@ static void verify_character_limit_and_counter(void)
 	tap(&model, KEY_NUMERIC_3, 1100);
 	shows(&model, "аба", 3);
 	assert(!pending_at(&model, 3));
-	assert(keyboard(&model, KEY_Z, "z", false) ==
-	       FPLINUX_UI_TEXT_MODEL_CONSUMED);
-	shows(&model, "аба", 3);
 	/* A deletion frees one character. */
 	tap(&model, KEY_F14, 1200);
 	hold(&model, KEY_NUMERIC_STAR, 1300);
@@ -503,14 +481,6 @@ static void verify_symbol_picker(void)
 	assert(!model.input.picker_open);
 	shows(&model, "a(`^", 4);
 
-	/* Keyboard Enter inserts; other keyboard input closes and applies. */
-	tap(&model, KEY_NUMERIC_STAR, 300);
-	keyboard(&model, KEY_RIGHT, "", false);
-	keyboard(&model, KEY_ENTER, "\r", false);
-	tap(&model, KEY_NUMERIC_STAR, 310);
-	keyboard(&model, KEY_Q, "q", false);
-	assert(!model.input.picker_open);
-	shows(&model, "a(`^,q", 6);
 	fplinux_ui_text_model_cleanup(&model);
 }
 
@@ -615,10 +585,6 @@ static void verify_read_only(void)
 		KEY_UP,
 		KEY_DOWN,
 	};
-	static const unsigned int keyboard_codes[] = {
-		KEY_BACKSPACE, KEY_DELETE, KEY_LEFT, KEY_RIGHT, KEY_UP,
-		KEY_DOWN,      KEY_HOME,   KEY_END,  KEY_ENTER, KEY_ESC,
-	};
 	struct fplinux_ui_text_model model;
 	unsigned int revision;
 	uint64_t deadline;
@@ -649,15 +615,6 @@ static void verify_read_only(void)
 		assert(phone(&model, phone_codes[index], false, 2000) ==
 		       FPLINUX_UI_TEXT_MODEL_IGNORED);
 	}
-	for (size_t index = 0;
-	     index < sizeof(keyboard_codes) / sizeof(keyboard_codes[0]);
-	     ++index)
-		assert(keyboard(&model, keyboard_codes[index], "", false) ==
-		       FPLINUX_UI_TEXT_MODEL_IGNORED);
-	assert(keyboard(&model, KEY_X, "x", false) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
-	assert(keyboard(&model, KEY_2, "2", false) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
 	fplinux_ui_text_model_tick(&model, 5000);
 	assert(model.revision == revision);
 	shows(&model, "aba", 3);
@@ -711,8 +668,6 @@ static void verify_read_only(void)
 	       FPLINUX_UI_TEXT_MODEL_IGNORED);
 	assert(phone(&model, KEY_OK, true, 20) ==
 	       FPLINUX_UI_TEXT_MODEL_IGNORED);
-	assert(keyboard(&model, KEY_ENTER, "\r", false) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
 	shows(&model, "one\ntwo", 7);
 	fplinux_ui_text_model_cleanup(&model);
 
@@ -727,113 +682,6 @@ static void verify_read_only(void)
 	shows(&model, "-42", 3);
 	fplinux_ui_text_model_status(&model, status, sizeof(status));
 	assert(!strcmp(status, ""));
-	fplinux_ui_text_model_cleanup(&model);
-}
-
-static void verify_external_keyboard(void)
-{
-	struct fplinux_ui_text_model model;
-
-	init(&model, false, 0, SENTENCE);
-	keyboard(&model, KEY_G, "П", false);
-	keyboard(&model, KEY_H, "р", false);
-	keyboard(&model, KEY_J, "и", false);
-	shows(&model, "При", 3);
-	assert(keyboard(&model, KEY_LEFT, "", false) ==
-	       FPLINUX_UI_TEXT_MODEL_CONSUMED);
-	keyboard(&model, KEY_BACKSPACE, "\b", false);
-	shows(&model, "Пи", 1);
-	keyboard(&model, KEY_DELETE, "\177", false);
-	shows(&model, "П", 1);
-	keyboard(&model, KEY_HOME, "", false);
-	shows(&model, "П", 0);
-	keyboard(&model, KEY_END, "", false);
-	shows(&model, "П", 1);
-	assert(keyboard(&model, KEY_C, "c", true) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
-	assert(keyboard(&model, KEY_ESC, "\033", false) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
-	assert(keyboard(&model, KEY_ENTER, "\r", false) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
-	assert(keyboard(&model, KEY_UP, "", false) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
-	/* A keyboard key commits a pending multi-tap character first. */
-	taps(&model, KEY_NUMERIC_2, 2, 0);
-	keyboard(&model, KEY_X, "x", false);
-	shows(&model, "Пbx", 3);
-	keyboard(&model, KEY_BACKSPACE, "\b", false);
-	keyboard(&model, KEY_BACKSPACE, "\b", false);
-	keyboard(&model, KEY_BACKSPACE, "\b", false);
-	assert(keyboard(&model, KEY_BACKSPACE, "\b", false) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
-	fplinux_ui_text_model_cleanup(&model);
-}
-
-static void verify_keyboard_shortcuts(void)
-{
-	static const unsigned int codes[] = {
-		KEY_BACKSPACE, KEY_DELETE,  KEY_LEFT, KEY_RIGHT,
-		KEY_HOME,      KEY_END,	    KEY_UP,   KEY_DOWN,
-		KEY_ENTER,     KEY_KPENTER, KEY_ESC,  KEY_A,
-	};
-	struct fplinux_ui_text_model model;
-	struct fplinux_ui_text_model_key key = {
-		.keyboard = true,
-		.shortcut = true,
-		.text = "a",
-	};
-	unsigned int revision;
-	unsigned int picker_index;
-
-	init(&model, true, 0, LOWER);
-	assert(fplinux_ui_text_model_set_text(&model, "ab\ncd"));
-	fplinux_ui_text_model_set_caret(&model, 1);
-	revision = model.revision;
-	for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); ++i) {
-		key.code = codes[i];
-		key.pressed = true;
-		assert(fplinux_ui_text_model_key(&model, &key, 0) ==
-		       FPLINUX_UI_TEXT_MODEL_IGNORED);
-		key.pressed = false;
-		assert(fplinux_ui_text_model_key(&model, &key, 1) ==
-		       FPLINUX_UI_TEXT_MODEL_IGNORED);
-		shows(&model, "ab\ncd", 1);
-		assert(model.revision == revision);
-	}
-	/* A shortcut neither commits multi-tap nor changes a visible picker. */
-	assert(fplinux_ui_text_model_set_text(&model, ""));
-	tap(&model, KEY_NUMERIC_2, 10);
-	revision = model.revision;
-	assert(keyboard(&model, KEY_A, "a", true) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
-	assert(pending_at(&model, 0));
-	assert(model.revision == revision);
-	tap(&model, KEY_NUMERIC_STAR, 20);
-	picker_index = model.input.picker_index;
-	revision = model.revision;
-	for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); ++i) {
-		assert(keyboard(&model, codes[i], "a", true) ==
-		       FPLINUX_UI_TEXT_MODEL_IGNORED);
-		assert(model.input.picker_open);
-		assert(model.input.picker_index == picker_index);
-		assert(model.revision == revision);
-		shows(&model, "a", 1);
-	}
-	fplinux_ui_text_model_cancel_picker(&model);
-	/* Modifiers can change between a consumed press and its release. */
-	key.code = KEY_BACKSPACE;
-	key.shortcut = false;
-	key.pressed = true;
-	assert(fplinux_ui_text_model_key(&model, &key, 30) ==
-	       FPLINUX_UI_TEXT_MODEL_CONSUMED);
-	key.shortcut = true;
-	assert(fplinux_ui_text_model_key(&model, &key, 31) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
-	key.pressed = false;
-	assert(fplinux_ui_text_model_key(&model, &key, 32) ==
-	       FPLINUX_UI_TEXT_MODEL_CONSUMED);
-	assert(fplinux_ui_text_model_key(&model, &key, 33) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
 	fplinux_ui_text_model_cleanup(&model);
 }
 
@@ -868,10 +716,9 @@ static void verify_single_and_multiple_lines(void)
 	       FPLINUX_UI_TEXT_MODEL_IGNORED);
 	assert(phone(&model, KEY_DOWN, true, 40) ==
 	       FPLINUX_UI_TEXT_MODEL_LINE_DOWN);
-	keyboard(&model, KEY_ENTER, "\r", false);
+	tap(&model, KEY_OK, 50);
 	shows(&model, "A\nA\n", 4);
 	fplinux_ui_text_model_set_caret(&model, 1);
-	keyboard(&model, KEY_END, "", false);
 	shows(&model, "A\nA\n", 1);
 	fplinux_ui_text_model_set_caret(&model, 99);
 	shows(&model, "A\nA\n", 4);
@@ -976,14 +823,9 @@ static void verify_numeric_minus(void)
 	fplinux_ui_text_model_tick(&model, 700);
 	phone(&model, KEY_NUMERIC_3, false, 800);
 	shows(&model, "-7312", 3);
-	/* The keyboard types digits and toggles the minus with -. */
-	keyboard(&model, KEY_MINUS, "-", false);
+	tap(&model, KEY_NUMERIC_STAR, 900);
 	shows(&model, "7312", 2);
-	assert(keyboard(&model, KEY_A, "a", false) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
-	assert(keyboard(&model, KEY_DOT, ".", false) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
-	keyboard(&model, KEY_9, "9", false);
+	tap(&model, KEY_NUMERIC_9, 910);
 	shows(&model, "73912", 3);
 
 	errno = 0;
@@ -1084,15 +926,11 @@ static void verify_decimal_separator(void)
 	assert(!fplinux_ui_text_model_set_text(&model, "1,2.3"));
 	assert(!fplinux_ui_text_model_set_text(&model, "1e3"));
 
-	/* The keyboard types either separator once, and the minus. */
 	assert(fplinux_ui_text_model_set_text(&model, "7"));
-	keyboard(&model, KEY_DOT, ".", false);
-	keyboard(&model, KEY_COMMA, ",", false);
-	keyboard(&model, KEY_2, "2", false);
-	keyboard(&model, KEY_MINUS, "-", false);
+	tap(&model, KEY_NUMERIC_STAR, 5100);
+	tap(&model, KEY_NUMERIC_2, 5110);
+	tap(&model, KEY_NUMERIC_STAR, 5120);
 	shows(&model, "-7,2", 4);
-	assert(keyboard(&model, KEY_SPACE, " ", false) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
 
 	/* Another separator converts the text. */
 	assert(fplinux_ui_text_model_set_type(
@@ -1155,11 +993,7 @@ static void verify_phone_keys(void)
 	init(&model, false, 3, SENTENCE);
 	assert(fplinux_ui_text_model_set_type(
 		&model, FPLINUX_UI_TEXT_MODEL_PHONE, '.'));
-	keyboard(&model, KEY_EQUAL, "+", false);
-	keyboard(&model, KEY_P, "P", false);
-	assert(keyboard(&model, KEY_X, "x", false) ==
-	       FPLINUX_UI_TEXT_MODEL_IGNORED);
-	keyboard(&model, KEY_W, "w", false);
+	assert(fplinux_ui_text_model_set_text(&model, "+pw"));
 	shows(&model, "+pw", 3);
 	tap(&model, KEY_NUMERIC_STAR, 0);
 	shows(&model, "+pw", 3);
@@ -1205,10 +1039,6 @@ static void verify_number_and_phone_lines(void)
 		       FPLINUX_UI_TEXT_MODEL_IGNORED);
 		assert(phone(&model, KEY_OK, false, 21) ==
 		       FPLINUX_UI_TEXT_MODEL_IGNORED);
-		assert(keyboard(&model, KEY_ENTER, "\r", false) ==
-		       FPLINUX_UI_TEXT_MODEL_IGNORED);
-		assert(keyboard(&model, KEY_KPENTER, "\r", false) ==
-		       FPLINUX_UI_TEXT_MODEL_IGNORED);
 		shows(&model, "12", 2);
 		fplinux_ui_text_model_cleanup(&model);
 	}
@@ -1235,8 +1065,7 @@ static void verify_number_and_phone_lines(void)
 	assert(phone(&model, KEY_OK, true, 10) ==
 	       FPLINUX_UI_TEXT_MODEL_CONSUMED);
 	phone(&model, KEY_OK, false, 11);
-	assert(keyboard(&model, KEY_KPENTER, "\r", false) ==
-	       FPLINUX_UI_TEXT_MODEL_CONSUMED);
+	tap(&model, KEY_OK, 20);
 	shows(&model, "a\n\n", 3);
 	fplinux_ui_text_model_set_read_only(&model, true);
 	assert(!fplinux_ui_text_model_takes_newline(&model));
@@ -1285,11 +1114,13 @@ static void verify_password_masking(void)
 	tap(&model, KEY_NUMERIC_9, 2700);
 	shows_view(&model, "awe", "•w•");
 	assert(pending_at(&model, 1));
-	keyboard(&model, KEY_X, "X", false);
-	shows_view(&model, "awXe", "••••");
-	shows(&model, "awXe", 3);
+	tap(&model, KEY_RIGHT, 2710);
+	taps(&model, KEY_NUMERIC_9, 2, 2720);
+	tap(&model, KEY_RIGHT, 2750);
+	shows_view(&model, "awxe", "••••");
+	shows(&model, "awxe", 3);
 	fplinux_ui_text_model_set_password(&model, false);
-	shows_view(&model, "awXe", "awXe");
+	shows_view(&model, "awxe", "awxe");
 	fplinux_ui_text_model_cleanup(&model);
 
 	/* A PIN: NUMERIC with PASSWORD masks digits at once. */
@@ -1615,8 +1446,6 @@ int main(int argc, char **argv)
 	verify_failed_picker_view();
 	verify_picker_columns();
 	verify_read_only();
-	verify_external_keyboard();
-	verify_keyboard_shortcuts();
 	verify_single_and_multiple_lines();
 	verify_caret_moves_by_character();
 	verify_focus_and_revisions();

@@ -113,12 +113,6 @@ def test_hidden_or_covered_terminal_preserves_shell_and_pauses_phone_input(
     _run_application(terminal_app, scenario)
 
 
-def test_keyboard_function_keys_are_shell_input_and_modifiers_keep_phone_preedit(
-    terminal_app: Path,
-) -> None:
-    _run_application(terminal_app, "keyboard")
-
-
 def test_shared_symbol_picker_and_clear_consume_commands_and_receive_releases(
     terminal_app: Path,
 ) -> None:
@@ -148,7 +142,7 @@ def test_input_cancellation_preserves_text_and_discards_only_phone_hold_gestures
 
 
 @pytest.mark.parametrize("scenario", ["backpressure", "backpressure-hidden"])
-def test_shell_backpressure_drains_keyboard_text_before_enter_without_timer(
+def test_shell_backpressure_drains_keypad_input_before_enter_without_timer(
     terminal_app: Path, scenario: str
 ) -> None:
     _run_application(terminal_app, scenario)

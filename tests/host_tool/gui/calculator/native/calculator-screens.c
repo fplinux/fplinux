@@ -454,9 +454,7 @@ static void start(struct capture *capture, char **argv, const char *initial,
 	assert(fplinux_ui_session_send(capture->session, &config));
 	wait_number(capture, initial);
 	wait_legends(capture, left, centre, right);
-	assert(capture->peer.keyboards[0].keyboard &&
-	       capture->peer.keyboards[1].keyboard);
-	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
+	assert(capture->peer.keyboards[1].keyboard);
 	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[1]);
 }
 
@@ -810,7 +808,7 @@ static void activation_preserves_calculation(struct capture *capture,
 	menu = malloc(bytes);
 	assert(calculation && menu);
 	memcpy(calculation, capture->peer.pixels, bytes);
-	press(capture, 0, KEY_COMPOSE, NULL);
+	press(capture, 1, KEY_F13, NULL);
 	wait_legends(capture, "", "Select", "Back");
 	redraw(capture);
 	memcpy(menu, capture->peer.pixels, bytes);
@@ -885,12 +883,12 @@ int main(int argc, char **argv)
 	press(&capture, 1, KEY_F14, "0");
 	wait_legends(&capture, "", "", "Back");
 	capture_number_limit(&capture);
-	press(&capture, 0, KEY_1, "1");
-	press(&capture, 0, KEY_COMMA, "1.");
-	press(&capture, 0, KEY_5, "1.5");
-	press(&capture, 0, KEY_X, NULL);
-	press(&capture, 0, KEY_2, "2");
-	press(&capture, 0, KEY_ENTER, "3");
+	press(&capture, 1, KEY_NUMERIC_1, "1");
+	press(&capture, 1, KEY_NUMERIC_STAR, "1.");
+	press(&capture, 1, KEY_NUMERIC_5, "1.5");
+	press(&capture, 1, KEY_LEFT, NULL);
+	press(&capture, 1, KEY_NUMERIC_2, "2");
+	press(&capture, 1, KEY_OK, "3");
 	wait_legends(&capture, "Back", "", "Reset");
 	press(&capture, 1, KEY_F14, "0");
 	press(&capture, 1, KEY_NUMERIC_8, "8");
@@ -904,7 +902,7 @@ int main(int argc, char **argv)
 	reset_from_options(&capture);
 	press(&capture, 1, KEY_NUMERIC_1, "1");
 	press(&capture, 1, KEY_NUMERIC_2, "12");
-	press(&capture, 0, KEY_COMPOSE, NULL);
+	press(&capture, 1, KEY_F13, NULL);
 	wait_legends(&capture, "", "Select", "Back");
 	save_frame(&capture, "calculator-menu");
 	press(&capture, 1, KEY_OK, "0");
@@ -932,6 +930,6 @@ int main(int argc, char **argv)
 	}
 	close_and_reap(&capture);
 	expect_saved(&capture, "*2=", "108");
-	puts("calculator: phone and keyboard; menu; Clear holds; hidden/background/close persistence; reopen=54; Back preserves result");
+	puts("calculator: keypad; menu; Clear holds; hidden/background/close persistence; reopen=54; Back preserves result");
 	return 0;
 }

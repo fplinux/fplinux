@@ -152,8 +152,8 @@ static void backpressure(struct fplinux_terminal_session *session)
 		for (index = 0; index < 12000; ++index) {
 			unsigned char character = "q7$Z"[queued % 4];
 
-			fplinux_terminal_key(terminal, character, character, 0,
-					     character);
+			tsm_vte_handle_keyboard(terminal->vte, character,
+						character, 0, character);
 			++queued;
 		}
 		assert(!terminal->failed);
@@ -378,8 +378,8 @@ static void type_text(struct fplinux_terminal *terminal, const char *text)
 	for (; *text; ++text) {
 		unsigned char character = (unsigned char)*text;
 
-		fplinux_terminal_key(terminal, character, character, 0,
-				     character);
+		tsm_vte_handle_keyboard(terminal->vte, character, character, 0,
+					character);
 	}
 }
 
@@ -428,7 +428,8 @@ static void bash_readline(struct fplinux_terminal_session *session)
 	enter(terminal);
 	wait_for_prompt(session);
 	type_text(terminal, "printf 'BAD-LONG-WRAPPED-LINE\\n'");
-	fplinux_terminal_key(terminal, XKB_KEY_u, 'u', TSM_CONTROL_MASK, 'u');
+	tsm_vte_handle_keyboard(terminal->vte, XKB_KEY_u, 'u', TSM_CONTROL_MASK,
+				'u');
 	type_text(terminal, "\033[98~");
 	wait_for_raw(session, "<LINE:>\r\n");
 	wait_for_prompt(session);

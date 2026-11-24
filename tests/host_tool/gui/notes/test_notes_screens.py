@@ -85,7 +85,7 @@ def test_actual_notes_save_retains_text_caret_and_editor_then_hiding_persists(
         [
             str(notes_native / "notes-screens"),
             str(notes_native / "notes"),
-            str(HERE / "native/keyboard.xkb"),
+            str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             str(width),

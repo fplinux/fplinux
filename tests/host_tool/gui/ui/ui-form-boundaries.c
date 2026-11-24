@@ -489,8 +489,8 @@ static void capture_form(struct form_capture *capture, char command,
 
 static void form_key(struct form_capture *capture, unsigned int code)
 {
-	fplinux_ui_frame_send_key(&capture->peer->keyboards[0], code, true);
-	fplinux_ui_frame_send_key(&capture->peer->keyboards[0], code, false);
+	fplinux_ui_frame_send_key(&capture->peer->keyboards[1], code, true);
+	fplinux_ui_frame_send_key(&capture->peer->keyboards[1], code, false);
 	redraw_form(capture);
 }
 
@@ -517,7 +517,7 @@ static void capture_properties(struct form_capture *capture)
 	capture_form(capture, 'g', "caption-empty-null");
 	capture_form(capture, 'v', "values");
 	capture_form(capture, 'a', "values-command");
-	form_key(capture, KEY_ENTER);
+	form_key(capture, KEY_OK);
 	capture_form(capture, 'q', "values-activated");
 	capture_form(capture, 'r', "values-command-removed");
 	capture_form(capture, 'a', "values-command-restored");
@@ -546,7 +546,7 @@ static void capture_properties(struct form_capture *capture)
 	for (unsigned int i = 0; i < 12; ++i)
 		form_key(capture, KEY_RIGHT);
 	capture_form(capture, 'q', "values-action-offscreen");
-	form_key(capture, KEY_ENTER);
+	form_key(capture, KEY_OK);
 	capture_form(capture, 'q', "values-offscreen-enter");
 	capture_form(capture, 'U', "values-width-wrap");
 }
@@ -584,10 +584,10 @@ void fplinux_ui_test_form_boundaries_check(struct fplinux_ui_frame_peer *peer,
 	capture_form(&capture, 'B', "mixed-first");
 	capture_form(&capture, 'M', "mixed-moved");
 	capture_form(&capture, 'E', "mixed-second");
-	fplinux_ui_frame_focus_keyboard(&peer->keyboards[0]);
+	fplinux_ui_frame_focus_keyboard(&peer->keyboards[1]);
 	for (unsigned int i = 0; i < 12; ++i) {
-		fplinux_ui_frame_send_key(&peer->keyboards[0], KEY_RIGHT, true);
-		fplinux_ui_frame_send_key(&peer->keyboards[0], KEY_RIGHT,
+		fplinux_ui_frame_send_key(&peer->keyboards[1], KEY_RIGHT, true);
+		fplinux_ui_frame_send_key(&peer->keyboards[1], KEY_RIGHT,
 					  false);
 	}
 	redraw_form(&capture);

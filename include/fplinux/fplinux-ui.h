@@ -15,27 +15,10 @@ struct fplinux_ui;
 /* The session protocol of fplinux-ui-session.h, for system components. */
 struct fplinux_ui_session_message;
 
-enum fplinux_ui_key_source {
-	FPLINUX_UI_KEY_PHONE,
-	FPLINUX_UI_KEY_KEYBOARD,
-};
-
-/*
- * code is a Linux KEY_* value for both sources; text is keyboard UTF-8.
- * The layout is fixed for libfplinux-ui.so.1: applications may build a key
- * themselves and pass it to the functions that take one.
- */
 struct fplinux_ui_key {
-	enum fplinux_ui_key_source source;
+	/* Linux KEY_* value from the phone keypad. */
 	unsigned int code;
-	uint32_t keysym;
-	uint32_t unicode;
-	uint32_t ascii;
 	bool pressed;
-	bool shift;
-	bool control;
-	bool alt;
-	char text[16];
 	/* Runtime CLOCK_MONOTONIC milliseconds, including synthetic input. */
 	uint64_t time_ms;
 };
@@ -53,9 +36,9 @@ enum fplinux_ui_event_type {
 	 * first one shown at the new size.
 	 */
 	FPLINUX_UI_EVENT_RESIZE,
-	/* Query fplinux_ui_lifecycle(); event layout is unchanged. */
+	/* Query fplinux_ui_lifecycle(). */
 	FPLINUX_UI_EVENT_LIFECYCLE,
-	/* Held input was cancelled; key.source identifies the affected seat type. */
+	/* Held keypad input was cancelled. */
 	FPLINUX_UI_EVENT_INPUT_CANCEL,
 	/* Catalogue OPEN or retained-task RESUME, before its next visible frame. */
 	FPLINUX_UI_EVENT_ACTIVATION,
@@ -75,14 +58,10 @@ enum fplinux_ui_activation {
 	FPLINUX_UI_ACTIVATION_RESUME,
 };
 
-/*
- * The runtime fills an event and passes it to the callback, valid only during
- * the call. Later versions of libfplinux-ui.so.1 may append fields and event
- * types: ignore unknown types and never allocate an event yourself.
- */
+/* Runtime events are borrowed for the duration of the callback. */
 struct fplinux_ui_event {
 	enum fplinux_ui_event_type type;
-	/* KEY, or the source of INPUT_CANCEL before synthetic held-key releases. */
+	/* KEY. */
 	struct fplinux_ui_key key;
 	/* VISIBILITY: false when the display is off or locked. */
 	bool visible;
@@ -382,7 +361,7 @@ bool fplinux_ui_is_fullscreen(const struct fplinux_ui *ui);
 const char *fplinux_ui_locale(const struct fplinux_ui *ui);
 /* Preferred language for a new text field; existing fields keep their mode. */
 const char *fplinux_ui_input_locale(const struct fplinux_ui *ui);
-/* Phone KEY_F13/F14 only. External function keys never become phone softkeys. */
+/* The keypad's KEY_F13/F14 soft keys. */
 bool fplinux_ui_is_softkey(const struct fplinux_ui_key *key, bool left);
 
 #endif

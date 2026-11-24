@@ -34,7 +34,7 @@ In the symbol grid, use the D-pad to choose a symbol and **Insert** to type it. 
 
 The initial keypad language follows **Settings → Input**. Terminal uses the same [keypad gestures as Notes](/fplinux/use/session/#type-text): hold <Key>\*</Key> for half a second to change language, or hold <Key>#</Key> to switch between letters and digits. Your language and case are kept when returning from `123`. Terminal starts with lowercase letters and omits automatic sentence capitalization because shell commands are case-sensitive.
 
-Holding a D-pad key repeats its arrow action. External keyboards repeat the keys allowed by their layout, using the graphical session's delay and rate. Opening Options, switching screens or hiding Terminal stops the held repeat; press the key again after returning.
+Holding a D-pad key repeats its arrow action. Opening Options, switching screens or hiding Terminal stops the held repeat; press the key again after returning.
 
 ## Options
 
@@ -68,9 +68,3 @@ A failed history write leaves command input and the current shell's in-memory hi
 The [shared application controls](/fplinux/use/session/#home-and-applications) apply to Terminal. The red key returns to Home and keeps the shell and its programs running. Open Terminal from **Tasks** to continue. Locking or turning off the screen also leaves programs running.
 
 **Tasks → Quit** and **Options → Exit** terminate the shell and its terminal jobs. Save files before closing. A successful exit from Bash, including Ctrl+D at an empty prompt, closes Terminal. If the shell exits with an error or signal, Terminal keeps its final output and **Scrollback** available and shows the exit code or signal in the header. Input stops; choose **Close** when finished reading. An unsuccessful command inside a running Bash session leaves the shell available for the next command. Returning Home alone does not end the shell.
-
-## Keyboards
-
-External keyboards use the session's installed layouts and their own Ctrl, Alt and Shift keys. <Key>Alt</Key>+<Key>Shift</Key> switches layouts. See [Bluetooth](/fplinux/use/bluetooth/#keyboards-and-mice) for keyboard support. Keyboard Escape and Enter are sent to the running terminal program. F13 and F14 remain ordinary function keys.
-
-Use <Key>Shift</Key>+<Key>PageUp</Key> and <Key>Shift</Key>+<Key>PageDown</Key> for scrollback. <Key>Ctrl</Key>+<Key>Esc</Key> returns to Home while retaining the terminal in Tasks.

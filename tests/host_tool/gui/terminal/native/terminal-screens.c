@@ -48,12 +48,6 @@ static void press(struct fplinux_ui_frame_peer *peer, int observer,
 	press_repeated(peer, observer, code, 1);
 }
 
-static void external_escape(struct fplinux_ui_frame_peer *peer)
-{
-	fplinux_ui_frame_send_key(&peer->keyboards[0], KEY_ESC, true);
-	fplinux_ui_frame_send_key(&peer->keyboards[0], KEY_ESC, false);
-}
-
 static void measure_idle(struct fplinux_ui_frame_peer *peer, int observer,
 			 const char *state, bool cursor)
 {
@@ -70,8 +64,8 @@ static void measure_idle(struct fplinux_ui_frame_peer *peer, int observer,
 	request = 'E';
 	assert(send(observer, &request, 1, 0) == 1);
 	/* Wake the real Wayland connection without adding PTY input. */
-	fplinux_ui_frame_send_key(&peer->keyboards[0], KEY_LEFTSHIFT, true);
-	fplinux_ui_frame_send_key(&peer->keyboards[0], KEY_LEFTSHIFT, false);
+	wl_keyboard_send_modifiers(peer->keyboards[1].keyboard, 1, 0, 0, 0, 0);
+	wl_display_flush_clients(peer->display);
 	fplinux_ui_frame_wait_readable(peer, observer);
 	assert(recv(observer, &measured, sizeof(measured), 0) ==
 	       (ssize_t)sizeof(measured));
@@ -405,7 +399,6 @@ static void failed_shell_stays_readable(struct fplinux_ui_frame_peer *peer,
 				     (russian ? "Сигнал 15" : "Signal 15") :
 				     (russian ? "Код 37" : "Exit 37");
 	const char *request = !strcmp(theme, "light") ? "S" : "F";
-	bool keyboard_navigation = !russian && !strcmp(theme, "dark");
 	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
 	char name[128];
 
@@ -431,21 +424,12 @@ static void failed_shell_stays_readable(struct fplinux_ui_frame_peer *peer,
 	assert(snprintf(name, sizeof(name), "terminal-ended-history-%s-%s",
 			russian ? "ru" : "en", theme) < (int)sizeof(name));
 	save(peer, observer, directory, name);
-	if (keyboard_navigation) {
-		external_escape(peer);
-		wait_frame(peer, observer);
-	} else {
-		press(peer, observer, KEY_F14);
-	}
+	press(peer, observer, KEY_F14);
 	assert(has_label(status) && observation.final_output_visible);
 	wait_legends(peer, session, "Options", "", "Close");
 	/* EXIT preserves the submitted view until the manager sends CLOSE. */
-	if (keyboard_navigation) {
-		external_escape(peer);
-	} else {
-		fplinux_ui_frame_send_key(&peer->keyboards[1], KEY_F14, true);
-		fplinux_ui_frame_send_key(&peer->keyboards[1], KEY_F14, false);
-	}
+	fplinux_ui_frame_send_key(&peer->keyboards[1], KEY_F14, true);
+	fplinux_ui_frame_send_key(&peer->keyboards[1], KEY_F14, false);
 	for (;;) {
 		struct fplinux_ui_session_message message =
 			fplinux_ui_frame_wait_message(peer, session);
@@ -455,9 +439,6 @@ static void failed_shell_stays_readable(struct fplinux_ui_frame_peer *peer,
 	}
 	printf("terminal-ended %dx%d %s %s: final output; no PTY resources/input; Scrollback and Close\n",
 	       peer->width, peer->height, russian ? "ru" : "en", theme);
-	if (keyboard_navigation)
-		printf("terminal-keyboard %dx%d: live Esc reached PTY; stopped Esc Back/Close\n",
-		       peer->width, peer->height);
 }
 
 static void save_state(struct fplinux_ui_frame_peer *peer, int observer,
@@ -861,8 +842,7 @@ int main(int argc, char **argv)
 	read_shell_size(&peer, control[0], "default", columns, rows);
 	wait_shell(&peer, control[0], 'R');
 	wait_legends(&peer, session, "Options", "Enter", "Clear");
-	assert(peer.keyboards[0].keyboard && peer.keyboards[1].keyboard);
-	fplinux_ui_frame_focus_keyboard(&peer.keyboards[0]);
+	assert(peer.keyboards[1].keyboard);
 	fplinux_ui_frame_focus_keyboard(&peer.keyboards[1]);
 	if (idle_only) {
 		measure_idle_states(&peer, session, observer[0]);
@@ -908,11 +888,8 @@ int main(int argc, char **argv)
 					other_columns, other_rows);
 		}
 	}
-	if (showcase) {
-		external_escape(&peer);
-		wait_shell(&peer, control[0], '\033');
+	if (showcase)
 		check_child_navigation(&peer, session, observer[0], control[0]);
-	}
 	failed_shell_stays_readable(&peer, session, observer[0], control[0],
 				    argv[6], argv[10]);
 close:

@@ -335,8 +335,8 @@ wait_navigation(struct fplinux_ui_frame_peer *peer, int control, bool choices,
 static void navigation_key(struct fplinux_ui_frame_peer *peer,
 			   unsigned int code)
 {
-	fplinux_ui_frame_send_key(&peer->keyboards[0], code, true);
-	fplinux_ui_frame_send_key(&peer->keyboards[0], code, false);
+	fplinux_ui_frame_send_key(&peer->keyboards[1], code, true);
+	fplinux_ui_frame_send_key(&peer->keyboards[1], code, false);
 }
 
 static struct fplinux_ui_session_message
@@ -388,9 +388,9 @@ static void check_document_choices(struct fplinux_ui_frame_peer *peer,
 		} else {
 			if (attempt == 2) {
 				navigation_key(peer, KEY_DOWN);
-				navigation_key(peer, KEY_ENTER);
+				navigation_key(peer, KEY_OK);
 			} else
-				navigation_key(peer, KEY_ESC);
+				navigation_key(peer, KEY_F14);
 		}
 		state = wait_navigation(peer, control, false, false, 0,
 					attempt);
@@ -414,7 +414,7 @@ void fplinux_ui_test_navigation_check(struct fplinux_ui_frame_peer *peer,
 {
 	struct navigation_state state = navigation_command(peer, control, 'I');
 
-	fplinux_ui_frame_focus_keyboard(&peer->keyboards[0]);
+	fplinux_ui_frame_focus_keyboard(&peer->keyboards[1]);
 	if (!strcmp(scenario, "stack-provider")) {
 		assert(state.current == 0 && state.active);
 		return;
@@ -433,14 +433,14 @@ void fplinux_ui_test_navigation_check(struct fplinux_ui_frame_peer *peer,
 		} while (strcmp(legends.left, "Options") ||
 			 strcmp(legends.right, "Back"));
 		assert(!legends.centre[0] && !strcmp(legends.right, "Back"));
-		navigation_key(peer, KEY_COMPOSE);
+		navigation_key(peer, KEY_F13);
 
 		do {
 			assert(fplinux_ui_frame_now_ms() < deadline);
 			state = navigation_command(peer, control, 'Q');
 		} while (!state.menu_open || !state.full_command_visible);
 		assert(state.command == 0);
-		navigation_key(peer, KEY_ENTER);
+		navigation_key(peer, KEY_OK);
 		do {
 			assert(fplinux_ui_frame_now_ms() < deadline);
 			state = navigation_command(peer, control, 'Q');
@@ -461,7 +461,7 @@ void fplinux_ui_test_navigation_check(struct fplinux_ui_frame_peer *peer,
 		return;
 	}
 	assert(state.current == 1 && state.chosen == 0 && !state.changes);
-	navigation_key(peer, KEY_ENTER);
+	navigation_key(peer, KEY_OK);
 	state = wait_navigation(peer, control, true, false, 0, 0);
 	assert(state.current == 1 && state.chosen == 0 && !state.active);
 	navigation_key(peer, KEY_DOWN);
@@ -500,19 +500,19 @@ void fplinux_ui_test_navigation_check(struct fplinux_ui_frame_peer *peer,
 			assert(state.current == 0 && state.active);
 		} else {
 			fplinux_ui_frame_configure(peer, 128, 128, true);
-			navigation_key(peer, KEY_ENTER);
+			navigation_key(peer, KEY_OK);
 			state = wait_navigation(peer, control, false, false, 1,
 						0);
 			assert(state.current == 1 && state.chosen == 1);
 		}
 	} else {
 		assert(!strcmp(scenario, "stack-cancel"));
-		navigation_key(peer, KEY_ESC);
+		navigation_key(peer, KEY_F14);
 		state = wait_navigation(peer, control, false, false, 0, 0);
 		assert(state.current == 1 && state.chosen == 0);
-		navigation_key(peer, KEY_ENTER);
+		navigation_key(peer, KEY_OK);
 		wait_navigation(peer, control, true, false, 0, 0);
-		navigation_key(peer, KEY_ENTER);
+		navigation_key(peer, KEY_OK);
 		state = wait_navigation(peer, control, false, false, 1, 0);
 		assert(state.current == 1 && state.chosen == 0);
 	}

@@ -440,22 +440,6 @@
       "scope": "detail"
     },
     {
-      "id": "bluetooth-keyboard",
-      "label": "Bluetooth keyboard input",
-      "kind": "system",
-      "guide": "use/bluetooth#keyboards-and-mice",
-      "group": "Bluetooth and networks",
-      "scope": "detail"
-    },
-    {
-      "id": "bluetooth-mouse",
-      "label": "Bluetooth mouse input",
-      "kind": "system",
-      "guide": "use/bluetooth#keyboards-and-mice",
-      "group": "Bluetooth and networks",
-      "scope": "detail"
-    },
-    {
       "id": "mobile-calls",
       "stock": true,
       "label": "Mobile calls",

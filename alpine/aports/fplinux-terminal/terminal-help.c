@@ -34,12 +34,6 @@ static const struct help_section sections[] = {
 		   "At the Bash prompt, Up/Down choose earlier commands, and Search finds one."),
 	},
 	{
-		N_("Keyboard"),
-		N_("An external keyboard types directly, with its own Ctrl, Alt and Shift, Esc and Enter.\n"
-		   "Shift+PageUp and Shift+PageDown scroll the output.\n"
-		   "Ctrl+Esc returns to Home and keeps the shell running."),
-	},
-	{
 		N_("Exit"),
 		N_("Options > Exit closes the terminal and its shell and returns to the app list. Save files first.\n"
 		   "The red key returns to Home and keeps the shell running. Reopen it from Tasks. Quit in Tasks stops its programs.\n"

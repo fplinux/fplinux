@@ -854,9 +854,8 @@ int fplinux_pm_vm_exit_code(void)
 	return vm_exit_status;
 }
 
-void fplinux_pm_keys_cancel(enum fplinux_ui_key_source source)
+void fplinux_pm_keys_cancel(void)
 {
-	(void)source;
 	++key_cancellations;
 }
 
@@ -1125,7 +1124,7 @@ static void exercise_live_and_external_view(struct fplinux_ui *ui)
 	       FPLINUX_RGB565_ROTATE_0);
 	select_row(named_row("Scale"));
 	choose_value(named_row("Integer"));
-	assert(view_changes == 1 && key_cancellations == cancelled + 2);
+	assert(view_changes == 1 && key_cancellations == cancelled + 1);
 	assert(fplinux_pm_app_view_settings().scale == FPLINUX_RGB565_INTEGER);
 
 	command(FPLINUX_UI_COMMAND_BACK);
@@ -1133,7 +1132,7 @@ static void exercise_live_and_external_view(struct fplinux_ui *ui)
 	select_row(named_row("Rotation"));
 	assert(fplinux_ui_current(ui)->selected[named_row("0°")]);
 	choose_value(named_row("Use default"));
-	assert(view_changes == 2 && key_cancellations == cancelled + 4);
+	assert(view_changes == 2 && key_cancellations == cancelled + 2);
 	assert(fplinux_pm_app_view_settings().rotation ==
 	       FPLINUX_RGB565_ROTATE_90);
 
@@ -1145,7 +1144,7 @@ static void exercise_live_and_external_view(struct fplinux_ui *ui)
 	select_row(named_row("D-pad and OK as digits"));
 	choose_value(named_row("On"));
 	assert(!fplinux_ui_current(ui)->alert);
-	assert(view_changes == 2 && key_cancellations == cancelled + 4);
+	assert(view_changes == 2 && key_cancellations == cancelled + 2);
 	view = fplinux_pm_app_view_settings();
 	assert(view.rotation == FPLINUX_RGB565_ROTATE_90);
 	assert(!fplinux_pm_app_numeric_keys());

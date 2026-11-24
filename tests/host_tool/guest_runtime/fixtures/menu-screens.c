@@ -157,8 +157,8 @@ static void wait_label(struct capture *capture, const char *text)
 
 static void press(struct capture *capture, unsigned int key)
 {
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[0], key, true);
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[0], key, false);
+	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], key, true);
+	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], key, false);
 	settle(capture);
 }
 
@@ -212,7 +212,7 @@ static void capture_held_buffers(struct capture *capture, const char *redraw)
 	}
 	save_frame(capture, "before-settings");
 	held_commit = capture->peer.commits;
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 
 	until = fplinux_ui_frame_now_ms() + 5000;
 	do {
@@ -242,11 +242,11 @@ static void settings_frames(struct capture *capture, const char *name)
 
 	wait_label(capture, translated(capture, "Scale", "Масштаб"));
 	save_frame(capture, name);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	assert(snprintf(frame, sizeof(frame), "%s-choice-scale", name) <
 	       (int)sizeof(frame));
 	save_frame(capture, frame);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	if (!capture->mre && capture->width == 128 && capture->height == 128) {
 		for (unsigned int i = 0; i < 3; ++i)
 			press(capture, KEY_DOWN);
@@ -255,7 +255,7 @@ static void settings_frames(struct capture *capture, const char *name)
 		       (int)sizeof(frame));
 		save_frame(capture, frame);
 	}
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 }
 
 static void running_home(struct capture *capture, const char *document)
@@ -311,7 +311,7 @@ static void choose_value(struct capture *capture, size_t row, size_t current,
 		press(capture, KEY_UP);
 		--capture->setting_row;
 	}
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	while (current < selected) {
 		press(capture, KEY_DOWN);
 		++current;
@@ -320,7 +320,7 @@ static void choose_value(struct capture *capture, size_t row, size_t current,
 		press(capture, KEY_UP);
 		--current;
 	}
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 }
 
 static void open_global_settings(struct capture *capture)
@@ -328,7 +328,7 @@ static void open_global_settings(struct capture *capture)
 	wait_label(capture, capture->mre ? "Open VXP" : "Open");
 	press(capture, KEY_DOWN);
 	press(capture, KEY_DOWN);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, third_label(capture));
 	capture->setting_row = 0;
 }
@@ -339,11 +339,11 @@ static void open_running_settings(struct capture *capture, const char *document,
 	running_home(capture, document);
 	for (unsigned int i = 0; i < 3; ++i)
 		press(capture, KEY_DOWN);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "This program");
 	if (!program)
 		press(capture, KEY_DOWN);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, third_label(capture));
 	capture->setting_row = 0;
 }
@@ -360,7 +360,7 @@ static void dismiss_save_error(struct capture *capture, char operation)
 {
 	wait_label(capture,
 		   operation == 'f' ? "Cannot save" : "Saving not confirmed");
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_label(capture, third_label(capture));
 	assert(!has_label(capture, "Cannot save") &&
 	       !has_label(capture, "Saving not confirmed"));
@@ -372,7 +372,7 @@ static void dismiss_java_restart(struct capture *capture)
 	if (capture->mre)
 		return;
 	wait_label(capture, "Restart program");
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_label(capture, "Size");
 }
 
@@ -410,7 +410,7 @@ static void settings_scenario(struct capture *capture, const char *document,
 		choose_value(capture, 2, 0, capture->mre ? 1 : 3);
 		assert_settings(capture, "Integer", "90°",
 				capture->mre ? "On" : "176x208");
-		press(capture, KEY_ESC);
+		press(capture, KEY_F14);
 		open_running_settings(capture, document, true);
 		choose_value(capture, 2, capture->mre ? 2 : 8, 0);
 		dismiss_java_restart(capture);
@@ -431,14 +431,14 @@ static void settings_scenario(struct capture *capture, const char *document,
 		open_global_settings(capture);
 		assert_settings(capture, "Integer", "90°",
 				capture->mre ? "On" : "176x208");
-		press(capture, KEY_ESC);
+		press(capture, KEY_F14);
 		open_running_settings(capture, document, true);
 		assert_settings(capture, "Integer", "270°",
 				capture->mre ? "On" : "176x208");
 		assert(!strcmp(capture->left, "Options"));
-		press(capture, KEY_COMPOSE);
+		press(capture, KEY_F13);
 		wait_label(capture, "Reset");
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		assert_settings(capture, "Integer", "90°",
 				capture->mre ? "On" : "176x208");
 	} else if (!strcmp(scenario, "roundtrip-inherit")) {
@@ -464,9 +464,9 @@ static void settings_scenario(struct capture *capture, const char *document,
 		choose_value(capture, 1, 3, 2);
 		assert_settings(capture, "Fit", "270°",
 				capture->mre ? "Off" : "Auto");
-		press(capture, KEY_ESC);
+		press(capture, KEY_F14);
 		press(capture, KEY_DOWN);
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		wait_label(capture, third_label(capture));
 		capture->setting_row = 0;
 		choose_value(capture, 0, 0, 2);
@@ -488,16 +488,16 @@ static void settings_scenario(struct capture *capture, const char *document,
 		running_home(capture, document);
 		press(capture, KEY_DOWN);
 		press(capture, KEY_DOWN);
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		wait_label(capture, "Recent");
-		press(capture, KEY_COMPOSE);
+		press(capture, KEY_F13);
 		wait_label(capture, "Game settings");
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		wait_label(capture, "Size");
 		capture->setting_row = 0;
 		choose_value(capture, 0, 3, 2);
 		assert_settings(capture, "Integer", "0°", "Auto");
-		press(capture, KEY_ESC);
+		press(capture, KEY_F14);
 		wait_label(capture, "Remove");
 		assert(has_label(capture, "Game settings"));
 	} else if (!strncmp(scenario, "retry-", 6)) {
@@ -524,21 +524,21 @@ static void settings_scenario(struct capture *capture, const char *document,
 		choose_value(capture, 0, program ? 3 : 0, 2);
 		dismiss_save_error(capture, 'f');
 		assert(unlink(getenv("FPLINUX_APP_SAVE_FAULT")) == 0);
-		press(capture, KEY_ESC);
+		press(capture, KEY_F14);
 		press(capture, program ? KEY_DOWN : KEY_UP);
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		capture->setting_row = 0;
 		choose_value(capture, 1, program ? 0 : 3, 1);
 		wait_label(capture, third_label(capture));
 		assert(!has_label(capture, "Unsaved"));
-		press(capture, KEY_ESC);
+		press(capture, KEY_F14);
 		press(capture, program ? KEY_UP : KEY_DOWN);
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		wait_label(capture, third_label(capture));
 		assert(has_label(capture, "Unsaved") &&
 		       has_label(capture, "Integer"));
-		press(capture, KEY_ESC);
-		press(capture, KEY_ESC);
+		press(capture, KEY_F14);
+		press(capture, KEY_F14);
 		wait_label(capture, "Continue");
 		assert(has_label(capture, "Unsaved"));
 	}
@@ -555,26 +555,26 @@ static void capture_menus(struct capture *capture, const char *document)
 	save_frame(capture, "home");
 	press(capture, KEY_DOWN);
 	press(capture, KEY_DOWN);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	settings_frames(capture, "settings-global");
 	running_home(capture, document);
 	save_frame(capture, "home-running");
 	press(capture, KEY_DOWN);
 	press(capture, KEY_DOWN);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	save_frame(capture, "recent");
 	assert(!strcmp(capture->left, options));
-	press(capture, KEY_COMPOSE);
+	press(capture, KEY_F13);
 	wait_label(capture, translated(capture, "Remove", "Удалить"));
-	press(capture, KEY_ESC);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
+	press(capture, KEY_F14);
 	press(capture, KEY_DOWN);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	settle(capture);
 	wait_label(capture,
 		   translated(capture, "This program", "Эта программа"));
 	save_frame(capture, "scope");
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	settings_frames(capture, "settings-program");
 }
 
@@ -638,7 +638,7 @@ int main(int argc, char **argv)
 	       !strcmp(message.app_id, argv[8]));
 	assert(fplinux_ui_session_send(capture.session, &config));
 	settle(&capture);
-	fplinux_ui_frame_focus_keyboard(&capture.peer.keyboards[0]);
+	fplinux_ui_frame_focus_keyboard(&capture.peer.keyboards[1]);
 	if (argc == 12 && !strcmp(argv[11], "held-buffers"))
 		capture_held_buffers(&capture, redraw);
 	else if (argc == 12)

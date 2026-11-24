@@ -21,35 +21,6 @@ if [ -f /etc/fplinux/preparation ]; then
 	exec /usr/libexec/fplinux/preparation /run/fplinux-preparation-status
 fi
 
-# Prints "us" and then, in name order, the XKB layouts named by installed
-# input languages (input=yes, xkb=<layout>) whose layout package registered
-# them; XKB keeps at most three beside US.
-keyboard_layouts() {
-	for language in /usr/share/fplinux/languages/*; do
-		case ${language##*/} in
-		[a-z][a-z] | [a-z][a-z][a-z]) ;;
-		*) continue ;;
-		esac
-		if [ -f "$language" ] && grep -qx 'input=yes' "$language"; then
-			sed -n 's/^xkb=//p' "$language"
-		fi
-	done | sort -u | {
-		layouts=us
-		count=0
-		while IFS= read -r layout; do
-			case $layout in
-			"" | us | *[!a-z0-9_]*) continue ;;
-			esac
-			if [ "$count" -lt 3 ] &&
-				[ -f "/usr/share/fplinux/xkb/layouts/$layout" ]; then
-				layouts=$layouts,$layout
-				count=$((count + 1))
-			fi
-		done
-		printf '%s\n' "$layouts"
-	}
-}
-
 /usr/libexec/fplinux/accounts
 
 # Correct existing private directories do not need metadata writes on startup.
@@ -72,13 +43,8 @@ prepare_directory /run/fplinux-gui/compositor 0:0 700
 prepare_directory /run/fplinux-gui/user "$session_owner" 700
 prepare_directory /home/fplinux "$session_owner" 700
 rm -f /run/fplinux-gui/ready /run/fplinux-gui/control.sock
-# External keyboards type every input language that has a registered layout.
-sed "s/^keymap_layout=.*/keymap_layout=$(keyboard_layouts)/" \
-	/etc/fplinux/weston.ini >/run/fplinux-gui/compositor/weston.ini
 export XDG_RUNTIME_DIR=/run/fplinux-gui/compositor
-# The embedded seatd binds the seat to the active virtual terminal (its default
-# while SEATD_VTBOUND is unset): while the session runs, the kernel console
-# neither draws nor acts on keys such as Ctrl+Alt+Del from external keyboards.
+# The embedded seatd owns the active virtual terminal while the session runs.
 export LIBSEAT_BACKEND=builtin
 # libinput keeps every quirks file it reads in memory; none of libinput's own
 # quirks applies to FPLinux devices, so it reads one minimal file instead.
@@ -92,7 +58,7 @@ fi
 umask 0007
 # An empty --flight-rec-scopes turns off weston's flight recorder, a 5 MiB
 # in-memory log ring that only a debugger could read; the log file stays.
-exec /usr/bin/weston --config=/run/fplinux-gui/compositor/weston.ini \
+exec /usr/bin/weston --config=/etc/fplinux/weston.ini \
 	--socket=/run/fplinux-gui/wayland-0 --backend=drm \
 	--shell=/usr/lib/weston/fplinux-shell.so --idle-time=0 \
 	--flight-rec-scopes=

@@ -6007,18 +6007,13 @@ bool fplinux_session_wake_pending(const struct fplinux_session *session)
 	return session->light_pending;
 }
 
-static int clock_key_slot(enum fplinux_session_key_source source,
-			  unsigned int code)
+static int clock_key_slot(unsigned int code)
 {
-	if (code == (source == FPLINUX_SESSION_KEY_PHONE ?
-			     FPLINUX_KEY_SOFT_LEFT :
-			     KEY_COMPOSE))
-		return 0;
-	if (code == (source == FPLINUX_SESSION_KEY_PHONE ?
-			     FPLINUX_KEY_SOFT_RIGHT :
-			     KEY_ESC))
-		return 1;
 	switch (code) {
+	case FPLINUX_KEY_SOFT_LEFT:
+		return 0;
+	case FPLINUX_KEY_SOFT_RIGHT:
+		return 1;
 	case KEY_UP:
 		return 2;
 	case KEY_DOWN:
@@ -6033,18 +6028,17 @@ static int clock_key_slot(enum fplinux_session_key_source source,
 }
 
 /* A press/release belongs to one shown ring, including across queue promotion. */
-static bool clock_key(struct fplinux_session *session,
-		      enum fplinux_session_key_source source, unsigned int code,
+static bool clock_key(struct fplinux_session *session, unsigned int code,
 		      bool pressed, bool *deliver)
 {
-	int slot = clock_key_slot(source, code);
+	int slot = clock_key_slot(code);
 	uint64_t event_id = session->clock.model.active.id;
 	bool eligible = fplinux_session_clock_keys_eligible(session);
 
 	*deliver = false;
-	if (code < KEY_CNT && session->clock_blocked_keys[source][code]) {
+	if (code < KEY_CNT && session->clock_blocked_keys[code]) {
 		if (!pressed)
-			session->clock_blocked_keys[source][code] = false;
+			session->clock_blocked_keys[code] = false;
 		return true;
 	}
 	if (eligible && (code == KEY_VOLUMEUP || code == KEY_VOLUMEDOWN)) {
@@ -6052,7 +6046,7 @@ static bool clock_key(struct fplinux_session *session,
 		return true;
 	}
 	if (slot >= 0) {
-		uint64_t *owner = &session->clock_key_events[source][slot];
+		uint64_t *owner = &session->clock_key_events[slot];
 
 		if (!pressed && *owner) {
 			*deliver = eligible && *owner == event_id;
@@ -6075,7 +6069,7 @@ static bool clock_key(struct fplinux_session *session,
 			session->clock_display_suppressed = false;
 		}
 		if (code < KEY_CNT)
-			session->clock_blocked_keys[source][code] = true;
+			session->clock_blocked_keys[code] = true;
 		return true;
 	}
 	return false;
@@ -6109,21 +6103,17 @@ bool fplinux_session_key(struct fplinux_session *session, unsigned int code,
 				session->power.display ==
 				FPLINUX_UI_SESSION_DISPLAY_OFF;
 	} else {
-		bool clock_handled = clock_key(session,
-					       FPLINUX_SESSION_KEY_PHONE, code,
-					       pressed, &deliver);
+		bool clock_handled =
+			clock_key(session, code, pressed, &deliver);
 
 		if (!clock_handled)
 			deliver = fplinux_session_power_key(
-				&session->power, FPLINUX_SESSION_KEY_PHONE,
-				code, pressed, time);
+				&session->power, code, pressed, time);
 		else if (!pressed)
-			fplinux_session_power_key(&session->power,
-						  FPLINUX_SESSION_KEY_PHONE,
-						  code, false, time);
-		deliver = fplinux_session_volume_key(session,
-						     FPLINUX_SESSION_KEY_PHONE,
-						     code, pressed, deliver);
+			fplinux_session_power_key(&session->power, code, false,
+						  time);
+		deliver = fplinux_session_volume_key(session, code, pressed,
+						     deliver);
 
 		if (code == FPLINUX_KEY_SOFT_RIGHT &&
 		    session->launch_right_held) {
@@ -6143,68 +6133,13 @@ bool fplinux_session_key(struct fplinux_session *session, unsigned int code,
 	return deliver;
 }
 
-bool fplinux_session_keyboard_key(struct fplinux_session *session,
-				  unsigned int code, bool pressed)
+void fplinux_session_cancel_input(struct fplinux_session *session)
 {
-	bool deliver = false;
-	bool clock_handled = clock_key(session, FPLINUX_SESSION_KEY_KEYBOARD,
-				       code, pressed, &deliver);
-
-	if (!clock_handled)
-		deliver = fplinux_session_power_key(
-			&session->power, FPLINUX_SESSION_KEY_KEYBOARD, code,
-			pressed, fplinux_session_now_ms(session));
-	else if (!pressed)
-		fplinux_session_power_key(&session->power,
-					  FPLINUX_SESSION_KEY_KEYBOARD, code,
-					  false,
-					  fplinux_session_now_ms(session));
-	deliver = fplinux_session_volume_key(
-		session, FPLINUX_SESSION_KEY_KEYBOARD, code, pressed, deliver);
-
-	if (code == KEY_ESC && session->launch_escape_held) {
-		if (!pressed)
-			session->launch_escape_held = false;
-		deliver = false;
-	} else if (deliver && pressed && code == KEY_ESC &&
-		   launch_in_progress(session) && !launcher_on_top(session)) {
-		session->launch_escape_held = true;
-		fplinux_session_cancel_launch(session);
-		deliver = false;
-	}
-
-	advance(session);
-	return deliver;
-}
-
-void fplinux_session_keyboard_home(struct fplinux_session *session)
-{
-	if (clock_due(session))
-		return;
-	if (fplinux_session_power_system_key(&session->power,
-					     fplinux_session_now_ms(session))) {
-		if (launch_in_progress(session))
-			fplinux_session_cancel_launch(session);
-		else if (!clock_due(session))
-			fplinux_session_home(session);
-	}
-	advance(session);
-}
-
-void fplinux_session_cancel_input(struct fplinux_session *session,
-				  enum fplinux_session_key_source source)
-{
-	fplinux_session_power_cancel_source(&session->power, source);
-	if ((unsigned int)source < FPLINUX_SESSION_KEY_SOURCE_COUNT) {
-		fplinux_session_volume_cancel_input(session, source);
-		memset(session->clock_key_events[source], 0,
-		       sizeof(session->clock_key_events[source]));
-		memset(session->clock_blocked_keys[source], 0,
-		       sizeof(session->clock_blocked_keys[source]));
-	}
-	if (source == FPLINUX_SESSION_KEY_PHONE)
-		session->launch_right_held = false;
-	else if (source == FPLINUX_SESSION_KEY_KEYBOARD)
-		session->launch_escape_held = false;
+	fplinux_session_power_cancel_input(&session->power);
+	fplinux_session_volume_cancel_input(session);
+	memset(session->clock_key_events, 0, sizeof(session->clock_key_events));
+	memset(session->clock_blocked_keys, 0,
+	       sizeof(session->clock_blocked_keys));
+	session->launch_right_held = false;
 	advance(session);
 }

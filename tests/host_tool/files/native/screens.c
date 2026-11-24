@@ -297,9 +297,17 @@ static void wait_legend(struct capture *capture, const char *legend,
 
 static void press(struct capture *capture, unsigned int code)
 {
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[0], code, true);
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[0], code, false);
+	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], code, true);
+	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], code, false);
 	pump_for(capture, 25);
+}
+
+static void type_z(struct capture *capture)
+{
+	for (unsigned int tap = 0; tap < 4; tap++)
+		press(capture, KEY_NUMERIC_9);
+	/* Commit before the next letter can start another cycle on 9. */
+	press(capture, KEY_RIGHT);
 }
 
 static void move_to(struct capture *capture, size_t row)
@@ -355,9 +363,9 @@ static void open_menu(struct capture *capture)
 	unsigned int previous_frame;
 
 	if (capture->observed.menu)
-		press(capture, KEY_ESC);
+		press(capture, KEY_F14);
 	previous_frame = capture->observed.frame;
-	press(capture, KEY_COMPOSE);
+	press(capture, KEY_F13);
 	deadline = fplinux_ui_frame_now_ms() + 3000;
 	while ((!capture->observed.menu ||
 		capture->observed.frame <= previous_frame) &&
@@ -443,7 +451,7 @@ static void select_option(struct capture *capture, const char *text)
 	assert(index < capture->observed.menu_count);
 	for (size_t i = 0; i < index; i++)
 		press(capture, KEY_DOWN);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 }
 
 static void option(struct capture *capture, const char *text)
@@ -457,7 +465,7 @@ static void refresh_places_action(struct capture *capture)
 	const char *refresh = word(capture, "Refresh", "Обновить");
 
 	if (!strcmp(capture->left, refresh))
-		press(capture, KEY_COMPOSE);
+		press(capture, KEY_F13);
 	else
 		option(capture, refresh);
 }
@@ -605,7 +613,7 @@ static void start(struct capture *capture, char **arguments)
 	assert(fplinux_ui_session_send(capture->session, &config));
 	if (capture->picker_pending_operation) {
 		wait_label(capture, "Done", false);
-		fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
+		fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[1]);
 		activate(capture, true, 118);
 		return;
 	}
@@ -615,7 +623,7 @@ static void start(struct capture *capture, char **arguments)
 	assert(!has_label(capture,
 			  word(capture, "Memory card", "Карта памяти")));
 	assert(has_label(capture, word(capture, "My files", "Мои файлы")));
-	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
+	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[1]);
 	pump_for(capture, 30);
 }
 
@@ -646,19 +654,19 @@ static void close_and_reap(struct capture *capture)
 /* large.bin from My files into b-dir, until its slow copy shows progress. */
 static void start_copy(struct capture *capture)
 {
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "a-dir", false);
 	move_to(capture, 2);
 	option(capture, word(capture, "Copy", "Копировать"));
 	wait_label(capture, word(capture, "Copy to", "Копировать в"), false);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "b-dir", false);
 	move_to(capture, 1);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture,
 		   word(capture, "No subfolders.", "Нет вложенных папок."),
 		   false);
-	press(capture, KEY_COMPOSE);
+	press(capture, KEY_F13);
 	wait_label(capture, word(capture, "Copying", "Копирование"), false);
 }
 
@@ -678,7 +686,7 @@ static void stop_and_close(struct capture *capture)
 	assert(fplinux_ui_session_send(capture->session, &close_message));
 	pump_for(capture, 40);
 	assert(capture->close_waits == 2 && !capture->close_ready);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	deadline = fplinux_ui_frame_now_ms() + 3000;
 	while (!capture->close_ready && fplinux_ui_frame_now_ms() < deadline)
 		pump(capture);
@@ -689,17 +697,17 @@ static void stop_and_close(struct capture *capture)
 
 static void copy_to_existing_name(struct capture *capture)
 {
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, word(capture, "My files", "Мои файлы"), 25,
 			   0);
 	move_to(capture, 2);
 	option(capture, word(capture, "Copy", "Копировать"));
 	wait_conflict_list(capture, word(capture, "Copy to", "Копировать в"), 1,
 			   0);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, word(capture, "My files", "Мои файлы"), 2,
 			   0);
-	press(capture, KEY_COMPOSE);
+	press(capture, KEY_F13);
 	wait_label(capture,
 		   word(capture, "Operation failed", "Операция не выполнена"),
 		   false);
@@ -707,9 +715,9 @@ static void copy_to_existing_name(struct capture *capture)
 
 static void edit_conflicting_name(struct capture *capture)
 {
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_editor_text(capture, "large.bin");
-	press(capture, KEY_Z);
+	type_z(capture);
 	wait_editor_text(capture, "large.binz");
 	option(capture, word(capture, "Save", "Сохранить"));
 	wait_label(capture,
@@ -721,7 +729,7 @@ static void conflict_and_cancel(struct capture *capture)
 {
 	copy_to_existing_name(capture);
 	edit_conflicting_name(capture);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_editor_text(capture, "large.binz");
 	activate(capture, true, 91);
 	assert(capture->observed.editor &&
@@ -729,17 +737,17 @@ static void conflict_and_cancel(struct capture *capture)
 	option(capture, word(capture, "Cancel", "Отмена"));
 	wait_conflict_list(capture, word(capture, "My files", "Мои файлы"), 2,
 			   0);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, word(capture, "Copy to", "Копировать в"), 1,
 			   0);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, word(capture, "My files", "Мои файлы"), 25,
 			   2);
 	activate(capture, true, 92);
 	wait_conflict_list(capture, word(capture, "Files", "Файлы"), 1, 0);
 	copy_to_existing_name(capture);
 	edit_conflicting_name(capture);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, word(capture, "My files", "Мои файлы"), 25,
 			   2);
 	activate(capture, true, 93);
@@ -775,7 +783,7 @@ static void end_recording(struct capture *capture, const char *step)
 static void folder_transitions(struct capture *capture)
 {
 	begin_recording(capture);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "a-dir", false);
 	end_recording(capture, "open");
 	move_to(capture, 2);
@@ -785,11 +793,11 @@ static void folder_transitions(struct capture *capture)
 	end_recording(capture, "refresh");
 	move_to(capture, 0);
 	begin_recording(capture);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "This folder is empty.", false);
 	end_recording(capture, "subfolder");
 	begin_recording(capture);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_label(capture, "a-dir", false);
 	end_recording(capture, "back");
 	close_and_reap(capture);
@@ -823,7 +831,7 @@ static void keep_positions(struct capture *capture)
 	size_t first;
 	FILE *file;
 
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, "My files", 24, 0);
 	/* Up from the bottom of the view: a fresh list would scroll less. */
 	move_to(capture, 20);
@@ -845,7 +853,7 @@ static void keep_positions(struct capture *capture)
 	begin_recording(capture);
 	option(capture, "Delete");
 	wait_label(capture, "Delete z-13-long-visible-name.txt?", false);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, "z-14-long-visible-name.txt", 24, 17);
 	pump_for(capture, 100);
 	assert(!has_label(capture, "z-13-long-visible-name.txt"));
@@ -855,7 +863,7 @@ static void keep_positions(struct capture *capture)
 	begin_recording(capture);
 	option(capture, "Rename");
 	wait_editor_text(capture, "z-14-long-visible-name.txt");
-	press(capture, KEY_Z);
+	type_z(capture);
 	wait_editor_text(capture, "z-14-long-visible-name.txtz");
 	open_menu(capture);
 	assert_menu_icon(capture, "Save");
@@ -868,8 +876,9 @@ static void keep_positions(struct capture *capture)
 	/* A change from Search results keeps the query and its results. */
 	option(capture, "Find in folder");
 	wait_editor_text(capture, "");
-	press(capture, KEY_Z);
-	press(capture, KEY_Z);
+	press(capture, KEY_NUMERIC_POUND);
+	type_z(capture);
+	type_z(capture);
 	wait_editor_text(capture, "zz");
 	option(capture, "Find");
 	wait_conflict_list(capture, "zz-new.txt", 2, 0);
@@ -877,12 +886,12 @@ static void keep_positions(struct capture *capture)
 	begin_recording(capture);
 	option(capture, "Delete");
 	wait_label(capture, "Delete zz-new.txt?", false);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, "Search results", 1, 0);
 	assert(has_label(capture, "unknown.zzz"));
 	assert(!has_label(capture, "zz-new.txt"));
 	assert_quiet_change(capture);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_editor_text(capture, "zz");
 	option(capture, "Back");
 	wait_conflict_list(capture, "z-14-long-visible-name.txtz", 23, 17);
@@ -894,7 +903,7 @@ static void cancel_copy(struct capture *capture)
 {
 	start_copy(capture);
 	begin_recording(capture);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, "My files", 24, 2);
 	pump_for(capture, 200);
 	assert(!capture->failure_frames && !capture->stopping_progress_frames);
@@ -928,7 +937,7 @@ static void question_survives_copy(struct capture *capture)
 	assert(has_label(capture, "Close Files?") && !capture->observed.menu);
 	assert(capture->close_waits == 1 && !capture->close_cancels &&
 	       !capture->close_ready);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	deadline = fplinux_ui_frame_now_ms() + 3000;
 	while (!capture->close_cancels && fplinux_ui_frame_now_ms() < deadline)
 		pump(capture);
@@ -966,7 +975,7 @@ static void places_without_system_cards(struct capture *capture)
 	move_to(capture, 1);
 	pump_for(capture, 50);
 	assert(!strcmp(capture->centre, "Connect"));
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "Connecting…", false);
 	wait_label(capture, "Connected", false);
 	pump_for(capture, 50);
@@ -1020,15 +1029,15 @@ static void shared_card(struct capture *capture, bool picker)
 	assert(!has_label(capture,
 			  word(capture, "Memory card", "Карта памяти")));
 	move_to(capture, 1);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, shared, 1, 0);
 	assert(has_label(capture, "games"));
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, "game.jar", 1, 0);
 	assert(has_label(capture, "games"));
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, shared, 1, 0);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, files, 2, 1);
 
 	capture->hold_eject = true;
@@ -1050,14 +1059,14 @@ static void shared_card(struct capture *capture, bool picker)
 	assert(has_label(capture, word(capture, "On the memory card",
 				       "На карте памяти")));
 	if (picker) {
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		wait_label(capture, connected, false);
 		assert(capture->connect_volume == 111);
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		wait_conflict_list(capture, shared, 1, 0);
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		wait_conflict_list(capture, "game.jar", 1, 0);
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		wait_label(capture, "Picker closed", false);
 		activate(capture, false, 119);
 	}
@@ -1144,20 +1153,20 @@ static void copy_conflict_keeps_refresh(struct capture *capture)
 	assert(close(capture->copy_gate[1]) == 0);
 
 	wait_label(capture, "Operation failed", false);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_editor_text(capture, "large.bin");
 	option(capture, "Cancel");
 	wait_label(capture, "No subfolders.", false);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, "My files", 2, 1);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, "Copy to", 1, 0);
 
 	capture->volumes.home_persistent = true;
 	deliver_refresh(capture);
 	wait_label(capture, "Home directory", false);
 	set_card(capture);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_label(capture, "large.bin", false);
 	capture->check_places_frame = true;
 	capture->expected_home_detail = "Temporary: lost after reboot";
@@ -1180,7 +1189,7 @@ static void places_continuity(struct capture *capture)
 	option(capture, "Refresh");
 	wait_conflict_list(capture, "Connected", 3, 0);
 	move_to(capture, 2);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "card-note.txt", false);
 	assert(has_label(capture, "Memory card") &&
 	       !has_label(capture, "card"));
@@ -1193,7 +1202,7 @@ static void places_continuity(struct capture *capture)
 	open_menu(capture);
 	deliver_refresh(capture);
 	assert(capture->observed.menu && capture->observed.focused == 2);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 
 	/* Reordering the snapshot keeps the selected card, including Eject. */
 	capture->hold_refresh = true;
@@ -1204,7 +1213,7 @@ static void places_continuity(struct capture *capture)
 	capture->volumes.volumes[1] = swap;
 	deliver_refresh(capture);
 	assert(capture->observed.menu && capture->observed.focused == 2);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, "Files", 3, 1);
 
 	/* Help covers Places before its deferred snapshot is applied. */
@@ -1219,9 +1228,9 @@ static void places_continuity(struct capture *capture)
 	select_option(capture, "Help");
 	wait_label(capture, "Help", false);
 	pump_for(capture, 100);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_label(capture, "Help", true);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, "Files", 3, 2);
 	option(capture, "Safely eject");
 	wait_label(capture, "Select to connect", false);
@@ -1240,7 +1249,7 @@ static void removed_card(struct capture *capture, bool opened)
 	set_card(capture);
 	move_to(capture, 1);
 	if (opened) {
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		wait_label(capture, "card-note.txt", false);
 	}
 	assert(snprintf(original, sizeof(original), "%s/card",
@@ -1254,14 +1263,14 @@ static void removed_card(struct capture *capture, bool opened)
 	if (opened)
 		option(capture, "Refresh");
 	else
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 	pump_for(capture, 800);
 	assert(!capture->unavailable_frames);
 	deliver_refresh(capture);
 	wait_label(capture, "The file or storage is no longer available.",
 		   false);
 	assert(has_label(capture, "My files"));
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, "Files", 1, 0);
 	pump_for(capture, 200);
 	assert(!has_label(capture,
@@ -1274,14 +1283,15 @@ static void return_after_transfer(struct capture *capture, bool move)
 {
 	size_t first, root_first;
 
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, "My files", 24, 0);
 	move_to(capture, 20);
 	move_up_to(capture, 17);
 	root_first = capture->observed.first_visible;
 	option(capture, "Find in folder");
 	wait_editor_text(capture, "");
-	press(capture, KEY_Z);
+	press(capture, KEY_NUMERIC_POUND);
+	type_z(capture);
 	option(capture, "Find");
 	wait_conflict_list(capture, "Search results", 20, 0);
 	move_to(capture, 17);
@@ -1289,22 +1299,22 @@ static void return_after_transfer(struct capture *capture, bool move)
 	first = capture->observed.first_visible;
 	assert(first > 0 && first < 14);
 	option(capture, move ? "Move" : "Copy");
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, "My files", 2, 0);
 	move_to(capture, 1);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture,
 		   word(capture, "No subfolders.", "Нет вложенных папок."),
 		   false);
 	assert(!strcmp(capture->left,
 		       move ? word(capture, "Move here", "Перенести") :
 			      word(capture, "Copy here", "Копировать")));
-	press(capture, KEY_COMPOSE);
+	press(capture, KEY_F13);
 	wait_conflict_list(capture, "Search results", move ? 19 : 20, 14);
 	assert(has_label(capture, move ? "z-14-long-visible-name.txt" :
 					 "z-13-long-visible-name.txt"));
 	assert(capture->observed.first_visible == first);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_editor_text(capture, "z");
 	option(capture, "Back");
 	wait_conflict_list(capture, "My files", move ? 23 : 24, 17);
@@ -1315,16 +1325,16 @@ static void return_after_transfer(struct capture *capture, bool move)
 
 static void inspect_special_files(struct capture *capture)
 {
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, "My files", 26, 0);
 	for (size_t row = 2; row <= 3; row++) {
 		move_to(capture, row);
 		pump_for(capture, 50);
 		assert(!strcmp(capture->centre, "Details"));
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		wait_label(capture, row == 2 ? "Symbolic link" : "Special file",
 			   false);
-		press(capture, KEY_ESC);
+		press(capture, KEY_F14);
 		wait_conflict_list(capture, "My files", 26, row);
 	}
 	close_and_reap(capture);
@@ -1357,11 +1367,11 @@ static void slow_folder(struct capture *capture)
 {
 	uint64_t pressed, waiting, opened, deadline;
 
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, "My files", 24, 0);
 	begin_recording(capture);
 	pressed = fplinux_ui_frame_now_ms();
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "Reading folder", false);
 	waiting = fplinux_ui_frame_now_ms();
 	assert(waiting - pressed >= 300);
@@ -1370,13 +1380,13 @@ static void slow_folder(struct capture *capture)
 	wait_label(capture, "This folder is empty.", false);
 	opened = fplinux_ui_frame_now_ms();
 	assert(opened - waiting >= 300);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, "My files", 24, 0);
 
 	/* Back before the alert stops the read; the folder stays. */
 	begin_recording(capture);
-	press(capture, KEY_ENTER);
-	press(capture, KEY_ESC);
+	press(capture, KEY_OK);
+	press(capture, KEY_F14);
 	release_read(capture);
 	pump_for(capture, 1000);
 	assert(!capture->waiting_frames && !capture->failure_frames);
@@ -1384,14 +1394,14 @@ static void slow_folder(struct capture *capture)
 	assert(!has_label(capture, "This folder is empty."));
 
 	/* Cancel on the shown alert does the same. */
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "Reading folder", false);
 	deadline = fplinux_ui_frame_now_ms() + 3000;
 	while (strcmp(capture->right, "Cancel") &&
 	       fplinux_ui_frame_now_ms() < deadline)
 		pump(capture);
 	assert(!strcmp(capture->right, "Cancel"));
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	release_read(capture);
 	wait_reading_gone(capture);
 	pump_for(capture, 100);
@@ -1404,19 +1414,19 @@ static void slow_folder(struct capture *capture)
 
 static void picker_selection(struct capture *capture, bool vxp)
 {
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, "My files", 3, 0);
 	assert(has_label(capture, "a-dir"));
 	assert(has_label(capture, "game.JAR"));
 	assert(has_label(capture, "z.vxp"));
 	assert(!has_label(capture, "hidden.txt"));
 	assert(!has_label(capture, "link.jar"));
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "This folder is empty.", false);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, "My files", 3, 0);
 	move_to(capture, vxp ? 2 : 1);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "Picker closed", false);
 	activate(capture, false, 119);
 	close_and_reap(capture);
@@ -1425,15 +1435,15 @@ static void picker_selection(struct capture *capture, bool vxp)
 
 static void picker_filter_empty(struct capture *capture)
 {
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, "My files", 3, 0);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "No matching files.", false);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, "My files", 3, 0);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, "Files", 1, 0);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_label(capture, "Picker closed", false);
 	activate(capture, false, 119);
 	close_and_reap(capture);
@@ -1463,7 +1473,7 @@ static void picker_refresh_join(struct capture *capture, bool eject)
 		};
 
 		assert(serial && !capture->refresh_serial);
-		press(capture, KEY_ESC);
+		press(capture, KEY_F14);
 		wait_label(capture, "Picker closed", false);
 		activate(capture, true, 120);
 		assert(!has_label(capture, "My files"));
@@ -1477,7 +1487,7 @@ static void picker_refresh_join(struct capture *capture, bool eject)
 	deliver_refresh(capture);
 	wait_label(capture, "Memory card", false);
 	assert(capture->observed.count == 2);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_label(capture, "Picker closed", false);
 	activate(capture, false, 119);
 	close_and_reap(capture);
@@ -1499,8 +1509,8 @@ static void picker_open_cancel(struct capture *capture)
 		wait_label(capture, "Opening files…", false);
 		assert(has_label(capture, "Done"));
 		wait_legend(capture, capture->right, "Cancel");
-		fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
-		press(capture, KEY_ESC);
+		fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[1]);
+		press(capture, KEY_F14);
 	}
 	capture->volumes.home_persistent = true;
 	deliver_refresh(capture);
@@ -1526,11 +1536,11 @@ static void picker_open_error(struct capture *capture)
 	deliver_refresh(capture);
 	wait_label(capture, "The file or storage is no longer available.",
 		   false);
-	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
-	press(capture, KEY_ESC);
+	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[1]);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, "My files", 1, 0);
 	assert(!capture->check_places_frame);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "This folder is empty.", false);
 	close_and_reap(capture);
 	puts("picker-open-error: a failed snapshot still allows opening My files");
@@ -1539,18 +1549,18 @@ static void picker_open_error(struct capture *capture)
 static void picker_cancel(struct capture *capture, bool slow)
 {
 	if (slow) {
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		wait_conflict_list(capture, "My files", 3, 0);
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		wait_label(capture, "Reading folder", false);
-		press(capture, KEY_ESC);
+		press(capture, KEY_F14);
 		release_read(capture);
 		wait_reading_gone(capture);
 		wait_conflict_list(capture, "My files", 3, 0);
-		press(capture, KEY_ESC);
+		press(capture, KEY_F14);
 		wait_label(capture, "Files", false);
 	}
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_label(capture, "Picker closed", false);
 	activate(capture, false, 119);
 	close_and_reap(capture);
@@ -1565,7 +1575,7 @@ static void picker_removed_card(struct capture *capture)
 
 	set_card(capture);
 	move_to(capture, 1);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "card-game.jar", false);
 	assert(snprintf(path, sizeof(path), "%s/card", capture->directory) <
 	       (int)sizeof(path));
@@ -1576,7 +1586,7 @@ static void picker_removed_card(struct capture *capture)
 	activate(capture, false, 117);
 	wait_label(capture, "The file or storage is no longer available.",
 		   false);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_conflict_list(capture, "Files", 1, 0);
 	assert(snprintf(fd_dir, sizeof(fd_dir), "/proc/%ld/fd",
 			(long)capture->application) < (int)sizeof(fd_dir));
@@ -1596,7 +1606,7 @@ static void picker_removed_card(struct capture *capture)
 		assert(strcmp(target, moved));
 	}
 	closedir(directory);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_label(capture, "Picker closed", false);
 	activate(capture, false, 119);
 	close_and_reap(capture);
@@ -1612,13 +1622,13 @@ static void picker_connect_and_eject(struct capture *capture)
 	refresh_places_action(capture);
 	wait_conflict_list(capture, "Select to connect", 2, 0);
 	move_to(capture, 1);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "Connected", false);
 	assert(capture->connect_volume == 8);
 	option(capture, "Safely eject");
 	wait_label(capture, "Select to connect", false);
 	assert(capture->eject_volume == 108);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_label(capture, "Picker closed", false);
 	activate(capture, false, 119);
 	close_and_reap(capture);
@@ -1627,9 +1637,9 @@ static void picker_connect_and_eject(struct capture *capture)
 
 static void picker_error(struct capture *capture)
 {
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_conflict_list(capture, "My files", 3, 0);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "Picker closed", false);
 	activate(capture, false, 119);
 	close_and_reap(capture);
@@ -1675,7 +1685,7 @@ static void check_folder_details(struct capture *capture)
 
 static void capture_directory(struct capture *capture)
 {
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "a-dir", false);
 	assert(capture->observed.count == 24);
 	assert(capture->observed.glyphs > 0);
@@ -1715,52 +1725,50 @@ static void capture_navigation(struct capture *capture)
 
 	move_to(capture, 1);
 	first = capture->observed.first_visible;
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture,
 		   word(capture, "This folder is empty.", "Папка пуста."),
 		   false);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_label(capture, "a-dir", false);
 	assert(capture->observed.focused == 1 &&
 	       capture->observed.first_visible == first);
 	check_folder_details(capture);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_label(capture, word(capture, "Details", "Сведения"), true);
 	assert(capture->observed.menu_glyphs > 0);
 	check_directory_menu_actions(capture);
 	save_frame(capture, "files-menu");
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	option(capture, word(capture, "Find in folder", "Найти в папке"));
 	wait_label(capture, word(capture, "Find in folder", "Найти в папке"),
 		   false);
-	press(capture, KEY_Z);
-	press(capture, KEY_Z);
+	press(capture, KEY_NUMERIC_POUND);
+	type_z(capture);
+	type_z(capture);
 	wait_editor_text(capture, "zz");
 	assert(!strcmp(capture->left, word(capture, "Options", "Опции")));
 	assert(!strcmp(capture->right, word(capture, "Clear", "Стереть")));
-	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[1]);
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], KEY_F14, true);
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], KEY_F14, false);
+	press(capture, KEY_F14);
 	wait_editor_text(capture, "z");
-	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
-	press(capture, KEY_Z);
+	type_z(capture);
 	wait_editor_text(capture, "zz");
 	activate(capture, true, 51);
 	assert(!strcmp(capture->observed.text, "zz"));
 	save_frame(capture, "files-input");
-	press(capture, KEY_COMPOSE);
+	press(capture, KEY_F13);
 	assert(capture->observed.menu);
 	assert(menu_has(capture, word(capture, "Find", "Найти")));
 	assert_menu_icon(capture, word(capture, "Find", "Найти"));
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "unknown.zzz", false);
 	assert(capture->observed.count == 1);
 	save_frame(capture, "files-results");
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	assert(!strcmp(capture->observed.text, "zz"));
 	option(capture, word(capture, "Back", "Назад"));
 	if (capture->observed.menu)
-		press(capture, KEY_ESC);
+		press(capture, KEY_F14);
 	wait_label(capture, "a-dir", false);
 }
 
@@ -1773,7 +1781,7 @@ static void capture_copy(struct capture *capture)
 	option(capture, word(capture, "Copy", "Копировать"));
 	wait_label(capture, word(capture, "Copy to", "Копировать в"), false);
 	assert(capture->observed.count == 1);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "b-dir", false);
 	assert(capture->observed.count == 2);
 	assert(!strcmp(capture->left,
@@ -1781,11 +1789,11 @@ static void capture_copy(struct capture *capture)
 	assert(!strcmp(capture->centre, word(capture, "Open", "Открыть")));
 	save_frame(capture, "files-destination");
 	move_to(capture, 1);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture,
 		   word(capture, "No subfolders.", "Нет вложенных папок."),
 		   false);
-	press(capture, KEY_COMPOSE);
+	press(capture, KEY_F13);
 	wait_label(capture, word(capture, "Copying", "Копирование"), false);
 	save_frame(capture, "files-progress");
 	message = (struct fplinux_ui_session_message){
@@ -1808,7 +1816,7 @@ static void capture_copy(struct capture *capture)
 		pump(capture);
 	assert(capture->close_waits == 1 && !capture->close_cancels &&
 	       !capture->close_ready);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	deadline = fplinux_ui_frame_now_ms() + 3000;
 	while (!capture->close_cancels && fplinux_ui_frame_now_ms() < deadline)
 		pump(capture);

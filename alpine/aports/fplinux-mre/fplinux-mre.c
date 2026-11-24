@@ -184,19 +184,6 @@ static void update_tick(struct app *app)
 	}
 }
 
-static bool shortcut_key(struct fplinux_ui *ui,
-			 struct fplinux_ui_screen *screen,
-			 const struct fplinux_ui_key *key, void *context)
-{
-	(void)screen;
-	(void)context;
-	if (key->code != KEY_HOME)
-		return false;
-	if (key->pressed)
-		fplinux_ui_home(ui);
-	return true;
-}
-
 static void replace_screen(struct app *app, struct fplinux_ui_screen *screen,
 			   enum view view)
 {
@@ -215,7 +202,6 @@ static void replace_screen(struct app *app, struct fplinux_ui_screen *screen,
 	if (app->home == fplinux_ui_current(app->ui))
 		app->home = NULL;
 	fplinux_ui_screen_set_listener(screen, screen_command, NULL, app);
-	fplinux_ui_screen_set_key_filter(screen, shortcut_key, NULL);
 	if (fplinux_ui_current(app->ui))
 		fplinux_ui_replace(app->ui, screen);
 	else
@@ -331,8 +317,6 @@ static bool begin_wait(struct app *app)
 
 	if (!busy)
 		return false;
-	/* The waiting screen ignores Home; the shown alert takes it. */
-	fplinux_ui_screen_set_key_filter(busy, shortcut_key, NULL);
 	app->waiting = true;
 	return true;
 }
@@ -484,7 +468,6 @@ static void show_idle(struct app *app)
 	add_command(app, screen, CMD_BACK, FPLINUX_UI_COMMAND_BACK, NULL, 0,
 		    NULL);
 	fplinux_ui_screen_set_listener(screen, screen_command, NULL, app);
-	fplinux_ui_screen_set_key_filter(screen, shortcut_key, NULL);
 	if (app->screen)
 		fplinux_ui_push(app->ui, screen);
 	else {
@@ -951,8 +934,7 @@ static bool pointer_key(struct app *app, const struct fplinux_ui_key *key,
 
 	if (app->view != VIEW_NATIVE)
 		return false;
-	if (key->source == FPLINUX_UI_KEY_PHONE &&
-	    key->code == FPLINUX_KEY_POUND &&
+	if (key->code == FPLINUX_KEY_POUND &&
 	    (app->pointer_available || app->pointer_toggle_held)) {
 		if (!key->pressed) {
 			app->pointer_toggle_held = false;
@@ -1040,9 +1022,7 @@ static void native_key(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 	(void)ui;
 	(void)screen;
 	if (app->picture_retained) {
-		if (key->pressed &&
-		    (fplinux_ui_is_softkey(key, false) ||
-		     key->code == KEY_ESC || key->code == KEY_BACK))
+		if (key->pressed && fplinux_ui_is_softkey(key, false))
 			fplinux_ui_back(app->ui);
 		return;
 	}
@@ -1055,28 +1035,18 @@ static void native_key(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 		code = -3;
 	else if (key->code == KEY_RIGHT)
 		code = -4;
-	else if (key->code == KEY_OK || key->code == KEY_ENTER ||
-		 key->code == KEY_KPENTER)
+	else if (key->code == KEY_OK)
 		code = -5;
-	else if (fplinux_ui_is_softkey(key, true) ||
-		 (key->source == FPLINUX_UI_KEY_KEYBOARD &&
-		  key->code == KEY_MENU))
+	else if (fplinux_ui_is_softkey(key, true))
 		code = -6;
-	else if (fplinux_ui_is_softkey(key, false) ||
-		 (key->source == FPLINUX_UI_KEY_KEYBOARD &&
-		  key->code == KEY_ESC))
+	else if (fplinux_ui_is_softkey(key, false))
 		code = -7;
-	else if (key->source == FPLINUX_UI_KEY_PHONE) {
-		if (key->code >= FPLINUX_KEY_0 && key->code <= FPLINUX_KEY_9)
-			code = '0' + (int)(key->code - FPLINUX_KEY_0);
-		else if (key->code == FPLINUX_KEY_STAR)
-			code = '*';
-		else if (key->code == FPLINUX_KEY_POUND)
-			code = '#';
-	} else if ((key->ascii >= '0' && key->ascii <= '9') ||
-		   key->ascii == '*' || key->ascii == '#') {
-		code = (int)key->ascii;
-	}
+	else if (key->code >= FPLINUX_KEY_0 && key->code <= FPLINUX_KEY_9)
+		code = '0' + (int)(key->code - FPLINUX_KEY_0);
+	else if (key->code == FPLINUX_KEY_STAR)
+		code = '*';
+	else if (key->code == FPLINUX_KEY_POUND)
+		code = '#';
 	if (!code)
 		return;
 	physical_code = code;
@@ -1180,7 +1150,6 @@ static bool show_native(struct app *app)
 			     MRE_FRAME_HEIGHT, LV_COLOR_FORMAT_RGB565);
 	lv_obj_set_scrollable(canvas, false);
 	fplinux_ui_canvas_set_key_handler(screen, native_key, app);
-	fplinux_ui_canvas_set_keyboard_keys(screen, true);
 	app->canvas = canvas;
 	app->pointer = lv_obj_create(fplinux_ui_canvas_object(screen));
 	if (!app->pointer)
@@ -1297,16 +1266,9 @@ static void editor_key(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 	(void)screen;
 	if (!app->field)
 		return;
-	if (key->source == FPLINUX_UI_KEY_KEYBOARD && key->code == KEY_ESC &&
-	    !fplinux_ui_text_is_picker_open(app->field)) {
-		if (key->pressed)
-			submit_editor(app, false);
-		return;
-	}
 	if (!editor_inserts_newline(app) &&
 	    !fplinux_ui_text_is_picker_open(app->field) &&
-	    (key->code == KEY_OK || key->code == KEY_ENTER ||
-	     key->code == KEY_KPENTER)) {
+	    key->code == KEY_OK) {
 		if (key->pressed)
 			submit_editor(app, true);
 		return;
@@ -1317,7 +1279,6 @@ static void editor_key(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 static void select_input_mode(struct fplinux_ui_text *field, const char *mode)
 {
 	struct fplinux_ui_key key = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = FPLINUX_KEY_POUND,
 	};
 	char first[FPLINUX_LANGUAGE_TEXT_BYTES];
@@ -1394,7 +1355,6 @@ static bool show_editor(struct app *app)
 	add_command(app, screen, CMD_CANCEL, FPLINUX_UI_COMMAND_CANCEL, NULL, 1,
 		    NULL);
 	fplinux_ui_canvas_set_key_handler(screen, editor_key, app);
-	fplinux_ui_canvas_set_keyboard_keys(screen, true);
 	fplinux_ui_text_set_change_cb(field, field_changed, app);
 	field_changed(field, app);
 	accept_document_ui(app);
@@ -2464,7 +2424,6 @@ static void screen_command(struct fplinux_ui *ui,
 		} else if ((id == CMD_TEXT_OK || id == CMD_CLEAR) &&
 			   app->field) {
 			struct fplinux_ui_key key = {
-				.source = FPLINUX_UI_KEY_PHONE,
 				.code = id == CMD_TEXT_OK ?
 						KEY_OK :
 						FPLINUX_KEY_SOFT_RIGHT,

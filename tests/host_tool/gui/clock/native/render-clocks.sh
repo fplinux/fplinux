@@ -32,7 +32,7 @@ EOF
 	frames=$work/$width"x"$height
 	mkdir -- "$frames"
 	"$native/clocks-screens" "$width" "$height" \
-		"$native/clocks" "$screens_dir/clocks-keyboard.xkb" \
+		"$native/clocks" "$common/keypad.xkb" \
 		"$frames.sock" "$frames"
 	read -r frame_width frame_height <"$frames/frame-size"
 	python3 "$root/tests/host_tool/gui/support/rgb565_png.py" "$frame_width" "$frame_height" \

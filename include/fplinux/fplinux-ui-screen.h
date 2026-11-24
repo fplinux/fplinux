@@ -742,26 +742,14 @@ typedef bool (*fplinux_ui_screen_key_filter_cb)(
 void fplinux_ui_screen_set_key_filter(struct fplinux_ui_screen *screen,
 				      fplinux_ui_screen_key_filter_cb filter,
 				      void *context);
-/*
- * With raw true, Escape and Enter of an external keyboard go to the key
- * handler instead of the right soft key and OK, for a terminal or an editor;
- * the phone keys and the keyboard's Menu key keep the commands. Off by
- * default.
- */
-void fplinux_ui_canvas_set_keyboard_keys(struct fplinux_ui_screen *canvas,
-					 bool raw);
-
 enum fplinux_ui_canvas_repeat {
 	FPLINUX_UI_CANVAS_REPEAT_NONE,
 	FPLINUX_UI_CANVAS_REPEAT_NAVIGATION,
-	FPLINUX_UI_CANVAS_REPEAT_KEYMAP,
 };
 
 /*
- * NONE is the default. NAVIGATION repeats arrows; KEYMAP also repeats other
- * external keys marked repeatable by XKB, for a terminal or text editor.
- * Phone digits and commands remain one-shot. Covering or leaving the Canvas,
- * or changing its repeat policy, cancels the hold.
+ * NONE is the default. NAVIGATION repeats arrows. Covering or leaving the
+ * Canvas, or changing its repeat policy, cancels the hold.
  */
 void fplinux_ui_canvas_set_key_repeat(struct fplinux_ui_screen *canvas,
 				      enum fplinux_ui_canvas_repeat policy);

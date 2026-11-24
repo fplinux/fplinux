@@ -41,7 +41,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <wayland-server.h>
-#include <xkbcommon/xkbcommon.h>
 
 struct application {
 	int control;
@@ -117,6 +116,9 @@ static bool fail_next_strdup;
 char *__real_strdup(const char *text);
 bool __real_fplinux_language_load(const char *directory, const char *code,
 				  struct fplinux_language *language);
+size_t __real_fplinux_language_list(const char *directory,
+				    char codes[][FPLINUX_LANGUAGE_CODE_BYTES],
+				    size_t capacity);
 
 char *__wrap_strdup(const char *text)
 {
@@ -128,16 +130,30 @@ char *__wrap_strdup(const char *text)
 	return __real_strdup(text);
 }
 
-/* Language parsing stays real; the test owns the installed resource path. */
-bool __wrap_fplinux_language_load(const char *directory, const char *code,
-				  struct fplinux_language *language)
+static const char *test_language_directory(const char *directory)
 {
 	const char *resources = getenv("FPLINUX_TEST_LANGUAGE_DIRECTORY");
 
 	if (resources && directory &&
 	    !strcmp(directory, FPLINUX_LANGUAGE_DIRECTORY))
-		directory = resources;
-	return __real_fplinux_language_load(directory, code, language);
+		return resources;
+	return directory;
+}
+
+/* Language discovery and parsing use the same installed resource path. */
+bool __wrap_fplinux_language_load(const char *directory, const char *code,
+				  struct fplinux_language *language)
+{
+	return __real_fplinux_language_load(test_language_directory(directory),
+					    code, language);
+}
+
+size_t __wrap_fplinux_language_list(const char *directory,
+				    char codes[][FPLINUX_LANGUAGE_CODE_BYTES],
+				    size_t capacity)
+{
+	return __real_fplinux_language_list(test_language_directory(directory),
+					    codes, capacity);
 }
 
 /* Generated package fonts are outside the frame/transport boundary. */
@@ -528,7 +544,6 @@ static void check_menu_lifetime(struct fplinux_ui *ui,
 	struct fplinux_ui_screen *canvas = fplinux_ui_canvas_new(ui, "Editor");
 	struct fplinux_ui_text *field;
 	struct fplinux_ui_key key = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = KEY_NUMERIC_2,
 		.pressed = true,
 	};
@@ -587,10 +602,8 @@ static void check_text_notifications(struct fplinux_ui *ui)
 		.normalized = "CODE",
 	};
 	struct fplinux_ui_key key = {
-		.source = FPLINUX_UI_KEY_KEYBOARD,
-		.code = KEY_X,
+		.code = KEY_F14,
 		.pressed = false,
-		.text = "x",
 	};
 	struct fplinux_ui_text *field;
 
@@ -606,17 +619,17 @@ static void check_text_notifications(struct fplinux_ui *ui)
 	assert(!fplinux_ui_text_is_empty(field));
 	assert(!fplinux_ui_text_key(field, &key));
 	assert(state.callbacks == 1);
-	state.expected = "CODEx";
-	state.normalized = "CODEX";
+	state.expected = "COD";
+	state.normalized = "Cod";
 	key.pressed = true;
 	assert(fplinux_ui_text_key(field, &key));
 	assert(state.callbacks == 2);
-	assert(!strcmp(fplinux_ui_text_get(field), "CODEX"));
+	assert(!strcmp(fplinux_ui_text_get(field), "Cod"));
 	key.pressed = false;
 	assert(fplinux_ui_text_key(field, &key));
 	assert(state.callbacks == 2);
-	state.expected = "CODEX";
-	state.normalized = "CODEX";
+	state.expected = "Cod";
+	state.normalized = NULL;
 	key.code = KEY_LEFT;
 	key.pressed = true;
 	assert(fplinux_ui_text_key(field, &key));
@@ -1781,9 +1794,9 @@ static void repeat_canvas_key(struct fplinux_ui *ui,
 			return;
 		if (key->code == KEY_DOWN)
 			++application->navigation_position;
-		else if (key->code == KEY_ENTER)
+		else if (key->code == KEY_OK)
 			++application->activations;
-		else if (key->code == KEY_TAB)
+		else if (key->code == KEY_PICKUP_PHONE)
 			++application->tabs;
 		return;
 	}
@@ -1821,7 +1834,7 @@ static bool filter_canvas_key(struct fplinux_ui *ui,
 
 	(void)ui;
 	(void)canvas;
-	if (key->source == FPLINUX_UI_KEY_KEYBOARD && key->code == KEY_ENTER) {
+	if (key->code == KEY_OK) {
 		if (!key->pressed && application->picker_enter_held) {
 			application->picker_enter_held = false;
 			return true;
@@ -1836,7 +1849,7 @@ static bool filter_canvas_key(struct fplinux_ui *ui,
 			return true;
 		}
 	}
-	if (key->source != FPLINUX_UI_KEY_PHONE || key->code != KEY_F14)
+	if (key->code != KEY_F14)
 		return false;
 	send_observation(application->control, &observation);
 	return true;
@@ -1916,7 +1929,6 @@ static void prepare_navigation(struct fplinux_ui *ui,
 		break;
 	case 'N':
 		screen = new_repeat_canvas(ui, application);
-		fplinux_ui_canvas_set_keyboard_keys(screen, true);
 		fplinux_ui_canvas_set_key_repeat(
 			screen, FPLINUX_UI_CANVAS_REPEAT_NAVIGATION);
 		break;
@@ -2014,7 +2026,6 @@ static void repeat_application_event(struct fplinux_ui *ui,
 		send_observation(application->control, &observation);
 	} else if (event->type == FPLINUX_UI_EVENT_INPUT_CANCEL) {
 		observation.type = OBSERVATION_INPUT_CANCEL;
-		observation.key.source = event->key.source;
 		send_observation(application->control, &observation);
 	} else if (event->type == FPLINUX_UI_EVENT_VISIBILITY)
 		send_observation(application->control, &observation);
@@ -2086,7 +2097,6 @@ static void repeat_application_input(struct fplinux_ui *ui, int fd,
 		break;
 	case 'Y': {
 		const struct fplinux_ui_key key = {
-			.source = FPLINUX_UI_KEY_PHONE,
 			.code = KEY_LEFT,
 			.pressed = true,
 		};
@@ -2112,18 +2122,11 @@ static void repeat_application_input(struct fplinux_ui *ui, int fd,
 		break;
 	case 'e':
 		fplinux_ui_canvas_set_key_repeat(
-			canvas, FPLINUX_UI_CANVAS_REPEAT_KEYMAP);
+			canvas, FPLINUX_UI_CANVAS_REPEAT_NAVIGATION);
 		break;
 	case 'd':
 		fplinux_ui_canvas_set_key_repeat(canvas,
 						 FPLINUX_UI_CANVAS_REPEAT_NONE);
-		break;
-	case 'g':
-		fplinux_ui_canvas_set_key_repeat(
-			canvas, FPLINUX_UI_CANVAS_REPEAT_NAVIGATION);
-		break;
-	case 'w':
-		fplinux_ui_canvas_set_keyboard_keys(canvas, true);
 		break;
 	case 'k':
 		assert(!application->picker);
@@ -2131,6 +2134,7 @@ static void repeat_application_input(struct fplinux_ui *ui, int fd,
 		assert(application->picker);
 		assert(fplinux_ui_symbol_picker_is_open(application->picker));
 		break;
+	case 'l':
 	case 't':
 		assert(!application->field);
 		application->field = fplinux_ui_text_create(
@@ -2141,7 +2145,8 @@ static void repeat_application_input(struct fplinux_ui *ui, int fd,
 		lv_obj_set_size(fplinux_ui_text_object(application->field), 224,
 				40);
 		/* Keep LVGL timers paused while Wayland delivers an overdue release. */
-		lv_tick_set_cb(paused_tick);
+		if (command == 't')
+			lv_tick_set_cb(paused_tick);
 		break;
 	case 'u':
 		assert(fplinux_ui_text_set(application->field, ""));
@@ -2172,7 +2177,7 @@ static void repeat_application_input(struct fplinux_ui *ui, int fd,
 	case 'v':
 		canvas = new_repeat_canvas(ui, application);
 		fplinux_ui_canvas_set_key_repeat(
-			canvas, FPLINUX_UI_CANVAS_REPEAT_KEYMAP);
+			canvas, FPLINUX_UI_CANVAS_REPEAT_NAVIGATION);
 		if (command == 'p')
 			fplinux_ui_push(ui, canvas);
 		else
@@ -2662,8 +2667,8 @@ view_settings_request(struct fplinux_ui_frame_peer *compositor, int control,
 static void view_settings_key(struct fplinux_ui_frame_peer *compositor,
 			      unsigned int code)
 {
-	fplinux_ui_frame_send_key(&compositor->keyboards[0], code, true);
-	fplinux_ui_frame_send_key(&compositor->keyboards[0], code, false);
+	fplinux_ui_frame_send_key(&compositor->keyboards[1], code, true);
+	fplinux_ui_frame_send_key(&compositor->keyboards[1], code, false);
 }
 
 static void assert_choice_titles(const struct view_settings_state *state,
@@ -2718,8 +2723,8 @@ static void check_view_settings(struct fplinux_ui_frame_peer *compositor,
 	assert(state.scale_label && state.rotation_label && state.fit_label &&
 	       state.zero_label);
 	wait_changed_pixels(compositor, previous);
-	fplinux_ui_frame_focus_keyboard(&compositor->keyboards[0]);
-	view_settings_key(compositor, KEY_ENTER);
+	fplinux_ui_frame_focus_keyboard(&compositor->keyboards[1]);
+	view_settings_key(compositor, KEY_OK);
 	deadline = fplinux_ui_frame_now_ms() + 3000;
 	do {
 		assert(fplinux_ui_frame_now_ms() < deadline);
@@ -2732,7 +2737,7 @@ static void check_view_settings(struct fplinux_ui_frame_peer *compositor,
 	view_settings_key(compositor, KEY_DOWN);
 	state = wait_choice_focus(compositor, control, 2);
 	assert_choice_titles(&state, "Integer", "Fit");
-	view_settings_key(compositor, KEY_ENTER);
+	view_settings_key(compositor, KEY_OK);
 	deadline = fplinux_ui_frame_now_ms() + 3000;
 	do {
 		assert(fplinux_ui_frame_now_ms() < deadline);
@@ -2741,7 +2746,7 @@ static void check_view_settings(struct fplinux_ui_frame_peer *compositor,
 	assert(!state.choosing && state.rotation == FPLINUX_RGB565_ROTATE_0 &&
 	       state.focus == 0);
 	wait_changed_pixels(compositor, previous);
-	view_settings_key(compositor, KEY_ENTER);
+	view_settings_key(compositor, KEY_OK);
 	deadline = fplinux_ui_frame_now_ms() + 3000;
 	do {
 		assert(fplinux_ui_frame_now_ms() < deadline);
@@ -2750,7 +2755,7 @@ static void check_view_settings(struct fplinux_ui_frame_peer *compositor,
 	assert(state.choice_focus == 2);
 	assert_choice_titles(&state, "Integer", "Integer");
 	wait_changed_pixels(compositor, previous);
-	view_settings_key(compositor, KEY_ENTER);
+	view_settings_key(compositor, KEY_OK);
 	deadline = fplinux_ui_frame_now_ms() + 3000;
 	do {
 		assert(fplinux_ui_frame_now_ms() < deadline);
@@ -2763,7 +2768,7 @@ static void check_view_settings(struct fplinux_ui_frame_peer *compositor,
 		assert(fplinux_ui_frame_now_ms() < deadline);
 		state = view_settings_request(compositor, control, 'Q');
 	} while (state.focus != 1);
-	view_settings_key(compositor, KEY_ENTER);
+	view_settings_key(compositor, KEY_OK);
 	deadline = fplinux_ui_frame_now_ms() + 3000;
 	do {
 		assert(fplinux_ui_frame_now_ms() < deadline);
@@ -2776,7 +2781,7 @@ static void check_view_settings(struct fplinux_ui_frame_peer *compositor,
 	view_settings_key(compositor, KEY_DOWN);
 	state = wait_choice_focus(compositor, control, 2);
 	assert_choice_titles(&state, "270°", "0°");
-	view_settings_key(compositor, KEY_ENTER);
+	view_settings_key(compositor, KEY_OK);
 	deadline = fplinux_ui_frame_now_ms() + 3000;
 	do {
 		assert(fplinux_ui_frame_now_ms() < deadline);
@@ -2785,7 +2790,7 @@ static void check_view_settings(struct fplinux_ui_frame_peer *compositor,
 	assert(!state.choosing && state.focus == 1 &&
 	       state.scale == FPLINUX_RGB565_INTEGER);
 	wait_changed_pixels(compositor, previous);
-	view_settings_key(compositor, KEY_ENTER);
+	view_settings_key(compositor, KEY_OK);
 	deadline = fplinux_ui_frame_now_ms() + 3000;
 	do {
 		assert(fplinux_ui_frame_now_ms() < deadline);
@@ -2807,26 +2812,21 @@ wait_observation(struct fplinux_ui_frame_peer *compositor, int control)
 	return observation;
 }
 
-static void assert_key(const struct observation *observation,
-		       enum fplinux_ui_key_source source, unsigned int code,
-		       bool pressed, const char *text)
+static void assert_key(const struct observation *observation, unsigned int code,
+		       bool pressed)
 {
 	assert(observation->type == OBSERVATION_KEY);
-	assert(observation->key.source == source);
 	assert(observation->key.code == code);
 	assert(observation->key.pressed == pressed);
-	assert(!strcmp(observation->key.text, text));
 }
 
 static struct fplinux_ui_key wait_key(struct fplinux_ui_frame_peer *compositor,
-				      int control,
-				      enum fplinux_ui_key_source source,
-				      unsigned int code, bool pressed,
-				      const char *text)
+				      int control, unsigned int code,
+				      bool pressed)
 {
 	struct observation observation = wait_observation(compositor, control);
 
-	assert_key(&observation, source, code, pressed, text);
+	assert_key(&observation, code, pressed);
 	return observation.key;
 }
 
@@ -2857,8 +2857,7 @@ static struct observation wait_command(struct fplinux_ui_frame_peer *compositor,
 		}
 		/* A key callback delivered before the command is still valid. */
 		assert(observation.type == OBSERVATION_KEY);
-		assert(observation.key.source == FPLINUX_UI_KEY_KEYBOARD);
-		assert(observation.key.code == KEY_A);
+		assert(observation.key.code == KEY_DOWN);
 	} while (true);
 }
 
@@ -2872,8 +2871,7 @@ application_command(struct fplinux_ui_frame_peer *compositor, int control,
 
 static void release_key(struct fplinux_ui_frame_peer *compositor, int control,
 			struct fplinux_ui_frame_keyboard *peer,
-			enum fplinux_ui_key_source source, unsigned int code,
-			const char *text)
+			unsigned int code)
 {
 	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
 	struct observation observation;
@@ -2884,137 +2882,83 @@ static void release_key(struct fplinux_ui_frame_peer *compositor, int control,
 		observation = wait_observation(compositor, control);
 		assert(observation.type == OBSERVATION_KEY);
 		if (!observation.key.pressed) {
-			assert_key(&observation, source, code, false, text);
+			assert_key(&observation, code, false);
 			return;
 		}
-		assert_key(&observation, source, code, true, text);
+		assert_key(&observation, code, true);
 	}
 }
 
-static void start_keyboard_repeat(struct fplinux_ui_frame_peer *compositor,
-				  int control)
+static void start_phone_repeat(struct fplinux_ui_frame_peer *compositor,
+			       int control)
 {
 	uint64_t sent_at = fplinux_ui_frame_now_ms();
 	struct fplinux_ui_key initial;
 	struct fplinux_ui_key repeated;
 
-	fplinux_ui_frame_send_key(&compositor->keyboards[0], KEY_A, true);
-	initial = wait_key(compositor, control, FPLINUX_UI_KEY_KEYBOARD, KEY_A,
-			   true, "a");
-	repeated = wait_key(compositor, control, FPLINUX_UI_KEY_KEYBOARD, KEY_A,
-			    true, "a");
+	fplinux_ui_frame_send_key(&compositor->keyboards[1], KEY_DOWN, true);
+	initial = wait_key(compositor, control, KEY_DOWN, true);
+	repeated = wait_key(compositor, control, KEY_DOWN, true);
 	assert(initial.time_ms >= sent_at &&
 	       initial.time_ms <= repeated.time_ms);
-	assert(repeated.time_ms - initial.time_ms >= 80);
+	assert(repeated.time_ms - initial.time_ms >= 500);
 	assert(repeated.time_ms <= fplinux_ui_frame_now_ms());
 }
 
 /* A nonrepeating key after a producer update confirms its ordered delivery. */
 static void keyboard_barrier(struct fplinux_ui_frame_peer *compositor,
 			     int control,
-			     struct fplinux_ui_frame_keyboard *peer,
-			     enum fplinux_ui_key_source source)
+			     struct fplinux_ui_frame_keyboard *peer)
 {
 	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
 	struct observation observation;
 
-	fplinux_ui_frame_send_key(peer, KEY_F24, true);
+	fplinux_ui_frame_send_key(peer, KEY_NUMERIC_9, true);
 	do {
 		assert(fplinux_ui_frame_now_ms() < deadline);
 		observation = wait_observation(compositor, control);
 		assert(observation.type == OBSERVATION_KEY);
-		if (observation.key.source == source &&
-		    observation.key.code == KEY_F24)
+		if (observation.key.code == KEY_NUMERIC_9)
 			break;
-		assert(observation.key.source == FPLINUX_UI_KEY_KEYBOARD);
-		assert(observation.key.code == KEY_A);
+		assert(observation.key.code == KEY_DOWN);
 	} while (true);
-	assert_key(&observation, source, KEY_F24, true, "");
-	fplinux_ui_frame_send_key(peer, KEY_F24, false);
-	wait_key(compositor, control, source, KEY_F24, false, "");
+	assert_key(&observation, KEY_NUMERIC_9, true);
+	fplinux_ui_frame_send_key(peer, KEY_NUMERIC_9, false);
+	wait_key(compositor, control, KEY_NUMERIC_9, false);
 }
 
-static void check_keyboard_repeat(struct fplinux_ui_frame_peer *compositor,
-				  int control)
+static void check_keypad_seat(struct fplinux_ui_frame_peer *compositor,
+			      int control)
 {
-	struct fplinux_ui_frame_keyboard *keyboard = &compositor->keyboards[0];
-	struct fplinux_ui_key key;
-	struct observation observation;
-	uint64_t deadline;
+	struct fplinux_ui_frame_keyboard *other = &compositor->keyboards[0];
+	struct fplinux_ui_frame_keyboard *phone = &compositor->keyboards[1];
 
-	/* Neither a default Canvas nor raw Enter/Escape handling opts into repeat. */
-	for (unsigned int raw = 0; raw < 2; ++raw) {
-		if (raw)
-			application_command(compositor, control, 'w');
-		fplinux_ui_frame_send_key(keyboard, KEY_A, true);
-		key = wait_key(compositor, control, FPLINUX_UI_KEY_KEYBOARD,
-			       KEY_A, true, "a");
-		assert(key.keysym == 'a' && key.unicode == 'a' &&
-		       key.ascii == 'a');
-		assert_no_input(compositor, control, 240);
-		fplinux_ui_frame_send_key(keyboard, KEY_A, false);
-		wait_key(compositor, control, FPLINUX_UI_KEY_KEYBOARD, KEY_A,
-			 false, "a");
+	assert(other->seat);
+	application_command(compositor, control, 'f');
+	if (other->keyboard) {
+		fplinux_ui_frame_focus_keyboard(other);
+		fplinux_ui_frame_send_key(other, KEY_F13, true);
+		fplinux_ui_frame_send_key(other, KEY_F13, false);
+		fplinux_ui_frame_send_key(other, KEY_ENTER, true);
+		fplinux_ui_frame_send_key(other, KEY_ENTER, false);
 	}
-	application_command(compositor, control, 'e');
-	start_keyboard_repeat(compositor, control);
+	assert_no_input(compositor, control, 120);
+	assert(!other->keyboard_requests);
 
-	/* A held letter resolves fresh modifiers without losing its repeat. */
-	wl_keyboard_send_modifiers(keyboard->keyboard, 2, 1, 0, 0, 0);
-	fplinux_ui_frame_send_key(keyboard, KEY_LEFTSHIFT, true);
-	deadline = fplinux_ui_frame_now_ms() + 3000;
-	do {
-		assert(fplinux_ui_frame_now_ms() < deadline);
-		observation = wait_observation(compositor, control);
-		if (observation.key.code == KEY_LEFTSHIFT)
-			break;
-		assert_key(&observation, FPLINUX_UI_KEY_KEYBOARD, KEY_A, true,
-			   "a");
-	} while (true);
-	assert_key(&observation, FPLINUX_UI_KEY_KEYBOARD, KEY_LEFTSHIFT, true,
-		   "");
-	assert(observation.key.shift);
-	key = wait_key(compositor, control, FPLINUX_UI_KEY_KEYBOARD, KEY_A,
-		       true, "A");
-	assert(key.shift && !key.control && !key.alt);
-	assert(key.keysym == 'A' && key.unicode == 'A' && key.ascii == 'a');
-
-	/* Group 2 uses a distinct literal, so cached text cannot satisfy this. */
-	wl_keyboard_send_modifiers(keyboard->keyboard, 3, 1, 0, 0, 1);
-	fplinux_ui_frame_send_key(keyboard, KEY_LEFTSHIFT, false);
-	deadline = fplinux_ui_frame_now_ms() + 3000;
-	do {
-		assert(fplinux_ui_frame_now_ms() < deadline);
-		observation = wait_observation(compositor, control);
-		if (observation.key.code == KEY_LEFTSHIFT)
-			break;
-		assert_key(&observation, FPLINUX_UI_KEY_KEYBOARD, KEY_A, true,
-			   "A");
-	} while (true);
-	assert_key(&observation, FPLINUX_UI_KEY_KEYBOARD, KEY_LEFTSHIFT, false,
-		   "");
-	key = wait_key(compositor, control, FPLINUX_UI_KEY_KEYBOARD, KEY_A,
-		       true, "B");
-	assert(key.shift && key.keysym == 'B' && key.unicode == 'B');
-	release_key(compositor, control, keyboard, FPLINUX_UI_KEY_KEYBOARD,
-		    KEY_A, "B");
-	assert_no_input(compositor, control, 240);
-
-	/* The keymap marks Shift nonrepeating even on an opted-in Canvas. */
-	fplinux_ui_frame_send_key(keyboard, KEY_LEFTSHIFT, true);
-	wait_key(compositor, control, FPLINUX_UI_KEY_KEYBOARD, KEY_LEFTSHIFT,
-		 true, "");
-	assert_no_input(compositor, control, 240);
-	fplinux_ui_frame_send_key(keyboard, KEY_LEFTSHIFT, false);
-	wait_key(compositor, control, FPLINUX_UI_KEY_KEYBOARD, KEY_LEFTSHIFT,
-		 false, "");
+	fplinux_ui_frame_send_key(phone, KEY_F13, true);
+	wait_command(compositor, control, 'M');
+	fplinux_ui_frame_send_key(phone, KEY_F13, false);
+	assert_no_input(compositor, control, 120);
+	fplinux_ui_frame_send_key(phone, KEY_OK, true);
+	wait_command(compositor, control, 'O');
+	fplinux_ui_frame_send_key(phone, KEY_OK, false);
+	assert_no_input(compositor, control, 120);
 }
 
 static void check_canvas_filter(struct fplinux_ui_frame_peer *compositor,
 				int control)
 {
 	struct fplinux_ui_frame_keyboard *phone = &compositor->keyboards[1];
-	struct fplinux_ui_frame_keyboard *keyboard = &compositor->keyboards[0];
 	const unsigned int command_keys[] = { KEY_OK, KEY_F13 };
 	const char commands[] = { 'O', 'M' };
 	const bool pressed[] = { true, false };
@@ -3026,7 +2970,6 @@ static void check_canvas_filter(struct fplinux_ui_frame_peer *compositor,
 		fplinux_ui_frame_send_key(phone, KEY_F14, pressed[i]);
 		observation = wait_observation(compositor, control);
 		assert(observation.type == OBSERVATION_FILTER);
-		assert(observation.key.source == FPLINUX_UI_KEY_PHONE);
 		assert(observation.key.code == KEY_F14);
 		assert(observation.key.pressed == pressed[i]);
 	}
@@ -3040,42 +2983,23 @@ static void check_canvas_filter(struct fplinux_ui_frame_peer *compositor,
 		fplinux_ui_frame_send_key(phone, command_keys[i], false);
 		assert_no_input(compositor, control, 120);
 	}
-	fplinux_ui_frame_send_key(keyboard, KEY_ENTER, true);
-	observation = wait_observation(compositor, control);
-	assert(observation.type == OBSERVATION_COMMAND);
-	assert(observation.command == 'O');
-	fplinux_ui_frame_send_key(keyboard, KEY_ENTER, false);
-	assert_no_input(compositor, control, 120);
 
 	/* An unclaimed ordinary key still reaches the existing void callback. */
 	fplinux_ui_frame_send_key(phone, KEY_NUMERIC_2, true);
-	wait_key(compositor, control, FPLINUX_UI_KEY_PHONE, KEY_NUMERIC_2, true,
-		 "");
+	wait_key(compositor, control, KEY_NUMERIC_2, true);
 	fplinux_ui_frame_send_key(phone, KEY_NUMERIC_2, false);
-	wait_key(compositor, control, FPLINUX_UI_KEY_PHONE, KEY_NUMERIC_2,
-		 false, "");
-	assert_no_input(compositor, control, 120);
-
-	application_command(compositor, control, 'w');
-	fplinux_ui_frame_send_key(keyboard, KEY_ENTER, true);
-	wait_key(compositor, control, FPLINUX_UI_KEY_KEYBOARD, KEY_ENTER, true,
-		 "\r");
-	fplinux_ui_frame_send_key(keyboard, KEY_ENTER, false);
-	wait_key(compositor, control, FPLINUX_UI_KEY_KEYBOARD, KEY_ENTER, false,
-		 "\r");
+	wait_key(compositor, control, KEY_NUMERIC_2, false);
 	assert_no_input(compositor, control, 120);
 
 	application_command(compositor, control, 'k');
-	fplinux_ui_frame_send_key(keyboard, KEY_ENTER, true);
+	fplinux_ui_frame_send_key(phone, KEY_OK, true);
 	observation = wait_observation(compositor, control);
 	assert(observation.type == OBSERVATION_FILTER);
-	assert(observation.key.source == FPLINUX_UI_KEY_KEYBOARD);
-	assert(observation.key.code == KEY_ENTER);
+	assert(observation.key.code == KEY_OK);
 	assert(observation.key.pressed);
-	assert(!strcmp(observation.key.text, "\r"));
-	/* Selecting closes the picker before this press could arm a repeat. */
-	assert_no_input(compositor, control, 240);
-	fplinux_ui_frame_send_key(keyboard, KEY_ENTER, false);
+	/* Selecting closes the picker and owns this press through release. */
+	assert_no_input(compositor, control, 600);
+	fplinux_ui_frame_send_key(phone, KEY_OK, false);
 	assert_no_input(compositor, control, 120);
 }
 
@@ -3094,28 +3018,23 @@ static void check_phone_repeat(struct fplinux_ui_frame_peer *compositor,
 		struct fplinux_ui_key repeated;
 
 		fplinux_ui_frame_send_key(phone, arrows[i], true);
-		previous = wait_key(compositor, control, FPLINUX_UI_KEY_PHONE,
-				    arrows[i], true, "");
+		previous = wait_key(compositor, control, arrows[i], true);
 		for (unsigned int repeat = 0; repeat < 3; ++repeat) {
-			repeated = wait_key(compositor, control,
-					    FPLINUX_UI_KEY_PHONE, arrows[i],
-					    true, "");
+			repeated =
+				wait_key(compositor, control, arrows[i], true);
 			assert(repeated.time_ms - previous.time_ms >=
 			       (repeat ? 200U : 500U));
 			previous = repeated;
 		}
-		release_key(compositor, control, phone, FPLINUX_UI_KEY_PHONE,
-			    arrows[i], "");
+		release_key(compositor, control, phone, arrows[i]);
 		assert_no_input(compositor, control, 600);
 	}
 	for (unsigned int i = 0; i < sizeof(single) / sizeof(single[0]); ++i) {
 		fplinux_ui_frame_send_key(phone, single[i], true);
-		wait_key(compositor, control, FPLINUX_UI_KEY_PHONE, single[i],
-			 true, "");
+		wait_key(compositor, control, single[i], true);
 		assert_no_input(compositor, control, 600);
 		fplinux_ui_frame_send_key(phone, single[i], false);
-		wait_key(compositor, control, FPLINUX_UI_KEY_PHONE, single[i],
-			 false, "");
+		wait_key(compositor, control, single[i], false);
 	}
 	check_canvas_filter(compositor, control);
 }
@@ -3129,8 +3048,8 @@ static void wait_menu(struct fplinux_ui_frame_peer *compositor, int control,
 		assert(fplinux_ui_frame_now_ms() < deadline);
 }
 
-static void wait_cancelled_keyboard(struct fplinux_ui_frame_peer *compositor,
-				    int control)
+static void wait_cancelled_phone(struct fplinux_ui_frame_peer *compositor,
+				 int control)
 {
 	struct observation observation;
 	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
@@ -3138,45 +3057,37 @@ static void wait_cancelled_keyboard(struct fplinux_ui_frame_peer *compositor,
 	for (;;) {
 		assert(fplinux_ui_frame_now_ms() < deadline);
 		observation = wait_observation(compositor, control);
-		if (observation.type == OBSERVATION_INPUT_CANCEL) {
-			assert(observation.key.source ==
-			       FPLINUX_UI_KEY_KEYBOARD);
+		if (observation.type == OBSERVATION_INPUT_CANCEL)
 			break;
-		}
-		assert_key(&observation, FPLINUX_UI_KEY_KEYBOARD, KEY_A, true,
-			   "a");
+		assert_key(&observation, KEY_DOWN, true);
 	}
-	wait_key(compositor, control, FPLINUX_UI_KEY_KEYBOARD, KEY_A, false,
-		 "");
+	wait_key(compositor, control, KEY_DOWN, false);
 }
 
 static void check_repeat_cancellation(struct fplinux_ui_frame_peer *compositor,
 				      int session, int control,
 				      const char *scenario)
 {
-	struct fplinux_ui_frame_keyboard *keyboard = &compositor->keyboards[0];
-	struct fplinux_ui_frame_keyboard *phone = &compositor->keyboards[1];
+	struct fplinux_ui_frame_keyboard *keyboard = &compositor->keyboards[1];
 	struct fplinux_ui_session_message visibility = {
 		.type = FPLINUX_UI_SESSION_VISIBILITY,
 	};
 	struct observation observation;
 	uint64_t deadline;
-	bool cancelled[2] = { false, false };
+	bool cancelled = false;
+	bool released = false;
 
 	application_command(compositor, control, 'e');
 	if (!strcmp(scenario, "repeat-options"))
 		application_command(compositor, control, 'o');
-	start_keyboard_repeat(compositor, control);
+	start_phone_repeat(compositor, control);
 	if (!strcmp(scenario, "repeat-leave")) {
 		wl_keyboard_send_leave(keyboard->keyboard, 2,
 				       compositor->surface);
-		wait_cancelled_keyboard(compositor, control);
-		keyboard_barrier(compositor, control, phone,
-				 FPLINUX_UI_KEY_PHONE);
+		wait_cancelled_phone(compositor, control);
 		assert_no_input(compositor, control, 240);
 		fplinux_ui_frame_focus_keyboard(keyboard);
-		keyboard_barrier(compositor, control, phone,
-				 FPLINUX_UI_KEY_PHONE);
+		keyboard_barrier(compositor, control, keyboard);
 	} else if (!strcmp(scenario, "repeat-visibility")) {
 		assert(fplinux_ui_session_send(session, &visibility));
 		deadline = fplinux_ui_frame_now_ms() + 3000;
@@ -3186,23 +3097,19 @@ static void check_repeat_cancellation(struct fplinux_ui_frame_peer *compositor,
 			if (observation.type == OBSERVATION_VISIBILITY)
 				break;
 			if (observation.type == OBSERVATION_INPUT_CANCEL) {
-				assert(observation.key.source ==
-					       FPLINUX_UI_KEY_PHONE ||
-				       observation.key.source ==
-					       FPLINUX_UI_KEY_KEYBOARD);
-				cancelled[observation.key.source] = true;
+				cancelled = true;
 				continue;
 			}
 			assert(observation.type == OBSERVATION_KEY);
-			assert(observation.key.code == KEY_A);
+			assert(observation.key.code == KEY_DOWN);
 			if (!observation.key.pressed) {
-				assert(cancelled[FPLINUX_UI_KEY_KEYBOARD]);
+				assert(cancelled);
 				assert(!observation.visible);
+				released = true;
 			}
 		} while (true);
 		assert(!observation.visible);
-		assert(cancelled[FPLINUX_UI_KEY_PHONE] &&
-		       cancelled[FPLINUX_UI_KEY_KEYBOARD]);
+		assert(cancelled && released);
 		assert_no_input(compositor, control, 240);
 		visibility.visible = true;
 		assert(fplinux_ui_session_send(session, &visibility));
@@ -3210,12 +3117,12 @@ static void check_repeat_cancellation(struct fplinux_ui_frame_peer *compositor,
 		assert(observation.type == OBSERVATION_VISIBILITY &&
 		       observation.visible);
 	} else if (!strcmp(scenario, "repeat-options")) {
-		fplinux_ui_frame_send_key(keyboard, KEY_COMPOSE, true);
-		fplinux_ui_frame_send_key(keyboard, KEY_COMPOSE, false);
+		fplinux_ui_frame_send_key(keyboard, KEY_F13, true);
+		fplinux_ui_frame_send_key(keyboard, KEY_F13, false);
 		wait_menu(compositor, control, true);
 		assert_no_input(compositor, control, 240);
-		fplinux_ui_frame_send_key(keyboard, KEY_ESC, true);
-		fplinux_ui_frame_send_key(keyboard, KEY_ESC, false);
+		fplinux_ui_frame_send_key(keyboard, KEY_F14, true);
+		fplinux_ui_frame_send_key(keyboard, KEY_F14, false);
 		wait_menu(compositor, control, false);
 	} else if (!strcmp(scenario, "repeat-stack")) {
 		application_command(compositor, control, 'p');
@@ -3227,59 +3134,41 @@ static void check_repeat_cancellation(struct fplinux_ui_frame_peer *compositor,
 		application_command(compositor, control, 'd');
 		assert_no_input(compositor, control, 240);
 		application_command(compositor, control, 'e');
-	} else if (!strcmp(scenario, "repeat-policy")) {
-		application_command(compositor, control, 'g');
-		assert_no_input(compositor, control, 240);
-		application_command(compositor, control, 'e');
 	} else if (!strcmp(scenario, "repeat-keymap")) {
 		fplinux_ui_frame_send_keymap(keyboard);
-		keyboard_barrier(compositor, control, keyboard,
-				 FPLINUX_UI_KEY_KEYBOARD);
+		wait_key(compositor, control, KEY_DOWN, true);
+		release_key(compositor, control, keyboard, KEY_DOWN);
 	} else if (!strcmp(scenario, "repeat-seat")) {
 		wl_global_destroy(keyboard->global);
 		keyboard->global = NULL;
-		wait_cancelled_keyboard(compositor, control);
-		keyboard_barrier(compositor, control, phone,
-				 FPLINUX_UI_KEY_PHONE);
+		wait_cancelled_phone(compositor, control);
 	} else if (!strcmp(scenario, "repeat-rate-zero")) {
 		wl_keyboard_send_repeat_info(keyboard->keyboard, 0, 80);
-		keyboard_barrier(compositor, control, keyboard,
-				 FPLINUX_UI_KEY_KEYBOARD);
+		keyboard_barrier(compositor, control, keyboard);
 		assert_no_input(compositor, control, 240);
 		wl_keyboard_send_repeat_info(keyboard->keyboard, 20, 80);
-		keyboard_barrier(compositor, control, keyboard,
-				 FPLINUX_UI_KEY_KEYBOARD);
+		keyboard_barrier(compositor, control, keyboard);
 	} else {
 		assert(!strcmp(scenario, "repeat-home"));
 		application_command(compositor, control, 'h');
 	}
 	/* Returning focus, Back or reenabling repeat cannot revive the old hold. */
-	assert_no_input(compositor, control, 240);
+	assert_no_input(compositor, control, 600);
 }
 
 static void check_repeat_pause(struct fplinux_ui_frame_peer *compositor,
-			       int control, bool phone)
+			       int control)
 {
 	struct observation observation;
 	unsigned int repeats = 0;
 	uint64_t deadline;
-	enum fplinux_ui_key_source source = phone ? FPLINUX_UI_KEY_PHONE :
-						    FPLINUX_UI_KEY_KEYBOARD;
-	unsigned int code = phone ? KEY_DOWN : KEY_A;
-	const char *text = phone ? "" : "a";
-	struct fplinux_ui_frame_keyboard *keyboard =
-		&compositor->keyboards[phone ? 1 : 0];
+	struct fplinux_ui_frame_keyboard *keyboard = &compositor->keyboards[1];
+	unsigned int code = KEY_DOWN;
 
 	application_command(compositor, control, 'e');
-	if (phone) {
-		fplinux_ui_frame_send_key(keyboard, code, true);
-		wait_key(compositor, control, source, code, true, text);
-		wait_key(compositor, control, source, code, true, text);
-	} else {
-		start_keyboard_repeat(compositor, control);
-	}
+	start_phone_repeat(compositor, control);
 	application_command(compositor, control, 'z');
-	assert_no_input(compositor, control, phone ? 800 : 400);
+	assert_no_input(compositor, control, 800);
 	assert(write(control, "Z", 1) == 1);
 	assert(write(control, "n", 1) == 1);
 	wait_command(compositor, control, 'Z');
@@ -3289,15 +3178,15 @@ static void check_repeat_pause(struct fplinux_ui_frame_peer *compositor,
 		observation = wait_observation(compositor, control);
 		if (observation.type == OBSERVATION_COMMAND)
 			break;
-		assert_key(&observation, source, code, true, text);
+		assert_key(&observation, code, true);
 		++repeats;
 	} while (true);
 	assert(observation.command == 'n');
 	/* Overdue intervals must not arrive as a catch-up burst. */
 	assert(repeats <= 2);
 	if (!repeats)
-		wait_key(compositor, control, source, code, true, text);
-	release_key(compositor, control, keyboard, source, code, text);
+		wait_key(compositor, control, code, true);
+	release_key(compositor, control, keyboard, code);
 	assert_no_input(compositor, control, 600);
 }
 
@@ -3307,8 +3196,51 @@ static void assert_text_key(struct fplinux_ui_frame_peer *compositor,
 {
 	struct observation observation = wait_observation(compositor, control);
 
-	assert_key(&observation, FPLINUX_UI_KEY_PHONE, code, pressed, "");
+	assert_key(&observation, code, pressed);
+	if (strcmp(observation.text, text))
+		fprintf(stderr,
+			"key %u pressed=%d: expected text '%s', received '%s'\n",
+			code, pressed, text, observation.text);
 	assert(!strcmp(observation.text, text));
+}
+
+static void tap_text_key(struct fplinux_ui_frame_peer *compositor, int control,
+			 unsigned int code, const char *text)
+{
+	struct fplinux_ui_frame_keyboard *phone = &compositor->keyboards[1];
+
+	fplinux_ui_frame_send_key(phone, code, true);
+	assert_text_key(compositor, control, code, true, text);
+	fplinux_ui_frame_send_key(phone, code, false);
+	assert_text_key(compositor, control, code, false, text);
+}
+
+static void hold_text_control(struct fplinux_ui_frame_peer *compositor,
+			      int control, unsigned int code)
+{
+	struct fplinux_ui_frame_keyboard *phone = &compositor->keyboards[1];
+
+	fplinux_ui_frame_send_key(phone, code, true);
+	assert_text_key(compositor, control, code, true, "");
+	assert_no_input(compositor, control, 600);
+	fplinux_ui_frame_send_key(phone, code, false);
+	assert_text_key(compositor, control, code, false, "");
+}
+
+static void check_keypad_text(struct fplinux_ui_frame_peer *compositor,
+			      int control)
+{
+	application_command(compositor, control, 'l');
+	tap_text_key(compositor, control, KEY_NUMERIC_2, "A");
+	tap_text_key(compositor, control, KEY_NUMERIC_2, "B");
+	tap_text_key(compositor, control, KEY_F14, "");
+	hold_text_control(compositor, control, KEY_NUMERIC_STAR);
+	tap_text_key(compositor, control, KEY_NUMERIC_2, "А");
+	tap_text_key(compositor, control, KEY_NUMERIC_2, "Б");
+	tap_text_key(compositor, control, KEY_F14, "");
+	hold_text_control(compositor, control, KEY_NUMERIC_POUND);
+	tap_text_key(compositor, control, KEY_NUMERIC_2, "2");
+	tap_text_key(compositor, control, KEY_F14, "");
 }
 
 static void
@@ -3386,7 +3318,6 @@ check_raw_text_cancellation(struct fplinux_ui_frame_peer *compositor,
 		wl_keyboard_send_leave(phone->keyboard, 2, compositor->surface);
 		observation = wait_observation(compositor, control);
 		assert(observation.type == OBSERVATION_INPUT_CANCEL);
-		assert(observation.key.source == FPLINUX_UI_KEY_PHONE);
 		assert_text_key(compositor, control, codes[index], false,
 				expected[index]);
 		assert_no_input(compositor, control, 100);
@@ -3398,14 +3329,12 @@ static void check_repeat_bounce(struct fplinux_ui_frame_peer *compositor,
 {
 	application_command(compositor, control, 'e');
 	application_command(compositor, control, 'j');
-	fplinux_ui_frame_send_key(&compositor->keyboards[0], KEY_A, true);
-	wait_key(compositor, control, FPLINUX_UI_KEY_KEYBOARD, KEY_A, true,
-		 "a");
+	fplinux_ui_frame_send_key(&compositor->keyboards[1], KEY_DOWN, true);
+	wait_key(compositor, control, KEY_DOWN, true);
 	/* The first handler returned to the same Canvas after a push and Back. */
-	assert_no_input(compositor, control, 240);
-	fplinux_ui_frame_send_key(&compositor->keyboards[0], KEY_A, false);
-	wait_key(compositor, control, FPLINUX_UI_KEY_KEYBOARD, KEY_A, false,
-		 "a");
+	assert_no_input(compositor, control, 600);
+	fplinux_ui_frame_send_key(&compositor->keyboards[1], KEY_DOWN, false);
+	wait_key(compositor, control, KEY_DOWN, false);
 }
 
 static void check_repeat_closed(struct fplinux_ui_frame_peer *compositor,
@@ -3420,8 +3349,7 @@ static void check_repeat_closed(struct fplinux_ui_frame_peer *compositor,
 		if (observation.type == OBSERVATION_CLOSE)
 			break;
 		assert(!strcmp(scenario, "repeat-close"));
-		assert_key(&observation, FPLINUX_UI_KEY_KEYBOARD, KEY_A, true,
-			   "a");
+		assert_key(&observation, KEY_DOWN, true);
 	} while (true);
 	assert(read(control, &observation, sizeof(observation)) == 0);
 }
@@ -3578,8 +3506,8 @@ static void
 check_canvas_navigation_policy(struct fplinux_ui_frame_peer *compositor,
 			       int control)
 {
-	struct fplinux_ui_frame_keyboard *keyboard = &compositor->keyboards[0];
-	const unsigned int commands[] = { KEY_ENTER, KEY_TAB };
+	struct fplinux_ui_frame_keyboard *keyboard = &compositor->keyboards[1];
+	const unsigned int commands[] = { KEY_OK, KEY_PICKUP_PHONE };
 	struct observation observation;
 	int32_t stopped;
 
@@ -3610,7 +3538,7 @@ check_canvas_navigation_policy(struct fplinux_ui_frame_peer *compositor,
 			pump_duration(compositor, 10);
 		} while (fplinux_ui_frame_now_ms() < deadline);
 		assert(actions == 1);
-		pump_duration(compositor, 240);
+		pump_duration(compositor, 600);
 		observation = application_command(compositor, control, 'q');
 		assert((i ? observation.tabs : observation.activations) == 1);
 		fplinux_ui_frame_send_key(keyboard, commands[i], false);
@@ -3623,9 +3551,7 @@ static void check_repeat(struct fplinux_ui_frame_peer *compositor, int session,
 {
 	char kind = navigation_kind(scenario);
 
-	assert(compositor->keyboards[0].keyboard);
 	assert(compositor->keyboards[1].keyboard);
-	fplinux_ui_frame_focus_keyboard(&compositor->keyboards[0]);
 	fplinux_ui_frame_focus_keyboard(&compositor->keyboards[1]);
 	if (!strcmp(scenario, "repeat-navigation-policy")) {
 		check_canvas_navigation_policy(compositor, control);
@@ -3636,21 +3562,21 @@ static void check_repeat(struct fplinux_ui_frame_peer *compositor, int session,
 		return;
 	}
 	application_command(compositor, control, 'c');
-	if (!strcmp(scenario, "repeat-keyboard"))
-		check_keyboard_repeat(compositor, control);
+	if (!strcmp(scenario, "repeat-seat-filter"))
+		check_keypad_seat(compositor, control);
+	else if (!strcmp(scenario, "repeat-keypad-text"))
+		check_keypad_text(compositor, control);
 	else if (!strcmp(scenario, "repeat-phone"))
 		check_phone_repeat(compositor, control);
-	else if (!strcmp(scenario, "repeat-pause"))
-		check_repeat_pause(compositor, control, false);
 	else if (!strcmp(scenario, "repeat-phone-pause"))
-		check_repeat_pause(compositor, control, true);
+		check_repeat_pause(compositor, control);
 	else if (!strcmp(scenario, "repeat-text-cancel"))
 		check_raw_text_cancellation(compositor, session, control);
 	else if (!strcmp(scenario, "repeat-bounce"))
 		check_repeat_bounce(compositor, control);
 	else if (!strcmp(scenario, "repeat-close")) {
 		application_command(compositor, control, 'e');
-		start_keyboard_repeat(compositor, control);
+		start_phone_repeat(compositor, control);
 	} else
 		check_repeat_cancellation(compositor, session, control,
 					  scenario);
@@ -3955,24 +3881,6 @@ static void check_failed_exit(struct fplinux_ui_frame_peer *compositor,
 	wait_input(compositor, control, 'f');
 	/* A failed protocol send ends the connection and must reach CLOSE locally. */
 	wait_application(compositor, child, 255);
-}
-
-static void check_repeat_keymap(const char *path)
-{
-	struct xkb_context *context =
-		xkb_context_new(XKB_CONTEXT_NO_DEFAULT_INCLUDES |
-				XKB_CONTEXT_NO_ENVIRONMENT_NAMES);
-	FILE *source = fopen(path, "r");
-	struct xkb_keymap *keymap;
-
-	assert(context && source);
-	keymap = xkb_keymap_new_from_file(context, source,
-					  XKB_KEYMAP_FORMAT_TEXT_V1, 0);
-	assert(fclose(source) == 0);
-	assert(keymap);
-	assert(xkb_keymap_mod_get_index(keymap, "Shift") == 0);
-	xkb_keymap_unref(keymap);
-	xkb_context_unref(context);
 }
 
 static void send_visibility(struct fplinux_ui_frame_peer *compositor,
@@ -5059,8 +4967,6 @@ int main(int argc, char **argv)
 	cold_activation = !strcmp(argv[1], "activation-cold");
 	assert((repeat || audio || navigation || view_settings ||
 		form_boundaries) == (argc == 4));
-	if (repeat || navigation || view_settings)
-		check_repeat_keymap(argv[3]);
 	if (audio)
 		audio_listener = fplinux_ui_frame_listen_session(argv[3]);
 	listener = fplinux_ui_frame_listen_session(argv[2]);

@@ -132,7 +132,7 @@
     "stock": "available",
     "hardware": "present",
     "status": "partial",
-    "note": "Pairing, OPP, PAN and SBC A2DP source with a Linux PC; physical headsets and HID are unverified."
+    "note": "Pairing, OPP, PAN and SBC A2DP source with a Linux PC; physical headsets are unverified."
   },
   "wi-fi": {
     "stock": "unavailable",
@@ -245,14 +245,6 @@
     "stock": "available",
     "status": "untested",
     "note": "Physical Bluetooth headsets have not been tested."
-  },
-  "bluetooth-keyboard": {
-    "status": "untested",
-    "note": "Physical Bluetooth keyboard input has not been tested."
-  },
-  "bluetooth-mouse": {
-    "status": "untested",
-    "note": "Physical Bluetooth mouse input has not been tested."
   },
   "mobile-calls": {
     "stock": "available",

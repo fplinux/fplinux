@@ -16,6 +16,7 @@ struct fplinux_ui_frame_keyboard {
 	struct wl_resource *seat;
 	struct wl_resource *keyboard;
 	const char *name;
+	unsigned int keyboard_requests;
 };
 
 /* Surface pixels from (x, y); empty when width is 0. */

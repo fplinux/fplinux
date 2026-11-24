@@ -233,29 +233,6 @@ static void command(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 		play(app);
 }
 
-static bool shortcut_key(struct fplinux_ui *ui,
-			 struct fplinux_ui_screen *screen,
-			 const struct fplinux_ui_key *key, void *context)
-{
-	struct snake_app *app = context;
-
-	if (key->code == KEY_HOME) {
-		if (key->pressed)
-			fplinux_ui_home(ui);
-		return true;
-	}
-	if (key->code != KEY_SPACE)
-		return false;
-	if (!key->pressed)
-		return true;
-	if (screen == app->alert) {
-		app->alert = NULL;
-		fplinux_ui_pop(ui);
-	}
-	play(app);
-	return true;
-}
-
 static void show_pause(struct snake_app *app)
 {
 	struct fplinux_ui_command play = play_command(app);
@@ -307,7 +284,6 @@ static void show_pause(struct snake_app *app)
 		return;
 	}
 	fplinux_ui_screen_set_listener(app->alert, command, NULL, app);
-	fplinux_ui_screen_set_key_filter(app->alert, shortcut_key, app);
 	fplinux_ui_push(app->ui, app->alert);
 }
 
@@ -450,7 +426,6 @@ static bool create_view(struct snake_app *app)
 	fplinux_ui_canvas_set_fullscreen_bar(app->canvas, true);
 	fplinux_ui_screen_add_command(app->canvas, &back);
 	fplinux_ui_screen_set_listener(app->canvas, command, NULL, app);
-	fplinux_ui_screen_set_key_filter(app->canvas, shortcut_key, app);
 	fplinux_ui_canvas_set_key_handler(app->canvas, direction, app);
 	fplinux_ui_push(app->ui, app->canvas);
 	app->drawing = fplinux_ui_canvas_object(app->canvas);

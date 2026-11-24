@@ -1416,8 +1416,7 @@ static void clear_focused_text(struct fplinux_ui_screen *screen)
 {
 	struct fplinux_ui_text *text = fplinux_ui_form_focused_text(screen);
 	struct fplinux_ui_key key = {
-		.source = FPLINUX_UI_KEY_KEYBOARD,
-		.code = KEY_BACKSPACE,
+		.code = KEY_F14,
 		.pressed = true,
 	};
 
@@ -2493,24 +2492,6 @@ lv_obj_t *fplinux_ui_screen_make_bar(lv_obj_t *parent, struct fplinux_ui *ui)
 	return bar;
 }
 
-bool fplinux_ui_screen_is_ok_key(const struct fplinux_ui_key *key)
-{
-	return key->code == KEY_OK || key->code == KEY_ENTER ||
-	       key->code == KEY_KPENTER;
-}
-
-bool fplinux_ui_screen_is_right_key(const struct fplinux_ui_key *key)
-{
-	return fplinux_ui_is_softkey(key, false) || key->code == KEY_ESC;
-}
-
-static bool is_left_key(const struct fplinux_ui_key *key)
-{
-	return fplinux_ui_is_softkey(key, true) ||
-	       (key->source == FPLINUX_UI_KEY_KEYBOARD &&
-		key->code == KEY_COMPOSE);
-}
-
 /* Alerts and canvases */
 
 /*
@@ -2827,18 +2808,11 @@ void fplinux_ui_screen_set_key_filter(struct fplinux_ui_screen *screen,
 	screen->key_filter_context = context;
 }
 
-void fplinux_ui_canvas_set_keyboard_keys(struct fplinux_ui_screen *canvas,
-					 bool raw)
-{
-	if (canvas && canvas->kind == SCREEN_CANVAS)
-		canvas->keyboard_raw = raw;
-}
-
 void fplinux_ui_canvas_set_key_repeat(struct fplinux_ui_screen *canvas,
 				      enum fplinux_ui_canvas_repeat policy)
 {
 	if (!canvas || canvas->kind != SCREEN_CANVAS ||
-	    (unsigned int)policy > FPLINUX_UI_CANVAS_REPEAT_KEYMAP)
+	    (unsigned int)policy > FPLINUX_UI_CANVAS_REPEAT_NAVIGATION)
 		return;
 	if (canvas->key_repeat != policy)
 		fplinux_ui_cancel_key_repeat(canvas->ui, canvas);
@@ -2900,9 +2874,8 @@ static enum press_result canvas_result(const struct fplinux_ui_screen *screen,
 	if (!screen->canvas_active ||
 	    (!screen->canvas_key && !screen->key_filter))
 		return PRESS_ELEMENT;
-	if (screen->key_repeat == FPLINUX_UI_CANVAS_REPEAT_KEYMAP ||
-	    (screen->key_repeat == FPLINUX_UI_CANVAS_REPEAT_NAVIGATION &&
-	     fplinux_ui_is_direction_key(key)))
+	if (screen->key_repeat == FPLINUX_UI_CANVAS_REPEAT_NAVIGATION &&
+	    fplinux_ui_is_direction_key(key))
 		return PRESS_REPEATABLE;
 	return PRESS_ELEMENT;
 }
@@ -2950,20 +2923,17 @@ static enum press_result screen_press(struct fplinux_ui_screen *screen,
 	}
 	assign_keys(screen, &soft);
 	if (text &&
-	    !(soft.keep_right && fplinux_ui_screen_is_right_key(key) &&
+	    !(soft.keep_right && fplinux_ui_is_softkey(key, false) &&
 	      !fplinux_ui_text_is_picker_open(text)) &&
 	    fplinux_ui_text_key(text, key))
 		return PRESS_REPEATABLE;
-	if (screen->keyboard_raw && key->source == FPLINUX_UI_KEY_KEYBOARD &&
-	    (key->code == KEY_ESC || fplinux_ui_screen_is_ok_key(key)))
-		return canvas_key(screen, key);
-	if (fplinux_ui_screen_is_right_key(key)) {
+	if (fplinux_ui_is_softkey(key, false)) {
 		if (soft.keys.right == NONE)
 			return canvas_key(screen, key);
 		fire_candidate(screen, soft.keys.right);
 		return PRESS_COMMAND;
 	}
-	if (is_left_key(key)) {
+	if (fplinux_ui_is_softkey(key, true)) {
 		if (soft.keys.left != NONE)
 			fire_candidate(screen, soft.keys.left);
 		else if (soft.keys.options)
@@ -2972,7 +2942,7 @@ static enum press_result screen_press(struct fplinux_ui_screen *screen,
 			return canvas_key(screen, key);
 		return PRESS_COMMAND;
 	}
-	if (fplinux_ui_screen_is_ok_key(key)) {
+	if (key->code == KEY_OK) {
 		if (soft.action)
 			element_ok(screen);
 		else if (soft.keys.ok != NONE)
@@ -3015,34 +2985,32 @@ static void screen_release(struct fplinux_ui_screen *screen,
 }
 
 static struct fplinux_ui_screen *filter_owner(struct fplinux_ui_screens *layer,
-					      bool keyboard, unsigned int code,
+					      unsigned int code,
 					      unsigned char bit)
 {
 	for (struct fplinux_ui_screen *screen = layer->all; screen;
 	     screen = screen->next)
-		if (screen->filtered[keyboard][code / 8] & bit)
+		if (screen->filtered[code / 8] & bit)
 			return screen;
 	return NULL;
 }
 
 /* Record ownership before the callback, which may replace its own screen. */
 static bool filter_press(struct fplinux_ui_screen *screen,
-			 const struct fplinux_ui_key *key, bool keyboard,
-			 unsigned char bit)
+			 const struct fplinux_ui_key *key, unsigned char bit)
 {
 	struct fplinux_ui_screens *layer = screen->layer;
 
 	if (!screen->key_filter)
 		return false;
-	layer->filtered[keyboard][key->code / 8] |= bit;
-	screen->filtered[keyboard][key->code / 8] |= bit;
+	layer->filtered[key->code / 8] |= bit;
+	screen->filtered[key->code / 8] |= bit;
 	if (screen->key_filter(screen->ui, screen, key,
 			       screen->key_filter_context))
 		return true;
-	layer->filtered[keyboard][key->code / 8] &= (unsigned char)~bit;
+	layer->filtered[key->code / 8] &= (unsigned char)~bit;
 	if (fplinux_ui_screen_is_alive(layer, screen))
-		screen->filtered[keyboard][key->code / 8] &=
-			(unsigned char)~bit;
+		screen->filtered[key->code / 8] &= (unsigned char)~bit;
 	return false;
 }
 
@@ -3050,7 +3018,6 @@ enum fplinux_ui_key_route
 fplinux_ui_screens_key(struct fplinux_ui_screens *layer,
 		       const struct fplinux_ui_key *key)
 {
-	bool keyboard = key->source == FPLINUX_UI_KEY_KEYBOARD;
 	unsigned char bit = (unsigned char)(1U << (key->code % 8));
 	unsigned char *used;
 	unsigned char *filtered;
@@ -3061,14 +3028,14 @@ fplinux_ui_screens_key(struct fplinux_ui_screens *layer,
 		return FPLINUX_UI_KEY_UNHANDLED;
 	if (key->code >= KEY_CNT)
 		return FPLINUX_UI_KEY_HANDLED;
-	used = &layer->used[keyboard][key->code / 8];
-	filtered = &layer->filtered[keyboard][key->code / 8];
+	used = &layer->used[key->code / 8];
+	filtered = &layer->filtered[key->code / 8];
 	if (*filtered & bit) {
-		screen = filter_owner(layer, keyboard, key->code, bit);
+		screen = filter_owner(layer, key->code, bit);
 		if (!key->pressed) {
 			*filtered &= (unsigned char)~bit;
 			if (screen)
-				screen->filtered[keyboard][key->code / 8] &=
+				screen->filtered[key->code / 8] &=
 					(unsigned char)~bit;
 		}
 		if (screen &&
@@ -3094,13 +3061,13 @@ fplinux_ui_screens_key(struct fplinux_ui_screens *layer,
 		}
 	} else if (fplinux_ui_screens_active(layer) == layer->wait.origin) {
 		/* A waiting origin takes only Back, which cancels the work. */
-		if (fplinux_ui_screen_is_right_key(key))
+		if (fplinux_ui_is_softkey(key, false))
 			cancel_wait(layer);
 		*used |= bit;
 	} else {
 		screen = fplinux_ui_screens_active(layer);
 		result = canvas_result(screen, key);
-		if (!filter_press(screen, key, keyboard, bit))
+		if (!filter_press(screen, key, bit))
 			result = fplinux_ui_screens_active(layer) == screen ?
 					 screen_press(screen, key) :
 					 PRESS_COMMAND;

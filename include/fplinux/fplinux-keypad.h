@@ -2,8 +2,7 @@
 /*
  * Phone key codes, shared by the device trees, the kernel and phone userspace.
  *
- * These are standard Linux input codes. Applications interpret their phone
- * roles only on a keypad source; keyboard F13/F14 keep their keyboard roles.
+ * These standard Linux input codes describe the built-in keypad's roles.
  */
 
 #ifndef FPLINUX_KEYPAD_H

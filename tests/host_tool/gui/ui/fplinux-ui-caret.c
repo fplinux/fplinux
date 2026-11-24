@@ -280,8 +280,7 @@ bool fplinux_ui_set_softkeys(struct fplinux_ui *context, const char *left,
 
 bool fplinux_ui_is_softkey(const struct fplinux_ui_key *key, bool left)
 {
-	return key->source == FPLINUX_UI_KEY_PHONE &&
-	       key->code == (left ? KEY_F13 : KEY_F14);
+	return key->code == (left ? KEY_F13 : KEY_F14);
 }
 
 bool fplinux_ui_menu_is_open(const struct fplinux_ui *context)
@@ -440,18 +439,13 @@ static void expect_blink(lv_obj_t *area)
 	lv_draw_buf_destroy(visible);
 }
 
-static void key(struct fplinux_ui_text *field,
-		enum fplinux_ui_key_source source, unsigned int code,
-		bool pressed, const char *text)
+static void key(struct fplinux_ui_text *field, unsigned int code, bool pressed)
 {
 	struct fplinux_ui_key input = {
-		.source = source,
 		.code = code,
 		.pressed = pressed,
 	};
 
-	if (text)
-		snprintf(input.text, sizeof(input.text), "%s", text);
 	assert(fplinux_ui_text_key(field, &input));
 	advance(0);
 }
@@ -504,12 +498,12 @@ static void test_transitions(void)
 	lv_draw_buf_destroy(editing);
 	fplinux_ui_text_set_focused(field, true);
 	expect_blink(area);
-	key(field, FPLINUX_UI_KEY_PHONE, KEY_NUMERIC_STAR, true, NULL);
-	key(field, FPLINUX_UI_KEY_PHONE, KEY_NUMERIC_STAR, false, NULL);
+	key(field, KEY_NUMERIC_STAR, true);
+	key(field, KEY_NUMERIC_STAR, false);
 	assert(fplinux_ui_text_is_picker_open(field));
 	assert(lv_obj_get_style_border_opa(area, LV_PART_CURSOR) ==
 	       LV_OPA_TRANSP);
-	key(field, FPLINUX_UI_KEY_PHONE, KEY_F14, true, NULL);
+	key(field, KEY_F14, true);
 	assert(!fplinux_ui_text_is_picker_open(field));
 	expect_blink(area);
 	assert(fplinux_ui_text_set_constraint(field,
@@ -534,9 +528,12 @@ static void test_scroll(void)
 	lv_obj_get_scroll_end(area, &end);
 	assert(end.y == lv_obj_get_scroll_y(area));
 	expect_blink(area);
-	key(field, FPLINUX_UI_KEY_KEYBOARD, KEY_X, true, "x");
+	key(field, KEY_NUMERIC_2, true);
+	key(field, KEY_NUMERIC_2, false);
+	key(field, KEY_RIGHT, true);
+	key(field, KEY_RIGHT, false);
 	assert(!strcmp(fplinux_ui_text_get(field),
-		       "First\nSecond\nThird\nFourth\nFifth\nSixth\nLastx"));
+		       "First\nSecond\nThird\nFourth\nFifth\nSixth\nLasta"));
 	expect_blink(area);
 	lv_obj_set_height(fplinux_ui_text_object(field), 100);
 	lv_obj_update_layout(ui.root);
@@ -563,8 +560,7 @@ static void test_vertical_scroll(void)
 			lv_point_t end;
 			int32_t shown;
 
-			key(field, FPLINUX_UI_KEY_PHONE,
-			    direction ? KEY_DOWN : KEY_UP, true, NULL);
+			key(field, direction ? KEY_DOWN : KEY_UP, true);
 			assert(direction ? lv_textarea_get_cursor_pos(area) >
 						   before :
 					   lv_textarea_get_cursor_pos(area) <
@@ -646,8 +642,8 @@ static void test_deadlines(void)
 	lv_obj_t *area = area_at(0);
 	lv_obj_t *label = lv_textarea_get_label(area);
 
-	key(field, FPLINUX_UI_KEY_PHONE, KEY_NUMERIC_2, true, NULL);
-	key(field, FPLINUX_UI_KEY_PHONE, KEY_NUMERIC_2, false, NULL);
+	key(field, KEY_NUMERIC_2, true);
+	key(field, KEY_NUMERIC_2, false);
 	assert(!strcmp(fplinux_ui_text_get(field), "A"));
 	assert(lv_label_get_text_selection_start(label) == 0);
 	advance(999);
@@ -657,14 +653,14 @@ static void test_deadlines(void)
 	       LV_DRAW_LABEL_NO_TXT_SEL);
 	assert(!strcmp(fplinux_ui_text_get(field), "A"));
 	assert(fplinux_ui_text_set(field, ""));
-	key(field, FPLINUX_UI_KEY_PHONE, KEY_NUMERIC_2, true, NULL);
+	key(field, KEY_NUMERIC_2, true);
 	advance(499);
 	assert(!strcmp(fplinux_ui_text_get(field), "A"));
 	advance(1);
 	assert(!strcmp(fplinux_ui_text_get(field), "2"));
-	key(field, FPLINUX_UI_KEY_PHONE, KEY_NUMERIC_2, false, NULL);
+	key(field, KEY_NUMERIC_2, false);
 	assert(fplinux_ui_text_set(field, "abc"));
-	key(field, FPLINUX_UI_KEY_PHONE, KEY_F14, true, NULL);
+	key(field, KEY_F14, true);
 	assert(!strcmp(fplinux_ui_text_get(field), "ab"));
 	advance(499);
 	assert(!strcmp(fplinux_ui_text_get(field), "ab"));
@@ -672,7 +668,7 @@ static void test_deadlines(void)
 	assert(!strcmp(fplinux_ui_text_get(field), "a"));
 	advance(100);
 	assert(!strcmp(fplinux_ui_text_get(field), ""));
-	key(field, FPLINUX_UI_KEY_PHONE, KEY_F14, false, NULL);
+	key(field, KEY_F14, false);
 	expect_blink(area);
 }
 
@@ -681,14 +677,13 @@ static void test_column(void)
 	struct fplinux_ui_text *field = new_field(true, "WWWW\ni\nWWWW");
 	lv_obj_t *area = area_at(0);
 
-	key(field, FPLINUX_UI_KEY_KEYBOARD, KEY_HOME, true, NULL);
-	key(field, FPLINUX_UI_KEY_KEYBOARD, KEY_RIGHT, true, NULL);
-	key(field, FPLINUX_UI_KEY_KEYBOARD, KEY_RIGHT, true, NULL);
+	key(field, KEY_LEFT, true);
+	key(field, KEY_LEFT, true);
 	assert(lv_textarea_get_cursor_pos(area) == 9);
-	key(field, FPLINUX_UI_KEY_KEYBOARD, KEY_UP, true, NULL);
+	key(field, KEY_UP, true);
 	assert(lv_textarea_get_cursor_pos(area) == 6);
 	advance(500);
-	key(field, FPLINUX_UI_KEY_KEYBOARD, KEY_UP, true, NULL);
+	key(field, KEY_UP, true);
 	assert(lv_textarea_get_cursor_pos(area) == 2);
 }
 
@@ -702,7 +697,7 @@ static void test_spacing(void)
 		assert(fplinux_ui_text_set(field, samples[i]));
 		assert(!strcmp(fplinux_ui_text_get(field), samples[i]));
 		expect_blink(area);
-		key(field, FPLINUX_UI_KEY_KEYBOARD, KEY_LEFT, true, NULL);
+		key(field, KEY_LEFT, true);
 		assert(!strcmp(fplinux_ui_text_get(field), samples[i]));
 		expect_blink(area);
 	}
@@ -726,7 +721,6 @@ static lv_obj_t *label_with_text(lv_obj_t *root, const char *text)
 static void screen_key(unsigned int code)
 {
 	struct fplinux_ui_key input = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = code,
 		.pressed = true,
 	};
@@ -777,8 +771,8 @@ static void test_symbol_context(const char *context, int modal_height, int x,
 			       !strcmp(context, "raw-low") ? modal_height / 2 :
 							     0);
 		advance(0);
-		key(field, FPLINUX_UI_KEY_PHONE, KEY_NUMERIC_STAR, true, NULL);
-		key(field, FPLINUX_UI_KEY_PHONE, KEY_NUMERIC_STAR, false, NULL);
+		key(field, KEY_NUMERIC_STAR, true);
+		key(field, KEY_NUMERIC_STAR, false);
 		assert(fplinux_ui_text_is_picker_open(field));
 	} else {
 		if (form) {
@@ -812,8 +806,8 @@ static void test_symbol_context(const char *context, int modal_height, int x,
 	}
 	expect_picker_bounds(x, y, width, height);
 	if (raw) {
-		key(field, FPLINUX_UI_KEY_PHONE, KEY_F14, true, NULL);
-		key(field, FPLINUX_UI_KEY_PHONE, KEY_F14, false, NULL);
+		key(field, KEY_F14, true);
+		key(field, KEY_F14, false);
 		assert(!fplinux_ui_text_is_picker_open(field));
 		assert(!strcmp(fplinux_ui_text_get(field), "AV"));
 		fplinux_ui_text_delete(field);
@@ -883,7 +877,6 @@ static void test_menu_visibility(bool clear)
 	struct fplinux_ui_screen *box =
 		fplinux_ui_text_box_new(&ui, NULL, clear ? "AV" : "", 0);
 	struct fplinux_ui_key held = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = clear ? KEY_F14 : KEY_NUMERIC_2,
 		.pressed = true,
 	};
@@ -1870,7 +1863,6 @@ static void test_screen_filter(const char *kind)
 	struct screen_filter_state state = { .consume = true };
 	struct fplinux_ui_screen *screen;
 	struct fplinux_ui_key input = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = KEY_NUMERIC_2,
 		.pressed = true,
 	};
@@ -1929,7 +1921,6 @@ static void test_filter_screen_change(bool replace, bool consume)
 	struct fplinux_ui_screen *screen =
 		fplinux_ui_list_new(&ui, NULL, FPLINUX_UI_LIST_IMPLICIT);
 	struct fplinux_ui_key input = {
-		.source = FPLINUX_UI_KEY_KEYBOARD,
 		.code = KEY_DOWN,
 		.pressed = true,
 	};
@@ -2511,7 +2502,7 @@ static void test_scrollbars(void)
 		strcat(text, "AV\n");
 	assert(fplinux_ui_text_set(field, text));
 	expect_scrollbars(1);
-	key(field, FPLINUX_UI_KEY_PHONE, KEY_RIGHT, true, NULL);
+	key(field, KEY_RIGHT, true);
 	expect_scrollbars(1);
 	assert(fplinux_ui_text_set(field, "AV"));
 	expect_scrollbars(0);
@@ -2906,10 +2897,8 @@ static void test_read_only_whole_lines(void)
 				if (distance > height)
 					distance = height;
 
-				key(field, FPLINUX_UI_KEY_PHONE, code, true,
-				    NULL);
-				key(field, FPLINUX_UI_KEY_PHONE, code, false,
-				    NULL);
+				key(field, code, true);
+				key(field, code, false);
 				expect_page_move(area, before, distance, pitch,
 						 !direction);
 			}
@@ -2924,10 +2913,10 @@ static void test_read_only_whole_lines(void)
 				assert(text.y2 <= view.y2);
 			}
 		}
-		key(field, FPLINUX_UI_KEY_PHONE, KEY_DOWN, true, NULL);
+		key(field, KEY_DOWN, true);
 		assert(lv_obj_get_scroll_y(area) == pitch);
 		expect_read_only_line_origin(area, pitch);
-		key(field, FPLINUX_UI_KEY_PHONE, KEY_UP, true, NULL);
+		key(field, KEY_UP, true);
 		assert(lv_obj_get_scroll_y(area) == 0);
 	}
 	assert(fplinux_ui_text_set_constraint(field, FPLINUX_UI_TEXT_ANY));
@@ -2973,7 +2962,7 @@ static void test_read_only_content_insets(int padding, const char *long_text)
 	lv_obj_get_scrollbar_area(area, &horizontal, &vertical);
 	assert(lv_area_get_width(&vertical) == 2);
 	assert(vertical.x1 - text.x2 == 3);
-	key(field, FPLINUX_UI_KEY_PHONE, KEY_RIGHT, true, NULL);
+	key(field, KEY_RIGHT, true);
 	assert(lv_obj_get_scroll_y(area) > 0);
 	expect_label_insets(label, area, 1, 5);
 
@@ -3195,7 +3184,6 @@ static void test_menu_geometry(int margin, int row_height, int band, int width,
 		{ .action = 3, .text = "Third" },
 	};
 	struct fplinux_ui_key down = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = KEY_DOWN,
 		.pressed = true,
 	};
@@ -3267,7 +3255,6 @@ static void test_menu_width(const char *scenario, int width)
 		{ .action = 3, .text = "Third" },
 	};
 	struct fplinux_ui_key down = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = KEY_DOWN,
 		.pressed = true,
 	};
@@ -3391,7 +3378,6 @@ static void test_menu_dividers(void)
 	const uint8_t accent[3] = { 0x60, 0x50, 0x40 };
 	const uint8_t border[3] = { 0x90, 0x80, 0x70 };
 	struct fplinux_ui_key key = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = KEY_DOWN,
 		.pressed = true,
 	};
@@ -3437,19 +3423,19 @@ static void test_menu_dividers(void)
 	assert(!fplinux_ui_menu_view_key(ui.menu, &key, &action));
 	fplinux_ui_menu_view_get_position(ui.menu, &position);
 	assert(position.selected == 1);
-	key.code = KEY_ENTER;
+	key.code = KEY_OK;
 	assert(fplinux_ui_menu_view_key(ui.menu, &key, &action));
 	assert(action == 22);
 	key.code = KEY_DOWN;
 	assert(!fplinux_ui_menu_view_key(ui.menu, &key, &action));
-	key.code = KEY_ENTER;
+	key.code = KEY_OK;
 	assert(fplinux_ui_menu_view_key(ui.menu, &key, &action));
 	assert(action == 33);
 	key.code = KEY_DOWN;
 	assert(!fplinux_ui_menu_view_key(ui.menu, &key, &action));
 	fplinux_ui_menu_view_get_position(ui.menu, &position);
 	assert(position.selected == 0);
-	key.code = KEY_ENTER;
+	key.code = KEY_OK;
 	assert(fplinux_ui_menu_view_key(ui.menu, &key, &action));
 	assert(action == 11);
 	fplinux_ui_menu_close(&ui);
@@ -3482,7 +3468,6 @@ static void test_menu_resize(void)
 	struct fplinux_ui_menu_item items[20];
 	char labels[20][40];
 	struct fplinux_ui_key key = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = KEY_DOWN,
 		.pressed = true,
 	};
@@ -3529,7 +3514,6 @@ static void test_menu_position(void)
 	struct fplinux_ui_menu_item items[20];
 	struct fplinux_ui_menu_position position, unchanged;
 	struct fplinux_ui_key down = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = KEY_DOWN,
 		.pressed = true,
 	};
@@ -3593,7 +3577,6 @@ struct scroll_walk {
 static void menu_press(unsigned int code)
 {
 	struct fplinux_ui_key input = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = code,
 		.pressed = true,
 	};
@@ -3609,8 +3592,8 @@ static struct fplinux_ui_text *walked_field;
 
 static void field_press(unsigned int code)
 {
-	key(walked_field, FPLINUX_UI_KEY_PHONE, code, true, NULL);
-	key(walked_field, FPLINUX_UI_KEY_PHONE, code, false, NULL);
+	key(walked_field, code, true);
+	key(walked_field, code, false);
 }
 
 static void expect_settled(const struct scroll_walk *walk, int32_t previous,

@@ -96,7 +96,6 @@ static void test_shipped_russian(const char *shipped)
 	assert(!strcmp(ru.multitap[3], "деёжз3"));
 	assert(!strcmp(ru.multitap[8], "шщъы8"));
 	assert(!strcmp(ru.multitap[9], "ьэюя9"));
-	assert(!strcmp(ru.xkb, "ru"));
 }
 
 static bool same_language(const struct fplinux_language *a,
@@ -106,8 +105,7 @@ static bool same_language(const struct fplinux_language *a,
 		    !strcmp(a->lang, b->lang) && a->system == b->system &&
 		    a->input == b->input && a->decimal == b->decimal &&
 		    !strcmp(a->date_long, b->date_long) &&
-		    !strcmp(a->date_short, b->date_short) &&
-		    !strcmp(a->xkb, b->xkb);
+		    !strcmp(a->date_short, b->date_short);
 
 	for (size_t i = 0; i < 7; ++i)
 		same = same && !strcmp(a->weekday[i], b->weekday[i]);
@@ -140,7 +138,6 @@ static void test_english(const char *shipped)
 	assert(!strcmp(builtin.indicator[FPLINUX_LANGUAGE_SENTENCE], "Abc"));
 	assert(!strcmp(builtin.multitap[1], ".,?!1@'\"-()/:_;+&%*=$#^"));
 	assert(!strcmp(builtin.multitap[7], "pqrs7"));
-	assert(!strcmp(builtin.xkb, "us"));
 	assert(fplinux_language_load(shipped, "en", &file));
 	assert(same_language(&builtin, &file));
 }
@@ -194,7 +191,7 @@ static void test_format(const char *scratch)
 	assert(!language.lang[0] && !language.weekday[0][0]);
 	assert(!strcmp(language.multitap[0], " 0"));
 	assert(!strcmp(language.multitap[2], "ß€😀2"));
-	assert(!language.multitap[3][0] && !language.xkb[0]);
+	assert(!language.multitap[3][0]);
 	assert(!language.month[0][0]);
 	write_file(scratch, "yy", system_language);
 	assert(fplinux_language_load(scratch, "yy", &language));
@@ -237,8 +234,6 @@ static void test_invalid(const char *scratch)
 	expect_invalid(scratch, "na me=a\n");
 	expect_invalid(scratch, "name=a\nsystem=maybe\n");
 	expect_invalid(scratch, "name=a\ninput=yes\n");
-	expect_invalid(scratch, "name=a\nxkb=us,ru\n");
-	expect_invalid(scratch, "name=a\nxkb=0123456789abcdef\n");
 	expect_invalid(scratch, "name=a\ndecimal=;\n");
 	expect_invalid(scratch, "name=0123456789012345678901234567890123456789"
 				"012345678901234567890123\n");

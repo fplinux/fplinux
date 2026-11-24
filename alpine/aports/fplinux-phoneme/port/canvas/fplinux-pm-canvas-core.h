@@ -22,7 +22,6 @@ enum {
 	FPLINUX_PM_KEY_SELECT = -5,
 	FPLINUX_PM_KEY_SOFT1 = -6,
 	FPLINUX_PM_KEY_SOFT2 = -7,
-	FPLINUX_PM_KEY_CLEAR = -8,
 	FPLINUX_PM_KEY_SEND = -10,
 };
 
@@ -33,7 +32,7 @@ enum {
  * keys: Menu -6, Escape -7, Enter -5, arrows, Backspace and Delete -8 (CLEAR),
  * otherwise the typed character (unicode, from the press) as MIDP does.
  */
-int fplinux_pm_key_code(bool keyboard, unsigned int code, uint32_t unicode);
+int fplinux_pm_key_code(unsigned int code);
 
 /* Zero is native; fixed Canvas presets are indexed 1 through 6. */
 bool fplinux_pm_canvas_preset(unsigned int index, int *width, int *height);

@@ -10,18 +10,13 @@
 
 #include "fplinux-text-input.h"
 
-/* Linux KEY_CNT: phone and keyboard codes are tracked below this value. */
+/* Linux KEY_CNT: keypad codes are tracked below this value. */
 #define FPLINUX_UI_TEXT_MODEL_KEY_COUNT 0x300U
 
-/* One key event; code is a Linux KEY_* value for both sources. */
+/* One keypad event; code is a Linux KEY_* value. */
 struct fplinux_ui_text_model_key {
-	bool keyboard;
 	unsigned int code;
 	bool pressed;
-	/* Control or Alt held: keyboard text is a shortcut, not input. */
-	bool shortcut;
-	/* Keyboard UTF-8 text, or NULL. */
-	const char *text;
 };
 
 enum fplinux_ui_text_model_result {
@@ -86,8 +81,8 @@ struct fplinux_ui_text_model {
 	 * is empty and the picker stays closed; the text can still be set.
 	 */
 	bool read_only;
-	/* Releases of consumed presses are consumed too: [keyboard][code]. */
-	unsigned char consumed[2][FPLINUX_UI_TEXT_MODEL_KEY_COUNT / 8];
+	/* Releases of consumed presses are consumed too. */
+	unsigned char consumed[FPLINUX_UI_TEXT_MODEL_KEY_COUNT / 8];
 	bool dirty;
 	/* Incremented on every visible change. */
 	unsigned int revision;

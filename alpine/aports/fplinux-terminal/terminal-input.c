@@ -168,59 +168,6 @@ static enum fplinux_multitap_emit_result erase_character(void *context)
 	return FPLINUX_MULTITAP_EMIT_ACCEPTED;
 }
 
-static bool picker_key(struct fplinux_terminal *terminal, unsigned int code);
-
-bool fplinux_terminal_key(struct fplinux_terminal *terminal, uint32_t keysym,
-			  uint32_t ascii, unsigned int modifiers,
-			  uint32_t unicode)
-{
-	if (terminal->stopped) {
-		if ((modifiers & ~TSM_LOCK_MASK) == TSM_SHIFT_MASK &&
-		    (keysym == XKB_KEY_Page_Up || keysym == XKB_KEY_Page_Down))
-			scroll(terminal, keysym);
-		else if (terminal->history &&
-			 (keysym == XKB_KEY_Up || keysym == XKB_KEY_Down ||
-			  keysym == XKB_KEY_Left || keysym == XKB_KEY_Right))
-			scroll(terminal, keysym);
-		return true;
-	}
-	if (terminal->input.picker_open) {
-		switch (keysym) {
-		case XKB_KEY_Left:
-			return picker_key(terminal, KEY_LEFT);
-		case XKB_KEY_Right:
-			return picker_key(terminal, KEY_RIGHT);
-		case XKB_KEY_Up:
-			return picker_key(terminal, KEY_UP);
-		case XKB_KEY_Down:
-			return picker_key(terminal, KEY_DOWN);
-		case XKB_KEY_Return:
-		case XKB_KEY_KP_Enter:
-			return picker_key(terminal, KEY_OK);
-		case XKB_KEY_Escape:
-			return picker_key(terminal, KEY_F14);
-		default:
-			return true;
-		}
-	}
-	if ((modifiers & ~TSM_LOCK_MASK) == TSM_SHIFT_MASK &&
-	    (keysym == XKB_KEY_Page_Up || keysym == XKB_KEY_Page_Down)) {
-		if (!commit_composition(terminal))
-			return false;
-		scroll(terminal, keysym);
-		return true;
-	}
-	fplinux_text_input_cancel_held(&terminal->input);
-	if (!commit_composition(terminal) || !can_send(terminal))
-		return false;
-	return_live(terminal);
-	/* Phone one-shot modifiers never alter the external keyboard source. */
-	tsm_vte_handle_keyboard(terminal->vte, keysym, ascii, modifiers,
-				unicode);
-	terminal->cursor_visible = true;
-	return true;
-}
-
 static uint32_t phone_keysym(unsigned int code)
 {
 	switch (code) {

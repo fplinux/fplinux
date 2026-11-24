@@ -37,7 +37,6 @@ struct fplinux_language {
 	char indicator[3][FPLINUX_LANGUAGE_TEXT_BYTES];
 	/* UTF-8 characters cycled by keys 0-9, in order; empty if none. */
 	char multitap[FPLINUX_LANGUAGE_KEYS][FPLINUX_LANGUAGE_TEXT_BYTES];
-	char xkb[FPLINUX_LANGUAGE_CODE_BYTES * 4];
 };
 
 /*

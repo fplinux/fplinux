@@ -95,7 +95,7 @@ static void exercise_restoration(struct fplinux_ui_frame_peer *compositor,
 	wait_labels(compositor, session, NULL, "Close");
 	if (strcmp(replacement, "-")) {
 		assert(rename(replacement, track) == 0);
-		press(compositor, KEY_ESC);
+		press(compositor, KEY_F14);
 		wait_labels(compositor, session, NULL, "Back");
 		press(compositor, KEY_RIGHT);
 		wait_saved(compositor, "track", "b.wav");
@@ -150,14 +150,14 @@ static void exercise_playback_back(struct fplinux_ui_frame_peer *compositor,
 	wait_saved(compositor, "repeat", "0");
 	wait_labels(compositor, session, "Play", "Back");
 	fplinux_ui_frame_focus_keyboard(&compositor->keyboards[1]);
-	press(compositor, KEY_ENTER);
+	press(compositor, KEY_OK);
 	int stream_fd = fplinux_ui_frame_accept_session(compositor, listener);
 	assert(fplinux_audio_streams_accept(audio, stream_fd, child, getuid(),
 					    fplinux_ui_frame_now_ms()));
 	wait_audio_reason(compositor, audio, FPLINUX_AUDIO_REASON_NONE);
-	press(compositor, KEY_ENTER);
+	press(compositor, KEY_OK);
 	wait_audio_reason(compositor, audio, FPLINUX_AUDIO_REASON_USER);
-	press(compositor, KEY_ENTER);
+	press(compositor, KEY_OK);
 	wait_audio_reason(compositor, audio, FPLINUX_AUDIO_REASON_NONE);
 
 	press(compositor, KEY_F14);

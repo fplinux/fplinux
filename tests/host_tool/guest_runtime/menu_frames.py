@@ -31,7 +31,7 @@ def capture_menu_frames(  # noqa: PLR0913 -- peer, geometry and scenario inputs 
     command = [
         str(native / "menu-screens"),
         str(native / application),
-        str(ROOT / "tests/host_tool/files/native/keyboard.xkb"),
+        str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
         str(directory / "session.sock"),
         str(directory),
         str(width),

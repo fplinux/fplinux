@@ -105,36 +105,27 @@ void lv_timer_delete(lv_timer_t *clock)
 int main(void)
 {
 	struct fplinux_ui_key phone = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = KEY_NUMERIC_2,
 		.pressed = true,
 	};
-	struct fplinux_ui_key keyboard = {
-		.source = FPLINUX_UI_KEY_KEYBOARD,
-		.code = KEY_2,
-		.unicode = '2',
-		.pressed = true,
-	};
 	struct fplinux_ui_screen *canvas = (struct fplinux_ui_screen *)&timer;
-	static const int actions[] = { 1, 1, 2, 3, 2 };
+	static const int actions[] = { 1, 3, 2 };
 
 	fplinux_pm_canvas_key(NULL, canvas, &phone, NULL);
-	fplinux_pm_canvas_key(NULL, canvas, &keyboard, NULL);
 	/* A repeated physical press is not another MIDP_PRESSED. */
-	fplinux_pm_canvas_key(NULL, canvas, &keyboard, NULL);
-	fplinux_pm_keys_cancel(FPLINUX_UI_KEY_PHONE);
+	fplinux_pm_canvas_key(NULL, canvas, &phone, NULL);
 	assert(!timer.paused);
+	assert(event_count == 1);
+	timer.callback(&timer);
+	fplinux_pm_keys_cancel();
 	phone.pressed = false;
 	fplinux_pm_canvas_key(NULL, canvas, &phone, NULL);
-	assert(event_count == 3);
-	timer.callback(&timer);
-	keyboard.pressed = false;
-	fplinux_pm_canvas_key(NULL, canvas, &keyboard, NULL);
-	assert(timer.paused && event_count == 5);
-	for (size_t i = 0; i < 5; ++i) {
+	assert(timer.paused && event_count == 3);
+	for (size_t i = 0; i < 3; ++i) {
 		assert(events[i].type == 1 && events[i].action == actions[i]);
 		assert(events[i].character == '2' && events[i].display == 1);
 	}
+	event_count = 0;
 	rotation = FPLINUX_RGB565_ROTATE_90;
 	phone.code = KEY_UP;
 	phone.pressed = true;
@@ -143,17 +134,16 @@ int main(void)
 	timer.callback(&timer);
 	phone.pressed = false;
 	fplinux_pm_canvas_key(NULL, canvas, &phone, NULL);
-	assert(event_count == 8);
-	assert(events[5].character == -3 && events[5].action == 1);
-	assert(events[6].character == -3 && events[6].action == 3);
-	assert(events[7].character == -3 && events[7].action == 2);
+	assert(event_count == 3);
+	assert(events[0].character == -3 && events[0].action == 1);
+	assert(events[1].character == -3 && events[1].action == 3);
+	assert(events[2].character == -3 && events[2].action == 2);
 
 	event_count = 0;
 	numeric = true;
 	rotation = FPLINUX_RGB565_ROTATE_90;
 	phone.pressed = true;
 	struct fplinux_ui_key digit = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = KEY_NUMERIC_4,
 		.pressed = true,
 	};
@@ -168,7 +158,7 @@ int main(void)
 	timer.callback(&timer);
 	assert(event_count == 2 && events[1].action == 3 &&
 	       events[1].character == '4');
-	fplinux_pm_keys_cancel(FPLINUX_UI_KEY_PHONE);
+	fplinux_pm_keys_cancel();
 	assert(event_count == 3 && events[2].action == 2 &&
 	       events[2].character == '4' && timer.paused);
 	digit.pressed = false;

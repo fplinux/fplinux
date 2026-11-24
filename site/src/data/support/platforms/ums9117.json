@@ -50,8 +50,6 @@
   "bluetooth-pan-internet": "implemented",
   "bluetooth-a2dp-linux-pc": "implemented",
   "bluetooth-a2dp-headsets": "implemented",
-  "bluetooth-keyboard": "implemented",
-  "bluetooth-mouse": "implemented",
   "mobile-calls": "unimplemented",
   "sms": "unimplemented",
   "mobile-data": "unimplemented",

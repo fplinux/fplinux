@@ -22,7 +22,6 @@ struct capture {
 	int session;
 	int listener;
 	unsigned int exits;
-	unsigned int homes;
 	bool kept_on;
 	bool russian;
 	char centre[128];
@@ -51,8 +50,6 @@ static void pump(struct capture *capture)
 			capture->kept_on = message.enabled;
 		else if (message.type == FPLINUX_UI_SESSION_EXIT)
 			++capture->exits;
-		else if (message.type == FPLINUX_UI_SESSION_HOME)
-			++capture->homes;
 		else if (message.type == FPLINUX_UI_SESSION_SOFTKEYS) {
 			assert(!message.left[0]);
 			strcpy(capture->centre, message.centre);
@@ -124,22 +121,21 @@ static void wait_state(struct capture *capture, bool canvas, const char *action,
 
 static void press(struct capture *capture, unsigned int code)
 {
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[0], code, true);
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[0], code, false);
+	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], code, true);
+	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], code, false);
 	pump(capture);
 }
 
-static void space_to(struct capture *capture, bool canvas)
+static void ok_to(struct capture *capture, bool canvas)
 {
 	const char *action = canvas ? word(capture, "Pause", "Пауза") :
 				      word(capture, "Resume", "Продолжить");
 
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[0], KEY_SPACE, true);
+	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], KEY_OK, true);
 	wait_state(capture, canvas, action,
 		   canvas ? NULL : word(capture, "Paused", "Пауза"));
-	/* Release after the Alert has gone: the old owner must consume it. */
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[0], KEY_SPACE,
-				  false);
+	/* Release on the new screen must not activate its Centre command. */
+	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], KEY_OK, false);
 	pump_for(capture, 80);
 	assert(capture->observed.canvas == canvas);
 	assert(capture->observed.paused != canvas && capture->exits == 0);
@@ -219,8 +215,8 @@ static void start(struct capture *capture, char **arguments)
 	assert(fplinux_ui_session_send(capture->session, &config));
 	wait_state(capture, false, word(capture, "Play", "Играть"),
 		   word(capture, "Snake", "Змейка"));
-	assert(capture->peer.keyboards[0].keyboard);
-	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
+	assert(capture->peer.keyboards[1].keyboard);
+	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[1]);
 	pump_for(capture, 30);
 }
 
@@ -230,12 +226,7 @@ static void hide_and_return(struct capture *capture)
 		.type = FPLINUX_UI_SESSION_VISIBILITY,
 	};
 	unsigned int head;
-	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
 
-	press(capture, KEY_HOME);
-	while (!capture->homes && fplinux_ui_frame_now_ms() < deadline)
-		pump(capture);
-	assert(capture->homes == 1);
 	assert(fplinux_ui_session_send(capture->session, &visibility));
 	pump_for(capture, 220);
 	assert(!capture->kept_on);
@@ -277,7 +268,7 @@ static void back_closes(struct capture *capture)
 {
 	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
 
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	while (!capture->exits && fplinux_ui_frame_now_ms() < deadline)
 		pump(capture);
 	assert(capture->exits == 1);
@@ -292,14 +283,14 @@ int main(int argc, char **argv)
 	assert(argc == 10);
 	start(&capture, argv);
 	save_frame(&capture, "snake-start");
-	space_to(&capture, true);
+	ok_to(&capture, true);
 	save_frame(&capture, "snake-playing");
 	if (!strcmp(argv[9], "divider")) {
 		close_and_reap(&capture);
 		puts("snake-screens: playing Canvas panel boundary captured");
 		return 0;
 	}
-	space_to(&capture, false);
+	ok_to(&capture, false);
 	save_frame(&capture, "snake-paused");
 	head = capture.observed.head;
 	pending = capture.observed.pending;
@@ -310,24 +301,21 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[9], "pause-back")) {
 		back_closes(&capture);
 	} else {
-		space_to(&capture, true);
+		ok_to(&capture, true);
 		hide_and_return(&capture);
-		/* Ordinary OK has the same single-pop route as Space. */
-		press(&capture, KEY_ENTER);
-		wait_state(&capture, true, word(&capture, "Pause", "Пауза"),
-			   NULL);
+		ok_to(&capture, true);
 		wait_state(&capture, false, word(&capture, "Restart", "Заново"),
 			   word(&capture, "Game over", "Игра окончена"));
 		assert(capture.observed.dead && !capture.observed.won);
 		save_frame(&capture, "snake-loss");
-		space_to(&capture, true);
+		ok_to(&capture, true);
 		assert(capture.observed.starts == 2 && !capture.observed.dead);
 		assert(send(capture.observer, "w", 1, MSG_NOSIGNAL) == 1);
 		wait_state(&capture, false, word(&capture, "Restart", "Заново"),
 			   word(&capture, "✓ You won!", "✓ Победа!"));
 		assert(capture.observed.won && !capture.observed.dead);
 		save_frame(&capture, "snake-win");
-		space_to(&capture, true);
+		ok_to(&capture, true);
 		assert(capture.observed.starts == 3 && !capture.observed.won);
 		assert(send(capture.observer, "w", 1, MSG_NOSIGNAL) == 1);
 		wait_state(&capture, false, word(&capture, "Restart", "Заново"),
@@ -335,6 +323,6 @@ int main(int argc, char **argv)
 		back_closes(&capture);
 	}
 	close_and_reap(&capture);
-	puts("snake-screens: permanent Canvas; Alert commands; Space press/release; paused input; hidden return; Back closes");
+	puts("snake-screens: permanent Canvas; Alert commands; Centre press/release; paused input; hidden return; Back closes");
 	return 0;
 }

@@ -63,7 +63,7 @@ The headless template includes `ums9117-musb-cold.dtsi`. Linux initializes the U
 
 The standard image uses the Weston/Wayland [phone interface](/fplinux/use/session/). Weston owns display and input; applications use [Wayland input](/fplinux/develop/input/#wayland-applications) and client surfaces. A port must verify the compositor and native application output separately from its earlier direct-display results.
 
-Terminal is an application in that session. Its [terminal font and input controls](/fplinux/use/terminal/) are separate from the Linux text console; Bash needs `/dev/ptmx` with a mounted `devpts` filesystem. Its terminal type is `xterm-256color`. Verify the keypad, keyboard layouts, shell output, Home/Tasks transitions and closing running jobs through the graphical application.
+Terminal runs inside the graphical session. Bash needs `/dev/ptmx` with a mounted `devpts` filesystem, and the terminal type is `xterm-256color`. Verify [keypad text entry](/fplinux/use/terminal/), shell output, Home and Tasks transitions, and closing running jobs through Terminal.
 
 Kernel `fbcon` remains the Linux text console. Its font and virtual terminal are separate from Terminal's GUI font and client surface. The Weston session disables keyboard VT-switching shortcuts.
 

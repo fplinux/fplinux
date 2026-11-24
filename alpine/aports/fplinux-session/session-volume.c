@@ -70,17 +70,13 @@ static bool key_context_matches(struct fplinux_session *session,
 
 static bool indicator_held(struct fplinux_session *session)
 {
-	for (unsigned int i = 0; i < FPLINUX_SESSION_KEY_SOURCE_COUNT; ++i) {
-		const struct volume_keys *keys = &session->volume.keys[i];
+	const struct volume_keys *keys = &session->volume.keys;
 
-		if (keys->repeat_code &&
-		    keys->held[keys->repeat_code == KEY_VOLUMEUP] &&
-		    volume_level_kind(keys->class) ==
-			    session->volume.indicator.kind &&
-		    key_context_matches(session, keys))
-			return true;
-	}
-	return false;
+	return keys->repeat_code &&
+	       keys->held[keys->repeat_code == KEY_VOLUMEUP] &&
+	       volume_level_kind(keys->class) ==
+		       session->volume.indicator.kind &&
+	       key_context_matches(session, keys);
 }
 
 static void start_indicator(struct fplinux_session *session,
@@ -477,37 +473,33 @@ static void finish_volume_request(struct fplinux_session *session,
 void fplinux_session_volume_repeat_keys(struct fplinux_session *session,
 					uint64_t time, uint64_t *earliest)
 {
-	for (unsigned int i = 0; i < FPLINUX_SESSION_KEY_SOURCE_COUNT; ++i) {
-		struct volume_keys *keys = &session->volume.keys[i];
+	struct volume_keys *keys = &session->volume.keys;
 
-		if (!keys->repeat_ms)
-			continue;
-		if (!key_context_matches(session, keys) ||
-		    !fplinux_session_audio_volume_applied(&session->audio,
-							  keys->class, NULL)) {
-			keys->repeat_ms = 0;
-			keys->repeat_code = 0;
-			continue;
-		}
-		if (time >= keys->repeat_ms) {
-			if (!volume_key_step(session, keys->repeat_code)) {
-				keys->repeat_ms = 0;
-				continue;
-			}
-			/* A delayed dispatch takes one step, without a catch-up burst. */
-			keys->repeat_ms =
-				time + FPLINUX_SESSION_VOLUME_REPEAT_MS;
-		}
-		if (!*earliest || keys->repeat_ms < *earliest)
-			*earliest = keys->repeat_ms;
+	if (!keys->repeat_ms)
+		return;
+	if (!key_context_matches(session, keys) ||
+	    !fplinux_session_audio_volume_applied(&session->audio, keys->class,
+						  NULL)) {
+		keys->repeat_ms = 0;
+		keys->repeat_code = 0;
+		return;
 	}
+	if (time >= keys->repeat_ms) {
+		if (!volume_key_step(session, keys->repeat_code)) {
+			keys->repeat_ms = 0;
+			return;
+		}
+		/* A delayed dispatch takes a single step. */
+		keys->repeat_ms = time + FPLINUX_SESSION_VOLUME_REPEAT_MS;
+	}
+	if (!*earliest || keys->repeat_ms < *earliest)
+		*earliest = keys->repeat_ms;
 }
 
 bool fplinux_session_volume_key(struct fplinux_session *session,
-				enum fplinux_session_key_source source,
 				unsigned int code, bool pressed, bool deliver)
 {
-	struct volume_keys *keys = &session->volume.keys[source];
+	struct volume_keys *keys = &session->volume.keys;
 	unsigned int slot;
 
 	if (code != KEY_VOLUMEUP && code != KEY_VOLUMEDOWN)
@@ -607,10 +599,9 @@ void fplinux_session_volume_end_previews(struct fplinux_session *session)
 		end_volume_preview(session, i);
 }
 
-void fplinux_session_volume_cancel_input(struct fplinux_session *session,
-					 enum fplinux_session_key_source source)
+void fplinux_session_volume_cancel_input(struct fplinux_session *session)
 {
-	struct volume_keys *keys = &session->volume.keys[source];
+	struct volume_keys *keys = &session->volume.keys;
 
 	if (keys->repeat_code)
 		session->volume.indicator_deadline_ms =

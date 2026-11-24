@@ -356,10 +356,6 @@ def test_actual_failed_shell_keeps_last_output_and_scrollback_after_releasing_pt
         f"terminal-ended {width}x{height} {locale} {theme}: final output; "
         "no PTY resources/input; Scrollback and Close\n"
     ) in transcript
-    if locale == "en" and theme == "dark":
-        assert (
-            f"terminal-keyboard {width}x{height}: live Esc reached PTY; stopped Esc Back/Close\n"
-        ) in transcript
     for state in ("terminal-ended", "terminal-ended-history"):
         name = f"{state}-{locale}-{theme}{suffix}"
         frame = cast("FrameObservation", json.loads((output / f"{name}.json").read_text()))

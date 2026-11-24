@@ -421,34 +421,12 @@ static enum fplinux_multitap_emit_result erase_character(void *context)
 			       FPLINUX_MULTITAP_EMIT_REJECTED;
 }
 
-static void delete_forward(struct fplinux_ui_text_model *model)
-{
-	if (model->cursor < model->length)
-		delete_range(model, model->cursor,
-			     next_boundary(model->text, model->length,
-					   model->cursor));
-}
-
 static void move_cursor(struct fplinux_ui_text_model *model, size_t cursor)
 {
 	if (cursor == model->cursor)
 		return;
 	model->cursor = cursor;
 	model->dirty = true;
-}
-
-static void move_to_line_edge(struct fplinux_ui_text_model *model, bool end)
-{
-	size_t cursor = model->cursor;
-
-	if (end) {
-		while (cursor < model->length && model->text[cursor] != '\n')
-			++cursor;
-	} else {
-		while (cursor && model->text[cursor - 1] != '\n')
-			--cursor;
-	}
-	move_cursor(model, cursor);
 }
 
 static void close_picker(struct fplinux_ui_text_model *model, bool insert)
@@ -599,100 +577,6 @@ phone_key(struct fplinux_ui_text_model *model, unsigned int code,
 	}
 }
 
-static bool is_printable(const char *text)
-{
-	if (!text || !text[0])
-		return false;
-	for (; *text; ++text)
-		if ((unsigned char)*text < 0x20 || *text == 0x7f)
-			return false;
-	return true;
-}
-
-/* Keyboard text in a field of another type than ANY. */
-static enum fplinux_ui_text_model_result
-typed_text(struct fplinux_ui_text_model *model, const char *text)
-{
-	char character = text[1] ? '\0' : text[0];
-
-	if (character >= '0' && character <= '9') {
-		skip_minus(model);
-		insert_bytes(model, text, 1);
-	} else if (is_number(model) && character == '-') {
-		toggle_minus(model);
-	} else if (model->type == FPLINUX_UI_TEXT_MODEL_DECIMAL &&
-		   (character == '.' || character == ',')) {
-		type_separator(model);
-	} else if (model->type == FPLINUX_UI_TEXT_MODEL_PHONE && character &&
-		   strchr("+*#pPwW", character)) {
-		character = character == 'P' ? 'p' :
-			    character == 'W' ? 'w' :
-					       character;
-		insert_bytes(model, &character, 1);
-	} else {
-		return FPLINUX_UI_TEXT_MODEL_IGNORED;
-	}
-	return FPLINUX_UI_TEXT_MODEL_CONSUMED;
-}
-
-static enum fplinux_ui_text_model_result
-keyboard_key(struct fplinux_ui_text_model *model,
-	     const struct fplinux_ui_text_model_key *key)
-{
-	if (key->shortcut)
-		return FPLINUX_UI_TEXT_MODEL_IGNORED;
-	if (model->input.picker_open) {
-		if (move_picker(model, key->code))
-			return FPLINUX_UI_TEXT_MODEL_CONSUMED;
-		if (key->code == KEY_ENTER || key->code == KEY_KPENTER ||
-		    key->code == KEY_ESC) {
-			close_picker(model, key->code != KEY_ESC);
-			return FPLINUX_UI_TEXT_MODEL_CONSUMED;
-		}
-		close_picker(model, false);
-	}
-	fplinux_text_input_cancel_held(&model->input);
-	if (key->code == KEY_BACKSPACE) {
-		model->phone_zero_held = false;
-		if (fplinux_ui_text_model_is_empty(model))
-			return FPLINUX_UI_TEXT_MODEL_IGNORED;
-		delete_backward(model);
-		return FPLINUX_UI_TEXT_MODEL_CONSUMED;
-	}
-	commit_pending(model);
-	switch (key->code) {
-	case KEY_DELETE:
-		delete_forward(model);
-		return FPLINUX_UI_TEXT_MODEL_CONSUMED;
-	case KEY_LEFT:
-		move_cursor(model,
-			    previous_boundary(model->text, model->cursor));
-		return FPLINUX_UI_TEXT_MODEL_CONSUMED;
-	case KEY_RIGHT:
-		move_cursor(model, next_boundary(model->text, model->length,
-						 model->cursor));
-		return FPLINUX_UI_TEXT_MODEL_CONSUMED;
-	case KEY_HOME:
-	case KEY_END:
-		move_to_line_edge(model, key->code == KEY_END);
-		return FPLINUX_UI_TEXT_MODEL_CONSUMED;
-	case KEY_UP:
-	case KEY_DOWN:
-		return line_move(model, key->code == KEY_UP);
-	case KEY_ENTER:
-	case KEY_KPENTER:
-		return insert_newline(model);
-	default:
-		break;
-	}
-	if (!is_printable(key->text))
-		return FPLINUX_UI_TEXT_MODEL_IGNORED;
-	if (model->type != FPLINUX_UI_TEXT_MODEL_ANY)
-		return typed_text(model, key->text);
-	insert_bytes(model, key->text, strlen(key->text));
-	return FPLINUX_UI_TEXT_MODEL_CONSUMED;
-}
-
 void fplinux_ui_text_model_cancel_picker(struct fplinux_ui_text_model *model)
 {
 	if (!model->input.picker_open)
@@ -704,7 +588,7 @@ void fplinux_ui_text_model_cancel_picker(struct fplinux_ui_text_model *model)
 static bool take_consumed(struct fplinux_ui_text_model *model,
 			  const struct fplinux_ui_text_model_key *key)
 {
-	unsigned char *byte = &model->consumed[key->keyboard][key->code / 8];
+	unsigned char *byte = &model->consumed[key->code / 8];
 	unsigned char bit = (unsigned char)(1U << (key->code % 8));
 	bool consumed = *byte & bit;
 
@@ -718,8 +602,6 @@ static void release_key(struct fplinux_ui_text_model *model,
 {
 	bool had_pending = fplinux_multitap_pending(&model->input.compose);
 
-	if (key->keyboard)
-		return;
 	if (model->type == FPLINUX_UI_TEXT_MODEL_ANY &&
 	    ((key->code == KEY_NUMERIC_POUND &&
 	      model->input.held_control == '#') ||
@@ -805,12 +687,9 @@ fplinux_ui_text_model_key(struct fplinux_ui_text_model *model,
 	if (model->read_only)
 		return FPLINUX_UI_TEXT_MODEL_IGNORED;
 	hide_held_digit(model);
-	if (key->keyboard)
-		result = keyboard_key(model, key);
-	else
-		result = phone_key(model, key->code, now_ms);
+	result = phone_key(model, key->code, now_ms);
 	if (result == FPLINUX_UI_TEXT_MODEL_CONSUMED)
-		model->consumed[key->keyboard][key->code / 8] |=
+		model->consumed[key->code / 8] |=
 			(unsigned char)(1U << (key->code % 8));
 	finish(model);
 	return result;

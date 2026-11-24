@@ -97,7 +97,7 @@ def test_actual_calculator_storage_failure_retains_draft_and_honors_close_choice
             str(calculator_native / "calculator-screens"),
             *map(str, screen),
             str(calculator_native / "calculator"),
-            str(SCREENS / "calculator-keyboard.xkb"),
+            str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "storage-failure",
@@ -130,7 +130,7 @@ def test_actual_calculator_header_marks_failed_save_and_clears_after_durable_sav
             str(width),
             str(height),
             str(calculator_native / "calculator"),
-            str(SCREENS / "calculator-keyboard.xkb"),
+            str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "header-status",
@@ -171,7 +171,7 @@ def test_open_preserves_the_live_calculation_and_resume_keeps_options(
             str(calculator_native / "calculator-screens"),
             *map(str, screen),
             str(calculator_native / "calculator"),
-            str(SCREENS / "calculator-keyboard.xkb"),
+            str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "activation",
@@ -195,7 +195,7 @@ def test_actual_calculator_unconfirmed_save_closes_without_claiming_a_rollback(
             str(calculator_native / "calculator-screens"),
             *map(str, screen),
             str(calculator_native / "calculator"),
-            str(SCREENS / "calculator-keyboard.xkb"),
+            str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "storage-sync-failure",
@@ -242,7 +242,7 @@ def test_actual_calculator_explains_errors_and_digit_limit_at_every_profile(  # 
             str(width),
             str(height),
             str(calculator_native / "calculator"),
-            str(SCREENS / "calculator-keyboard.xkb"),
+            str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "feedback",
@@ -294,7 +294,7 @@ def test_actual_calculator_input_holds_persistence_and_rendering_at_each_profile
                 str(calculator_native / "calculator-screens"),
                 *map(str, screen),
                 str(calculator_native / "calculator"),
-                str(SCREENS / "calculator-keyboard.xkb"),
+                str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
                 str(output / "session.sock"),
                 str(output),
             ],
@@ -310,7 +310,7 @@ def test_actual_calculator_input_holds_persistence_and_rendering_at_each_profile
         for scenario in ("leave", "hidden", "menu", "background", "another-key"):
             assert f"calculator-clear-cancel {scenario}: preserved\n" in result.stdout
         assert result.stdout.endswith(
-            "calculator: phone and keyboard; menu; Clear holds; hidden/background/close "
+            "calculator: keypad; menu; Clear holds; hidden/background/close "
             "persistence; reopen=54; Back preserves result\n"
         )
         states = []

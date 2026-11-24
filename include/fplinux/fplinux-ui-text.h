@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
-/* Shared text field with phone multi-tap and external keyboard entry. */
+/* Shared text field with phone multi-tap entry. */
 
 #ifndef FPLINUX_UI_TEXT_H
 #define FPLINUX_UI_TEXT_H
@@ -24,7 +24,6 @@ struct fplinux_ui_text;
  *   PHONE    digits, # and, cycled by repeated *, the characters * + p w
  *            (p pauses dialling, w waits); holding 0 types +.
  *
- * An external keyboard types the same characters; - toggles the minus.
  * PASSWORD may be added to any type with |. It shows the pending multi-tap
  * character and briefly shows a digit entered by holding a multi-tap key.
  * Other characters are masked. It does not capitalize letters on its own.

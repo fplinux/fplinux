@@ -439,7 +439,6 @@ static bool filter_key(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 static char calculator_key(const struct fplinux_ui_key *key)
 {
 	unsigned int code = key->code;
-	char text = key->text[0];
 
 	if (code >= KEY_NUMERIC_0 && code <= KEY_NUMERIC_9)
 		return (char)('0' + code - KEY_NUMERIC_0);
@@ -457,19 +456,9 @@ static char calculator_key(const struct fplinux_ui_key *key)
 	case KEY_RIGHT:
 		return '/';
 	case KEY_OK:
-	case KEY_ENTER:
-	case KEY_KPENTER:
 		return '=';
-	case KEY_BACKSPACE:
-		return '<';
 	}
-	if (key->source != FPLINUX_UI_KEY_KEYBOARD || !text || key->text[1])
-		return '\0';
-	if (text == 'x' || text == 'X')
-		return '*';
-	if (text == ',')
-		return '.';
-	return strchr("0123456789.+-*/=", text) ? text : '\0';
+	return '\0';
 }
 
 static void handle_key(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
@@ -478,12 +467,12 @@ static void handle_key(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 	struct calculator_app *app = context;
 	char value;
 
+	(void)ui;
 	(void)screen;
 	if (!key->pressed)
 		return;
-	if (key->code == KEY_HOME)
-		fplinux_ui_home(ui);
-	else if ((value = calculator_key(key)))
+	value = calculator_key(key);
+	if (value)
 		input(app, value);
 }
 
@@ -661,8 +650,7 @@ static void handle_event(struct fplinux_ui *ui,
 		stop_hold(app);
 		fplinux_ui_menu_close(ui);
 	} else if (event->type == FPLINUX_UI_EVENT_INPUT_CANCEL) {
-		if (event->key.source == FPLINUX_UI_KEY_PHONE)
-			stop_hold(app);
+		stop_hold(app);
 	} else if (event->type == FPLINUX_UI_EVENT_CLOSE) {
 		stop_hold(app);
 		app->finalized = true;

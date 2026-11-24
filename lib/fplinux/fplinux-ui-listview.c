@@ -60,7 +60,7 @@ struct fplinux_ui_listview {
 	fplinux_ui_listview_cb activate;
 	void *context;
 	/* Presses the list used, by source and code; it takes their releases. */
-	unsigned char consumed[2][KEY_CNT / 8];
+	unsigned char consumed[KEY_CNT / 8];
 	lv_style_t row_style;
 	lv_style_t selected_style;
 	lv_style_t marker_style;
@@ -1299,11 +1299,6 @@ static bool overflows(lv_obj_t *object)
 	       lv_obj_get_scroll_bottom(object) > 0;
 }
 
-static bool is_ok(unsigned int code)
-{
-	return code == KEY_OK || code == KEY_ENTER || code == KEY_KPENTER;
-}
-
 /* Rows wholly visible at once, at least one. */
 static size_t page_rows(struct fplinux_ui_listview *list)
 {
@@ -1353,7 +1348,6 @@ static bool move(struct fplinux_ui_listview *list, long rows,
 bool fplinux_ui_listview_key(struct fplinux_ui_listview *list,
 			     const struct fplinux_ui_key *key)
 {
-	bool keyboard = key->source == FPLINUX_UI_KEY_KEYBOARD;
 	unsigned char bit = (unsigned char)(1U << (key->code % 8));
 	size_t before = list->selected;
 	unsigned char *used;
@@ -1361,15 +1355,13 @@ bool fplinux_ui_listview_key(struct fplinux_ui_listview *list,
 
 	if (key->code >= KEY_CNT)
 		return false;
-	used = &list->consumed[keyboard][key->code / 8];
+	used = &list->consumed[key->code / 8];
 	if (!key->pressed) {
 		bool taken = *used & bit;
 
 		*used &= (unsigned char)~bit;
 		return taken;
 	}
-	if (key->control || key->alt)
-		return false;
 	if (key->code == KEY_UP || key->code == KEY_DOWN ||
 	    key->code == KEY_LEFT || key->code == KEY_RIGHT) {
 		bool row_step = key->code == KEY_UP || key->code == KEY_DOWN;
@@ -1386,7 +1378,7 @@ bool fplinux_ui_listview_key(struct fplinux_ui_listview *list,
 			list->select(list, list->selected, list->context);
 		return true;
 	}
-	if (is_ok(key->code) && list->selectable && list->count &&
+	if (key->code == KEY_OK && list->selectable && list->count &&
 	    list->activate) {
 		*used |= bit;
 		list->activate(list, list->selected, list->context);

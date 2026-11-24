@@ -1925,6 +1925,17 @@ static void return_home(struct fixture *fixture, struct peer *launcher)
 	acknowledge(fixture, launcher, &home);
 }
 
+static bool phone_gesture(struct fixture *fixture, unsigned int code)
+{
+	bool press = fplinux_session_key(fixture->session, code, true,
+					 fixture->now_ms);
+	bool release = fplinux_session_key(fixture->session, code, false,
+					   fixture->now_ms + 1);
+	pump(fixture, 10);
+
+	return press && release;
+}
+
 static void test_background_mode_applies_on_resume(struct fixture *fixture)
 {
 	struct peer *launcher = start_launcher(fixture);
@@ -2026,8 +2037,7 @@ static void test_activation_intent_and_frame_barrier(struct fixture *fixture)
 		/* Process age cannot select navigation or exhaust a new operation. */
 		fixture->now_ms += i >= 2 ? 3600000 : 1;
 		/* A user wakes the display before choosing an app after inactivity. */
-		fplinux_session_keyboard_key(fixture->session, KEY_F24, true);
-		fplinux_session_keyboard_key(fixture->session, KEY_F24, false);
+		phone_gesture(fixture, FPLINUX_KEY_2);
 		present_scene(fixture, catalogue);
 		if (resume)
 			task_action(fixture, launcher,
@@ -2538,17 +2548,6 @@ static void test_cancel_cleans_process(struct fixture *fixture)
 
 	CHECK(active.launcher_view == FPLINUX_UI_LAUNCHER_VIEW_CATALOGUE);
 	CHECK(!strcmp(active.reason, ""));
-}
-
-static bool phone_gesture(struct fixture *fixture, unsigned int code)
-{
-	bool press = fplinux_session_key(fixture->session, code, true,
-					 fixture->now_ms);
-	bool release = fplinux_session_key(fixture->session, code, false,
-					   fixture->now_ms + 1);
-	pump(fixture, 10);
-
-	return press && release;
 }
 
 static void test_red_home_retains_task(struct fixture *fixture, bool fullscreen)
@@ -3315,27 +3314,17 @@ static void test_key_routing(struct fixture *fixture)
 	fixture->now_ms += 30000;
 	pump(fixture, 4);
 	CHECK(!phone_gesture(fixture, FPLINUX_KEY_2));
-	CHECK(fplinux_session_keyboard_key(fixture->session, KEY_A, true));
-	CHECK(fplinux_session_keyboard_key(fixture->session, KEY_A, false));
+	CHECK(phone_gesture(fixture, FPLINUX_KEY_2));
 	CHECK(phone_gesture(fixture, FPLINUX_KEY_2));
 	fixture->now_ms += 30000;
 	pump(fixture, 4);
 	CHECK(!fplinux_session_key(fixture->session, FPLINUX_KEY_2, true,
 				   fixture->now_ms));
-	fplinux_session_cancel_input(fixture->session,
-				     FPLINUX_SESSION_KEY_PHONE);
+	fplinux_session_cancel_input(fixture->session);
 	CHECK(phone_gesture(fixture, FPLINUX_KEY_2));
-	fixture->now_ms += 30000;
-	pump(fixture, 4);
-	CHECK(!fplinux_session_keyboard_key(fixture->session, KEY_A, true));
-	fplinux_session_cancel_input(fixture->session,
-				     FPLINUX_SESSION_KEY_KEYBOARD);
-	CHECK(fplinux_session_keyboard_key(fixture->session, KEY_A, true));
-	CHECK(fplinux_session_keyboard_key(fixture->session, KEY_A, false));
 	CHECK(!fplinux_session_key(fixture->session, FPLINUX_KEY_POWER, true,
 				   fixture->now_ms));
-	fplinux_session_cancel_input(fixture->session,
-				     FPLINUX_SESSION_KEY_PHONE);
+	fplinux_session_cancel_input(fixture->session);
 	CHECK(!fplinux_session_key(fixture->session, FPLINUX_KEY_POWER, false,
 				   fixture->now_ms + 1));
 	CHECK(fplinux_session_focused_pid(fixture->session) == app->pid);
@@ -3353,18 +3342,12 @@ static void test_key_routing(struct fixture *fixture)
 	fixture->now_ms += 30000;
 	pump(fixture, 4);
 	CHECK(fplinux_session_is_locked(fixture->session));
-	CHECK(!fplinux_session_keyboard_key(fixture->session, KEY_F13, true));
-	CHECK(!fplinux_session_keyboard_key(fixture->session, KEY_F13, false));
-	CHECK(!fplinux_session_keyboard_key(fixture->session, KEY_NUMERIC_STAR,
-					    true));
-	CHECK(!fplinux_session_keyboard_key(fixture->session, KEY_NUMERIC_STAR,
-					    false));
+	CHECK(!phone_gesture(fixture, FPLINUX_KEY_2));
 	CHECK(fplinux_session_is_locked(fixture->session));
 	CHECK(!phone_gesture(fixture, FPLINUX_KEY_SOFT_LEFT));
 	CHECK(!phone_gesture(fixture, FPLINUX_KEY_STAR));
 	CHECK(!fplinux_session_is_locked(fixture->session));
-	CHECK(fplinux_session_keyboard_key(fixture->session, KEY_A, true));
-	CHECK(fplinux_session_keyboard_key(fixture->session, KEY_A, false));
+	CHECK(phone_gesture(fixture, FPLINUX_KEY_2));
 }
 
 static void test_input_language(struct fixture *fixture, bool save_fails)
@@ -3742,22 +3725,18 @@ static void acknowledge_audio(struct fixture *fixture)
 	acknowledge_audio_with_next(fixture, false);
 }
 
-static void volume_key(struct fixture *fixture, bool keyboard,
-		       unsigned int code, bool pressed)
+static void volume_key(struct fixture *fixture, unsigned int code, bool pressed)
 {
-	bool deliver = keyboard ? fplinux_session_keyboard_key(fixture->session,
-							       code, pressed) :
-				  fplinux_session_key(fixture->session, code,
-						      pressed, fixture->now_ms);
+	bool deliver = fplinux_session_key(fixture->session, code, pressed,
+					   fixture->now_ms);
 
 	CHECK(!deliver);
 }
 
-static void volume_gesture(struct fixture *fixture, bool keyboard,
-			   unsigned int code)
+static void volume_gesture(struct fixture *fixture, unsigned int code)
 {
-	volume_key(fixture, keyboard, code, true);
-	volume_key(fixture, keyboard, code, false);
+	volume_key(fixture, code, true);
+	volume_key(fixture, code, false);
 	pump(fixture, 10);
 }
 
@@ -3860,7 +3839,7 @@ static void test_levels_coalesced_steps_follow_ack(struct fixture *fixture)
 				FPLINUX_UI_SETTING_MEDIA_VOLUME_STEP);
 	CHECK(response.serial == 501 && !response.applied &&
 	      !strcmp(response.reason, "superseded"));
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(audio_ack_is(fixture, FPLINUX_AUDIO_MEDIA, 9));
 	acknowledge_audio_with_next(fixture, true);
 	pump(fixture, 10);
@@ -3915,7 +3894,7 @@ test_levels_initial_and_foreground_snapshots(struct fixture *fixture)
 	return_home(fixture, launcher);
 	clear_messages(fixture, app);
 	clear_messages(fixture, launcher);
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(!take_message(app, FPLINUX_UI_SESSION_SYSTEM_LEVELS, NULL,
 			    &ignored));
 	expect_media_level(latest_levels(fixture, launcher), 9, false);
@@ -3956,7 +3935,7 @@ static void test_levels_steps_preserve_editor_save(struct fixture *fixture)
 	response = wait_setting(fixture, settings, FPLINUX_UI_SESSION_ERROR,
 				FPLINUX_UI_SETTING_MEDIA_VOLUME_STEP);
 	CHECK(response.serial == 522 && !strcmp(response.reason, "superseded"));
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(audio_ack_is(fixture, FPLINUX_AUDIO_MEDIA, 7));
 	acknowledge_audio_with_next(fixture, true);
 	response = wait_setting(fixture, settings, FPLINUX_UI_SESSION_SETTING,
@@ -4025,7 +4004,7 @@ static void test_levels_unavailable_is_not_zero(struct fixture *fixture)
 		CHECK(levels.level[i].availability ==
 			      FPLINUX_SYSTEM_LEVEL_UNAVAILABLE &&
 		      !levels.level[i].pending);
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(indicator(fixture).visible && indicator(fixture).warning &&
 	      indicator(fixture).level.availability ==
 		      FPLINUX_SYSTEM_LEVEL_UNAVAILABLE);
@@ -4058,7 +4037,7 @@ static void test_levels_limit_hold_release(struct fixture *fixture)
 	size_t before = audio_volume_writes(fixture);
 	unsigned int saved = sync_calls;
 
-	volume_key(fixture, false, KEY_VOLUMEUP, true);
+	volume_key(fixture, KEY_VOLUMEUP, true);
 	pump(fixture, 10);
 	CHECK(indicator(fixture).visible && !indicator(fixture).softkeys &&
 	      indicator(fixture).level.value == 10);
@@ -4068,7 +4047,7 @@ static void test_levels_limit_hold_release(struct fixture *fixture)
 	CHECK(audio_volume_writes(fixture) == before);
 	CHECK(sync_calls == saved);
 	CHECK(fplinux_session_focused_pid(fixture->session) == app->pid);
-	volume_key(fixture, false, KEY_VOLUMEUP, false);
+	volume_key(fixture, KEY_VOLUMEUP, false);
 	fixture->now_ms += 1499;
 	pump(fixture, 4);
 	CHECK(indicator(fixture).visible);
@@ -4101,7 +4080,7 @@ static void test_levels_reserve_visible_local_softkeys(struct fixture *fixture,
 	} else {
 		app = show_app(fixture, launcher, TEST_APP);
 	}
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(indicator(fixture).visible);
 	CHECK(indicator(fixture).softkeys == !fullscreen);
 	/* Nonempty commands do not establish a local bar's presence. */
@@ -4135,7 +4114,7 @@ static void test_levels_inline_and_sleep_are_silent(struct fixture *fixture)
 		     FPLINUX_UI_SETTING_VOLUME_PREVIEW);
 	expect_media_level(latest_levels(fixture, settings), 7, false);
 	CHECK(!indicator(fixture).visible);
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(indicator(fixture).visible &&
 	      indicator(fixture).level.value == 6);
 	send_setting(fixture, settings,
@@ -4159,7 +4138,7 @@ static void test_levels_inline_and_sleep_are_silent(struct fixture *fixture)
 
 	CHECK(!take_message(settings, FPLINUX_UI_SESSION_SYSTEM_LEVELS, NULL,
 			    &ignored));
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(indicator(fixture).visible);
 	fixture->now_ms += 30000;
 	pump(fixture, 4);
@@ -4168,33 +4147,33 @@ static void test_levels_inline_and_sleep_are_silent(struct fixture *fixture)
 	CHECK(!indicator(fixture).visible);
 }
 
-static void test_volume_keys(struct fixture *fixture, bool keyboard)
+static void test_volume_keys(struct fixture *fixture)
 {
 	struct peer *launcher = start_launcher(fixture);
 	struct peer *app = show_app(fixture, launcher, TEST_APP);
 
-	volume_key(fixture, keyboard, KEY_VOLUMEDOWN, true);
+	volume_key(fixture, KEY_VOLUMEDOWN, true);
 	pump(fixture, 10);
 	CHECK(fixture->audio_volume == 9);
 	expect_saved_volume(fixture, "9");
 	/* A duplicate press is still the same physical gesture. */
-	volume_key(fixture, keyboard, KEY_VOLUMEDOWN, true);
+	volume_key(fixture, KEY_VOLUMEDOWN, true);
 	pump(fixture, 10);
 	CHECK(fixture->audio_volume == 9);
-	volume_key(fixture, keyboard, KEY_VOLUMEDOWN, false);
-	volume_gesture(fixture, keyboard, KEY_VOLUMEDOWN);
+	volume_key(fixture, KEY_VOLUMEDOWN, false);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(fixture->audio_volume == 8);
 	expect_saved_volume(fixture, "8");
-	volume_gesture(fixture, keyboard, KEY_VOLUMEUP);
-	volume_gesture(fixture, keyboard, KEY_VOLUMEUP);
-	volume_gesture(fixture, keyboard, KEY_VOLUMEUP);
+	volume_gesture(fixture, KEY_VOLUMEUP);
+	volume_gesture(fixture, KEY_VOLUMEUP);
+	volume_gesture(fixture, KEY_VOLUMEUP);
 	CHECK(fixture->audio_volume == 10);
 	expect_saved_volume(fixture, "10");
 	CHECK(phone_gesture(fixture, KEY_LEFT));
 	CHECK(phone_gesture(fixture, KEY_RIGHT));
 	CHECK(fixture->audio_volume == 10);
 	for (unsigned int i = 0; i < 11; ++i)
-		volume_gesture(fixture, keyboard, KEY_VOLUMEDOWN);
+		volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(fixture->audio_volume == 0);
 	expect_saved_volume(fixture, "0");
 	CHECK(fplinux_session_focused_pid(fixture->session) == app->pid);
@@ -4207,9 +4186,9 @@ static void test_volume_keys_pending(struct fixture *fixture)
 
 	set_quick_settings_view(fixture, launcher, true);
 	fixture->hold_audio_ack = true;
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(audio_ack_is(fixture, FPLINUX_AUDIO_MEDIA, 9));
-	volume_gesture(fixture, true, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(audio_ack_is(fixture, FPLINUX_AUDIO_MEDIA, 9));
 	expect_file(fixture->settings,
 		    "screen_off_seconds=30\nauto_lock_seconds=0\n"
@@ -4245,26 +4224,26 @@ static void test_volume_keys_preview(struct fixture *fixture)
 	set_quick_settings_view(fixture, launcher, true);
 	fixture->hold_audio_ack = true;
 	issue(fixture, launcher, &preview);
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(audio_ack_is(fixture, FPLINUX_AUDIO_MEDIA, 7));
 	acknowledge_audio(fixture);
 	response = wait_setting(fixture, launcher, FPLINUX_UI_SESSION_SETTING,
 				FPLINUX_UI_SETTING_VOLUME_PREVIEW);
 	CHECK(response.serial == 81 && response.setting.value.level == 6);
-	volume_gesture(fixture, true, KEY_VOLUMEUP);
+	volume_gesture(fixture, KEY_VOLUMEUP);
 	response = wait_setting(fixture, launcher, FPLINUX_UI_SESSION_SETTING,
 				FPLINUX_UI_SETTING_VOLUME_PREVIEW);
 	CHECK(response.serial == 81 && response.setting.value.level == 7 &&
 	      fixture->audio_volume == 7);
-	volume_key(fixture, false, KEY_VOLUMEDOWN, true);
+	volume_key(fixture, KEY_VOLUMEDOWN, true);
 	pump(fixture, 10);
 	CHECK(fixture->audio_volume == 6);
 	set_quick_settings_view(fixture, launcher, false);
 	fixture->now_ms += 500;
 	pump(fixture, 10);
 	CHECK(fixture->audio_volume == 10);
-	volume_key(fixture, false, KEY_VOLUMEDOWN, false);
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_key(fixture, KEY_VOLUMEDOWN, false);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(fixture->audio_volume == 9);
 	expect_saved_volume(fixture, "9");
 }
@@ -4284,8 +4263,8 @@ static void test_volume_keys_during_save(struct fixture *fixture)
 	set_quick_settings_view(fixture, launcher, true);
 	fixture->hold_audio_ack = true;
 	issue(fixture, launcher, &save);
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
-	volume_gesture(fixture, true, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(audio_ack_is(fixture, FPLINUX_AUDIO_MEDIA, 7));
 	acknowledge_audio(fixture);
 	response = wait_setting(fixture, launcher, FPLINUX_UI_SESSION_SETTING,
@@ -4332,7 +4311,7 @@ static void test_volume_keys_repeat(struct fixture *fixture)
 	struct peer *launcher = start_launcher(fixture);
 
 	show_app(fixture, launcher, TEST_APP);
-	volume_key(fixture, false, KEY_VOLUMEDOWN, true);
+	volume_key(fixture, KEY_VOLUMEDOWN, true);
 	fixture->now_ms += 499;
 	pump(fixture, 10);
 	CHECK(fixture->audio_volume == 9);
@@ -4342,29 +4321,28 @@ static void test_volume_keys_repeat(struct fixture *fixture)
 	fixture->now_ms += 1000;
 	pump(fixture, 10);
 	CHECK(fixture->audio_volume == 7);
-	volume_key(fixture, false, KEY_VOLUMEDOWN, false);
+	volume_key(fixture, KEY_VOLUMEDOWN, false);
 	fixture->now_ms += 1000;
 	pump(fixture, 10);
 	CHECK(fixture->audio_volume == 7);
-	volume_key(fixture, true, KEY_VOLUMEUP, true);
-	fplinux_session_cancel_input(fixture->session,
-				     FPLINUX_SESSION_KEY_KEYBOARD);
+	volume_key(fixture, KEY_VOLUMEUP, true);
+	fplinux_session_cancel_input(fixture->session);
 	fixture->now_ms += 500;
 	pump(fixture, 10);
 	CHECK(fixture->audio_volume == 8);
-	volume_key(fixture, false, KEY_VOLUMEUP, true);
+	volume_key(fixture, KEY_VOLUMEUP, true);
 	return_home(fixture, launcher);
 	fixture->now_ms += 500;
 	pump(fixture, 10);
 	CHECK(fixture->audio_volume == 9);
-	volume_key(fixture, false, KEY_VOLUMEUP, false);
-	volume_key(fixture, false, KEY_VOLUMEDOWN, true);
+	volume_key(fixture, KEY_VOLUMEUP, false);
+	volume_key(fixture, KEY_VOLUMEDOWN, true);
 	pump(fixture, 10);
 	fixture->now_ms += 30000;
 	pump(fixture, 10);
 	CHECK(fixture->audio_volume == 8);
 	CHECK(fplinux_session_is_locked(fixture->session));
-	volume_key(fixture, false, KEY_VOLUMEDOWN, false);
+	volume_key(fixture, KEY_VOLUMEDOWN, false);
 	expect_saved_volume(fixture, "8");
 }
 
@@ -4383,12 +4361,12 @@ static void test_volume_keys_power(struct fixture *fixture)
 		     FPLINUX_UI_SETTING_AUTO_LOCK);
 	fixture->now_ms += 30000;
 	pump(fixture, 4);
-	volume_key(fixture, false, KEY_VOLUMEDOWN, true);
-	volume_key(fixture, false, KEY_VOLUMEDOWN, true);
-	volume_key(fixture, false, KEY_VOLUMEDOWN, false);
+	volume_key(fixture, KEY_VOLUMEDOWN, true);
+	volume_key(fixture, KEY_VOLUMEDOWN, true);
+	volume_key(fixture, KEY_VOLUMEDOWN, false);
 	pump(fixture, 10);
 	CHECK(fixture->audio_volume == 10);
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(fixture->audio_volume == 9);
 	send_setting(fixture, app,
 		     (struct fplinux_ui_setting){
@@ -4400,8 +4378,8 @@ static void test_volume_keys_power(struct fixture *fixture)
 	fixture->now_ms += 30000;
 	pump(fixture, 4);
 	CHECK(fplinux_session_is_locked(fixture->session));
-	volume_gesture(fixture, true, KEY_VOLUMEDOWN);
-	volume_gesture(fixture, false, KEY_VOLUMEUP);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEUP);
 	CHECK(fplinux_session_is_locked(fixture->session));
 	CHECK(fixture->audio_volume == 9);
 	expect_saved_volume(fixture, "9");
@@ -4410,8 +4388,8 @@ static void test_volume_keys_power(struct fixture *fixture)
 static void test_volume_keys_unavailable(struct fixture *fixture)
 {
 	start_launcher(fixture);
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
-	volume_gesture(fixture, true, KEY_VOLUMEUP);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEUP);
 	expect_file(fixture->settings,
 		    "screen_off_seconds=30\nauto_lock_seconds=off\n"
 		    "locale=en\ninput_locale=en\ntheme=light\nbrightness=7\n");
@@ -4424,7 +4402,7 @@ static void test_volume_keys_timeout(struct fixture *fixture)
 
 	set_quick_settings_view(fixture, launcher, true);
 	fixture->hold_audio_ack = true;
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(audio_ack_is(fixture, FPLINUX_AUDIO_MEDIA, 9));
 	CHECK(indicator(fixture).visible &&
 	      indicator(fixture).level.value == 10);
@@ -4448,7 +4426,7 @@ static void test_volume_keys_timeout(struct fixture *fixture)
 	fixture->now_ms += 100;
 	pump(fixture, 4);
 	CHECK(!indicator(fixture).visible);
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(fixture->audio_volume == 9);
 	expect_saved_volume(fixture, "9");
 }
@@ -4566,7 +4544,7 @@ static void test_volume_relative_steps(struct fixture *fixture)
 	issue(fixture, launcher, &request);
 	request.serial = 92;
 	issue(fixture, launcher, &request);
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(audio_ack_is(fixture, FPLINUX_AUDIO_MEDIA, 9));
 	acknowledge_audio(fixture);
 	response = wait_setting(fixture, launcher, FPLINUX_UI_SESSION_SETTING,
@@ -6009,7 +5987,7 @@ static void test_levels_battery_notice_priority(struct fixture *fixture)
 	clear_messages(fixture, launcher);
 	write_file(fixture->battery_capacity, "10\n");
 	fixture->now_ms += 59999;
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(indicator(fixture).visible);
 	++fixture->now_ms;
 	pump(fixture, 10);
@@ -6021,7 +5999,7 @@ static void test_levels_battery_notice_priority(struct fixture *fixture)
 	commit_launcher(fixture, launcher);
 	acknowledge(fixture, launcher, &low);
 	fplinux_session_set_launcher_shown(fixture->session, true);
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(!indicator(fixture).visible);
 	fixture->now_ms += 1501;
 	pump(fixture, 4);
@@ -6695,10 +6673,6 @@ static void test_clock_locked_ring_keys(struct fixture *fixture)
 
 	acknowledge(fixture, launcher, &active);
 	fplinux_session_set_launcher_shown(fixture->session, true);
-	CHECK(fplinux_session_keyboard_key(fixture->session, KEY_COMPOSE,
-					   true));
-	CHECK(fplinux_session_keyboard_key(fixture->session, KEY_COMPOSE,
-					   false));
 	CHECK(fplinux_session_is_locked(fixture->session));
 	CHECK(fplinux_session_key(fixture->session, FPLINUX_KEY_SOFT_LEFT, true,
 				  fixture->now_ms));
@@ -6924,7 +6898,7 @@ static void test_volume_ringing_keys(struct fixture *fixture)
 	struct clock_ring ring;
 	struct fplinux_ui_session_message active;
 
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(fixture->audio_volume == 9 && fixture->audio_alarm_volume == 10);
 	clock_request(fixture, clocks, "timer-set",
 		      "{\"op\":\"timer-set\",\"seconds\":1}", 1);
@@ -6935,11 +6909,11 @@ static void test_volume_ringing_keys(struct fixture *fixture)
 	active = clock_active(fixture, launcher, CLOCK_EVENT_TIMER, &ring);
 	acknowledge(fixture, launcher, &active);
 	fplinux_session_set_launcher_shown(fixture->session, true);
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(fixture->audio_volume == 9 && fixture->audio_alarm_volume == 9);
 	clock_request(fixture, launcher, "dismiss",
 		      "{\"op\":\"dismiss\",\"event_id\":1}", 3);
-	volume_gesture(fixture, true, KEY_VOLUMEDOWN);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(fixture->audio_volume == 8 && fixture->audio_alarm_volume == 9);
 }
 
@@ -7015,7 +6989,7 @@ static void test_volume_keyguard_alarm(struct fixture *fixture)
 	fplinux_session_output_latched(fixture->session, 1, pids, 1);
 	fplinux_session_output_presented(fixture->session, 1);
 	CHECK(!fplinux_session_wake_pending(fixture->session));
-	volume_key(fixture, false, KEY_VOLUMEDOWN, true);
+	volume_key(fixture, KEY_VOLUMEDOWN, true);
 	pump(fixture, 10);
 	CHECK(fixture->audio_alarm_volume == 9 && fixture->audio_volume == 10);
 	CHECK(indicator(fixture).visible &&
@@ -7024,19 +6998,19 @@ static void test_volume_keyguard_alarm(struct fixture *fixture)
 	fixture->now_ms += 500;
 	pump(fixture, 10);
 	CHECK(fixture->audio_alarm_volume == 8 && fixture->audio_volume == 10);
-	volume_key(fixture, false, KEY_VOLUMEDOWN, false);
+	volume_key(fixture, KEY_VOLUMEDOWN, false);
 	fixture->now_ms += 200;
 	pump(fixture, 10);
 	CHECK(fixture->audio_alarm_volume == 8);
-	volume_key(fixture, true, KEY_VOLUMEUP, true);
+	volume_key(fixture, KEY_VOLUMEUP, true);
 	pump(fixture, 10);
 	CHECK(fixture->audio_alarm_volume == 9);
 	clock_request(fixture, launcher, "dismiss",
 		      "{\"op\":\"dismiss\",\"event_id\":1}", 3);
 	fixture->now_ms += 600;
 	pump(fixture, 10);
-	volume_key(fixture, true, KEY_VOLUMEUP, false);
-	volume_gesture(fixture, false, KEY_VOLUMEDOWN);
+	volume_key(fixture, KEY_VOLUMEUP, false);
+	volume_gesture(fixture, KEY_VOLUMEDOWN);
 	CHECK(fplinux_session_is_locked(fixture->session));
 	CHECK(fixture->audio_alarm_volume == 9 && fixture->audio_volume == 10);
 	CHECK(!indicator(fixture).visible);
@@ -8525,10 +8499,8 @@ int main(int argc, char **argv)
 		test_levels_unavailable_is_not_zero(fixture);
 	else if (!strcmp(argv[1], "levels-battery-priority"))
 		test_levels_battery_notice_priority(fixture);
-	else if (!strcmp(argv[1], "volume-keys-phone") ||
-		 !strcmp(argv[1], "volume-keys-keyboard"))
-		test_volume_keys(fixture,
-				 !strcmp(argv[1], "volume-keys-keyboard"));
+	else if (!strcmp(argv[1], "volume-keys-phone"))
+		test_volume_keys(fixture);
 	else if (!strcmp(argv[1], "volume-keys-pending"))
 		test_volume_keys_pending(fixture);
 	else if (!strcmp(argv[1], "volume-keys-preview"))

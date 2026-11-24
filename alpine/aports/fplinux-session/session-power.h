@@ -14,12 +14,6 @@
 #define FPLINUX_SESSION_UNLOCK_HELP_MS 2000U
 #define FPLINUX_SESSION_RED_HOLD_MS 5000U
 
-enum fplinux_session_key_source {
-	FPLINUX_SESSION_KEY_PHONE,
-	FPLINUX_SESSION_KEY_KEYBOARD,
-	FPLINUX_SESSION_KEY_SOURCE_COUNT,
-};
-
 enum fplinux_session_notice {
 	FPLINUX_SESSION_NOTICE_NONE,
 	FPLINUX_SESSION_NOTICE_UNLOCK_PRESS_STAR,
@@ -53,7 +47,7 @@ struct fplinux_session_power {
 	bool red_pressed;
 	uint64_t red_pressed_ms;
 	/* Per key: whether its press was delivered or consumed. */
-	unsigned char keys[FPLINUX_SESSION_KEY_SOURCE_COUNT][KEY_CNT];
+	unsigned char keys[KEY_CNT];
 };
 
 void fplinux_session_power_init(struct fplinux_session_power *power,
@@ -74,7 +68,6 @@ fplinux_session_power_deadline(const struct fplinux_session_power *power);
  * nothing pressed while locked is delivered.
  */
 bool fplinux_session_power_key(struct fplinux_session_power *power,
-			       enum fplinux_session_key_source source,
 			       unsigned int code, bool pressed,
 			       uint64_t now_ms);
 /*
@@ -87,18 +80,8 @@ enum fplinux_session_red_action
 fplinux_session_power_red_key(struct fplinux_session_power *power, bool pressed,
 			      uint64_t event_ms, bool home_view,
 			      uint64_t now_ms);
-/*
- * Input ownership was lost: forget this source's held gestures without
- * generating releases or activity. Phone input also owns the red key.
- */
-void fplinux_session_power_cancel_source(struct fplinux_session_power *power,
-					 enum fplinux_session_key_source source);
-/*
- * A complete system-shortcut gesture such as Ctrl+Escape. Returns true when
- * it may act: the display was on and the keyguard is not engaged.
- */
-bool fplinux_session_power_system_key(struct fplinux_session_power *power,
-				      uint64_t now_ms);
+/* Forget held gestures when keypad ownership is lost. */
+void fplinux_session_power_cancel_input(struct fplinux_session_power *power);
 /* Resets the idle timers; wake also lights an off display. */
 void fplinux_session_power_activity(struct fplinux_session_power *power,
 				    bool wake, uint64_t now_ms);

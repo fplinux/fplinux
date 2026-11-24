@@ -36,7 +36,7 @@ void fplinux_pm_canvas_key(struct fplinux_ui *ui,
 
 /* Stops the key repeat, e.g. when the Canvas goes away. */
 void fplinux_pm_keys_reset(void);
-void fplinux_pm_keys_cancel(enum fplinux_ui_key_source source);
+void fplinux_pm_keys_cancel(void);
 
 /* Releases the repeat timer; called when the display port finishes. */
 void fplinux_pm_keys_cleanup(void);

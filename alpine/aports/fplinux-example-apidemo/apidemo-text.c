@@ -267,7 +267,6 @@ static void caption_field(size_t index)
 static void feed_key(struct fplinux_ui_text *field, unsigned int code)
 {
 	struct fplinux_ui_key key = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = code,
 		.pressed = true,
 		.time_ms = fplinux_ui_now_ms(),
@@ -750,7 +749,7 @@ static void open_fields(struct apidemo *app, const struct apidemo_entry *entry)
 	fplinux_ui_screen_set_key_filter(canvas, edit_filter, NULL);
 	fplinux_ui_canvas_set_key_handler(canvas, edit_key, NULL);
 	fplinux_ui_canvas_set_key_repeat(canvas,
-					 FPLINUX_UI_CANVAS_REPEAT_KEYMAP);
+					 FPLINUX_UI_CANVAS_REPEAT_NAVIGATION);
 	edit.focus = 0;
 	fplinux_ui_text_set_focused(edit.fields[0], true);
 	sync_commands();

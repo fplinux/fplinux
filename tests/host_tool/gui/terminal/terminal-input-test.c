@@ -9,7 +9,6 @@
 #include <locale.h>
 #include <stdio.h>
 #include <string.h>
-#include <xkbcommon/xkbcommon-keysyms.h>
 
 static void expect_output(struct fplinux_terminal *terminal,
 			  const char *expected, size_t size)
@@ -186,18 +185,12 @@ static void deadlines_keep_cursor_input_and_backpressure_independent(void)
 	fplinux_terminal_destroy(&terminal);
 }
 
-static void external_keyboard_keeps_its_modifiers_and_phone_oneshot(void)
+static void phone_modifiers_apply_to_one_letter_or_tab(void)
 {
 	struct fplinux_terminal terminal;
 
 	assert(fplinux_terminal_init(&terminal, 12, 4));
 	fplinux_terminal_set_modifiers(&terminal, TSM_CONTROL_MASK);
-	fplinux_terminal_key(&terminal, XKB_KEY_x, 'x', 0, 'x');
-	expect_output(&terminal, "x", 1);
-	assert(terminal.modifier == TSM_CONTROL_MASK);
-	fplinux_terminal_key(&terminal, XKB_KEY_c, 'c', TSM_CONTROL_MASK, 'c');
-	expect_output(&terminal, "\003", 1);
-	assert(terminal.modifier == TSM_CONTROL_MASK);
 	digit(&terminal, 2, 1000);
 	fplinux_terminal_tick(&terminal, 2000, true);
 	expect_output(&terminal, "\001", 1);
@@ -317,14 +310,25 @@ static void digit_hold_symbols_and_clear_have_shared_timing(void)
 	fplinux_terminal_destroy(&terminal);
 }
 
+static size_t special_index(const char *label)
+{
+	for (size_t index = 0; index < fplinux_terminal_special_count();
+	     ++index)
+		if (!strcmp(fplinux_terminal_special(index), label))
+			return index;
+	assert(false);
+	return 0;
+}
+
 static void blocked_mode_change_preserves_pending_character_and_mode(void)
 {
 	struct fplinux_terminal terminal;
 	size_t accepted = 0;
+	size_t escape = special_index("Esc");
 
 	assert(fplinux_terminal_init(&terminal, 12, 4));
 	while (accepted < 20000 &&
-	       fplinux_terminal_key(&terminal, XKB_KEY_x, 'x', 0, 'x'))
+	       fplinux_terminal_send_special(&terminal, escape))
 		++accepted;
 	assert(accepted && accepted < 20000);
 	assert(!terminal.failed && terminal.output_size == accepted);
@@ -337,7 +341,7 @@ static void blocked_mode_change_preserves_pending_character_and_mode(void)
 	assert(!strcmp(fplinux_text_input_indicator(&terminal.input), "abc"));
 	assert(fplinux_terminal_preedit(&terminal) == 'a');
 	for (size_t index = 0; index < terminal.output_size; ++index)
-		assert(terminal.output[index] == 'x');
+		assert(terminal.output[index] == '\033');
 	fplinux_terminal_consume(&terminal, terminal.output_size);
 	assert(fplinux_terminal_phone(&terminal, KEY_NUMERIC_POUND, false,
 				      1101));
@@ -346,16 +350,6 @@ static void blocked_mode_change_preserves_pending_character_and_mode(void)
 	fplinux_terminal_tick(&terminal, 3100, true);
 	expect_output(&terminal, "A", 1);
 	fplinux_terminal_destroy(&terminal);
-}
-
-static size_t special_index(const char *label)
-{
-	for (size_t index = 0; index < fplinux_terminal_special_count();
-	     ++index)
-		if (!strcmp(fplinux_terminal_special(index), label))
-			return index;
-	assert(false);
-	return 0;
 }
 
 static void special_keys_encode_navigation_modifiers_and_pending_text(void)
@@ -371,6 +365,7 @@ static void special_keys_encode_navigation_modifiers_and_pending_text(void)
 	};
 	struct fplinux_terminal terminal;
 	size_t accepted = 0;
+	size_t escape = special_index("Esc");
 
 	assert(fplinux_terminal_init(&terminal, 12, 4));
 	assert(!strcmp(fplinux_terminal_special(0), "Esc"));
@@ -389,7 +384,7 @@ static void special_keys_encode_navigation_modifiers_and_pending_text(void)
 	assert(fplinux_terminal_send_special(&terminal, special_index("End")));
 	expect_output(&terminal, "a\033[F", 4);
 	while (accepted < 20000 &&
-	       fplinux_terminal_key(&terminal, XKB_KEY_x, 'x', 0, 'x'))
+	       fplinux_terminal_send_special(&terminal, escape))
 		++accepted;
 	assert(accepted && accepted < 20000);
 	fplinux_terminal_set_modifiers(&terminal, TSM_ALT_MASK);
@@ -541,7 +536,7 @@ int main(int argc, char **argv)
 	else if (!strcmp(argv[1], "deadlines"))
 		deadlines_keep_cursor_input_and_backpressure_independent();
 	else if (!strcmp(argv[1], "modifiers"))
-		external_keyboard_keeps_its_modifiers_and_phone_oneshot();
+		phone_modifiers_apply_to_one_letter_or_tab();
 	else if (!strcmp(argv[1], "shortcuts"))
 		named_control_shortcuts_ignore_unspent_phone_modifiers();
 	else if (!strcmp(argv[1], "gestures"))

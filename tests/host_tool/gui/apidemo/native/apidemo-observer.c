@@ -390,6 +390,16 @@ char *__wrap_libintl_bindtextdomain(const char *domain, const char *directory)
 								  directory);
 }
 
+static const char *language_directory(const char *directory)
+{
+	const char *languages = getenv("FPLINUX_APIDEMO_LANGUAGE_DIR");
+
+	return languages && directory &&
+			       !strcmp(directory, FPLINUX_LANGUAGE_DIRECTORY) ?
+		       languages :
+		       directory;
+}
+
 bool __real_fplinux_language_load(const char *directory, const char *code,
 				  struct fplinux_language *language);
 
@@ -397,12 +407,20 @@ bool __real_fplinux_language_load(const char *directory, const char *code,
 bool __wrap_fplinux_language_load(const char *directory, const char *code,
 				  struct fplinux_language *language)
 {
-	const char *languages = getenv("FPLINUX_APIDEMO_LANGUAGE_DIR");
+	return __real_fplinux_language_load(language_directory(directory), code,
+					    language);
+}
 
-	if (languages && directory &&
-	    !strcmp(directory, FPLINUX_LANGUAGE_DIRECTORY))
-		directory = languages;
-	return __real_fplinux_language_load(directory, code, language);
+size_t __real_fplinux_language_list(const char *directory,
+				    char codes[][FPLINUX_LANGUAGE_CODE_BYTES],
+				    size_t capacity);
+
+size_t __wrap_fplinux_language_list(const char *directory,
+				    char codes[][FPLINUX_LANGUAGE_CODE_BYTES],
+				    size_t capacity)
+{
+	return __real_fplinux_language_list(language_directory(directory),
+					    codes, capacity);
 }
 
 struct fplinux_ui_screen *

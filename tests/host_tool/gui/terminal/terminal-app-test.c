@@ -25,7 +25,6 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#include <xkbcommon/xkbcommon-keysyms.h>
 
 struct lv_obj {
 	lv_event_cb_t draw;
@@ -58,7 +57,6 @@ struct fplinux_ui_screen {
 	fplinux_ui_change_cb change;
 	void *command_context;
 	enum fplinux_ui_list_kind list_kind;
-	bool raw_keyboard;
 	char title[64];
 	char header_full[128];
 	char header_compact[128];
@@ -200,7 +198,6 @@ static void event(enum fplinux_ui_event_type type, bool visible)
 {
 	const struct fplinux_ui_event notification = {
 		.type = type,
-		.key = { .source = FPLINUX_UI_KEY_PHONE },
 		.visible = visible,
 	};
 
@@ -267,10 +264,7 @@ static void dispatch_key(const struct fplinux_ui_key *key)
 	    screen.filter(&ui, &screen, key, screen.filter_context))
 		return;
 	if (key->pressed) {
-		if ((key->source == FPLINUX_UI_KEY_PHONE &&
-		     key->code == KEY_F13) ||
-		    (key->source == FPLINUX_UI_KEY_KEYBOARD &&
-		     key->code == KEY_COMPOSE)) {
+		if (key->code == KEY_F13) {
 			set_menu(true);
 			return;
 		}
@@ -290,7 +284,6 @@ static void dispatch_key(const struct fplinux_ui_key *key)
 static void phone(unsigned int code, bool pressed, uint64_t time_ms)
 {
 	const struct fplinux_ui_key key = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = code,
 		.pressed = pressed,
 		.time_ms = time_ms,
@@ -368,21 +361,6 @@ static void hidden_input(void)
 	expect_shell_bytes("");
 }
 
-static void keyboard(uint32_t keysym, unsigned int code, uint32_t character)
-{
-	const struct fplinux_ui_key key = {
-		.source = FPLINUX_UI_KEY_KEYBOARD,
-		.code = code,
-		.keysym = keysym,
-		.unicode = character,
-		.ascii = character,
-		.pressed = true,
-		.time_ms = now_ms,
-	};
-
-	dispatch_key(&key);
-}
-
 static void resumed_input_uses_time_after_unpause(void)
 {
 	digit_two(1000);
@@ -398,30 +376,6 @@ static void resumed_input_uses_time_after_unpause(void)
 	expect_shell_bytes("");
 	pulse(6000);
 	expect_shell_bytes("a");
-}
-
-static void keyboard_input(void)
-{
-	assert(screen.filter);
-	keyboard(XKB_KEY_F13, KEY_F13, 0);
-	keyboard(XKB_KEY_F14, KEY_F14, 0);
-	expect_shell_bytes("\033[1;2P\033[1;2Q");
-	assert(!ui.quit && !ui.menu_open && ui.current == &screen);
-	digit_two(1000);
-	now_ms = 1300;
-	keyboard(XKB_KEY_Shift_L, KEY_LEFTSHIFT, 0);
-	keyboard(XKB_KEY_Control_L, KEY_LEFTCTRL, 0);
-	keyboard(XKB_KEY_ISO_Next_Group, KEY_RIGHTALT, 0);
-	expect_shell_bytes("");
-	pulse(1999);
-	expect_shell_bytes("");
-	pulse(2000);
-	expect_shell_bytes("a");
-	keyboard(XKB_KEY_x, KEY_X, 'x');
-	expect_shell_bytes("x");
-	keyboard(XKB_KEY_Menu, KEY_COMPOSE, 0);
-	assert(ui.menu_open && !ui.quit);
-	expect_shell_bytes("");
 }
 
 static void shared_picker_and_clear_consume_commands_and_receive_releases(void)
@@ -523,7 +477,7 @@ static void input_backpressure(void)
 	assert(filler_size && count == -1 && errno == EAGAIN);
 	/* The shell is not reading while ordinary keys and Enter keep arriving. */
 	for (size_t index = 0; index < 8200; ++index)
-		keyboard(XKB_KEY_x, KEY_X, 'x');
+		phone(KEY_PICKUP_PHONE, true, 8000);
 	if (phone_input)
 		phone(KEY_NUMERIC_2, true, 9000);
 	if (held)
@@ -534,7 +488,8 @@ static void input_backpressure(void)
 		phone(KEY_NUMERIC_STAR, true, 10400);
 		phone(KEY_NUMERIC_STAR, false, 10401);
 	}
-	keyboard(XKB_KEY_y, KEY_Y, 'y');
+	phone(KEY_NUMERIC_3, true, 10402);
+	phone(KEY_NUMERIC_3, false, 10403);
 	screen.command(&ui, &screen, FPLINUX_TERMINAL_COMMAND_ENTER,
 		       screen.command_context);
 	assert(!ui.quit && !pty_closed);
@@ -567,12 +522,12 @@ static void input_backpressure(void)
 		assert(dispatch_ready(1000));
 		while ((count = read(shell_peer, bytes, sizeof(bytes))) > 0)
 			for (ssize_t index = 0; index < count; ++index) {
-				char expected = 'x';
+				char expected = '\t';
 
 				if (phone_input && received == 8200)
 					expected = held ? '2' : 'a';
 				else if (received == expected_size - 2)
-					expected = 'y';
+					expected = 'd';
 				else if (received == expected_size - 1)
 					expected = '\r';
 
@@ -641,7 +596,7 @@ static void font_change_keeps_the_session_and_pending_input(void)
 	assert(!strcmp(task_title, !strcmp(scenario, "font-change") ?
 					   "Terminal" :
 					   "Terminal (unsaved)"));
-	keyboard(XKB_KEY_Return, KEY_ENTER, '\r');
+	phone(KEY_OK, true, 2210);
 	expect_shell_bytes("\r");
 }
 
@@ -848,7 +803,7 @@ static void shell_completion_preserves_failed_output_until_close(void)
 						   "Signal 15" :
 						   "Exit 37"));
 	for (unsigned int index = 0; index < 160; ++index)
-		keyboard(XKB_KEY_x, KEY_X, 'x');
+		digit_two(1000);
 	digit_two(1000);
 	pulse(3000);
 	assert(!ui.quit && pty_closed);
@@ -903,9 +858,7 @@ int fplinux_ui_run(struct fplinux_ui *instance)
 	expect_quiet_watch();
 	canvas.draw(&draw);
 	assert(painted_frames == 1);
-	if (!strcmp(scenario, "keyboard"))
-		keyboard_input();
-	else if (!strcmp(scenario, "shared-keypad"))
+	if (!strcmp(scenario, "shared-keypad"))
 		shared_picker_and_clear_consume_commands_and_receive_releases();
 	else if (!strcmp(scenario, "hidden-releases"))
 		hidden_releases_cancel_phone_gestures(false);
@@ -1002,8 +955,7 @@ const char *fplinux_ui_input_locale(const struct fplinux_ui *instance)
 
 bool fplinux_ui_is_softkey(const struct fplinux_ui_key *key, bool left)
 {
-	return key->source == FPLINUX_UI_KEY_PHONE &&
-	       key->code == (left ? KEY_F13 : KEY_F14);
+	return key->code == (left ? KEY_F13 : KEY_F14);
 }
 
 bool fplinux_ui_is_visible(const struct fplinux_ui *instance)
@@ -1117,17 +1069,11 @@ void fplinux_ui_screen_set_key_filter(struct fplinux_ui_screen *instance,
 	instance->filter_context = context;
 }
 
-void fplinux_ui_canvas_set_keyboard_keys(struct fplinux_ui_screen *instance,
-					 bool raw)
-{
-	instance->raw_keyboard = raw;
-}
-
 void fplinux_ui_canvas_set_key_repeat(struct fplinux_ui_screen *instance,
 				      enum fplinux_ui_canvas_repeat policy)
 {
 	assert(instance == &screen &&
-	       policy == FPLINUX_UI_CANVAS_REPEAT_KEYMAP);
+	       policy == FPLINUX_UI_CANVAS_REPEAT_NAVIGATION);
 }
 
 struct fplinux_ui_symbol_picker *

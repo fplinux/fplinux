@@ -10,7 +10,7 @@
   "local-console": {
     "hardware": "present",
     "status": "verified",
-    "note": "128×160 graphical terminal with phone-keypad input; RTC wake preserves the shell in USB-powered RAM sessions. Terminal use with a microSD system root, operation without USB power and physical external keyboards are untested."
+    "note": "128×160 graphical terminal with phone-keypad input; RTC wake preserves the shell in USB-powered RAM sessions. Terminal use with a microSD system root, and operation without USB power are untested."
   },
   "lcd-backlight": {
     "stock": "available",
@@ -132,7 +132,7 @@
     "stock": "available",
     "hardware": "present",
     "status": "partial",
-    "note": "Pairing, bidirectional OPP, PAN Internet and recovery after RTC-woken s2idle work in both profiles; keyboards and mice have not been tested."
+    "note": "Pairing, bidirectional OPP, PAN Internet and recovery after RTC-woken s2idle work in both profiles."
   },
   "wi-fi": {
     "stock": "unavailable",
@@ -245,14 +245,6 @@
     "stock": "available",
     "status": "untested",
     "note": "Physical Bluetooth headsets have not been tested."
-  },
-  "bluetooth-keyboard": {
-    "status": "untested",
-    "note": "Physical Bluetooth keyboard input has not been tested."
-  },
-  "bluetooth-mouse": {
-    "status": "untested",
-    "note": "Physical Bluetooth mouse input has not been tested."
   },
   "mobile-calls": {
     "stock": "available",

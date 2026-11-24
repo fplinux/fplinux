@@ -21,8 +21,7 @@ struct capture {
 	pid_t application;
 	struct fplinux_ui_session_message result;
 	uint32_t close_serial;
-	unsigned int results, close_waits, close_cancels, close_ready, homes,
-		exits;
+	unsigned int results, close_waits, close_cancels, close_ready, exits;
 	unsigned int accepted;
 	unsigned int softkey_messages;
 	char left[128];
@@ -130,8 +129,6 @@ static void pump(struct capture *capture)
 				strcpy(capture->first_centre, message.centre);
 				strcpy(capture->first_right, message.right);
 			}
-		} else if (message.type == FPLINUX_UI_SESSION_HOME) {
-			capture->homes++;
 		} else if (message.type == FPLINUX_UI_SESSION_EXIT) {
 			capture->exits++;
 		} else if (message.type == FPLINUX_UI_SESSION_CLOSE_REPLY) {
@@ -175,13 +172,6 @@ static void wait_result(struct capture *capture, uint32_t serial,
 }
 
 static void press(struct capture *capture, unsigned int code)
-{
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[0], code, true);
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[0], code, false);
-	pump_for(capture, 40);
-}
-
-static void press_keypad(struct capture *capture, unsigned int code)
 {
 	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], code, true);
 	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], code, false);
@@ -330,22 +320,22 @@ static void open_pointer_settings(struct capture *capture, uint32_t serial,
 	wait_label(capture, "Continue");
 	for (int row = 0; row < 3; ++row)
 		press(capture, KEY_DOWN);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "This program");
 	if (!program)
 		press(capture, KEY_DOWN);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "Pointer");
 }
 
 static void resume_pointer_guest(struct capture *capture)
 {
-	press(capture, KEY_ESC);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Continue");
 	for (int row = 0; row < 3; ++row)
 		press(capture, KEY_UP);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 
 	uint64_t until = fplinux_ui_frame_now_ms() + 5000;
 	do {
@@ -361,44 +351,44 @@ static void pointer_settings(struct capture *capture, const char *directory)
 {
 	document(capture, directory, "first.vxp", 1);
 	wait_result(capture, 1, FPLINUX_UI_DOCUMENT_ACCEPTED);
-	press(capture, KEY_ENTER);
-	press_keypad(capture, KEY_NUMERIC_POUND);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
+	press(capture, KEY_NUMERIC_POUND);
+	press(capture, KEY_OK);
 
 	/* An inherited Scale starts on the final Use default choice. */
 	open_pointer_settings(capture, 6, true);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "Integer");
 	press(capture, KEY_UP);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	resume_pointer_guest(capture);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 
 	/* The running program's explicit Off masks the global change. */
 	open_pointer_settings(capture, 7, false);
 	press(capture, KEY_DOWN);
 	press(capture, KEY_DOWN);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "On");
 	press(capture, KEY_UP);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	resume_pointer_guest(capture);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 
 	/* Setting On and then inheriting global Off changes the active mode. */
 	open_pointer_settings(capture, 8, true);
 	press(capture, KEY_DOWN);
 	press(capture, KEY_DOWN);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_label(capture, "On");
 	press(capture, KEY_DOWN);
-	press(capture, KEY_ENTER);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Use default");
 	press(capture, KEY_DOWN);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	resume_pointer_guest(capture);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 }
 
 /* The editor keeps its legends from Replace until the new VXP's frame. */
@@ -406,7 +396,7 @@ static void replace_editor(struct capture *capture, const char *centre,
 			   const char *right)
 {
 	begin_recording(capture);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_result(capture, 3, FPLINUX_UI_DOCUMENT_ACCEPTED);
 	assert_frame(capture, 0x001f);
 	capture->recording = false;
@@ -426,30 +416,30 @@ static void check_editor_action(struct capture *capture, const char *scenario,
 	const char *done = russian ? "Готово" : "Done";
 
 	if (!strcmp(scenario, "edit-cancel")) {
-		press_keypad(capture, KEY_F13);
+		press(capture, KEY_F13);
 		wait_centre(capture, select);
 		wait_label(capture, cancel);
-		press_keypad(capture, KEY_OK);
+		press(capture, KEY_OK);
 	} else if (!strcmp(scenario, "edit-delete")) {
 		for (size_t i = 0; i < 3; ++i)
-			press_keypad(capture, KEY_F14);
+			press(capture, KEY_F14);
 		assert(!capture->left[0] && !strcmp(capture->centre, done) &&
 		       !strcmp(capture->right, cancel));
-		press_keypad(capture, KEY_OK);
+		press(capture, KEY_OK);
 	} else if (!strcmp(scenario, "edit-multiline")) {
-		press_keypad(capture, KEY_NUMERIC_STAR);
+		press(capture, KEY_NUMERIC_STAR);
 		wait_centre(capture, russian ? "Вставить" : "Insert");
 		assert(!capture->left[0] && !strcmp(capture->right, cancel));
-		press_keypad(capture, KEY_F14);
+		press(capture, KEY_F14);
 		wait_centre(capture, russian ? "Строка" : "New line");
-		press_keypad(capture, KEY_OK);
-		press_keypad(capture, KEY_F13);
+		press(capture, KEY_OK);
+		press(capture, KEY_F13);
 		wait_centre(capture, select);
 		wait_label(capture, done);
-		press_keypad(capture, KEY_OK);
+		press(capture, KEY_OK);
 	} else {
 		assert(!strcmp(scenario, "edit-readonly"));
-		press_keypad(capture, KEY_OK);
+		press(capture, KEY_OK);
 	}
 	assert_frame(capture, 0x001f);
 }
@@ -571,7 +561,7 @@ static void first_guest_ui(struct capture *capture, const char *directory,
 	}
 	if (!strncmp(scenario, "editor-", 7)) {
 		if (strstr(scenario, "options")) {
-			press(capture, KEY_COMPOSE);
+			press(capture, KEY_F13);
 			wait_centre(capture, select);
 		}
 		if (strstr(scenario, "end")) {
@@ -587,18 +577,15 @@ static void first_guest_ui(struct capture *capture, const char *directory,
 				pump(capture);
 			assert(capture->exits == 1);
 			/* The manager has not sent CLOSE yet; pending input must be harmless. */
-			press(capture, KEY_ESC);
-			press(capture, KEY_Z);
-			press(capture, KEY_ENTER);
+			press(capture, KEY_F14);
+			press(capture, KEY_NUMERIC_9);
+			press(capture, KEY_OK);
 			assert(waitpid(capture->application, &status,
 				       WNOHANG) == 0);
 			assert(capture->accepted == 1 && capture->results == 2);
 		}
 		return;
 	}
-	press(capture, KEY_HOME);
-	assert(capture->homes == 1 && capture->accepted == 1);
-
 	/* A second open reaches validation and consent while the modal stays live. */
 	document(capture, directory, "invalid.vxp", 2);
 	wait_result(capture, 2, FPLINUX_UI_DOCUMENT_ERROR);
@@ -611,12 +598,12 @@ static void first_guest_ui(struct capture *capture, const char *directory,
 		replace_editor(capture, editor_centre, editor_right);
 		return;
 	}
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_result(capture, 3, FPLINUX_UI_DOCUMENT_CANCELLED);
 	assert(!strcmp(capture->left, options) &&
 	       !strcmp(capture->centre, centre) &&
 	       !strcmp(capture->right, right) && capture->accepted == 1);
-	press_keypad(capture, selector ? KEY_F14 : KEY_OK);
+	press(capture, selector ? KEY_F14 : KEY_OK);
 	assert_frame(capture, 0x001f);
 	assert(capture->accepted == 1);
 }
@@ -656,9 +643,7 @@ static void slow_open(struct capture *capture, const char *directory)
 	wait_slow_open_alert(capture);
 	shown = fplinux_ui_frame_now_ms();
 	assert(shown - sent >= 300);
-	press(capture, KEY_HOME);
-	assert(capture->homes == 1);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_result(capture, 1, FPLINUX_UI_DOCUMENT_CANCELLED);
 	/* The alert stays long enough to be read, then the screen returns. */
 	wait_labels(capture, before);
@@ -670,7 +655,7 @@ static void slow_open(struct capture *capture, const char *directory)
 	begin_recording(capture);
 	document(capture, directory, "slow.vxp", 2);
 	wait_result(capture, 2, FPLINUX_UI_DOCUMENT_WAIT);
-	press(capture, KEY_ESC);
+	press(capture, KEY_F14);
 	wait_result(capture, 2, FPLINUX_UI_DOCUMENT_CANCELLED);
 	pump_for(capture, 700);
 	end_recording(capture, 0, 0);
@@ -827,8 +812,6 @@ static void idle_and_background_completion(struct capture *capture,
 	document(capture, directory, "first.vxp", 2);
 	wait_result(capture, 2, FPLINUX_UI_DOCUMENT_ACCEPTED);
 	assert_frame(capture, 0x001f);
-	press(capture, KEY_HOME);
-	assert(capture->homes == 1);
 	guest = read_idle_guest_pid();
 	assert(kill(guest, 0) == 0);
 	assert(fplinux_ui_session_send(capture->session, &message));
@@ -905,20 +888,19 @@ int main(int argc, char **argv)
 	       !strcmp(hello.app_id, "org.fplinux.mre"));
 	assert(fplinux_ui_session_send(capture.session, &config));
 	pump_for(&capture, 100);
-	fplinux_ui_frame_focus_keyboard(&capture.peer.keyboards[0]);
 	fplinux_ui_frame_focus_keyboard(&capture.peer.keyboards[1]);
 	if (argc == 9) {
 		if (!strcmp(argv[8], "recent-remove-last")) {
 			wait_centre(&capture, "Select");
 			press(&capture, KEY_DOWN);
-			press(&capture, KEY_ENTER);
+			press(&capture, KEY_OK);
 			wait_centre(&capture, "");
 			assert(!capture.left[0] &&
 			       !strcmp(capture.right, "Back"));
-			press(&capture, KEY_COMPOSE);
+			press(&capture, KEY_F13);
 			assert(!capture.left[0] &&
 			       !has_label(&capture, "Remove"));
-			press(&capture, KEY_ESC);
+			press(&capture, KEY_F14);
 			document(&capture, argv[4], "first.vxp", 1);
 			wait_result(&capture, 1, FPLINUX_UI_DOCUMENT_ACCEPTED);
 			assert_frame(&capture, 0xf800);
@@ -938,26 +920,26 @@ int main(int argc, char **argv)
 					previous_commits);
 			press(&capture, KEY_DOWN);
 			press(&capture, KEY_DOWN);
-			press(&capture, KEY_ENTER);
+			press(&capture, KEY_OK);
 			wait_label(&capture, "first.vxp");
 			wait_centre(&capture, "Select");
 			assert(!strcmp(capture.left, "Options"));
-			press(&capture, KEY_COMPOSE);
+			press(&capture, KEY_F13);
 			wait_label(&capture, "Remove");
-			press(&capture, KEY_ENTER);
+			press(&capture, KEY_OK);
 			wait_centre(&capture, "");
 			assert(!capture.left[0] &&
 			       !strcmp(capture.right, "Back"));
 			assert(!has_label(&capture, "first.vxp"));
-			press(&capture, KEY_COMPOSE);
+			press(&capture, KEY_F13);
 			assert(!capture.left[0] &&
 			       !has_label(&capture, "Remove"));
 		} else if (!strcmp(argv[8], "pointer-home")) {
 			document(&capture, argv[4], "first.vxp", 1);
 			wait_result(&capture, 1, FPLINUX_UI_DOCUMENT_ACCEPTED);
 			press(&capture, KEY_RIGHT);
-			fplinux_ui_frame_send_key(&capture.peer.keyboards[0],
-						  KEY_ENTER, true);
+			fplinux_ui_frame_send_key(&capture.peer.keyboards[1],
+						  KEY_OK, true);
 			pump_for(&capture, 40);
 			struct fplinux_ui_session_message visibility = {
 				.type = FPLINUX_UI_SESSION_VISIBILITY,
@@ -983,11 +965,11 @@ int main(int argc, char **argv)
 						profile->status_height -
 						profile->softkey_height,
 					previous_commits);
-			fplinux_ui_frame_send_key(&capture.peer.keyboards[0],
-						  KEY_ENTER, false);
+			fplinux_ui_frame_send_key(&capture.peer.keyboards[1],
+						  KEY_OK, false);
 			pump_for(&capture, 40);
 			previous_commits = capture.peer.commits;
-			press(&capture, KEY_ENTER);
+			press(&capture, KEY_OK);
 			uint64_t until = fplinux_ui_frame_now_ms() + 5000;
 			while ((capture.peer.height != capture.height ||
 				capture.peer.configure_pending ||
@@ -997,7 +979,7 @@ int main(int argc, char **argv)
 			assert(capture.peer.height == capture.height &&
 			       !capture.peer.configure_pending &&
 			       capture.peer.commits > previous_commits);
-			press(&capture, KEY_ENTER);
+			press(&capture, KEY_OK);
 		} else if (!strcmp(argv[8], "pointer-settings")) {
 			pointer_settings(&capture, argv[4]);
 		} else if (!strcmp(argv[8], "rotation")) {
@@ -1027,9 +1009,7 @@ int main(int argc, char **argv)
 	wait_result(&capture, 1, FPLINUX_UI_DOCUMENT_ACCEPTED);
 	assert_frame(&capture, 0xf800);
 	end_recording(&capture, 1, 1);
-	press(&capture, KEY_ENTER);
-	press(&capture, KEY_HOME);
-	assert(capture.homes == 1);
+	press(&capture, KEY_OK);
 	struct fplinux_ui_session_message message = {
 		.type = FPLINUX_UI_SESSION_LIFECYCLE,
 		.lifecycle = FPLINUX_UI_SESSION_BACKGROUND,
@@ -1060,7 +1040,7 @@ int main(int argc, char **argv)
 			capture.height - profile->status_height -
 				profile->softkey_height,
 			previous_commits);
-	press(&capture, KEY_ENTER);
+	press(&capture, KEY_OK);
 	assert_frame(&capture, 0xf800);
 	begin_recording(&capture);
 	document(&capture, argv[4], "invalid.vxp", 2);
@@ -1071,17 +1051,17 @@ int main(int argc, char **argv)
 	decision(&capture, argv[7]);
 	assert(capture.result.serial != 3 ||
 	       capture.result.document_status == FPLINUX_UI_DOCUMENT_WAIT);
-	press(&capture, KEY_ESC);
+	press(&capture, KEY_F14);
 	wait_result(&capture, 3, FPLINUX_UI_DOCUMENT_CANCELLED);
 	assert_frame(&capture, 0xf800);
-	press(&capture, KEY_ENTER);
+	press(&capture, KEY_OK);
 	/* The question follows the frame, and the new frame the question. */
 	begin_recording(&capture);
 	document(&capture, argv[4], "second.vxp", 4);
 	decision(&capture, argv[7]);
 	end_recording(&capture, 1, 1);
 	begin_recording(&capture);
-	press(&capture, KEY_ENTER);
+	press(&capture, KEY_OK);
 	wait_result(&capture, 4, FPLINUX_UI_DOCUMENT_ACCEPTED);
 	assert_frame(&capture, 0x001f);
 	end_recording(&capture, 1, 1);

@@ -19,9 +19,8 @@
 
 static inline bool fplinux_ui_is_direction_key(const struct fplinux_ui_key *key)
 {
-	return !key->control && !key->alt &&
-	       (key->code == KEY_UP || key->code == KEY_DOWN ||
-		key->code == KEY_LEFT || key->code == KEY_RIGHT);
+	return key->code == KEY_UP || key->code == KEY_DOWN ||
+	       key->code == KEY_LEFT || key->code == KEY_RIGHT;
 }
 
 /*
@@ -150,7 +149,7 @@ fplinux_ui_image_area_scale(const lv_draw_buf_t *source, uint32_t width,
 FPLINUX_UI_INTERNAL bool
 fplinux_ui_text_is_read_only(const struct fplinux_ui_text *field);
 /*
- * Whether OK and Enter start a new line: an editable multi-line field that
+ * Whether OK starts a new line: an editable multi-line field that
  * takes any text, not a number or phone type.
  */
 FPLINUX_UI_INTERNAL bool
@@ -171,9 +170,7 @@ fplinux_ui_cancel_text_key_repeat(struct fplinux_ui *ui,
 FPLINUX_UI_INTERNAL void fplinux_ui_text_canvas_active(lv_obj_t *canvas,
 						       bool active);
 /* Wayland departure cancels phone gestures before synthetic key releases. */
-FPLINUX_UI_INTERNAL void
-fplinux_ui_text_cancel_input(struct fplinux_ui *ui,
-			     enum fplinux_ui_key_source source);
+FPLINUX_UI_INTERNAL void fplinux_ui_text_cancel_input(struct fplinux_ui *ui);
 /* Stop held input in all focused FPLinux fields, including Canvas/raw fields. */
 FPLINUX_UI_INTERNAL void fplinux_ui_text_menu_suspend(struct fplinux_ui *ui);
 /* Restore surviving visible fields that the menu took focus from. */

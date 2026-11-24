@@ -203,25 +203,6 @@ aplay -D 'bluealsa:DEV=PEER-MAC,PROFILE=a2dp,CODEC=SBC' /tmp/audio.wav
 
 Replace `PEER-MAC` with the paired sink's exact address. Finish direct playback before disconnecting. To remove the optional package, first stop the service with `rc-service bluealsa stop`.
 
-## Keyboards and mice
-
-Where supported, Bluetooth keyboards and mice appear as ordinary input devices. Keyboards control the [graphical interface](/fplinux/use/session/) and type into its text fields. The procedure below uses Bluetooth Low Energy; check your phone page for keyboard and mouse support. Bluetooth Classic keyboards and mice have not been tested.
-
-Put the keyboard or mouse into pairing mode, then pair it from the phone:
-
-```text title="Phone"
-bluetoothctl --agent KeyboardDisplay
-default-agent
-power on
-scan le
-pair DEVICE-MAC
-trust DEVICE-MAC
-connect DEVICE-MAC
-scan off
-```
-
-Use the address shown by the current scan: some keyboards use a new address each time they enter pairing mode. If `bluetoothctl` shows a passkey, type it on the keyboard.
-
 ## Sleep
 
 If your phone page lists Bluetooth sleep support for the boot profile, Bluetooth can stay on while the phone [sleeps](/fplinux/use/power/), and pairings are kept. Before sleeping, finish file transfers, stop audio playback, stop the PAN command with <Key>Ctrl</Key>+<Key>C</Key> and wait until the other device has disconnected; an active connection makes the sleep request fail. After waking, Bluetooth works without pairing again. Waking the phone over Bluetooth has not been tested.
@@ -235,5 +216,4 @@ In the RAM profile, a power-off or a new load erases pairings and files such as 
 Peer compatibility and range are limited to the support stated on your phone page. Pairing alone does not establish support for every service that a peer offers.
 
 - Physical Bluetooth headphones and speakers have not been tested.
-- Bluetooth Low Energy devices other than keyboards and mice have not been tested.
 - Range has not been tested.

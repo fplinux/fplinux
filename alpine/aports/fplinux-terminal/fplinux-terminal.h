@@ -98,9 +98,6 @@ void fplinux_terminal_feed(struct fplinux_terminal *terminal, const char *bytes,
 /* Remove only bytes actually accepted by the PTY; unsent input stays queued. */
 void fplinux_terminal_consume(struct fplinux_terminal *terminal, size_t size);
 /* False leaves a blocked event with its caller for a later retry. */
-bool fplinux_terminal_key(struct fplinux_terminal *terminal, uint32_t keysym,
-			  uint32_t ascii, unsigned int modifiers,
-			  uint32_t unicode);
 /* Returns false only when output is blocked and the event must be retried. */
 bool fplinux_terminal_phone(struct fplinux_terminal *terminal,
 			    unsigned int code, bool pressed, uint64_t now_ms);

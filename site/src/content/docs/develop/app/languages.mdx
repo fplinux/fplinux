@@ -6,7 +6,7 @@ source:
   - alpine/aports/fplinux-language
 ---
 
-Application translations, system language data and external keyboard layouts serve different purposes. A translated application does not need its own keypad map or date formatter. Use the runtime's locale functions and the [shared text editor](/fplinux/develop/app/text-input/).
+Application translations and language definitions serve different purposes. A translated application does not need its own keypad map or date formatter. Use the runtime's locale functions and the [shared text editor](/fplinux/develop/app/text-input/).
 
 ## Translate an application
 
@@ -57,11 +57,10 @@ The file uses UTF-8 `key=value` lines. Blank lines and lines beginning with `#` 
 | `input=yes` | Offer keypad input in this language |
 | `input.indicator.sentence`, `.lower`, `.upper` | Labels for the three letter modes |
 | `multitap.0` through `multitap.9` | Characters in each key's cycling order |
-| `xkb` | External keyboard layout name; its package is a separate dependency |
 
 A system language requires its locale, decimal separator, both date patterns and all weekday/month names. Date patterns use `{weekday}`, `{day}`, `{dd}`, `{month}`, `{month.genitive}`, `{mm}` and `{yyyy}`. An input language requires its mode indicators and usable multi-tap data. `system` and `input` are independent flags.
 
-Create a `noarch` language aport, register its shared definition file and select it through the normal [package ownership rules](/fplinux/develop/app/packaging/#selecting-the-package). Add the corresponding [XKB package](/fplinux/develop/input/#keyboard-layout-packages) dependency when needed. Do not fetch keyboard or font data directly from an APKBUILD; use the project's declared dependencies.
+Create a `noarch` language aport, register its shared definition file and select it through the normal [package ownership rules](/fplinux/develop/app/packaging/#selecting-the-package). Do not fetch keyboard or font data directly from an APKBUILD; use the project's declared dependencies.
 
 Translate the runtime and system applications for a new system language, not just its Settings name. Confirm that the shipped fonts contain the required glyphs. Installing a language file does not add glyphs or script shaping by itself.
 
@@ -71,4 +70,4 @@ The graphical interface and phoneME select fonts from the text, independently of
 
 ## Check the language
 
-Build the affected catalogs with `msgfmt --check` through their aports and regenerate checksums after edits. Check long labels, plural messages, dates, decimals and the field's mode cycle on compact and landscape layouts. Check interface language and keypad language independently. External keyboard layout changes require restarting the graphical session; see [Input](/fplinux/develop/input/#keyboard-layout-packages).
+Build the affected catalogs with `msgfmt --check` through their aports and regenerate checksums after edits. Check long labels, plural messages, dates, decimals and the field's mode cycle on compact and landscape layouts. Check interface language and keypad language independently.

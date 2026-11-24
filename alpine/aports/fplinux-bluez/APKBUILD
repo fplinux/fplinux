@@ -55,8 +55,8 @@ build() {
 		--enable-client \
 		--enable-obex \
 		--enable-network \
-		--enable-hid \
-		--enable-hog \
+		--disable-hid \
+		--disable-hog \
 		--enable-a2dp \
 		--enable-avrcp \
 		--disable-bap \
@@ -106,8 +106,6 @@ package() {
 		"$pkgdir/usr/lib/bluetooth/obexd"
 	install -Dm644 "$builddir/src/main.conf" \
 		"$pkgdir/etc/bluetooth/main.conf"
-	install -Dm644 "$builddir/profiles/input/input.conf" \
-		"$pkgdir/etc/bluetooth/input.conf"
 	install -Dm644 "$builddir/profiles/network/network.conf" \
 		"$pkgdir/etc/bluetooth/network.conf"
 	install -Dm644 "$builddir/src/bluetooth.conf" \
@@ -139,7 +137,7 @@ dev() {
 sha512sums="
 1f1d21332571c35d1f0bdec1d0443718564b2f27fdac644ee4ac0ec1533ccb95b9e353c1603cb13d84bb6bcea5b7af4747e7675e1963fa8bd873fa67a7d9dfc9  bluetooth.initd
 ee2658ce53f8d7133a4ba3ca9323fd5a6ab49b81d35935199fb1106cf5786e09cb2550520b8af09e6dcfb6f1b0ef1621b9003a9aeec84a1487883e62e10adfa3  org.bluez.obex.service
-e2135385add87b4156caf76edda5d7161d8ef4ba50b898ad7921ed09886e2df7f638eecd1a09604118d7cbd9d915c726c8b4d4064565c7adea6620fb59f9971e  modules-load.conf
+c9465dfb69d7cb50b992b13d92bd6d9595f770a0a4afe2199bb00a4f01aaa56c43b113ef8785fb6684279196e893f4aefa91df7367f5bed814c73a71b4e973a7  modules-load.conf
 6ff76666bdea7cd4993834a39237f05a2d7def9af6035510e443af7aac67ffed8f5113af39694f830fb36c119d2a5eef2326e23e54c3a2057001c2362617865a  005-hostname-Use-phone-class-for-handhelds.patch
 4a0e61985a381a0902417ea88c0d867c9d714a098e802f728dbc4931af2e53ea3d6384a81c7b9df6d71cb5d968b011bf791a47a5c5e199fd68ff651101c01aa8  fix-endianness.patch
 d97c4a48b40ab1423c84924c30f1176870c85d4fd8c57ccd00a6dc4e0b65385f895c27d6e96727fd065ecfa674020ba1d82483c39adf24cb846cbefb90ad7580  0001-obex-object-push-only.patch

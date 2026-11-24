@@ -241,14 +241,6 @@
     "status": "untested",
     "note": ""
   },
-  "bluetooth-keyboard": {
-    "status": "untested",
-    "note": ""
-  },
-  "bluetooth-mouse": {
-    "status": "untested",
-    "note": ""
-  },
   "mobile-calls": {
     "stock": "available",
     "status": "unsupported",

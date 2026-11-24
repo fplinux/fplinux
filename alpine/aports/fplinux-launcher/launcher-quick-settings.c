@@ -676,8 +676,7 @@ static bool key_filter(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 	int next;
 
 	(void)ui;
-	if (key->source == FPLINUX_UI_KEY_PHONE &&
-	    key->code == KEY_PICKUP_PHONE) {
+	if (key->code == KEY_PICKUP_PHONE) {
 		if (key->pressed)
 			fplinux_launcher_quick_settings_close(quick);
 		return true;

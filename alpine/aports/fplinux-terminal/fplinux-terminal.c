@@ -27,7 +27,6 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
-#include <xkbcommon/xkbcommon-keysyms.h>
 
 #define TERMINAL_APP_ID "org.fplinux.terminal"
 #ifndef TERMINAL_STARTUP_PATH
@@ -123,7 +122,6 @@ static void cancel_phone_holds(struct gui_terminal *app)
 					   TERMINAL_PENDING_KEYS];
 		bool control_gesture =
 			(input->action == INPUT_KEY &&
-			 input->key.source == FPLINUX_UI_KEY_PHONE &&
 			 (input->key.code == KEY_NUMERIC_STAR ||
 			  input->key.code == KEY_NUMERIC_POUND)) ||
 			(input->action == INPUT_COMMAND &&
@@ -131,8 +129,7 @@ static void cancel_phone_holds(struct gui_terminal *app)
 
 		if (control_gesture)
 			continue;
-		if (input->action == INPUT_KEY &&
-		    input->key.source == FPLINUX_UI_KEY_PHONE)
+		if (input->action == INPUT_KEY)
 			input->hold_cancelled = true;
 		app->pending_keys[(app->pending_start + kept) %
 				  TERMINAL_PENDING_KEYS] = *input;
@@ -726,47 +723,16 @@ static void canvas_command(struct fplinux_ui *ui,
 	after_input(app);
 }
 
-/* Every key that no command uses: digits, * and #, the D-pad, keyboards. */
+/* Every key that no command uses: digits, * and #, the D-pad and Clear. */
 static bool terminal_key(struct gui_terminal *app,
 			 const struct fplinux_ui_key *key, bool hold_cancelled)
 {
-	if (key->source == FPLINUX_UI_KEY_PHONE) {
-		if (!fplinux_terminal_phone(&app->terminal, key->code,
-					    key->pressed, key->time_ms))
-			return false;
-		/* Retain queued text, but a departed gesture cannot start a hold. */
-		if (hold_cancelled || app->terminal.paused) {
-			fplinux_terminal_cancel_held(&app->terminal);
-		}
-	} else if (key->pressed) {
-		unsigned int modifiers = (key->control ? TSM_CONTROL_MASK : 0) |
-					 (key->alt ? TSM_ALT_MASK : 0) |
-					 (key->shift ? TSM_SHIFT_MASK : 0);
-		uint32_t unicode = key->unicode ? key->unicode :
-						  TSM_VTE_INVALID;
-		uint32_t ascii = key->ascii ? key->ascii : TSM_VTE_INVALID;
-
-		/* Modifier-only events do not commit a pending phone composition. */
-		switch (key->keysym) {
-		case XKB_KEY_NoSymbol:
-		case XKB_KEY_Shift_L:
-		case XKB_KEY_Shift_R:
-		case XKB_KEY_Control_L:
-		case XKB_KEY_Control_R:
-		case XKB_KEY_Alt_L:
-		case XKB_KEY_Alt_R:
-		case XKB_KEY_Super_L:
-		case XKB_KEY_Super_R:
-		case XKB_KEY_Caps_Lock:
-		case XKB_KEY_Num_Lock:
-		case XKB_KEY_ISO_Level3_Shift:
-		case XKB_KEY_ISO_Next_Group:
-		case XKB_KEY_ISO_Prev_Group:
-			return true;
-		}
-		return fplinux_terminal_key(&app->terminal, key->keysym, ascii,
-					    modifiers, unicode);
-	}
+	if (!fplinux_terminal_phone(&app->terminal, key->code, key->pressed,
+				    key->time_ms))
+		return false;
+	/* Retain queued text, but a departed gesture cannot start a hold. */
+	if (hold_cancelled || app->terminal.paused)
+		fplinux_terminal_cancel_held(&app->terminal);
 	return true;
 }
 
@@ -850,18 +816,11 @@ static bool canvas_key(struct fplinux_ui *ui, struct fplinux_ui_screen *canvas,
 
 	(void)ui;
 	(void)canvas;
-	if (!app->terminal.input.picker_open) {
-		if (key->source == FPLINUX_UI_KEY_PHONE &&
-		    (key->code == KEY_OK || fplinux_ui_is_softkey(key, true) ||
-		     key->code == KEY_POWER ||
-		     (app->terminal.stopped && !app->terminal.history &&
-		      fplinux_ui_is_softkey(key, false))))
-			return false;
-		if (key->source == FPLINUX_UI_KEY_KEYBOARD &&
-		    (key->code == KEY_COMPOSE ||
-		     (app->terminal.stopped && key->code == KEY_ESC)))
-			return false;
-	}
+	if (!app->terminal.input.picker_open &&
+	    (key->code == KEY_OK || fplinux_ui_is_softkey(key, true) ||
+	     (app->terminal.stopped && !app->terminal.history &&
+	      fplinux_ui_is_softkey(key, false))))
+		return false;
 	queue_input(app,
 		    &(struct queued_input){ .action = INPUT_KEY, .key = *key });
 	after_input(app);
@@ -979,8 +938,7 @@ static void ui_event(struct fplinux_ui *ui,
 		}
 		after_input(app);
 	} else if (event->type == FPLINUX_UI_EVENT_INPUT_CANCEL) {
-		if (event->key.source == FPLINUX_UI_KEY_PHONE)
-			cancel_phone_holds(app);
+		cancel_phone_holds(app);
 	} else if (event->type == FPLINUX_UI_EVENT_CLOSE) {
 		/* The manager requested this exit, including Home over the alert. */
 		app->failed = false;
@@ -1025,7 +983,7 @@ static bool activate_screen(struct gui_terminal *app)
 	fplinux_ui_screen_set_key_filter(app->screen, canvas_key, app);
 	fplinux_ui_canvas_set_active_listener(app->screen, canvas_active, app);
 	fplinux_ui_canvas_set_key_repeat(app->screen,
-					 FPLINUX_UI_CANVAS_REPEAT_KEYMAP);
+					 FPLINUX_UI_CANVAS_REPEAT_NAVIGATION);
 	fplinux_ui_screen_set_listener(app->screen, canvas_command, NULL, app);
 	sync_commands(app);
 	if (app->failed)

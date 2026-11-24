@@ -1400,8 +1400,7 @@ static bool catalogue_key(struct fplinux_ui *ui, struct fplinux_ui_screen *list,
 			  const struct fplinux_ui_key *key, void *context)
 {
 	struct launcher *launcher = context;
-	bool digit = key->source == FPLINUX_UI_KEY_PHONE &&
-		     key->code >= KEY_NUMERIC_1 && key->code <= KEY_NUMERIC_9;
+	bool digit = key->code >= KEY_NUMERIC_1 && key->code <= KEY_NUMERIC_9;
 	size_t first;
 	size_t offset;
 
@@ -1931,8 +1930,7 @@ static void move_selection(struct launcher *launcher,
 				columns, moves[i].move);
 			return;
 		}
-	if (key->source == FPLINUX_UI_KEY_PHONE && key->code >= KEY_NUMERIC_1 &&
-	    key->code <= KEY_NUMERIC_9) {
+	if (key->code >= KEY_NUMERIC_1 && key->code <= KEY_NUMERIC_9) {
 		size_t index = fplinux_launcher_digit_index(
 			fplinux_launcher_first_visible_row(
 				&scroll, rows, launcher->scroll_offset),
@@ -1963,10 +1961,9 @@ static void dismiss_battery_notice(struct launcher *launcher)
 static void handle_key(struct launcher *launcher,
 		       const struct fplinux_ui_key *key)
 {
-	bool confirm = key->code == KEY_OK || key->code == KEY_ENTER ||
-		       key->code == KEY_KPENTER;
+	bool confirm = key->code == KEY_OK;
 	bool left = fplinux_ui_is_softkey(key, true);
-	bool back = fplinux_ui_is_softkey(key, false) || key->code == KEY_ESC;
+	bool back = fplinux_ui_is_softkey(key, false);
 	enum launcher_screen screen = current_screen(launcher);
 	enum fplinux_launcher_notice notice = shown_notice(launcher);
 
@@ -1986,8 +1983,7 @@ static void handle_key(struct launcher *launcher,
 			fplinux_launcher_tasks_open(&launcher->tasks);
 			return;
 		}
-		if (key->source == FPLINUX_UI_KEY_PHONE &&
-		    key->code == KEY_PICKUP_PHONE) {
+		if (key->code == KEY_PICKUP_PHONE) {
 			fplinux_launcher_quick_settings_open(
 				&launcher->quick_settings);
 			return;
@@ -2472,7 +2468,6 @@ int main(int argc, char **argv)
 					  &launcher);
 	fplinux_ui_canvas_set_key_repeat(launcher.canvas,
 					 FPLINUX_UI_CANVAS_REPEAT_NAVIGATION);
-	fplinux_ui_canvas_set_keyboard_keys(launcher.canvas, true);
 	fplinux_ui_push(launcher.ui, launcher.canvas);
 	fplinux_launcher_tasks_init(
 		&launcher.tasks, launcher.ui,

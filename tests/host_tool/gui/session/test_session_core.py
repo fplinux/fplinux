@@ -293,7 +293,6 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "volume-cancel-repreview",
         "volume-timeout",
         "volume-keys-phone",
-        "volume-keys-keyboard",
         "volume-keys-pending",
         "volume-keys-preview",
         "volume-keys-during-save",

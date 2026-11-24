@@ -38,7 +38,6 @@ enum slot {
 	SLOT_DECIMAL,
 	SLOT_DATE_LONG,
 	SLOT_DATE_SHORT,
-	SLOT_XKB,
 	SLOT_INDICATOR,
 	SLOT_WEEKDAY = SLOT_INDICATOR + 3,
 	SLOT_MONTH = SLOT_WEEKDAY + 7,
@@ -85,7 +84,6 @@ static const struct fplinux_language english = {
 	},
 	.multitap = { " 0", ".,?!1@'\"-()/:_;+&%*=$#^", "abc2", "def3", "ghi4",
 		      "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9" },
-	.xkb = "us",
 };
 
 void fplinux_language_english(struct fplinux_language *language)
@@ -212,9 +210,6 @@ static bool find_target(struct reader *reader, const char *key,
 	if (!strcmp(key, "date.short"))
 		return set_target(target, language->date_short, text,
 				  SLOT_DATE_SHORT);
-	if (!strcmp(key, "xkb"))
-		return set_target(target, language->xkb, sizeof(language->xkb),
-				  SLOT_XKB);
 	for (i = 0; i < 3; ++i)
 		if (!strcmp(key, cases[i]))
 			return set_target(target, language->indicator[i], text,
@@ -304,14 +299,6 @@ static bool is_lang(const char *lang)
 	return length && !lang[length];
 }
 
-static bool is_xkb_layout(const char *layout)
-{
-	size_t length =
-		strspn(layout, "abcdefghijklmnopqrstuvwxyz0123456789_-");
-
-	return !layout[length];
-}
-
 /*
  * A system language needs everything that formats dates and numbers; an
  * input language its mode indicators. The key maps are checked by the
@@ -323,8 +310,7 @@ static bool finish(struct reader *reader)
 
 	if (!language->name[0] ||
 	    !read_flag(reader->system, &language->system) ||
-	    !read_flag(reader->input, &language->input) ||
-	    !is_xkb_layout(language->xkb))
+	    !read_flag(reader->input, &language->input))
 		return false;
 	if (!reader->decimal[0] && !language->system)
 		language->decimal = '.';

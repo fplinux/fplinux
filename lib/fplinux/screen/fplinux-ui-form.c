@@ -1765,13 +1765,8 @@ size_t fplinux_ui_form_append_image(struct fplinux_ui_screen *form,
 
 static int key_digit(const struct fplinux_ui_key *key)
 {
-	if (key->source == FPLINUX_UI_KEY_PHONE)
-		return key->code >= KEY_NUMERIC_0 &&
-				       key->code <= KEY_NUMERIC_9 ?
-			       (int)(key->code - KEY_NUMERIC_0) :
-			       -1;
-	return key->text[0] >= '0' && key->text[0] <= '9' && !key->text[1] ?
-		       key->text[0] - '0' :
+	return key->code >= KEY_NUMERIC_0 && key->code <= KEY_NUMERIC_9 ?
+		       (int)(key->code - KEY_NUMERIC_0) :
 		       -1;
 }
 
@@ -1787,6 +1782,8 @@ void fplinux_ui_form_date_key(struct fplinux_ui_screen *form,
 	struct fplinux_ui_screens *layer = form->layer;
 	size_t index = item->index;
 	int digit = key_digit(key);
+	bool accept = key->code == KEY_OK;
+	bool cancel = fplinux_ui_is_softkey(key, false);
 	bool changed = false;
 
 	if (key->code == KEY_LEFT || key->code == KEY_RIGHT)
@@ -1798,16 +1795,14 @@ void fplinux_ui_form_date_key(struct fplinux_ui_screen *form,
 	else if (digit >= 0)
 		fplinux_ui_date_edit_digit(&form->form.edit,
 					   (unsigned int)digit);
-	else if (!fplinux_ui_screen_is_ok_key(key) &&
-		 !fplinux_ui_screen_is_right_key(key))
+	else if (!accept && !cancel)
 		return;
-	if (!fplinux_ui_screen_is_ok_key(key) &&
-	    !fplinux_ui_screen_is_right_key(key)) {
+	if (!accept && !cancel) {
 		show_date(item, &form->form.edit);
 		return;
 	}
 	form->form.editing = false;
-	if (fplinux_ui_screen_is_ok_key(key)) {
+	if (accept) {
 		if (item->kind == ITEM_DURATION) {
 			unsigned int seconds = fplinux_ui_duration_edit_value(
 				&form->form.edit);
@@ -1824,7 +1819,7 @@ void fplinux_ui_form_date_key(struct fplinux_ui_screen *form,
 	}
 	show_date(item, NULL);
 	fplinux_ui_screen_refresh(layer);
-	if (fplinux_ui_screen_is_ok_key(key) && form->form.on_edit)
+	if (accept && form->form.on_edit)
 		form->form.on_edit(form->ui, form, index,
 				   form->form.edit_context);
 	if (fplinux_ui_screen_is_alive(layer, form) && changed &&

@@ -254,14 +254,6 @@
     "status": "unsupported",
     "stock": "unknown"
   },
-  "bluetooth-keyboard": {
-    "note": "Bluetooth is not enabled on this phone.",
-    "status": "unsupported"
-  },
-  "bluetooth-mouse": {
-    "note": "Bluetooth is not enabled on this phone.",
-    "status": "unsupported"
-  },
   "mobile-calls": {
     "note": "FPLinux does not support mobile calls.",
     "status": "unsupported",

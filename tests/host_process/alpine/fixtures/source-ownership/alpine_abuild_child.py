@@ -15,8 +15,8 @@ payload = sources / "downloaded.tar.xz"
 payload.write_bytes(b"new source\n")
 payload.chmod(0o600)
 repository = Path(sys.argv[2])
-metadata = b"pkgname = fplinux-xkb-ru\n"
-with tarfile.open(repository / "fplinux-xkb-ru-2.48-r0.apk", "w:gz") as archive:
+metadata = b"pkgname = fplinux-xkb\n"
+with tarfile.open(repository / "fplinux-xkb-2.48-r0.apk", "w:gz") as archive:
     member = tarfile.TarInfo(".PKGINFO")
     member.size = len(metadata)
     archive.addfile(member, io.BytesIO(metadata))

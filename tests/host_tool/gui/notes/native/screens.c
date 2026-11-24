@@ -111,13 +111,21 @@ static void wait_view(struct capture *capture, const char *text, bool dirty,
 
 static void press(struct capture *capture, unsigned int code)
 {
-	bool phone = code == KEY_F13 || code == KEY_OK || code == KEY_F14;
 	struct fplinux_ui_frame_keyboard *keyboard =
-		&capture->peer.keyboards[phone ? 1 : 0];
+		&capture->peer.keyboards[1];
 
 	fplinux_ui_frame_send_key(keyboard, code, true);
 	fplinux_ui_frame_send_key(keyboard, code, false);
 	pump(capture);
+}
+
+static void type_letter(struct capture *capture, unsigned int digit,
+			unsigned int taps)
+{
+	for (unsigned int index = 0; index < taps; ++index)
+		press(capture, digit);
+	/* Commit now so another letter on the same key starts a new cycle. */
+	press(capture, KEY_RIGHT);
 }
 
 static void save_frame(struct capture *capture, const char *name)
@@ -220,9 +228,7 @@ static void start(struct capture *capture, char **arguments, const char *text)
 	strcpy(config.input_locale, "en");
 	assert(fplinux_ui_session_send(capture->session, &config));
 	wait_view(capture, text, false, false);
-	assert(capture->peer.keyboards[0].keyboard);
 	assert(capture->peer.keyboards[1].keyboard);
-	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
 	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[1]);
 	pump_for(capture, 30);
 }
@@ -266,15 +272,16 @@ int main(int argc, char **argv)
 	assert(!strcmp(capture.right, word(&capture, "Back", "Назад")));
 	assert(file_matches(&capture, NULL));
 	save_frame(&capture, "notes-clean");
-	press(&capture, KEY_A);
-	press(&capture, KEY_B);
-	press(&capture, KEY_C);
+	press(&capture, KEY_NUMERIC_POUND);
+	type_letter(&capture, KEY_NUMERIC_2, 1);
+	type_letter(&capture, KEY_NUMERIC_2, 2);
+	type_letter(&capture, KEY_NUMERIC_2, 3);
 	wait_view(&capture, "abc", true, false);
 	assert(!strcmp(capture.left, word(&capture, "Options", "Опции")));
 	assert(!strcmp(capture.right, word(&capture, "Clear", "Стереть")));
 	press(&capture, KEY_F14);
 	wait_view(&capture, "ab", true, false);
-	press(&capture, KEY_C);
+	type_letter(&capture, KEY_NUMERIC_2, 3);
 	wait_view(&capture, "abc", true, false);
 	assert(capture.observed.cursor == 3);
 	save_frame(&capture, "notes-dirty");
@@ -299,7 +306,7 @@ int main(int argc, char **argv)
 	assert(!has_label(&capture, word(&capture, "Save", "Сохранить")));
 	press(&capture, KEY_F14);
 	wait_view(&capture, "abc", false, false);
-	press(&capture, KEY_D);
+	type_letter(&capture, KEY_NUMERIC_3, 1);
 	wait_view(&capture, "abdc", true, false);
 	assert(capture.observed.cursor == 3);
 	assert(fplinux_ui_session_send(capture.session, &visibility));

@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 SCREENS = ROOT / "tests/host_tool/gui/clock/native"
+KEYPAD = ROOT / "tests/host_tool/gui/screens/keypad.xkb"
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
@@ -40,7 +41,7 @@ def test_actual_alarm_time_focus_and_editing_are_visible(
             str(width),
             str(height),
             str(clocks_native / "clocks"),
-            str(SCREENS / "clocks-keyboard.xkb"),
+            str(KEYPAD),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "alarm-focus",
@@ -409,7 +410,7 @@ def test_actual_clocks_acknowledgments_and_localized_missed_events(
             "240",
             "320",
             str(clocks_native / "clocks"),
-            str(SCREENS / "clocks-keyboard.xkb"),
+            str(KEYPAD),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             scenario,
@@ -438,7 +439,7 @@ def test_actual_stopwatch_keeps_hours_seconds_and_hundredths_within_content(
             str(width),
             str(height),
             str(clocks_native / "clocks"),
-            str(SCREENS / "clocks-keyboard.xkb"),
+            str(KEYPAD),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "stopwatch-hour",
@@ -463,7 +464,7 @@ def test_actual_clocks_timer_wakes_only_for_visible_work_and_request_timeout(
             "240",
             "320",
             str(clocks_native / "clocks"),
-            str(SCREENS / "clocks-keyboard.xkb"),
+            str(KEYPAD),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "idle-deadlines",
@@ -565,7 +566,7 @@ def test_actual_clocks_root_values_fit_and_share_a_landscape_column(
             str(width),
             str(height),
             str(clocks_native / "clocks"),
-            str(SCREENS / "clocks-keyboard.xkb"),
+            str(KEYPAD),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "root-values",
@@ -630,7 +631,7 @@ def test_actual_clock_face_hands_pivot_on_the_dial_centre(
             str(width),
             str(height),
             str(clocks_native / "clocks"),
-            str(SCREENS / "clocks-keyboard.xkb"),
+            str(KEYPAD),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "analog-face",

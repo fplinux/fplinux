@@ -242,14 +242,6 @@
     "status": "untested",
     "note": "Physical Bluetooth headsets are unverified."
   },
-  "bluetooth-keyboard": {
-    "status": "partial",
-    "note": "LE keyboard events from a software peer on a Linux PC reach Linux in the microSD profile. Physical keyboards and application input are unverified."
-  },
-  "bluetooth-mouse": {
-    "status": "partial",
-    "note": "LE pointer movement and button events from a software peer on a Linux PC reach Linux in the microSD profile. Physical mice and application input are unverified."
-  },
   "mobile-calls": {
     "stock": "available",
     "status": "unsupported",

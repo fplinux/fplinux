@@ -2,7 +2,7 @@
 pkgname=fplinux-xkb
 pkgver=@version:aport_xkeyboard_config_2_49_tar_bz2@
 pkgrel=0
-pkgdesc="US keyboard layout data for FPLinux applications"
+pkgdesc="Base keypad keymap for the FPLinux compositor"
 url="https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config"
 arch="noarch"
 license="HPND AND HPND-sell-variant AND X11 AND X11-distribute-modifications-variant AND MIT AND MIT-open-group AND xkeyboard-config-Zinoviev"
@@ -15,9 +15,8 @@ source="
 builddir="$srcdir/xkeyboard-config-xkeyboard-config-$pkgver"
 
 # Every file included by keycodes "evdev+aliases(qwerty)", types and compat
-# "complete", and symbols "pc+us+fplinux(function_keys)+group(alt_shift_toggle)" when the data root is
-# the only include path, plus symbols/kpdl, which many locale layouts include,
-# so that locale packages never ship the same file.
+# "complete", and symbols "pc+us+fplinux(function_keys)" with the installed
+# data directory as the only include path.
 package() {
 	local file
 	for file in \
@@ -27,8 +26,7 @@ package() {
 		compat/accessx compat/basic compat/caps compat/complete \
 		compat/iso9995 compat/ledcaps compat/lednum compat/ledscroll \
 		compat/level5 compat/misc compat/mousekeys compat/xfree86 \
-		symbols/group symbols/keypad symbols/kpdl symbols/pc \
-		symbols/srvr_ctrl symbols/us; do
+		symbols/keypad symbols/kpdl symbols/pc symbols/srvr_ctrl symbols/us; do
 		install -Dm644 "$builddir/$file" "$pkgdir/usr/share/fplinux/xkb/$file"
 	done
 	install -Dm644 "$srcdir/fplinux" "$pkgdir/usr/share/fplinux/xkb/symbols/fplinux"
@@ -38,5 +36,5 @@ package() {
 }
 sha512sums="
 82facea83a5f6b6b6fccb9c42b5e7eff92c26689456f5d53d95171092c6874d2f32ea3f5fcda35d162f937e1e503afe468016efa86a9927d0f1430802d010294  fplinux
-c279556f90a46362ac753016dbef1b274acfb4d132f44e5ac102ce84c694fdbec67a40f8c3503ac16721daf6dab918f926419226866de92894bcec99047579ad  fplinux.rules
+edeb6f777e810d43fa2b3c33714ad7bfd25b9a7e081f8ff0131b8e7e1e8cbbf43677f9df457318f64193dd969824ff167f407fa2ff3f2372a32363e13d8f2d8f  fplinux.rules
 "

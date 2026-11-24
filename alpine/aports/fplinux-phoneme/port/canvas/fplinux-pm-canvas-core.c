@@ -58,7 +58,7 @@ bool fplinux_pm_canvas_custom_size_valid(int width, int height)
 	       width * height <= 230400;
 }
 
-static int phone_key_code(unsigned int code)
+int fplinux_pm_key_code(unsigned int code)
 {
 	switch (code) {
 	case KEY_F13:
@@ -66,8 +66,6 @@ static int phone_key_code(unsigned int code)
 	case KEY_F14:
 		return FPLINUX_PM_KEY_SOFT2;
 	case KEY_OK:
-	case KEY_ENTER:
-	case KEY_KPENTER:
 		return FPLINUX_PM_KEY_SELECT;
 	case KEY_UP:
 		return FPLINUX_PM_KEY_UP;
@@ -88,42 +86,6 @@ static int phone_key_code(unsigned int code)
 			return '0' + (int)(code - KEY_NUMERIC_0);
 		return 0;
 	}
-}
-
-static int keyboard_key_code(unsigned int code, uint32_t unicode)
-{
-	switch (code) {
-	case KEY_COMPOSE:
-		return FPLINUX_PM_KEY_SOFT1;
-	case KEY_ESC:
-		return FPLINUX_PM_KEY_SOFT2;
-	case KEY_ENTER:
-	case KEY_KPENTER:
-		return FPLINUX_PM_KEY_SELECT;
-	case KEY_UP:
-		return FPLINUX_PM_KEY_UP;
-	case KEY_DOWN:
-		return FPLINUX_PM_KEY_DOWN;
-	case KEY_LEFT:
-		return FPLINUX_PM_KEY_LEFT;
-	case KEY_RIGHT:
-		return FPLINUX_PM_KEY_RIGHT;
-	case KEY_BACKSPACE:
-	case KEY_DELETE:
-		return FPLINUX_PM_KEY_CLEAR;
-	default:
-		/* Tab and printable BMP characters; MIDP codes stop below 0xFFFF. */
-		if (unicode == '\t' ||
-		    (unicode >= ' ' && unicode != 0x7f && unicode < 0xffff))
-			return (int)unicode;
-		return 0;
-	}
-}
-
-int fplinux_pm_key_code(bool keyboard, unsigned int code, uint32_t unicode)
-{
-	return keyboard ? keyboard_key_code(code, unicode) :
-			  phone_key_code(code);
 }
 
 void fplinux_pm_canvas_size(const struct fplinux_pm_canvas_geometry *geometry,

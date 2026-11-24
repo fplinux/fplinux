@@ -80,7 +80,6 @@ static int expected_width;
 static int expected_height;
 static int expected_x;
 static int expected_y;
-static bool home_requested;
 static bool back_requested;
 static bool preferences_opened;
 
@@ -443,7 +442,6 @@ bool fplinux_ui_back(struct fplinux_ui *instance)
 bool fplinux_ui_home(struct fplinux_ui *instance)
 {
 	assert(instance == &ui);
-	home_requested = true;
 	/* The manager hides a backgrounded surface without closing the app. */
 	send_event(FPLINUX_UI_EVENT_VISIBILITY, false, 0, false);
 	return true;
@@ -457,8 +455,7 @@ bool fplinux_ui_keep_screen_on(struct fplinux_ui *instance, bool enabled)
 
 bool fplinux_ui_is_softkey(const struct fplinux_ui_key *key, bool left)
 {
-	return key->source == FPLINUX_UI_KEY_PHONE &&
-	       key->code == (left ? KEY_F13 : KEY_F14);
+	return key->code == (left ? KEY_F13 : KEY_F14);
 }
 
 struct fplinux_ui_prefs *__wrap_fplinux_ui_prefs_open(const char *id)
@@ -511,19 +508,18 @@ static void pulse(void)
 static void key(unsigned int code)
 {
 	struct fplinux_ui_screen *current = ui.current;
-	struct fplinux_ui_key key = { .code = code, .pressed = true };
+	struct fplinux_ui_key key = {
+		.code = code,
+		.pressed = true,
+	};
 	int action;
 
-	if (code == KEY_HOME) {
-		fplinux_ui_home(&ui);
-		return;
-	}
 	if (current->filter &&
 	    current->filter(&ui, current, &key, current->context))
 		return;
-	if (code == KEY_OK || code == KEY_ENTER || code == KEY_KPENTER)
+	if (code == KEY_OK)
 		action = current->play;
-	else if (code == KEY_F14 || code == KEY_ESC)
+	else if (code == KEY_F14)
 		action = current->back;
 	else {
 		if (current->direction)
@@ -571,10 +567,10 @@ static void test_listener(void)
 	assert(drawn_cells == paused_cells);
 	send_event(FPLINUX_UI_EVENT_VISIBILITY, true, 0, false);
 	assert(game_timer.paused);
-	key(KEY_ENTER);
+	key(KEY_OK);
 	assert(!game_timer.paused);
-	key(KEY_HOME);
-	assert(home_requested && game_timer.paused && !ui.closed);
+	send_event(FPLINUX_UI_EVENT_VISIBILITY, false, 0, false);
+	assert(game_timer.paused && !ui.closed);
 	send_event(FPLINUX_UI_EVENT_VISIBILITY, true, 0, false);
 	assert(game_timer.paused);
 	key(KEY_F14);
@@ -667,8 +663,8 @@ int fplinux_ui_run(struct fplinux_ui *instance)
 	} else if (!strcmp(scenario, "save-failure")) {
 		key(KEY_OK);
 		assert(!game_timer.paused);
-		key(KEY_HOME);
-		assert(home_requested && game_timer.paused && !ui.closed);
+		send_event(FPLINUX_UI_EVENT_VISIBILITY, false, 0, false);
+		assert(game_timer.paused && !ui.closed);
 		expect_scores(17, 20);
 		send_event(FPLINUX_UI_EVENT_VISIBILITY, true, 0, false);
 		assert(ui.current != &canvas &&

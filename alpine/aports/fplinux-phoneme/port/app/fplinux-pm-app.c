@@ -1658,8 +1658,7 @@ static void reload_view(struct pm_app *app)
 	if (!app->midlet || (before.scale == app->settings.scale &&
 			     before.rotation == app->settings.rotation))
 		return;
-	fplinux_pm_keys_cancel(FPLINUX_UI_KEY_PHONE);
-	fplinux_pm_keys_cancel(FPLINUX_UI_KEY_KEYBOARD);
+	fplinux_pm_keys_cancel();
 	fplinux_pm_canvas_view_changed();
 }
 
@@ -2046,8 +2045,7 @@ static void show_home(struct pm_app *app)
 	fplinux_ui_screen_add_command(screen, &back_command);
 	fplinux_ui_screen_set_listener(screen, home_command, NULL, app);
 	app->home = screen;
-	fplinux_pm_keys_cancel(FPLINUX_UI_KEY_PHONE);
-	fplinux_pm_keys_cancel(FPLINUX_UI_KEY_KEYBOARD);
+	fplinux_pm_keys_cancel();
 	app->guest_active = false;
 	sync_visibility(app);
 	if (guest)
@@ -2127,7 +2125,7 @@ static void handle_event(struct fplinux_ui *ui,
 			app->resize(app->resize_context);
 		break;
 	case FPLINUX_UI_EVENT_INPUT_CANCEL:
-		fplinux_pm_keys_cancel(event->key.source);
+		fplinux_pm_keys_cancel();
 		break;
 	case FPLINUX_UI_EVENT_SESSION:
 		fplinux_pm_device_session(event->session);

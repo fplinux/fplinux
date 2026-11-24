@@ -35,7 +35,6 @@ extern int gForegroundDisplayId;
 
 /* A key pressed on a Canvas, so its release sends the same MIDP code. */
 struct held_key {
-	bool keyboard;
 	unsigned int code;
 	int midp;
 };
@@ -131,16 +130,13 @@ static void release_held(struct held_key *held)
 	post_key(MIDP_RELEASED, midp);
 }
 
-void fplinux_pm_keys_cancel(enum fplinux_ui_key_source source)
+void fplinux_pm_keys_cancel(void)
 {
-	bool keyboard = source == FPLINUX_UI_KEY_KEYBOARD;
-
 	for (size_t i = 0; i < HELD_MAX; ++i) {
 		struct held_key *held = &keys.held[i];
 
-		if (!held->midp || held->keyboard != keyboard)
-			continue;
-		release_held(held);
+		if (held->midp)
+			release_held(held);
 	}
 }
 
@@ -175,20 +171,19 @@ static void start_repeat(const struct fplinux_ui_screen *screen,
 	lv_timer_resume(keys.timer);
 }
 
-static struct held_key *find_held(bool keyboard, unsigned int code)
+static struct held_key *find_held(unsigned int code)
 {
 	for (size_t i = 0; i < HELD_MAX; ++i)
-		if (keys.held[i].midp && keys.held[i].keyboard == keyboard &&
-		    keys.held[i].code == code)
+		if (keys.held[i].midp && keys.held[i].code == code)
 			return &keys.held[i];
 	return NULL;
 }
 
 static void press(const struct fplinux_ui_screen *screen,
-		  const struct fplinux_ui_key *key, bool keyboard)
+		  const struct fplinux_ui_key *key)
 {
-	struct held_key *held = find_held(keyboard, key->code);
-	int midp = fplinux_pm_key_code(keyboard, key->code, key->unicode);
+	struct held_key *held = find_held(key->code);
+	int midp = fplinux_pm_key_code(key->code);
 	enum fplinux_rgb565_rotation rotation =
 		fplinux_pm_app_view_settings().rotation;
 	static const int clockwise[] = { -3, -4, -2, -1 };
@@ -219,16 +214,16 @@ static void press(const struct fplinux_ui_screen *screen,
 	}
 	bool already_held = find_alias(midp) != NULL;
 
-	*held = (struct held_key){ keyboard, key->code, midp };
+	*held = (struct held_key){ key->code, midp };
 	if (!already_held) {
 		post_key(MIDP_PRESSED, midp);
 		start_repeat(screen, held);
 	}
 }
 
-static void release(const struct fplinux_ui_key *key, bool keyboard)
+static void release(const struct fplinux_ui_key *key)
 {
-	struct held_key *held = find_held(keyboard, key->code);
+	struct held_key *held = find_held(key->code);
 
 	if (held)
 		release_held(held);
@@ -238,12 +233,10 @@ void fplinux_pm_canvas_key(struct fplinux_ui *ui,
 			   struct fplinux_ui_screen *canvas,
 			   const struct fplinux_ui_key *key, void *context)
 {
-	bool keyboard = key->source == FPLINUX_UI_KEY_KEYBOARD;
-
 	(void)ui;
 	(void)context;
 	if (key->pressed)
-		press(canvas, key, keyboard);
+		press(canvas, key);
 	else
-		release(key, keyboard);
+		release(key);
 }

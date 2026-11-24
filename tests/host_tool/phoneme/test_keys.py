@@ -38,7 +38,7 @@ def test_canvas_key_release_preserves_held_aliases_and_resets_on_focus_loss(
         name="compile phoneME Canvas key producer with controlled queue and clock",
     )
     result = run_process(
-        [str(executable)], name="phoneME separate phone and keyboard cancellation", timeout=10
+        [str(executable)], name="phoneME keypad cancellation and aliases", timeout=10
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout == "keys: seat cancellation, rotated digit aliases and focus reset\n"

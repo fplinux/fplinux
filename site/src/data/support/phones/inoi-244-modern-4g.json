@@ -10,7 +10,7 @@
   "local-console": {
     "hardware": "present",
     "status": "verified",
-    "note": "240×320 graphical terminal with phone-keypad input; RTC wake preserves the shell in USB-powered RAM sessions. Terminal use with a microSD system root, operation without USB power and physical external keyboards are untested."
+    "note": "240×320 graphical terminal with phone-keypad input; RTC wake preserves the shell in USB-powered RAM sessions. Terminal use with a microSD system root, and operation without USB power are untested."
   },
   "lcd-backlight": {
     "stock": "unknown",
@@ -134,7 +134,7 @@
     "stock": "unknown",
     "hardware": "present",
     "status": "partial",
-    "note": "Pairing, OPP and PAN in both profiles; RAM A2DP/SBC output to a Linux PC sink. Physical Bluetooth headsets, keyboards and mice remain unverified."
+    "note": "Pairing, OPP and PAN in both profiles; RAM A2DP/SBC output to a Linux PC sink. Physical Bluetooth headsets remain unverified."
   },
   "wi-fi": {
     "stock": "unknown",
@@ -247,14 +247,6 @@
     "stock": "unknown",
     "status": "untested",
     "note": "Physical Bluetooth headsets have not been tested."
-  },
-  "bluetooth-keyboard": {
-    "status": "untested",
-    "note": "Physical Bluetooth keyboard input has not been tested."
-  },
-  "bluetooth-mouse": {
-    "status": "untested",
-    "note": "Physical Bluetooth mouse input has not been tested."
   },
   "mobile-calls": {
     "stock": "unknown",

@@ -189,7 +189,7 @@
   },
   "fplinux-armada": {
     "status": "partial",
-    "note": "Software and GPU rendering are available. Exit restores the previous display state, LCD brightness and keypad light and stops vibration. Physical soft-key operation is not verified."
+    "note": "Software and GPU rendering are available. GPU output in the graphical window and operation with physical soft keys are unverified on this phone."
   },
   "built-in-microphone": {
     "stock": "available",
@@ -231,14 +231,6 @@
     "status": "unsupported",
     "note": ""
   },
-  "bluetooth-keyboard": {
-    "status": "unsupported",
-    "note": ""
-  },
-  "bluetooth-mouse": {
-    "status": "unsupported",
-    "note": ""
-  },
   "mobile-calls": {
     "stock": "available",
     "status": "unsupported",
@@ -257,7 +249,7 @@
   "gpu-rendering": {
     "hardware": "present",
     "status": "partial",
-    "note": "ARMADA and TyrQuake support GPU rendering on the Mali-T820 MC1 through Panfrost and Mesa. Offscreen rendering resumes after s2idle in the RAM profile. Intermittent resets to BootROM under application load remain unresolved."
+    "note": "ARMADA supports GPU rendering on the Mali-T820 MC1 through Panfrost and Mesa. Offscreen rendering resumes after s2idle in the RAM profile. Intermittent resets to BootROM under application load remain unresolved."
   },
   "ffmpeg": {
     "status": "partial",

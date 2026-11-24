@@ -347,12 +347,12 @@ static void choose(struct capture *capture, size_t row, size_t selection)
 
 	focus_row(capture, row);
 	first = capture->observed.first_visible;
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_choice_list(capture);
 	wait_action(capture, false, word(capture, "Select", "Выбрать"));
 	assert(capture->observed.chosen == (1U << capture->observed.focus));
 	focus_row(capture, selection);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_parent_list(capture, rows, row, first);
 }
 
@@ -363,7 +363,7 @@ static void expect_choice(struct capture *capture, size_t row, size_t selection)
 
 	focus_row(capture, row);
 	first = capture->observed.first_visible;
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_choice_list(capture);
 	wait_action(capture, false, word(capture, "Select", "Выбрать"));
 	assert(capture->observed.focus == selection);
@@ -376,7 +376,7 @@ static void start_run(struct capture *capture)
 {
 	focus_row(capture, 0);
 	wait_action(capture, false, word(capture, "Start", "Старт"));
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 }
 
 static void wait_setup(struct capture *capture)
@@ -685,7 +685,7 @@ static void setup_geometry(struct capture *capture)
 	assert(!strcmp(capture->left, "Options"));
 	press(capture, KEY_F13);
 	wait_action(capture, false, "Select");
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	expect_choice(capture, 1, 0);
 	advance(capture, 1000000);
 	assert(capture->observed.created == 0 &&
@@ -822,7 +822,7 @@ static void run_cycles(struct capture *capture, const char *scenario)
 	unsigned int rendered;
 
 	focus_row(capture, 3);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_choice_list(capture);
 	assert(capture->observed.rows == 6);
 	for (size_t index = 0; index < 6; ++index)
@@ -923,7 +923,7 @@ static void gpu_unavailable(struct capture *capture)
 	       capture->observed.actual_mode == 1);
 	stop_run(capture);
 	assert(strstr(capture->observed.labels, "Renderer\nsoftware\n"));
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_running(capture);
 	assert(capture->observed.created == 3 && capture->observed.mode == 1 &&
 	       capture->observed.actual_mode == 1);
@@ -944,7 +944,7 @@ static void gpu_failure(struct capture *capture)
 	assert(capture->observed.destroyed == 1);
 	capture->gpu_failure = false;
 	send_control(capture, 0);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_running(capture);
 	assert(capture->observed.mode == 2 &&
 	       capture->observed.actual_mode == 2);
@@ -980,7 +980,7 @@ static void effects_selection(struct capture *capture, const char *scenario)
 	assert(capture->observed.rows == 5);
 	focus_row(capture, 4);
 	first = capture->observed.first_visible;
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	assert(has_label(capture, "Keypad light") &&
 	       has_label(capture, "Vibration"));
 	if (subset) {
@@ -988,12 +988,12 @@ static void effects_selection(struct capture *capture, const char *scenario)
 		       capture->observed.rows == 2 &&
 		       capture->observed.chosen == 3);
 		press(capture, KEY_DOWN);
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		assert(capture->observed.chosen == 1);
 	} else {
 		assert(capture->observed.rows == 3 &&
 		       capture->observed.chosen == 7);
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 		assert(capture->observed.chosen == 6);
 	}
 	press(capture, KEY_F14);
@@ -1011,18 +1011,18 @@ static void effects_selection(struct capture *capture, const char *scenario)
 	press(capture, KEY_F14);
 	wait_setup(capture);
 	focus_row(capture, 4);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	assert(capture->observed.chosen == (subset ? 1U : 6U));
 }
 
 static void effects_off(struct capture *capture)
 {
 	focus_row(capture, 4);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	assert(capture->observed.chosen == 7);
 	for (unsigned int index = 0; index < 3; ++index) {
 		focus_row(capture, index);
-		press(capture, KEY_ENTER);
+		press(capture, KEY_OK);
 	}
 	assert(capture->observed.chosen == 0);
 	press(capture, KEY_F14);
@@ -1057,7 +1057,7 @@ static void effects_cleanup(struct capture *capture, bool close)
 static void restored_effects(struct capture *capture)
 {
 	focus_row(capture, 4);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	assert(capture->observed.chosen == 6);
 	press(capture, KEY_F14);
 	start_run(capture);
@@ -1120,7 +1120,7 @@ static void invalid_settings(struct capture *capture)
 	expect_choice(capture, 2, 1);
 	expect_choice(capture, 3, 0);
 	focus_row(capture, 4);
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	assert(capture->observed.rows == 3 && capture->observed.chosen == 7);
 	press(capture, KEY_F14);
 	wait_setup(capture);
@@ -1132,7 +1132,7 @@ static void reset_settings(struct capture *capture)
 	assert(!strcmp(capture->left, "Options"));
 	press(capture, KEY_F13);
 	wait_action(capture, false, "Select");
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	wait_setup(capture);
 	default_settings(capture);
 }
@@ -1168,7 +1168,7 @@ static void activation_navigation(struct capture *capture)
 	assert(capture->observed.created == created && !capture->kept_on);
 	focus_row(capture, 4);
 	wait_action(capture, false, "Open");
-	press(capture, KEY_ENTER);
+	press(capture, KEY_OK);
 	expect_result(capture, "Interrupted");
 	assert(!strcmp(capture->observed.labels, result));
 	activate(capture, false);

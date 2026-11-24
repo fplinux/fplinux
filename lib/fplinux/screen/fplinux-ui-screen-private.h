@@ -128,9 +128,8 @@ struct fplinux_ui_screen {
 	fplinux_ui_screen_key_filter_cb key_filter;
 	void *key_filter_context;
 	/* A filter owns these releases, even when it has since been removed. */
-	unsigned char filtered[2][KEY_CNT / 8];
+	unsigned char filtered[KEY_CNT / 8];
 	/* Keyboard Escape and Enter go to canvas_key, not to the commands. */
-	bool keyboard_raw;
 	enum fplinux_ui_canvas_repeat key_repeat;
 	bool canvas_active;
 };
@@ -167,9 +166,9 @@ struct fplinux_ui_screens {
 	unsigned int row_provider_depth;
 	bool navigating;
 	/* Presses the runtime used for commands; their releases go nowhere. */
-	unsigned char used[2][KEY_CNT / 8];
+	unsigned char used[KEY_CNT / 8];
 	/* Filter-owned keys are released to their original surviving screen. */
-	unsigned char filtered[2][KEY_CNT / 8];
+	unsigned char filtered[KEY_CNT / 8];
 	bool visible;
 	bool closing;
 	char legends[3][FPLINUX_UI_SESSION_TEXT_BYTES];
@@ -214,11 +213,6 @@ fplinux_ui_screen_word(const struct fplinux_ui_screen *screen,
 FPLINUX_UI_INTERNAL const char *
 fplinux_ui_screen_mark_word(const struct fplinux_ui_screen *screen,
 			    const struct fplinux_ui_listview *list);
-FPLINUX_UI_INTERNAL bool
-fplinux_ui_screen_is_ok_key(const struct fplinux_ui_key *key);
-FPLINUX_UI_INTERNAL bool
-fplinux_ui_screen_is_right_key(const struct fplinux_ui_key *key);
-
 FPLINUX_UI_INTERNAL bool
 fplinux_ui_screen_has_item_commands(const struct fplinux_ui_screen *screen,
 				    size_t index);

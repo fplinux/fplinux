@@ -104,9 +104,9 @@ Create custom LVGL objects inside the object returned by `fplinux_ui_canvas_obje
 
 A titled screen can show a short status on the right through `fplinux_ui_screen_set_header_status()`. Supply the full text and its compact form; the runtime chooses the form that fits and shortens the title when needed. The application owns the meaning of the text, while the runtime owns its font, spacing and alignment. Updating the status does not change the content area's size. Clear it with an empty status to restore the ordinary title. The status belongs to that screen, so updating a covered screen does not replace a child screen's header.
 
-The Canvas key handler receives keys not consumed by its commands. Any high-level screen can use `fplinux_ui_screen_set_key_filter()` to consume an application-specific key before ordinary command handling. Leave standard navigation and soft keys to the screen. Enable external-keyboard key handling only when the embedded content needs ordinary Enter or Escape, as a terminal does; phone commands remain available.
+The Canvas key handler receives keys not consumed by its commands. Any high-level screen can use `fplinux_ui_screen_set_key_filter()` to consume an application-specific key before ordinary command handling. Leave standard navigation and soft keys to the screen.
 
-Canvas key repeat defaults to none. Choose navigation repeat for a long readable surface, or keymap repeat for content that accepts keyboard text. Use the existing policies described in [Input](/fplinux/develop/input/#wayland-applications), rather than a second repeat timer.
+Canvas key repeat defaults to none. Choose navigation repeat for a surface that needs held D-pad keys. The [Input guide](/fplinux/develop/input/#wayland-applications) describes the repeat and cancellation behavior.
 
 Register `fplinux_ui_canvas_set_active_listener()` before pushing a Canvas to follow its actual activation and suspension by visibility, menus and covering screens. The callback runs after the active state changes and can pause or rearm application timers and adjust child objects. It must not navigate, delete the Canvas or close the runtime. Registration and final runtime cleanup do not call it.
 

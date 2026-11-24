@@ -123,10 +123,6 @@ msgid "Options"
 msgstr "Опции"
 
 #: terminal-help.c
-msgid "Keyboard"
-msgstr "Клавиатура"
-
-#: terminal-help.c
 msgid "Exit"
 msgstr "Выход"
 
@@ -171,16 +167,6 @@ msgstr ""
 "«Опции > Прокрутка» показывает прежний вывод. Вверх/вниз: на одну строку. Влево/вправо: на страницу. В заголовке видны «Прокрутка» и счётчик со стрелкой вверх — расстояние до текущего вывода. При нуле стрелки всё ещё прокручивают вывод.\n"
 "«Назад» возвращает к последнему выводу. Пока оболочка работает, набор текста тоже возвращает к нему.\n"
 "В приглашении Bash вверх/вниз выбирают прежние команды, а «Поиск» находит нужную."
-
-#: terminal-help.c
-msgid ""
-"An external keyboard types directly, with its own Ctrl, Alt and Shift, Esc and Enter.\n"
-"Shift+PageUp and Shift+PageDown scroll the output.\n"
-"Ctrl+Esc returns to Home and keeps the shell running."
-msgstr ""
-"Внешняя клавиатура вводит текст сама, со своими Ctrl, Alt и Shift, Esc и Enter.\n"
-"Shift+PageUp и Shift+PageDown прокручивают вывод.\n"
-"Ctrl+Esc возвращает на главный экран, оставляя оболочку работать."
 
 #: terminal-help.c
 msgid ""

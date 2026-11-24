@@ -37,7 +37,6 @@
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
-#include <xkbcommon/xkbcommon.h>
 
 #define FPLINUX_UI_BUFFER_COUNT 2
 /* LVGL draws in partial mode into a buffer of this many surface rows. */
@@ -51,6 +50,8 @@
 #define FPLINUX_UI_LOCALE_DIRECTORY "/usr/share/locale"
 /* The longest system glyph name, as in "screen-timeout". */
 #define FPLINUX_UI_GLYPH_NAME_BYTES 64
+#define FPLINUX_UI_KEY_REPEAT_DELAY_MS 500U
+#define FPLINUX_UI_KEY_REPEAT_PERIOD_MS 200U
 
 _Static_assert(FPLINUX_UI_AUDIO_RATE_MIN == FPLINUX_AUDIO_RATE_MIN &&
 		       FPLINUX_UI_AUDIO_RATE_MAX == FPLINUX_AUDIO_RATE_MAX &&
@@ -115,10 +116,9 @@ struct input_seat {
 	struct fplinux_ui *ui;
 	struct wl_seat *seat;
 	struct wl_keyboard *keyboard;
-	struct xkb_keymap *keymap;
-	struct xkb_state *key_state;
 	uint32_t global_name;
-	enum fplinux_ui_key_source source;
+	bool is_keypad;
+	bool has_keyboard;
 	bool focused;
 	/* Only presses delivered to this surface can acquire a release. */
 	unsigned char pressed[KEY_CNT / 8];
@@ -126,8 +126,7 @@ struct input_seat {
 	struct repeat_owner repeat_owner;
 	uint64_t repeat_generation;
 	unsigned int repeat_code;
-	int32_t repeat_rate;
-	int32_t repeat_delay;
+	bool repeat_enabled;
 };
 
 struct frame_ack {
@@ -200,7 +199,6 @@ struct fplinux_ui {
 	struct xdg_wm_base *wm;
 	struct xdg_surface *xdg_surface;
 	struct xdg_toplevel *toplevel;
-	struct xkb_context *xkb_context;
 	/*
 	 * The SHM buffers of the current size, buffer_sets[buffer_set]. After
 	 * a resize the other set keeps the previous size's buffers, the
@@ -272,8 +270,8 @@ struct fplinux_ui {
 	struct fplinux_ui_menu_view *menu;
 	fplinux_ui_menu_cb menu_callback;
 	void *menu_context;
-	/* Presses that went to the menu, by source and code; so do releases. */
-	unsigned char menu_keys[2][KEY_CNT / 8];
+	/* Presses that went to the menu, so their releases follow. */
+	unsigned char menu_keys[KEY_CNT / 8];
 	/* The high-level screen stack, or NULL. */
 	struct fplinux_ui_screens *screens;
 	bool has_rgb565;
@@ -465,7 +463,6 @@ static void finish_menu(struct fplinux_ui *ui, int action)
 static enum fplinux_ui_key_route
 route_menu_key(struct fplinux_ui *ui, const struct fplinux_ui_key *key)
 {
-	bool keyboard = key->source == FPLINUX_UI_KEY_KEYBOARD;
 	unsigned char bit = (unsigned char)(1U << (key->code % 8));
 	unsigned char *pressed;
 	int action;
@@ -473,7 +470,7 @@ route_menu_key(struct fplinux_ui *ui, const struct fplinux_ui_key *key)
 	if (key->code >= KEY_CNT)
 		return ui->menu ? FPLINUX_UI_KEY_HANDLED :
 				  FPLINUX_UI_KEY_UNHANDLED;
-	pressed = &ui->menu_keys[keyboard][key->code / 8];
+	pressed = &ui->menu_keys[key->code / 8];
 	if (key->pressed) {
 		if (!ui->menu)
 			return FPLINUX_UI_KEY_UNHANDLED;
@@ -502,7 +499,7 @@ static struct repeat_owner dispatch_event(struct fplinux_ui *ui,
 	if (!ui->display || (ui->quit && event->type != FPLINUX_UI_EVENT_CLOSE))
 		return owner;
 	if (event->type == FPLINUX_UI_EVENT_INPUT_CANCEL)
-		fplinux_ui_text_cancel_input(ui, event->key.source);
+		fplinux_ui_text_cancel_input(ui);
 	if (event->type == FPLINUX_UI_EVENT_KEY) {
 		enum fplinux_ui_key_route route;
 		struct fplinux_ui_menu_view *menu = ui->menu;
@@ -706,7 +703,8 @@ static void set_visible(struct fplinux_ui *ui, bool visible)
 	if (!visible)
 		for (struct input_seat *seat = ui->seats; seat;
 		     seat = seat->next)
-			release_keys(seat);
+			if (seat->focused)
+				release_keys(seat);
 	lv_display_enable_invalidation(ui->display, visible);
 	if (visible)
 		lv_obj_invalidate(lv_display_get_screen_active(ui->display));
@@ -1364,37 +1362,11 @@ static const struct xdg_toplevel_listener toplevel_listener = {
 static void keyboard_keymap(void *data, struct wl_keyboard *keyboard,
 			    uint32_t format, int fd, uint32_t bytes)
 {
-	struct input_seat *seat = data;
-	struct xkb_keymap *keymap = NULL;
-	struct xkb_state *state = NULL;
-	char *mapping;
-
+	(void)data;
 	(void)keyboard;
-	stop_repeat(seat);
-	if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || !bytes) {
-		close(fd);
-		return;
-	}
-	mapping = mmap(NULL, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
+	(void)format;
+	(void)bytes;
 	close(fd);
-	if (mapping == MAP_FAILED)
-		return;
-	if (mapping[bytes - 1] == '\0')
-		keymap = xkb_keymap_new_from_string(seat->ui->xkb_context,
-						    mapping,
-						    XKB_KEYMAP_FORMAT_TEXT_V1,
-						    0);
-	munmap(mapping, bytes);
-	if (keymap)
-		state = xkb_state_new(keymap);
-	if (!state) {
-		xkb_keymap_unref(keymap);
-		return;
-	}
-	xkb_state_unref(seat->key_state);
-	xkb_keymap_unref(seat->keymap);
-	seat->keymap = keymap;
-	seat->key_state = state;
 }
 
 /* Wayland leave has no key releases; consumers still have to stop held input. */
@@ -1402,7 +1374,6 @@ static void release_keys(struct input_seat *seat)
 {
 	struct fplinux_ui_event cancelled = {
 		.type = FPLINUX_UI_EVENT_INPUT_CANCEL,
-		.key = { .source = seat->source },
 	};
 
 	stop_repeat(seat);
@@ -1412,7 +1383,6 @@ static void release_keys(struct input_seat *seat)
 		struct fplinux_ui_event event = {
 			.type = FPLINUX_UI_EVENT_KEY,
 			.key = {
-				.source = seat->source,
 				.code = code,
 				.time_ms = fplinux_ui_now_ms(),
 			},
@@ -1433,7 +1403,6 @@ static void keyboard_enter(void *data, struct wl_keyboard *keyboard,
 
 	(void)keyboard;
 	(void)serial;
-	(void)surface;
 	(void)keys;
 	seat->focused = surface == seat->ui->surface;
 }
@@ -1445,43 +1414,10 @@ static void keyboard_leave(void *data, struct wl_keyboard *keyboard,
 
 	(void)keyboard;
 	(void)serial;
-	(void)surface;
+	if (!seat->focused || surface != seat->ui->surface)
+		return;
 	seat->focused = false;
 	release_keys(seat);
-}
-
-static void resolve_keyboard_key(struct input_seat *seat,
-				 struct fplinux_ui_key *key)
-{
-	const xkb_keysym_t *symbols;
-
-	if (seat->source != FPLINUX_UI_KEY_KEYBOARD || !seat->key_state)
-		return;
-	key->keysym = xkb_state_key_get_one_sym(seat->key_state, key->code + 8);
-	key->unicode = xkb_keysym_to_utf32(key->keysym);
-	if (xkb_keymap_key_get_syms_by_level(seat->keymap, key->code + 8, 0, 0,
-					     &symbols) == 1) {
-		uint32_t ascii = xkb_keysym_to_utf32(symbols[0]);
-
-		if (ascii > 0 && ascii < 128)
-			key->ascii = ascii;
-	}
-	xkb_state_key_get_utf8(seat->key_state, key->code + 8, key->text,
-			       sizeof(key->text));
-	key->shift = xkb_state_mod_name_is_active(
-		seat->key_state, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE);
-	key->control = xkb_state_mod_name_is_active(
-		seat->key_state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE);
-	key->alt = xkb_state_mod_name_is_active(
-		seat->key_state, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE);
-}
-
-static bool key_repeats(const struct input_seat *seat, unsigned int code)
-{
-	if (seat->source == FPLINUX_UI_KEY_PHONE)
-		return code == KEY_UP || code == KEY_DOWN || code == KEY_LEFT ||
-		       code == KEY_RIGHT;
-	return seat->keymap && xkb_keymap_key_repeats(seat->keymap, code + 8);
 }
 
 static bool same_repeat_owner(const struct repeat_owner *first,
@@ -1531,7 +1467,6 @@ static void repeat_key(lv_timer_t *timer)
 	struct fplinux_ui_event event = {
 		.type = FPLINUX_UI_EVENT_KEY,
 		.key = {
-			.source = seat->source,
 			.code = seat->repeat_code,
 			.pressed = true,
 			.time_ms = fplinux_ui_now_ms(),
@@ -1541,12 +1476,10 @@ static void repeat_key(lv_timer_t *timer)
 	if (generation != ui->repeat_generation || !seat->focused ||
 	    !ui->visible || ui->quit ||
 	    !(seat->pressed[seat->repeat_code / 8] & bit) ||
-	    !key_repeats(seat, seat->repeat_code) ||
 	    !repeat_owner_current(ui, &owner)) {
 		stop_repeat(seat);
 		return;
 	}
-	resolve_keyboard_key(seat, &event.key);
 	delivered = dispatch_event(ui, &event);
 	if (generation != ui->repeat_generation ||
 	    !same_repeat_owner(&owner, &seat->repeat_owner) ||
@@ -1556,28 +1489,18 @@ static void repeat_key(lv_timer_t *timer)
 		return;
 	}
 	/* One event per wakeup; a delayed callback never catches up in a burst. */
-	if (seat->repeat_rate > 0) {
-		uint32_t period = seat->source == FPLINUX_UI_KEY_PHONE ?
-					  200U :
-					  1000U / (uint32_t)seat->repeat_rate;
-
-		lv_timer_set_period(timer, period ? period : 1);
-		lv_timer_reset(timer);
-	}
+	lv_timer_set_period(timer, FPLINUX_UI_KEY_REPEAT_PERIOD_MS);
+	lv_timer_reset(timer);
 }
 
 static void start_repeat(struct input_seat *seat, unsigned int code,
 			 const struct repeat_owner *owner)
 {
-	uint32_t delay;
-
-	if (seat->repeat_rate <= 0)
+	if (!seat->repeat_enabled)
 		return;
-	delay = seat->source == FPLINUX_UI_KEY_PHONE ? 500U :
-		seat->repeat_delay > 0 ? (uint32_t)seat->repeat_delay :
-					 1;
 	if (!seat->repeat_timer) {
-		seat->repeat_timer = lv_timer_create(repeat_key, delay, seat);
+		seat->repeat_timer = lv_timer_create(
+			repeat_key, FPLINUX_UI_KEY_REPEAT_DELAY_MS, seat);
 		if (!seat->repeat_timer) {
 			seat->ui->failed = true;
 			return;
@@ -1586,7 +1509,7 @@ static void start_repeat(struct input_seat *seat, unsigned int code,
 	seat->repeat_owner = *owner;
 	seat->repeat_generation = seat->ui->repeat_generation;
 	seat->repeat_code = code;
-	lv_timer_set_period(seat->repeat_timer, delay);
+	lv_timer_set_period(seat->repeat_timer, FPLINUX_UI_KEY_REPEAT_DELAY_MS);
 	lv_timer_reset(seat->repeat_timer);
 	lv_timer_resume(seat->repeat_timer);
 }
@@ -1605,7 +1528,6 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
 	struct fplinux_ui_event event = {
 		.type = FPLINUX_UI_EVENT_KEY,
 		.key = {
-			.source = seat->source,
 			.code = code,
 			.pressed = pressed,
 			.time_ms = fplinux_ui_now_ms(),
@@ -1618,16 +1540,18 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
 	(void)time_ms;
 	if (!seat->focused || !ui->visible || code >= KEY_CNT)
 		return;
+	if (state != WL_KEYBOARD_KEY_STATE_PRESSED &&
+	    state != WL_KEYBOARD_KEY_STATE_RELEASED)
+		return;
 	if (pressed == !!(seat->pressed[code / 8] & bit))
 		return;
-	repeats = key_repeats(seat, code);
+	repeats = fplinux_ui_is_direction_key(&event.key);
 	if ((pressed && repeats) || (!pressed && seat->repeat_code == code))
 		stop_repeat(seat);
 	if (pressed)
 		seat->pressed[code / 8] |= bit;
 	else
 		seat->pressed[code / 8] &= (unsigned char)~bit;
-	resolve_keyboard_key(seat, &event.key);
 	generation = ui->repeat_generation;
 	owner = dispatch_event(ui, &event);
 	if (pressed && repeats && generation == ui->repeat_generation &&
@@ -1640,13 +1564,13 @@ static void keyboard_modifiers(void *data, struct wl_keyboard *keyboard,
 			       uint32_t latched, uint32_t locked,
 			       uint32_t group)
 {
-	struct input_seat *seat = data;
-
+	(void)data;
 	(void)keyboard;
 	(void)serial;
-	if (seat->key_state)
-		xkb_state_update_mask(seat->key_state, depressed, latched,
-				      locked, 0, 0, group);
+	(void)depressed;
+	(void)latched;
+	(void)locked;
+	(void)group;
 }
 
 static void keyboard_repeat(void *data, struct wl_keyboard *keyboard,
@@ -1656,8 +1580,7 @@ static void keyboard_repeat(void *data, struct wl_keyboard *keyboard,
 
 	(void)keyboard;
 	stop_repeat(seat);
-	seat->repeat_rate = rate > 0 && delay >= 0 ? rate : 0;
-	seat->repeat_delay = delay;
+	seat->repeat_enabled = rate > 0 && delay >= 0;
 }
 
 static const struct wl_keyboard_listener keyboard_listener = {
@@ -1669,26 +1592,41 @@ static const struct wl_keyboard_listener keyboard_listener = {
 	.repeat_info = keyboard_repeat,
 };
 
-static void seat_capabilities(void *data, struct wl_seat *seat,
-			      uint32_t capabilities)
+static void destroy_keyboard(struct input_seat *input)
 {
-	struct input_seat *input = data;
+	wl_keyboard_release(input->keyboard);
+	input->keyboard = NULL;
+	input->repeat_enabled = false;
+}
 
-	if ((capabilities & WL_SEAT_CAPABILITY_KEYBOARD) && !input->keyboard) {
-		input->keyboard = wl_seat_get_keyboard(seat);
+static void update_seat_keyboard(struct input_seat *input)
+{
+	bool wants_keyboard = input->is_keypad && input->has_keyboard;
+
+	if (wants_keyboard && !input->keyboard) {
+		input->keyboard = wl_seat_get_keyboard(input->seat);
 		if (!input->keyboard) {
 			input->ui->failed = true;
 			return;
 		}
 		wl_keyboard_add_listener(input->keyboard, &keyboard_listener,
 					 input);
-	} else if (!(capabilities & WL_SEAT_CAPABILITY_KEYBOARD) &&
-		   input->keyboard) {
+	} else if (!wants_keyboard && input->keyboard) {
+		if (input->focused)
+			release_keys(input);
 		input->focused = false;
-		release_keys(input);
-		wl_keyboard_destroy(input->keyboard);
-		input->keyboard = NULL;
+		destroy_keyboard(input);
 	}
+}
+
+static void seat_capabilities(void *data, struct wl_seat *seat,
+			      uint32_t capabilities)
+{
+	struct input_seat *input = data;
+
+	(void)seat;
+	input->has_keyboard = capabilities & WL_SEAT_CAPABILITY_KEYBOARD;
+	update_seat_keyboard(input);
 }
 
 static void seat_name(void *data, struct wl_seat *seat, const char *name)
@@ -1696,9 +1634,8 @@ static void seat_name(void *data, struct wl_seat *seat, const char *name)
 	struct input_seat *input = data;
 
 	(void)seat;
-	input->source = !strcmp(name, FPLINUX_UI_KEYPAD_SEAT) ?
-				FPLINUX_UI_KEY_PHONE :
-				FPLINUX_UI_KEY_KEYBOARD;
+	input->is_keypad = !strcmp(name, FPLINUX_UI_KEYPAD_SEAT);
+	update_seat_keyboard(input);
 }
 
 static const struct wl_seat_listener seat_listener = {
@@ -1734,7 +1671,8 @@ static void registry_global(void *data, struct wl_registry *registry,
 		ui->wm = wl_registry_bind(registry, name,
 					  &xdg_wm_base_interface, 1);
 		xdg_wm_base_add_listener(ui->wm, &wm_listener, ui);
-	} else if (!strcmp(interface, wl_seat_interface.name)) {
+	} else if (!strcmp(interface, wl_seat_interface.name) &&
+		   version >= WL_SEAT_RELEASE_SINCE_VERSION) {
 		struct input_seat *seat = calloc(1, sizeof(*seat));
 
 		if (!seat) {
@@ -1743,10 +1681,9 @@ static void registry_global(void *data, struct wl_registry *registry,
 		}
 		seat->ui = ui;
 		seat->global_name = name;
-		seat->source = FPLINUX_UI_KEY_KEYBOARD;
 		seat->seat = wl_registry_bind(registry, name,
 					      &wl_seat_interface,
-					      version < 5 ? version : 5);
+					      WL_SEAT_RELEASE_SINCE_VERSION);
 		if (!seat->seat) {
 			free(seat);
 			ui->failed = true;
@@ -1763,10 +1700,8 @@ static void destroy_seat(struct input_seat *seat)
 	if (seat->repeat_timer)
 		lv_timer_delete(seat->repeat_timer);
 	if (seat->keyboard)
-		wl_keyboard_destroy(seat->keyboard);
-	wl_seat_destroy(seat->seat);
-	xkb_state_unref(seat->key_state);
-	xkb_keymap_unref(seat->keymap);
+		destroy_keyboard(seat);
+	wl_seat_release(seat->seat);
 	free(seat);
 }
 
@@ -1784,7 +1719,8 @@ static void registry_remove(void *data, struct wl_registry *registry,
 			link = &seat->next;
 			continue;
 		}
-		release_keys(seat);
+		if (seat->focused)
+			release_keys(seat);
 		*link = seat->next;
 		destroy_seat(seat);
 		return;
@@ -2161,11 +2097,6 @@ struct fplinux_ui *fplinux_ui_open(const char *app_id,
 	if (error)
 		goto fail;
 	set_theme(ui);
-	ui->xkb_context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-	if (!ui->xkb_context) {
-		error = ENOMEM;
-		goto fail;
-	}
 	ui->wayland = wl_display_connect(NULL);
 	if (!ui->wayland) {
 		error = EIO;
@@ -2478,7 +2409,6 @@ void fplinux_ui_close(struct fplinux_ui *ui)
 		wl_registry_destroy(ui->registry);
 	if (ui->wayland)
 		wl_display_disconnect(ui->wayland);
-	xkb_context_unref(ui->xkb_context);
 	while (ui->glyphs) {
 		struct glyph *glyph = ui->glyphs;
 
@@ -3301,8 +3231,7 @@ const char *fplinux_ui_input_locale(const struct fplinux_ui *ui)
 
 bool fplinux_ui_is_softkey(const struct fplinux_ui_key *key, bool left)
 {
-	return key->source == FPLINUX_UI_KEY_PHONE &&
-	       key->code == (left ? KEY_F13 : KEY_F14);
+	return key->code == (left ? KEY_F13 : KEY_F14);
 }
 
 /* A top-layer popup owns its scrim, even when their parent deletes both. */

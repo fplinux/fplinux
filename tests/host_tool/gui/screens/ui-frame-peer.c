@@ -361,6 +361,14 @@ static const struct wl_keyboard_interface keyboard_interface = {
 	.release = destroy_resource,
 };
 
+static void keyboard_destroyed(struct wl_resource *resource)
+{
+	struct fplinux_ui_frame_keyboard *peer =
+		wl_resource_get_user_data(resource);
+
+	peer->keyboard = NULL;
+}
+
 static void get_keyboard(struct wl_client *client, struct wl_resource *resource,
 			 uint32_t id)
 {
@@ -368,12 +376,13 @@ static void get_keyboard(struct wl_client *client, struct wl_resource *resource,
 		wl_resource_get_user_data(resource);
 
 	assert(!peer->keyboard);
+	++peer->keyboard_requests;
 	peer->keyboard = wl_resource_create(client, &wl_keyboard_interface,
 					    wl_resource_get_version(resource),
 					    id);
 	assert(peer->keyboard);
 	wl_resource_set_implementation(peer->keyboard, &keyboard_interface,
-				       peer, NULL);
+				       peer, keyboard_destroyed);
 	fplinux_ui_frame_send_keymap(peer);
 	wl_keyboard_send_repeat_info(peer->keyboard, 20, 80);
 }
@@ -393,8 +402,8 @@ static void bind_seat(struct wl_client *client, void *data, uint32_t version,
 		wl_resource_create(client, &wl_seat_interface, version, id);
 	assert(peer->seat);
 	wl_resource_set_implementation(peer->seat, &seat_interface, peer, NULL);
-	wl_seat_send_name(peer->seat, peer->name);
 	wl_seat_send_capabilities(peer->seat, WL_SEAT_CAPABILITY_KEYBOARD);
+	wl_seat_send_name(peer->seat, peer->name);
 }
 
 static void add_keyboards(struct fplinux_ui_frame_peer *compositor)

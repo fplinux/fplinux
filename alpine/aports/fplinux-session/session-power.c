@@ -148,17 +148,14 @@ fplinux_session_power_deadline(const struct fplinux_session_power *power)
 }
 
 /* Left soft key or OK arms the keyguard; `*` within the window unlocks. */
-static void unlock_key(struct fplinux_session_power *power,
-		       enum fplinux_session_key_source source,
-		       unsigned int code, uint64_t now_ms)
+static void unlock_key(struct fplinux_session_power *power, unsigned int code,
+		       uint64_t now_ms)
 {
-	bool phone = source == FPLINUX_SESSION_KEY_PHONE;
-
-	if (phone && (code == KEY_F13 || code == KEY_OK)) {
+	if (code == KEY_F13 || code == KEY_OK) {
 		power->unlock_armed = true;
 		power->unlock_ms = now_ms;
 		power->notice = FPLINUX_SESSION_NOTICE_UNLOCK_PRESS_STAR;
-	} else if (phone && code == KEY_NUMERIC_STAR && power->unlock_armed) {
+	} else if (code == KEY_NUMERIC_STAR && power->unlock_armed) {
 		power->locked = false;
 		clear_unlock(power);
 	} else {
@@ -170,7 +167,6 @@ static void unlock_key(struct fplinux_session_power *power,
 }
 
 bool fplinux_session_power_key(struct fplinux_session_power *power,
-			       enum fplinux_session_key_source source,
 			       unsigned int code, bool pressed, uint64_t now_ms)
 {
 	unsigned char unknown = KEY_STATE_RELEASED;
@@ -178,9 +174,8 @@ bool fplinux_session_power_key(struct fplinux_session_power *power,
 	unsigned char previous;
 
 	fplinux_session_power_advance(power, now_ms);
-	if ((unsigned int)source < FPLINUX_SESSION_KEY_SOURCE_COUNT &&
-	    code < KEY_CNT)
-		state = &power->keys[source][code];
+	if (code < KEY_CNT)
+		state = &power->keys[code];
 	if (pressed) {
 		if (power->display == FPLINUX_UI_SESSION_DISPLAY_OFF) {
 			wake(power, now_ms);
@@ -192,7 +187,7 @@ bool fplinux_session_power_key(struct fplinux_session_power *power,
 		if (*state == KEY_STATE_CONSUMED)
 			return false;
 		if (power->locked) {
-			unlock_key(power, source, code, now_ms);
+			unlock_key(power, code, now_ms);
 			*state = KEY_STATE_CONSUMED;
 			return false;
 		}
@@ -244,32 +239,10 @@ fplinux_session_power_red_key(struct fplinux_session_power *power, bool pressed,
 	return FPLINUX_SESSION_RED_HOME;
 }
 
-void fplinux_session_power_cancel_source(struct fplinux_session_power *power,
-					 enum fplinux_session_key_source source)
+void fplinux_session_power_cancel_input(struct fplinux_session_power *power)
 {
-	if ((unsigned int)source >= FPLINUX_SESSION_KEY_SOURCE_COUNT)
-		return;
-	memset(power->keys[source], KEY_STATE_RELEASED,
-	       sizeof(power->keys[source]));
-	if (source == FPLINUX_SESSION_KEY_PHONE)
-		power->red_pressed = false;
-}
-
-bool fplinux_session_power_system_key(struct fplinux_session_power *power,
-				      uint64_t now_ms)
-{
-	fplinux_session_power_advance(power, now_ms);
-	if (power->display == FPLINUX_UI_SESSION_DISPLAY_OFF) {
-		wake(power, now_ms);
-		return false;
-	}
-	touch(power, now_ms);
-	if (power->locked) {
-		unlock_key(power, FPLINUX_SESSION_KEY_KEYBOARD, KEY_ESC,
-			   now_ms);
-		return false;
-	}
-	return true;
+	memset(power->keys, KEY_STATE_RELEASED, sizeof(power->keys));
+	power->red_pressed = false;
 }
 
 void fplinux_session_power_activity(struct fplinux_session_power *power,

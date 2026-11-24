@@ -6,7 +6,7 @@ source:
   - include/fplinux/fplinux-ui-screen.h
 ---
 
-Use the shared text field whenever the application asks for text. It owns multi-tap input, the pending character, cursor movement, symbol selection, Clear and external-keyboard text. This keeps input consistent between Notes, Settings and other applications.
+Use the shared text field whenever the application asks for text. It owns multi-tap input, the pending character, cursor movement, symbol selection and Clear. This keeps input consistent between Notes, Settings and other applications.
 
 ## Start with a form or text box
 
@@ -26,13 +26,13 @@ The runtime handles repeated digit presses, holding a digit, mode switching, sym
 
 High-level screens manage field focus and activity. Opening Options, covering a screen or leaving it cancels held repeat and unfinished keypad gestures; returning requires a new press. Clear, digits, star and pound have their own field gestures. Do not start another key-repeat timer around the shared editor.
 
-Phone key roles and external keyboard input are distinct. The [Input contract](/fplinux/develop/input/) defines their sources, reserved keys and repeat policies. Test a key's source as well as its code when writing custom input; an external F13 key is not the phone's left soft key.
+The [Input contract](/fplinux/develop/input/) defines keypad codes, reserved keys and repeat policies.
 
 ## Languages and modes
 
 The interface language controls translations and formatting. The keypad input language selects the initial text-entry language independently. Use `fplinux_ui_locale()` and `fplinux_ui_input_locale()` for those different purposes. Installed language data supplies the multi-tap characters; do not copy a language's key tables into an application.
 
-External keyboards use the compositor's XKB layout. That is another input mechanism, not an application's keypad table. The [language guide](/fplinux/develop/app/languages/) explains translations and language packages.
+The [language guide](/fplinux/develop/app/languages/) explains translations and language packages.
 
 ## A field in a custom screen
 

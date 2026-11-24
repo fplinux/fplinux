@@ -159,7 +159,7 @@ struct volume_keys {
 
 struct fplinux_session_volume {
 	struct volume_control controls[FPLINUX_SESSION_AUDIO_CLASSES];
-	struct volume_keys keys[FPLINUX_SESSION_KEY_SOURCE_COUNT];
+	struct volume_keys keys;
 	struct fplinux_session_indicator indicator;
 	struct fplinux_session_indicator last_indicator;
 	uint64_t indicator_deadline_ms;
@@ -338,8 +338,8 @@ struct fplinux_session {
 	uint64_t clock_wake_event;
 	uint64_t clock_drawn_event;
 	bool clock_display_suppressed;
-	uint64_t clock_key_events[FPLINUX_SESSION_KEY_SOURCE_COUNT][6];
-	bool clock_blocked_keys[FPLINUX_SESSION_KEY_SOURCE_COUNT][KEY_CNT];
+	uint64_t clock_key_events[6];
+	bool clock_blocked_keys[KEY_CNT];
 	pid_t clock_signal_pid;
 	int clock_signal_fd;
 	uint64_t clock_signal_event;
@@ -390,8 +390,6 @@ struct fplinux_session {
 	pid_t vibration_pid;
 	/* Right soft key was consumed while cancelling a launch. */
 	bool launch_right_held;
-	/* Escape was consumed by the native launch modal, including its release. */
-	bool launch_escape_held;
 };
 
 uint64_t fplinux_session_now_ms(const struct fplinux_session *session);
@@ -430,10 +428,8 @@ void fplinux_session_volume_end_previews(struct fplinux_session *session);
 void fplinux_session_volume_repeat_keys(struct fplinux_session *session,
 					uint64_t time, uint64_t *earliest);
 bool fplinux_session_volume_key(struct fplinux_session *session,
-				enum fplinux_session_key_source source,
 				unsigned int code, bool pressed, bool deliver);
-void fplinux_session_volume_cancel_input(struct fplinux_session *session,
-					 enum fplinux_session_key_source source);
+void fplinux_session_volume_cancel_input(struct fplinux_session *session);
 /* Reports a presentation change so Session can invalidate the shell. */
 bool fplinux_session_volume_advance_indicator(struct fplinux_session *session,
 					      uint64_t time, uint64_t *earliest,

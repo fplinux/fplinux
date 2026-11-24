@@ -41,9 +41,9 @@ def _build_fixture(directory: Path, *, fail_build: bool) -> None:
     )
     child_script.chmod(0o644)
     fixture_source = directory / "checkout"
-    aport = fixture_source / "alpine/aports/fplinux-xkb-ru"
+    aport = fixture_source / "alpine/aports/fplinux-xkb"
     aport.mkdir(parents=True)
-    (aport / "APKBUILD").write_text("pkgname=fplinux-xkb-ru\n")
+    (aport / "APKBUILD").write_text("pkgname=fplinux-xkb\n")
     (fixture_source / "alpine/abuild.conf").write_text("PACKAGER=Fixture\n")
     lookup = pwd.getpwnam
 
@@ -82,7 +82,7 @@ def _build_fixture(directory: Path, *, fail_build: bool) -> None:
         mock.patch.object(pwd, "getpwnam", side_effect=account),
         mock.patch.object(alpine_builder, "_run_as_builder", side_effect=run_tool),
         mock.patch.object(
-            alpine_builder, "_builder_output", return_value="fplinux-xkb-ru-2.48-r0.apk\n"
+            alpine_builder, "_builder_output", return_value="fplinux-xkb-2.48-r0.apk\n"
         ),
         mock.patch.dict(os.environ, {"FPLINUX_ENVIRONMENT_ARTIFACT_RECIPE": "a" * 64}),
     ):
@@ -97,7 +97,7 @@ def _build_fixture(directory: Path, *, fail_build: bool) -> None:
                     jobs=1,
                     private_key=key,
                     public_key=public_key,
-                    build_packages=("fplinux-xkb-ru",),
+                    build_packages=("fplinux-xkb",),
                 )
             except subprocess.CalledProcessError as error:
                 if not fail_build or error.returncode != 7:

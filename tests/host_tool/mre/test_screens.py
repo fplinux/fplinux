@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 HERE = ROOT / "tests/host_tool/mre"
+KEYPAD = ROOT / "tests/host_tool/gui/screens/keypad.xkb"
 
 
 @pytest.mark.parametrize("screen", [(128, 128), (128, 160), (176, 220), (240, 320), (320, 240)])
@@ -156,7 +157,7 @@ def test_actual_mre_first_frame_home_replace_cancel_and_close(
         [
             str(mre_native / "mre-screens"),
             str(mre_native / "mre"),
-            str(ROOT / "tests/host_tool/files/native/keyboard.xkb"),
+            str(KEYPAD),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             *map(str, screen),
@@ -262,7 +263,7 @@ def test_actual_mre_idle_timer_sleeps_resumes_validation_and_reaps_hidden_guest(
 def test_actual_mre_slow_open_shows_one_busy_alert_until_the_first_frame(
     mre_native: Path, tmp_path: Path
 ) -> None:
-    """Cancel, Back and Home during a slow check; the alert spans the check and the start."""
+    """Cancel and Back during a slow open; the alert spans the check and the start."""
     run_first_modal(mre_native, tmp_path, (240, 320), "en", first_ui=("slow", "W"))
 
 
@@ -289,7 +290,7 @@ def test_mre_rotated_view_maps_direction_to_guest_key(mre_native: Path, tmp_path
         [
             str(mre_native / "mre-screens"),
             str(mre_native / "mre"),
-            str(ROOT / "tests/host_tool/files/native/keyboard.xkb"),
+            str(KEYPAD),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "240",
@@ -329,7 +330,7 @@ def test_mre_pointer_survives_home_and_releases_held_pen(
         [
             str(mre_native / "mre-screens"),
             str(mre_native / "mre"),
-            str(ROOT / "tests/host_tool/files/native/keyboard.xkb"),
+            str(KEYPAD),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "128",
@@ -377,7 +378,7 @@ def test_mre_temporary_pointer_mode_survives_scale_and_masked_global_change(
         [
             str(mre_native / "mre-screens"),
             str(mre_native / "mre"),
-            str(ROOT / "tests/host_tool/files/native/keyboard.xkb"),
+            str(KEYPAD),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "240",
@@ -423,7 +424,7 @@ def test_mre_recent_remove_only_available_for_existing_entry(
         [
             str(mre_native / "mre-screens"),
             str(mre_native / "mre"),
-            str(ROOT / "tests/host_tool/files/native/keyboard.xkb"),
+            str(KEYPAD),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "240",
@@ -472,7 +473,7 @@ def run_first_modal(
         [
             str(mre_native / "mre-screens"),
             str(mre_native / "mre"),
-            str(ROOT / "tests/host_tool/files/native/keyboard.xkb"),
+            str(KEYPAD),
             str(directory / "session.sock"),
             str(directory),
             *map(str, screen),

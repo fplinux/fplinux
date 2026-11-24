@@ -62,6 +62,16 @@ lv_draw_buf_t *fplinux_ui_image_decode(const void *src, int width, int height,
 	return NULL;
 }
 
+lv_draw_buf_t *fplinux_ui_image_decode_preview(const lv_image_dsc_t *src,
+					       int width, int height)
+{
+	(void)src;
+	(void)width;
+	(void)height;
+	assert(false);
+	return NULL;
+}
+
 static unsigned int failures;
 static uint8_t draw_buffer[240 * 320 * 2];
 /* The rendered screen of the pixel scenario; other scenarios only lay out. */
@@ -306,7 +316,6 @@ static void check_native_viewport(struct fplinux_ui *ui, lv_obj_t *screen,
 static void key(struct fplinux_ui_listview *list, unsigned int code)
 {
 	struct fplinux_ui_key key = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = code,
 		.pressed = true,
 	};
@@ -415,7 +424,6 @@ static void check_navigation(struct fplinux_ui *ui, lv_obj_t *screen,
 {
 	struct fplinux_ui_listview *list;
 	struct fplinux_ui_key press = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.pressed = true,
 	};
 	lv_obj_t *owner = lv_obj_create(screen);

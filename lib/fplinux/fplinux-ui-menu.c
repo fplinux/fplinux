@@ -301,7 +301,7 @@ struct fplinux_ui_menu_view *fplinux_ui_menu_view_create(
 	return view;
 }
 
-/* OK chooses the selected item; the right soft key or Escape cancels. */
+/* OK chooses the selected item; the right soft key cancels. */
 bool fplinux_ui_menu_view_key(struct fplinux_ui_menu_view *view,
 			      const struct fplinux_ui_key *key, int *action)
 {
@@ -310,8 +310,7 @@ bool fplinux_ui_menu_view_key(struct fplinux_ui_menu_view *view,
 		*action = FPLINUX_UI_MENU_CANCELLED;
 		return true;
 	}
-	if (key->pressed &&
-	    (fplinux_ui_is_softkey(key, false) || key->code == KEY_ESC)) {
+	if (key->pressed && fplinux_ui_is_softkey(key, false)) {
 		*action = FPLINUX_UI_MENU_CANCELLED;
 		return true;
 	}

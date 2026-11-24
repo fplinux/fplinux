@@ -100,10 +100,10 @@ def assert_centred_cells(frame: bytes, width: int, board: Board, theme: str) -> 
 @pytest.mark.parametrize("screen", [(128, 128), (128, 160), (176, 220), (240, 320), (320, 240)])
 @pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.parametrize("locale", ["en", "ru"])
-def test_actual_snake_alerts_shortcuts_hidden_return_and_fullscreen_frames(
+def test_actual_snake_alerts_centre_hidden_return_and_fullscreen_frames(
     snake_native: Path, tmp_path: Path, screen: tuple[int, int], theme: str, locale: str
 ) -> None:
-    """One root survives every modal; releases cannot reapply the shortcut."""
+    """One root survives every modal; Centre releases cannot repeat the command."""
     width, height = screen
     scenario = "pause-back" if screen == (128, 128) else "results"
     result = run_process(
@@ -134,7 +134,7 @@ def test_actual_snake_alerts_shortcuts_hidden_return_and_fullscreen_frames(
         )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout.endswith(
-        "snake-screens: permanent Canvas; Alert commands; Space press/release; "
+        "snake-screens: permanent Canvas; Alert commands; Centre press/release; "
         "paused input; hidden return; Back closes\n"
     )
     states = ["start", "playing", "paused"]

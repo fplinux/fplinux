@@ -411,7 +411,6 @@ COMMON_PACKAGES = (
     "fplinux-libudev",
     "fplinux-libweston",
     "fplinux-wayland",
-    "fplinux-xkb-ru",
 )
 LOCAL_BUILD_DEPENDENCIES = {
     "fplinux-apk-tools": ("fplinux-mbedtls-static-dev",),
@@ -483,7 +482,6 @@ LOCAL_BUILD_DEPENDENCIES = {
     "fplinux-ui": (
         "fplinux-lvgl",
         "fplinux-wayland",
-        "fplinux-libxkbcommon",
         "fplinux-icons",
     ),
 }

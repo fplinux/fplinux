@@ -76,9 +76,8 @@ int fplinux_pm_vm_exit_code(void)
 	return 0;
 }
 
-void fplinux_pm_keys_cancel(enum fplinux_ui_key_source source)
+void fplinux_pm_keys_cancel(void)
 {
-	(void)source;
 }
 
 void fplinux_pm_canvas_view_changed(void)

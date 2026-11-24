@@ -218,13 +218,7 @@ void fplinux_session_home(struct fplinux_session *session);
 /* Volume keys stay with the manager; true permits delivery to the focus. */
 bool fplinux_session_key(struct fplinux_session *session, unsigned int code,
 			 bool pressed, uint64_t time_ms);
-/* The same system-key policy for an external keyboard. */
-bool fplinux_session_keyboard_key(struct fplinux_session *session,
-				  unsigned int code, bool pressed);
-/* The external keyboard Home shortcut. */
-void fplinux_session_keyboard_home(struct fplinux_session *session);
-/* Input ownership was lost; cancel only this source's held gestures. */
-void fplinux_session_cancel_input(struct fplinux_session *session,
-				  enum fplinux_session_key_source source);
+/* Cancel held keypad gestures when input ownership is lost. */
+void fplinux_session_cancel_input(struct fplinux_session *session);
 
 #endif

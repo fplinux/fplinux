@@ -11,8 +11,6 @@
 #define ON FPLINUX_UI_SESSION_DISPLAY_ON
 #define DIM FPLINUX_UI_SESSION_DISPLAY_DIM
 #define OFF FPLINUX_UI_SESSION_DISPLAY_OFF
-#define PHONE FPLINUX_SESSION_KEY_PHONE
-#define KEYBOARD FPLINUX_SESSION_KEY_KEYBOARD
 
 static unsigned int failures;
 /* Language files: en, ru and ast are system languages, kk is input only. */
@@ -29,14 +27,11 @@ static void at(struct fplinux_session_power *power, uint64_t time_ms)
 	fplinux_session_power_advance(power, time_ms);
 }
 
-static bool tap(struct fplinux_session_power *power,
-		enum fplinux_session_key_source source, unsigned int code,
+static bool tap(struct fplinux_session_power *power, unsigned int code,
 		uint64_t time_ms)
 {
-	bool pressed =
-		fplinux_session_power_key(power, source, code, true, time_ms);
-	bool released =
-		fplinux_session_power_key(power, source, code, false, time_ms);
+	bool pressed = fplinux_session_power_key(power, code, true, time_ms);
+	bool released = fplinux_session_power_key(power, code, false, time_ms);
 
 	return pressed && released;
 }
@@ -94,96 +89,60 @@ static void test_wake_rule(void)
 	uint64_t t;
 
 	fplinux_session_power_init(&power, 30, 5, 0);
-	check(fplinux_session_power_key(&power, PHONE, KEY_NUMERIC_5, true,
-					1000),
+	check(fplinux_session_power_key(&power, KEY_NUMERIC_5, true, 1000),
 	      "a key on a lit display is delivered");
 	at(&power, 33000);
 	check(power.display == OFF, "held key does not keep the display on");
-	check(fplinux_session_power_key(&power, PHONE, KEY_NUMERIC_5, false,
-					33000),
+	check(fplinux_session_power_key(&power, KEY_NUMERIC_5, false, 33000),
 	      "release of a delivered press is delivered while off");
 	check(power.display == OFF, "that release does not wake the display");
 	check(!power.locked, "auto-lock is still in its grace period");
 
-	check(!fplinux_session_power_key(&power, PHONE, KEY_NUMERIC_2, true,
-					 34000),
+	check(!fplinux_session_power_key(&power, KEY_NUMERIC_2, true, 34000),
 	      "a press while off is consumed");
 	check(power.display == ON && !power.locked,
 	      "a key in the grace period wakes without locking");
-	check(!fplinux_session_power_key(&power, PHONE, KEY_NUMERIC_2, true,
-					 34100),
+	check(!fplinux_session_power_key(&power, KEY_NUMERIC_2, true, 34100),
 	      "a repeated press of the waking key is consumed");
-	check(!fplinux_session_power_key(&power, PHONE, KEY_NUMERIC_2, false,
-					 34200),
+	check(!fplinux_session_power_key(&power, KEY_NUMERIC_2, false, 34200),
 	      "the release of the waking key is consumed");
-	check(tap(&power, PHONE, KEY_NUMERIC_2, 34300),
+	check(tap(&power, KEY_NUMERIC_2, 34300),
 	      "the next gesture of that key is delivered");
 
 	t = 34300;
 	at(&power, t + 24000);
 	check(power.display == DIM, "display dims again after activity");
-	check(fplinux_session_power_key(&power, KEYBOARD, KEY_A, true,
-					t + 24500),
-	      "a keyboard key while dimmed is delivered");
+	check(fplinux_session_power_key(&power, KEY_NUMERIC_2, true, t + 24500),
+	      "a keypad key while dimmed is delivered");
 	check(power.display == ON, "a key while dimmed undims");
-	check(fplinux_session_power_key(&power, KEYBOARD, KEY_A, false,
+	check(fplinux_session_power_key(&power, KEY_NUMERIC_2, false,
 					t + 24600),
 	      "its release is delivered");
 	at(&power, t + 24600 + 30000);
 	check(power.display == OFF, "display turns off");
-	check(!fplinux_session_power_key(&power, KEYBOARD, KEY_A, true,
+	check(!fplinux_session_power_key(&power, KEY_NUMERIC_2, true,
 					 t + 24600 + 30001) &&
-		      !fplinux_session_power_key(&power, KEYBOARD, KEY_A, false,
+		      !fplinux_session_power_key(&power, KEY_NUMERIC_2, false,
 						 t + 24600 + 30002),
-	      "an external keyboard gesture while off only wakes");
-	check(power.display == ON, "an external keyboard key wakes");
+	      "a keypad gesture while off only wakes");
+	check(power.display == ON, "a keypad key wakes");
 }
 
 static void test_input_loss(void)
 {
-	static const enum fplinux_session_key_source sources[] = {
-		PHONE,
-		KEYBOARD,
-	};
 	struct fplinux_session_power power;
 
-	for (size_t i = 0; i < 2; ++i) {
-		enum fplinux_session_key_source source = sources[i];
-		enum fplinux_session_key_source other = sources[1 - i];
-
-		fplinux_session_power_init(&power, 30, 5, 0);
-		at(&power, 30000);
-		check(!fplinux_session_power_key(&power, source, KEY_A, true,
-						 30001),
-		      "the source has a held wake-only press");
-		at(&power, 60001);
-		check(!fplinux_session_power_key(&power, other, KEY_A, true,
-						 60002),
-		      "the other source has an independent wake-only press");
-		fplinux_session_power_cancel_source(&power, source);
-		check(power.activity_ms == 60002 && power.display == ON &&
-			      !power.locked &&
-			      fplinux_session_power_deadline(&power) == 84002,
-		      "input loss leaves display, keyguard and idle deadline unchanged");
-		check(tap(&power, source, KEY_A, 60003),
-		      "the returned source delivers a new press without the lost release");
-		check(!fplinux_session_power_key(&power, other, KEY_A, true,
-						 60004) &&
-			      !fplinux_session_power_key(&power, other, KEY_A,
-							 false, 60005),
-		      "cancelling one source preserves the other's consumed gesture");
-		check(tap(&power, other, KEY_A, 60006),
-		      "the other source delivers its next independent gesture");
-
-		fplinux_session_power_init(&power, 30, 5, 0);
-		check(fplinux_session_power_key(&power, other, KEY_A, true, 1),
-		      "the other source has a delivered held press");
-		fplinux_session_power_cancel_source(&power, source);
-		at(&power, 30001);
-		check(fplinux_session_power_key(&power, other, KEY_A, false,
-						30002),
-		      "the other source still releases its delivered press while off");
-	}
+	fplinux_session_power_init(&power, 30, 5, 0);
+	at(&power, 30000);
+	check(!fplinux_session_power_key(&power, KEY_NUMERIC_2, true, 30001),
+	      "the keypad has a held wake-only press");
+	fplinux_session_power_cancel_input(&power);
+	check(power.activity_ms == 30001 && power.display == ON &&
+		      !power.locked &&
+		      fplinux_session_power_deadline(&power) == 54001,
+	      "input loss leaves display, keyguard and idle deadline unchanged");
+	check(tap(&power, KEY_NUMERIC_2, 30002),
+	      "the keypad delivers a new press without the lost release");
 }
 
 static void lock_now(struct fplinux_session_power *power, uint64_t time_ms)
@@ -209,7 +168,7 @@ static void test_keyguard(void)
 	check(!fplinux_session_power_is_visible(&power),
 	      "applications are hidden under the lock");
 	t = 5000;
-	check(!tap(&power, PHONE, KEY_OK, t), "the waking key is consumed");
+	check(!tap(&power, KEY_OK, t), "the waking key is consumed");
 	check(power.display == ON && power.locked,
 	      "a key wakes the lock screen");
 	check(power.notice == FPLINUX_SESSION_NOTICE_NONE,
@@ -224,8 +183,8 @@ static void test_keyguard(void)
 	check(power.display == OFF, "lock screen turns off after 10 s");
 
 	t = 20000;
-	tap(&power, PHONE, KEY_NUMERIC_1, t);
-	check(!tap(&power, PHONE, KEY_NUMERIC_5, t + 100),
+	tap(&power, KEY_NUMERIC_1, t);
+	check(!tap(&power, KEY_NUMERIC_5, t + 100),
 	      "keys never reach the application while locked");
 	check(power.notice == FPLINUX_SESSION_NOTICE_UNLOCK_HELP,
 	      "another key shows the unlock help");
@@ -237,35 +196,32 @@ static void test_keyguard(void)
 	      "unlock help ends after 2 s");
 
 	t = 23000;
-	check(!tap(&power, PHONE, KEY_F13, t), "left soft key is consumed");
+	check(!tap(&power, KEY_F13, t), "left soft key is consumed");
 	check(power.notice == FPLINUX_SESSION_NOTICE_UNLOCK_PRESS_STAR,
 	      "left soft key asks for star");
 	at(&power, t + 1500);
 	check(power.locked && power.notice == FPLINUX_SESSION_NOTICE_NONE,
 	      "the star prompt ends after 1500 ms");
-	check(!tap(&power, PHONE, KEY_NUMERIC_STAR, t + 1500),
+	check(!tap(&power, KEY_NUMERIC_STAR, t + 1500),
 	      "a late star is consumed");
 	check(power.locked &&
 		      power.notice == FPLINUX_SESSION_NOTICE_UNLOCK_HELP,
 	      "a late star does not unlock");
 
 	t = 26000;
-	tap(&power, PHONE, KEY_F13, t);
-	check(!tap(&power, KEYBOARD, KEY_KPASTERISK, t + 100) && power.locked,
-	      "an external keyboard star does not unlock");
-	tap(&power, PHONE, KEY_OK, t + 200);
-	check(!fplinux_session_power_key(&power, PHONE, KEY_NUMERIC_STAR, true,
+	tap(&power, KEY_OK, t + 200);
+	check(!fplinux_session_power_key(&power, KEY_NUMERIC_STAR, true,
 					 t + 1699),
 	      "the unlocking star is consumed");
 	check(!power.locked && power.notice == FPLINUX_SESSION_NOTICE_NONE &&
 		      power.display == ON,
 	      "OK then star within 1500 ms unlocks");
-	check(!fplinux_session_power_key(&power, PHONE, KEY_NUMERIC_STAR, false,
+	check(!fplinux_session_power_key(&power, KEY_NUMERIC_STAR, false,
 					 t + 1750),
 	      "the release of the unlocking star is consumed");
 	check(fplinux_session_power_is_visible(&power),
 	      "applications are visible after unlocking");
-	check(tap(&power, PHONE, KEY_NUMERIC_STAR, t + 1800),
+	check(tap(&power, KEY_NUMERIC_STAR, t + 1800),
 	      "keys reach the application after unlocking");
 	at(&power, t + 1800 + 24000);
 	check(power.display == DIM, "normal timers resume after unlocking");
@@ -294,17 +250,12 @@ static void test_red_key(void)
 					    11100) == FPLINUX_SESSION_RED_NONE,
 	      "a release without a press does nothing");
 	fplinux_session_power_red_key(&power, true, 12000, true, 12000);
-	fplinux_session_power_cancel_source(&power, PHONE);
+	fplinux_session_power_cancel_input(&power);
 	check(fplinux_session_power_red_key(&power, false, 12100, true,
 					    12100) ==
 			      FPLINUX_SESSION_RED_NONE &&
 		      !power.locked,
 	      "a cancelled press does not act on release");
-	fplinux_session_power_red_key(&power, true, 12200, false, 12200);
-	fplinux_session_power_cancel_source(&power, KEYBOARD);
-	check(fplinux_session_power_red_key(&power, false, 12300, false,
-					    12300) == FPLINUX_SESSION_RED_HOME,
-	      "losing an external keyboard preserves the phone red-key gesture");
 
 	lock_now(&power, 13000);
 	check(power.locked && power.display == OFF, "red key locks on home");
@@ -349,7 +300,7 @@ static void test_keep_screen_on(void)
 	check(power.locked && power.display == OFF,
 	      "a manual red-key lock works despite keep-screen-on");
 	fplinux_session_power_set_keep_screen_on(&power, false, 1100);
-	tap(&power, PHONE, KEY_NUMERIC_1, 2000);
+	tap(&power, KEY_NUMERIC_1, 2000);
 	at(&power, 12000);
 	check(power.display == OFF, "the lock screen timeout still applies");
 }
@@ -368,14 +319,8 @@ static void test_activity(void)
 	fplinux_session_power_activity(&power, true, 50002);
 	check(power.display == ON && !power.locked,
 	      "charger activity wakes the display");
-	check(fplinux_session_power_system_key(&power, 50003),
-	      "Ctrl+Escape acts on a lit unlocked display");
-	at(&power, 50003 + 30000);
-	check(!fplinux_session_power_system_key(&power, 50003 + 30001) &&
-		      power.display == ON,
-	      "Ctrl+Escape while off only wakes");
-	fplinux_session_power_configure(&power, 15, 5, 90000);
-	at(&power, 90000 + 12000);
+	fplinux_session_power_configure(&power, 15, 5, 60000);
+	at(&power, 60000 + 12000);
 	check(power.display == DIM, "a new timeout applies from the change");
 }
 

@@ -1120,20 +1120,6 @@ static int manager_event(int fd, uint32_t mask, void *context)
 	return 0;
 }
 
-static void home_binding(struct weston_keyboard *keyboard,
-			 const struct timespec *time, uint32_t key,
-			 void *context)
-{
-	struct phone_shell *shell = context;
-
-	(void)keyboard;
-	(void)time;
-	(void)key;
-	fplinux_session_keyboard_home(shell->manager);
-	fplinux_session_dispatch(shell->manager);
-	update_surfaces(shell);
-}
-
 static struct shell_seat *seat_for_keyboard(struct phone_shell *shell,
 					    struct weston_keyboard *keyboard)
 {
@@ -1144,14 +1130,11 @@ static struct shell_seat *seat_for_keyboard(struct phone_shell *shell,
 	return NULL;
 }
 
-static enum fplinux_session_key_source key_source(const struct shell_seat *seat)
+static bool is_keypad(const struct shell_seat *seat)
 {
-	return !strcmp(seat->seat->seat_name, FPLINUX_UI_KEYPAD_SEAT) ?
-		       FPLINUX_SESSION_KEY_PHONE :
-		       FPLINUX_SESSION_KEY_KEYBOARD;
+	return !strcmp(seat->seat->seat_name, FPLINUX_UI_KEYPAD_SEAT);
 }
 
-/* Bindings such as Ctrl+Escape run before the default grab sees a key. */
 static void filter_key(struct weston_keyboard_grab *grab,
 		       const struct weston_key_event *event)
 {
@@ -1159,20 +1142,14 @@ static void filter_key(struct weston_keyboard_grab *grab,
 	struct shell_seat *seat =
 		shell ? seat_for_keyboard(shell, grab->keyboard) : NULL;
 	bool pressed = event->key_state == WL_KEYBOARD_KEY_STATE_PRESSED;
+	uint64_t time_ms = (uint64_t)event->base.ts.tv_sec * 1000 +
+			   event->base.ts.tv_nsec / 1000000;
 	bool deliver;
 
-	if (!seat)
+	if (!seat || !is_keypad(seat))
 		return;
-	if (key_source(seat) == FPLINUX_SESSION_KEY_PHONE) {
-		uint64_t time_ms = (uint64_t)event->base.ts.tv_sec * 1000 +
-				   event->base.ts.tv_nsec / 1000000;
-
-		deliver = fplinux_session_key(shell->manager, event->key,
-					      pressed, time_ms);
-	} else {
-		deliver = fplinux_session_keyboard_key(shell->manager,
-						       event->key, pressed);
-	}
+	deliver = fplinux_session_key(shell->manager, event->key, pressed,
+				      time_ms);
 	update_surfaces(shell);
 	/* Only the system handles keys while the first scene is still covered. */
 	if (deliver && !fplinux_session_startup_cover_needed(shell->manager, 0))
@@ -1188,7 +1165,7 @@ static void filter_modifiers(struct weston_keyboard_grab *grab, uint32_t serial,
 			seat_for_keyboard(keyboard_shell, grab->keyboard) :
 			NULL;
 
-	if (seat)
+	if (seat && is_keypad(seat))
 		seat->default_interface->modifiers(grab, serial, depressed,
 						   latched, locked, group);
 }
@@ -1229,9 +1206,8 @@ static void seat_caps_changed(struct wl_listener *listener, void *data)
 	struct weston_keyboard *keyboard = weston_seat_get_keyboard(seat->seat);
 
 	(void)data;
-	if (!keyboard)
-		fplinux_session_cancel_input(seat->shell->manager,
-					     key_source(seat));
+	if (!keyboard && is_keypad(seat))
+		fplinux_session_cancel_input(seat->shell->manager);
 	wrap_keyboard(seat);
 	if (keyboard && !keyboard->focus) {
 		/* A seat gains its keyboard after creation, also on reconnect. */
@@ -1254,7 +1230,8 @@ static void seat_destroyed(struct wl_listener *listener, void *data)
 		wl_container_of(listener, seat, destroy_listener);
 
 	(void)data;
-	fplinux_session_cancel_input(seat->shell->manager, key_source(seat));
+	if (is_keypad(seat))
+		fplinux_session_cancel_input(seat->shell->manager);
 	remove_seat(seat);
 }
 
@@ -1299,10 +1276,7 @@ static void session_changed(struct wl_listener *listener, void *data)
 		shell->focused_pid = 0;
 		update_surfaces(shell);
 	} else {
-		fplinux_session_cancel_input(shell->manager,
-					     FPLINUX_SESSION_KEY_PHONE);
-		fplinux_session_cancel_input(shell->manager,
-					     FPLINUX_SESSION_KEY_KEYBOARD);
+		fplinux_session_cancel_input(shell->manager);
 		hide_launch_surface(shell);
 		hide_indicator_surface(shell);
 	}
@@ -1504,8 +1478,6 @@ WL_EXPORT int wet_shell_init(struct weston_compositor *compositor, int *argc,
 	if (!shell->manager_source)
 		return -1;
 	configure_output(shell, output);
-	weston_compositor_add_key_binding(compositor, KEY_ESC, MODIFIER_CTRL,
-					  home_binding, shell);
 	keyboard_shell = shell;
 	wl_list_for_each(seat, &compositor->seat_list, link)
 		add_seat(shell, seat);

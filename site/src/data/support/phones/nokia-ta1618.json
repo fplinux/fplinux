@@ -132,7 +132,7 @@
     "stock": "available",
     "hardware": "present",
     "status": "partial",
-    "note": "BR/EDR pairing, bidirectional OPP and PAN Internet in both profiles; LE keyboards and mice in the RAM profile; requires firmware from this phone."
+    "note": "BR/EDR pairing, bidirectional OPP and PAN Internet in both profiles; requires firmware from this phone."
   },
   "wi-fi": {
     "stock": "unavailable",
@@ -244,14 +244,6 @@
     "stock": "available",
     "status": "untested",
     "note": "Physical Bluetooth headsets have not been tested."
-  },
-  "bluetooth-keyboard": {
-    "status": "partial",
-    "note": "LE input in the RAM profile; Classic input is untested."
-  },
-  "bluetooth-mouse": {
-    "status": "partial",
-    "note": "LE input in the RAM profile; Classic input is untested."
   },
   "mobile-calls": {
     "stock": "available",

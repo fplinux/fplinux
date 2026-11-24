@@ -272,10 +272,10 @@ static void redraw(struct capture *capture)
 	assert(capture->redraw_ack == setting.serial);
 }
 
-static void press(struct capture *capture, unsigned int seat, unsigned int key)
+static void press(struct capture *capture, unsigned int key)
 {
 	struct fplinux_ui_frame_keyboard *keyboard =
-		&capture->peer.keyboards[seat];
+		&capture->peer.keyboards[1];
 
 	fplinux_ui_frame_send_key(keyboard, key, true);
 	fplinux_ui_frame_send_key(keyboard, key, false);
@@ -471,9 +471,7 @@ static void start(struct capture *capture, char **argv, const char *time)
 	strcpy(config.input_locale, config.locale);
 	assert(fplinux_ui_session_send(capture->session, &config));
 	wait_label(capture, time);
-	assert(capture->peer.keyboards[0].keyboard &&
-	       capture->peer.keyboards[1].keyboard);
-	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
+	assert(capture->peer.keyboards[1].keyboard);
 	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[1]);
 	redraw(capture);
 }
@@ -506,7 +504,7 @@ static void close_and_reap(struct capture *capture)
 static void repeat_key(struct capture *capture, unsigned int key, size_t count)
 {
 	for (size_t index = 0; index < count; ++index)
-		press(capture, 1, key);
+		press(capture, key);
 }
 
 static void focus_form_item(struct capture *capture, size_t item)
@@ -518,7 +516,7 @@ static void focus_form_item(struct capture *capture, size_t item)
 	for (size_t attempt = 0;
 	     capture->observed.focused_item != item && attempt < 20;
 	     ++attempt) {
-		press(capture, 1, direction);
+		press(capture, direction);
 		redraw(capture);
 	}
 	assert(capture->observed.focused_item == item);
@@ -526,27 +524,27 @@ static void focus_form_item(struct capture *capture, size_t item)
 
 static void select_first_option(struct capture *capture, const char *label)
 {
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_legends(capture, "", "Select", "Back");
 	wait_label(capture, label);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 }
 
 static void activate_editor_action(struct capture *capture, const char *label)
 {
 	redraw(capture);
 	if (!strcmp(capture->left, label)) {
-		press(capture, 1, KEY_F13);
+		press(capture, KEY_F13);
 		return;
 	}
 	for (unsigned int step = 0; strcmp(capture->centre, label) && step < 8;
 	     ++step) {
-		press(capture, 1, KEY_DOWN);
+		press(capture, KEY_DOWN);
 		redraw(capture);
 	}
 	wait_legends(capture, "", label, "Cancel");
 	wait_label(capture, label);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 }
 
 static void add_alarm(struct capture *capture)
@@ -559,7 +557,7 @@ static void add_alarm(struct capture *capture)
 
 static void alarm_focus_frames(struct capture *capture)
 {
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Alarms");
 	add_alarm(capture);
 	assert(capture->observed.focused_item == 0);
@@ -569,15 +567,15 @@ static void alarm_focus_frames(struct capture *capture)
 	       capture->observed.time_frame_top,
 	       capture->observed.time_frame_right,
 	       capture->observed.time_frame_bottom);
-	press(capture, 1, KEY_DOWN);
+	press(capture, KEY_DOWN);
 	redraw(capture);
 	assert(capture->observed.focused_item == 1);
 	assert(!capture->observed.editing);
 	save_frame(capture, "alarm-time-unfocused");
-	press(capture, 1, KEY_UP);
+	press(capture, KEY_UP);
 	redraw(capture);
 	assert(capture->observed.focused_item == 0);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	redraw(capture);
 	assert(capture->observed.focused_item == 0);
 	assert(capture->observed.editing);
@@ -587,21 +585,25 @@ static void alarm_focus_frames(struct capture *capture)
 
 static void save_label(struct capture *capture)
 {
-	const unsigned int letters[] = { KEY_W, KEY_A, KEY_K, KEY_E };
+	const unsigned int taps[] = {
+		KEY_NUMERIC_9, KEY_NUMERIC_2, KEY_NUMERIC_5,
+		KEY_NUMERIC_5, KEY_NUMERIC_3, KEY_NUMERIC_3,
+	};
 
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Name");
-	for (size_t index = 0; index < sizeof(letters) / sizeof(letters[0]);
-	     ++index)
-		press(capture, 0, letters[index]);
+	press(capture, KEY_NUMERIC_POUND);
+	for (size_t index = 0; index < sizeof(taps) / sizeof(taps[0]); ++index)
+		press(capture, taps[index]);
+	press(capture, KEY_RIGHT);
 	wait_label(capture, "wake");
 	wait_legends(capture, "Options", "Done", "Clear");
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_legends(capture, "", "Select", "Back");
 	wait_label(capture, "Cancel");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_legends(capture, "Options", "Done", "Clear");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "New alarm");
 }
 
@@ -622,44 +624,44 @@ static void expect_time_bounds(struct capture *capture, const char *expected)
 
 static void clock_face(struct capture *capture)
 {
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_label(capture, "Show clock");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "00:00:00");
 	expect_time_bounds(capture, "00:00:00");
 	save_frame(capture, "clocks-digital");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_legends(capture, "", "Select", "Back");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "00:00:00");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_legends(capture, "", "Select", "Back");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_label(capture, "Clock settings");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Clock face");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_F14);
 	wait_label(capture, "Clock settings");
 	assert(!capture->has_request);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Clock face");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_SET_VIEW);
 	assert(capture->operation.view == CLOCK_VIEW_ANALOG);
 	apply_request(capture);
 	wait_label(capture, "Clock settings");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_legends(capture, "", "Select", "Back");
-	press(capture, 1, KEY_UP);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_UP);
+	press(capture, KEY_OK);
 	wait_label(capture, "00:00");
 	save_frame(capture, "clocks-analog");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_legends(capture, "", "Select", "Back");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Clock");
 }
 
@@ -667,12 +669,12 @@ static void alarm_editor(struct capture *capture)
 {
 	struct fplinux_ui_session_message mismatched, previous;
 
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Alarms");
 	wait_legends(capture, "Options", "Add", "Back");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "New alarm");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Alarms");
 	add_alarm(capture);
 	wait_label(capture, "New alarm");
@@ -682,40 +684,40 @@ static void alarm_editor(struct capture *capture)
 	assert(capture->observed.duration_fields == 0);
 	wait_legends(capture, "Save", "Edit", "Cancel");
 	save_frame(capture, "clocks-alarm-edit");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	repeat_key(capture, KEY_NUMERIC_0, 2);
 	repeat_key(capture, KEY_NUMERIC_0, 2);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	focus_form_item(capture, 2);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_RIGHT);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_NUMERIC_1);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
+	press(capture, KEY_RIGHT);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_NUMERIC_1);
+	press(capture, KEY_OK);
 	activate_editor_action(capture, "Save");
 	wait_label(capture,
 		   "This time has passed. Choose another date or time.");
 	assert(!capture->has_request);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "New alarm");
 	focus_form_item(capture, 0);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_NUMERIC_8);
-	press(capture, 1, KEY_NUMERIC_4);
-	press(capture, 1, KEY_NUMERIC_5);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_NUMERIC_8);
+	press(capture, KEY_NUMERIC_4);
+	press(capture, KEY_NUMERIC_5);
+	press(capture, KEY_OK);
 	repeat_key(capture, KEY_DOWN, 2);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_NUMERIC_2);
-	press(capture, 1, KEY_NUMERIC_2);
-	press(capture, 1, KEY_NUMERIC_9);
-	press(capture, 1, KEY_NUMERIC_2);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_NUMERIC_2);
-	press(capture, 1, KEY_NUMERIC_4);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_NUMERIC_2);
+	press(capture, KEY_NUMERIC_2);
+	press(capture, KEY_NUMERIC_9);
+	press(capture, KEY_NUMERIC_2);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_NUMERIC_2);
+	press(capture, KEY_NUMERIC_4);
+	press(capture, KEY_OK);
 	focus_form_item(capture, 4);
 	save_label(capture);
 	wait_legends(capture, "Save", "Edit", "Cancel");
@@ -739,7 +741,7 @@ static void alarm_editor(struct capture *capture)
 	redraw(capture);
 	assert(has_label(capture, "New alarm"));
 	save_frame(capture, "clocks-pending");
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	redraw(capture);
 	assert(capture->owner.alarm_count == 0);
 	reply(capture, &capture->request, CLOCK_STORAGE_ERROR);
@@ -747,7 +749,7 @@ static void alarm_editor(struct capture *capture)
 	wait_label(capture, "Change not saved");
 	wait_label(capture, "Storage input/output error");
 	save_frame(capture, "clocks-error");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "New alarm");
 	activate_editor_action(capture, "Retry");
 	expect_request(capture, CLOCK_REQUEST_ALARM_ADD);
@@ -765,18 +767,18 @@ static void alarm_editor(struct capture *capture)
 	assert(capture->retransmissions == 1);
 	assert(capture->owner.alarm_count == 0);
 	wait_legends(capture, "", "Retry", "Cancel");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_retransmissions(capture, 2);
 	focus_form_item(capture, 0);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_UP);
+	press(capture, KEY_OK);
+	press(capture, KEY_UP);
 	redraw(capture);
 	assert(capture->observed.editing);
 	apply_request(capture);
 	assert(capture->owner.alarm_count == 1);
 	wait_label(capture, "Edit alarm");
 	assert(capture->observed.editing);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	redraw(capture);
 	assert(!capture->observed.editing);
 	activate_editor_action(capture, "Save");
@@ -832,12 +834,12 @@ static void alarm_editor(struct capture *capture)
 
 static void timer_actions(struct capture *capture)
 {
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F14);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_label(capture, "Timer");
 	wait_legends(capture, "Edit", "Start", "Back");
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	redraw(capture);
 	assert(capture->observed.duration_fields == 1);
 	assert(capture->observed.time_fields == 0);
@@ -850,14 +852,14 @@ static void timer_actions(struct capture *capture)
 	assert(capture->observed.duration_fields == 1);
 	assert(capture->observed.duration_seconds == 0);
 	focus_form_item(capture, 0);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_NUMERIC_1);
-	press(capture, 1, KEY_NUMERIC_3);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_NUMERIC_1);
+	press(capture, KEY_NUMERIC_3);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_OK);
 	redraw(capture);
 	assert(capture->observed.duration_seconds == 90);
 	save_frame(capture, "clocks-duration");
@@ -868,7 +870,7 @@ static void timer_actions(struct capture *capture)
 	wait_label(capture, "00:01:30");
 	wait_legends(capture, "Edit", "Start", "Back");
 	expect_time_bounds(capture, "00:01:30");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_TIMER_START);
 	apply_request(capture);
 	assert(capture->owner.timer.state == CLOCK_TIMER_RUNNING);
@@ -876,7 +878,7 @@ static void timer_actions(struct capture *capture)
 	wait_legends(capture, "Options", "Pause", "Stop");
 	assert(clock_model_tick(&capture->owner, INT64_C(1704067210), 11500,
 				NULL) == CLOCK_OK);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_TIMER_PAUSE);
 	apply_request(capture);
 	assert(capture->owner.timer.remaining_ms == 79500);
@@ -884,21 +886,21 @@ static void timer_actions(struct capture *capture)
 	wait_label(capture, "00:01:19");
 	wait_legends(capture, "Options", "Resume", "Back");
 	save_frame(capture, "clocks-timer");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_TIMER_RESUME);
 	apply_request(capture);
 	assert(capture->owner.timer.deadline_ms == 91000);
 	wait_legends(capture, "Options", "Pause", "Stop");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	expect_request(capture, CLOCK_REQUEST_TIMER_STOP);
 	apply_request(capture);
 	wait_label(capture, "00:01:30");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_TIMER_START);
 	apply_request(capture);
 	assert(clock_model_tick(&capture->owner, INT64_C(1704067221), 22000,
 				NULL) == CLOCK_OK);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_TIMER_PAUSE);
 	apply_request(capture);
 	assert(capture->owner.timer.remaining_ms == 79500);
@@ -909,10 +911,10 @@ static void enter_duration(struct capture *capture,
 			   const unsigned int digits[6])
 {
 	focus_form_item(capture, 0);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	for (size_t index = 0; index < 6; ++index)
-		press(capture, 1, digits[index]);
-	press(capture, 1, KEY_OK);
+		press(capture, digits[index]);
+	press(capture, KEY_OK);
 	redraw(capture);
 	assert(!capture->observed.editing);
 }
@@ -926,10 +928,10 @@ static void timer_save_acknowledgment(struct capture *capture, bool changed)
 					    KEY_NUMERIC_0, KEY_NUMERIC_2,
 					    KEY_NUMERIC_0, KEY_NUMERIC_0 };
 
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_label(capture, "Timer");
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_label(capture, "Timer duration");
 	enter_duration(capture, ninety);
 	assert(capture->observed.duration_seconds == 90);
@@ -969,15 +971,15 @@ static void activation_preserves_running_clocks(struct capture *capture)
 	uint64_t stopwatch_elapsed = capture->owner.stopwatch.elapsed_ms;
 	size_t laps = capture->owner.stopwatch.lap_count;
 
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_label(capture, "00:01:29");
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_RESUME);
 	wait_label(capture, "00:01:29");
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_OPEN);
 	wait_label(capture, "Alarms");
 	wait_label(capture, "World clock");
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_label(capture, "Show clock");
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_RESUME);
 	wait_label(capture, "Show clock");
@@ -993,7 +995,7 @@ static void activation_preserves_running_clocks(struct capture *capture)
 	assert(clock_model_tick(&capture->owner, 1704067202, 3000, NULL) ==
 	       CLOCK_OK);
 	/* The home keeps Timer focused, so the same row opens its ticking state. */
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "00:01:28");
 	assert(capture->owner.timer.deadline_ms == timer_deadline);
 	puts("clocks-activation-navigation: OPEN returns home; RESUME keeps the timer; running clocks and laps survive");
@@ -1003,25 +1005,25 @@ static void activation_protects_alarm_draft(struct capture *capture)
 {
 	uint64_t focused;
 
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Alarms");
 	add_alarm(capture);
 	wait_label(capture, "New alarm");
 	focus_form_item(capture, 0);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_NUMERIC_0);
+	press(capture, KEY_OK);
+	press(capture, KEY_NUMERIC_0);
 	redraw(capture);
 	assert(capture->observed.editing);
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_OPEN);
 	wait_label(capture, "Return to the start without saving?");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label_absent(capture, "Return to the start without saving?");
 	assert(capture->observed.editing &&
 	       capture->observed.focused_item == 0);
-	press(capture, 1, KEY_NUMERIC_8);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_NUMERIC_8);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_OK);
 	redraw(capture);
 	focused = capture->observed.focused_item;
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_RESUME);
@@ -1032,13 +1034,13 @@ static void activation_protects_alarm_draft(struct capture *capture)
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_OPEN);
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_RESUME);
 	wait_legends(capture, "Leave", "", "Stay");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "New alarm");
 	wait_label_absent(capture, "Return to the start without saving?");
 	assert(capture->observed.time_value == INT64_C(1704096000));
 	assert(capture->observed.focused_item == focused);
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_OPEN);
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_label(capture, "World clock");
 	assert(capture->owner.alarm_count == 0 && !capture->has_request);
 	puts("clocks-activation-draft: repeated OPEN keeps one Leave/Stay decision; Stay retains the draft and Leave opens home");
@@ -1049,7 +1051,7 @@ static void activation_waits_for_alarm_reply(struct capture *capture,
 {
 	struct fplinux_ui_session_message request;
 
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Alarms");
 	add_alarm(capture);
 	wait_label(capture, "New alarm");
@@ -1072,7 +1074,7 @@ static void activation_waits_for_alarm_reply(struct capture *capture,
 		wait_label(capture, "Change not saved");
 		activate(capture, FPLINUX_UI_SESSION_ACTIVATION_OPEN);
 		wait_label(capture, "Change not saved");
-		press(capture, 1, KEY_F14);
+		press(capture, KEY_F14);
 		wait_legends(capture, "Retry", "Edit", "Cancel");
 		redraw(capture);
 		wait_label(capture, "New alarm");
@@ -1090,7 +1092,7 @@ static void activation_waits_for_alarm_reply(struct capture *capture,
 		if (changed) {
 			wait_label(capture,
 				   "Return to the start without saving?");
-			press(capture, 1, KEY_F14);
+			press(capture, KEY_F14);
 			wait_legends(capture, "Save", "Edit", "Cancel");
 			redraw(capture);
 			wait_label(capture, "Edit alarm");
@@ -1112,16 +1114,16 @@ paused_timer_edit_preserves_or_replaces_countdown(struct capture *capture)
 					      KEY_NUMERIC_0, KEY_NUMERIC_9,
 					      KEY_NUMERIC_0, KEY_NUMERIC_0 };
 
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_label(capture, "00:07:00");
 	for (unsigned int cancel = 0; cancel < 2; ++cancel) {
-		press(capture, 1, KEY_F13);
+		press(capture, KEY_F13);
 		wait_label(capture, "Edit");
-		press(capture, 1, KEY_OK);
+		press(capture, KEY_OK);
 		wait_label(capture, "Timer duration");
 		if (cancel)
-			press(capture, 1, KEY_F14);
+			press(capture, KEY_F14);
 		else
 			activate_editor_action(capture, "Done");
 		wait_label(capture, "00:07:00");
@@ -1129,8 +1131,8 @@ paused_timer_edit_preserves_or_replaces_countdown(struct capture *capture)
 		assert(capture->owner.timer.state == CLOCK_TIMER_PAUSED);
 		assert(capture->owner.timer.remaining_ms == 420123);
 	}
-	press(capture, 1, KEY_F13);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F13);
+	press(capture, KEY_OK);
 	wait_label(capture, "Timer duration");
 	enter_duration(capture, nine_minutes);
 	activate_editor_action(capture, "Done");
@@ -1138,13 +1140,13 @@ paused_timer_edit_preserves_or_replaces_countdown(struct capture *capture)
 		   "Replace the current countdown with this duration?");
 	assert(!capture->has_request &&
 	       capture->owner.timer.remaining_ms == 420123);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Timer duration");
 	activate_editor_action(capture, "Done");
 	wait_label(capture,
 		   "Replace the current countdown with this duration?");
 	wait_legends(capture, "", "Confirm", "Cancel");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_TIMER_SET);
 	assert(capture->operation.seconds == 540);
 	apply_request(capture);
@@ -1157,14 +1159,14 @@ paused_timer_edit_preserves_or_replaces_countdown(struct capture *capture)
 static void snoozed_alarm_and_disabled_draft(struct capture *capture,
 					     bool weekly)
 {
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Alarms");
 	wait_label(capture, "00:06");
 	wait_label(capture, "Alarm · 00:05:00 left");
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_label(capture, "Cancel snooze");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_ALARM_CANCEL_SNOOZE);
 	assert(capture->operation.id == 1);
 	apply_request(capture);
@@ -1172,27 +1174,27 @@ static void snoozed_alarm_and_disabled_draft(struct capture *capture,
 	assert(!capture->owner.alarms[0].snoozed);
 	assert(capture->owner.alarms[0].spec.enabled == weekly);
 	if (!weekly) {
-		press(capture, 1, KEY_OK);
+		press(capture, KEY_OK);
 		wait_label(capture, "Edit alarm");
 		focus_form_item(capture, 6);
 		wait_label(capture, "Alarm state");
 		wait_label(capture, "Disabled");
 		wait_label(capture, "Off. This alarm will not ring.");
-		press(capture, 1, KEY_OK);
-		press(capture, 1, KEY_DOWN);
-		press(capture, 1, KEY_OK);
-		press(capture, 1, KEY_F14);
+		press(capture, KEY_OK);
+		press(capture, KEY_DOWN);
+		press(capture, KEY_OK);
+		press(capture, KEY_F14);
 		wait_label(capture, "Leave without saving?");
-		press(capture, 1, KEY_F13);
+		press(capture, KEY_F13);
 		assert(!capture->owner.alarms[0].spec.enabled &&
 		       !capture->has_request);
-		press(capture, 1, KEY_OK);
+		press(capture, KEY_OK);
 		wait_label(capture, "Edit alarm");
 		focus_form_item(capture, 0);
-		press(capture, 1, KEY_OK);
-		press(capture, 1, KEY_RIGHT);
-		press(capture, 1, KEY_DOWN);
-		press(capture, 1, KEY_OK);
+		press(capture, KEY_OK);
+		press(capture, KEY_RIGHT);
+		press(capture, KEY_DOWN);
+		press(capture, KEY_OK);
 		activate_editor_action(capture, "Save");
 		expect_request(capture, CLOCK_REQUEST_ALARM_EDIT);
 		assert(!capture->operation.alarm.enabled);
@@ -1253,12 +1255,12 @@ static void prepare_confirmed_alarm(struct capture *capture)
 static void enter_alarm_hour(struct capture *capture, unsigned int digit)
 {
 	focus_form_item(capture, 0);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, digit);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, digit);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_OK);
 	redraw(capture);
 	assert(!capture->observed.editing);
 }
@@ -1275,7 +1277,7 @@ static void published_add_retries_accepted_identity(struct capture *capture)
 	};
 	uint32_t serial;
 
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Alarms");
 	add_alarm(capture);
 	wait_label(capture, "New alarm");
@@ -1291,7 +1293,7 @@ static void published_add_retries_accepted_identity(struct capture *capture)
 	capture->has_request = false;
 	wait_label(capture, "Saving not confirmed");
 	wait_label(capture, "Storage input/output error");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Edit alarm");
 	redraw(capture);
 	assert(capture->observed.time_fields == 1 &&
@@ -1339,7 +1341,7 @@ background_durable_retains_accepted_revision(struct capture *capture)
 	};
 	struct clock_model before;
 
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Alarms");
 	add_alarm(capture);
 	wait_label(capture, "New alarm");
@@ -1354,7 +1356,7 @@ background_durable_retains_accepted_revision(struct capture *capture)
 	reply_result(capture, &capture->request, &published);
 	capture->has_request = false;
 	wait_label(capture, "Saving not confirmed");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Edit alarm");
 	deliver_background_durable_snapshot(capture);
 	assert(capture->observed.time_value == INT64_C(1704092400));
@@ -1365,7 +1367,7 @@ background_durable_retains_accepted_revision(struct capture *capture)
 	assert(!memcmp(&capture->owner, &before, sizeof(before)));
 	wait_label_absent(capture, "Edit alarm");
 	wait_label(capture, "07:00");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Edit alarm");
 	enter_alarm_hour(capture, KEY_NUMERIC_8);
 	activate_editor_action(capture, "Save");
@@ -1379,13 +1381,13 @@ background_durable_retains_accepted_revision(struct capture *capture)
 	reply_result(capture, &capture->request, &published);
 	capture->has_request = false;
 	wait_label(capture, "Saving not confirmed");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Edit alarm");
 	deliver_background_durable_snapshot(capture);
 	assert(capture->observed.time_value == INT64_C(1704099600));
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Leave without saving?");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Edit alarm");
 	activate_editor_action(capture, "Save");
 	expect_request(capture, CLOCK_REQUEST_ALARM_EDIT);
@@ -1428,7 +1430,7 @@ ordinary_close_keeps_or_discards_a_failed_draft(struct capture *capture)
 {
 	int status;
 
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Alarms");
 	add_alarm(capture);
 	wait_label(capture, "New alarm");
@@ -1442,7 +1444,7 @@ ordinary_close_keeps_or_discards_a_failed_draft(struct capture *capture)
 	prepare_ordinary_close(capture);
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_OPEN);
 	wait_label(capture, "Leave without saving?");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_close_response(capture, FPLINUX_UI_SESSION_CLOSE_CANCEL);
 	wait_label(capture, "New alarm");
 	redraw(capture);
@@ -1458,11 +1460,11 @@ ordinary_close_keeps_or_discards_a_failed_draft(struct capture *capture)
 	assert(capture->operation.alarm.once_utc == INT64_C(1704096000));
 	apply_request(capture);
 	wait_label(capture, "08:00");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Edit alarm");
 	enter_alarm_hour(capture, KEY_NUMERIC_9);
 	prepare_ordinary_close(capture);
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_close_response(capture, FPLINUX_UI_SESSION_CLOSE_READY);
 	assert(waitpid(capture->application, &status, WNOHANG) == 0);
 	assert(capture->owner.alarm_count == 1 &&
@@ -1474,7 +1476,7 @@ static void close_stay_resumes_pending_alarm_retry(struct capture *capture)
 {
 	uint32_t serial;
 
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Alarms");
 	add_alarm(capture);
 	enter_alarm_hour(capture, KEY_NUMERIC_8);
@@ -1483,7 +1485,7 @@ static void close_stay_resumes_pending_alarm_retry(struct capture *capture)
 	serial = capture->request.serial;
 	assert(capture->operation.alarm.once_utc == INT64_C(1704096000));
 	prepare_ordinary_close(capture);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_close_response(capture, FPLINUX_UI_SESSION_CLOSE_CANCEL);
 	wait_label(capture, "New alarm");
 	assert(!capture->retransmissions);
@@ -1505,23 +1507,23 @@ static void timer_controls_and_snapshots_survive_directory_sync_failure(
 	uint64_t deadline;
 
 	assert(capture->storage_owner);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_label(capture, "Timer");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_TIMER_START);
 	apply_request(capture);
 	wait_legends(capture, "Options", "Pause", "Stop");
 	select_first_option(capture, "Back");
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_label(capture, "Show clock");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_label(capture, "Clock settings");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Clock face");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_SET_VIEW);
 	fail_directory_sync = true;
 	result = apply_received_request(capture);
@@ -1530,13 +1532,13 @@ static void timer_controls_and_snapshots_survive_directory_sync_failure(
 	       result.storage.error == EIO && directory_sync_failures == 1);
 	wait_label(capture, "Saving not confirmed");
 	wait_label(capture, "Storage input/output error");
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
+	press(capture, KEY_F14);
+	press(capture, KEY_F14);
 	wait_legends(capture, "", "Select", "Back");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Alarms");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Timer");
 	wait_legends(capture, "Options", "Pause", "Stop");
 	result = fplinux_session_clock_tick(capture->storage_owner,
@@ -1553,7 +1555,7 @@ static void timer_controls_and_snapshots_survive_directory_sync_failure(
 		pump(capture);
 	assert(capture->snapshots > snapshots);
 	wait_label(capture, "00:01:29");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	expect_request(capture, CLOCK_REQUEST_TIMER_STOP);
 	result = apply_received_request(capture);
 	assert(result.status == CLOCK_OK && result.applied);
@@ -1577,17 +1579,17 @@ static void saving_a_ringing_checkpoint_preserves_event_and_generation(
 	int written;
 
 	assert(capture->storage_owner);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Alarms");
 	add_alarm(capture);
 	wait_label(capture, "New alarm");
 	focus_form_item(capture, 0);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_NUMERIC_0);
-	press(capture, 1, KEY_NUMERIC_1);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_NUMERIC_0);
+	press(capture, KEY_NUMERIC_1);
+	press(capture, KEY_OK);
 	activate_editor_action(capture, "Save");
 	expect_request(capture, CLOCK_REQUEST_ALARM_ADD);
 	assert(capture->operation.alarm.once_utc == INT64_C(1704067260));
@@ -1609,7 +1611,7 @@ static void saving_a_ringing_checkpoint_preserves_event_and_generation(
 	assert(event_id == 1 &&
 	       capture->owner.active.kind == CLOCK_EVENT_ALARM);
 	assert(!capture->owner.alarms[0].spec.enabled);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Edit alarm");
 	activate_editor_action(capture, "Retry");
 	expect_request(capture, CLOCK_REQUEST_SAVE);
@@ -1639,9 +1641,9 @@ static void saving_a_ringing_checkpoint_preserves_event_and_generation(
 static void active_confirmation_keeps_original_revision(struct capture *capture,
 							bool changed)
 {
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Alarms");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Edit alarm");
 	enter_alarm_hour(capture, KEY_NUMERIC_8);
 	activate_editor_action(capture, "Save");
@@ -1661,7 +1663,7 @@ static void active_confirmation_keeps_original_revision(struct capture *capture,
 	wait_label(capture,
 		   "This alarm is ringing. Stop it and apply the change?");
 	wait_legends(capture, "", "Confirm", "Cancel");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_ALARM_EDIT);
 	assert(capture->operation.id == 1 &&
 	       capture->operation.alarm.hour == 8);
@@ -1689,10 +1691,10 @@ static void active_confirmation_keeps_original_revision(struct capture *capture,
 
 static void localized_missed_events(struct capture *capture)
 {
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_label(capture, "Show clock");
 	repeat_key(capture, KEY_DOWN, 2);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Missed alarms");
 	wait_label(capture, "Morning tea");
 	wait_label(capture, "Таймер");
@@ -1707,45 +1709,45 @@ static void repeat_schedule(struct capture *capture)
 		.visible = false,
 	};
 
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Edit alarm");
 	redraw(capture);
 	assert(capture->observed.time_fields == 1);
 	assert(capture->observed.date_fields == 1);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_UP);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_OK);
+	press(capture, KEY_UP);
+	press(capture, KEY_F14);
 	redraw(capture);
 	assert(capture->observed.time_value % 86400 == 8 * 3600 + 45 * 60);
 	repeat_key(capture, KEY_DOWN, 2);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_UP);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_OK);
+	press(capture, KEY_UP);
+	press(capture, KEY_F14);
 	redraw(capture);
 	assert(capture->observed.date_value == INT64_C(1709196300));
-	press(capture, 1, KEY_UP);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_UP);
+	press(capture, KEY_OK);
 	wait_label(capture, "Repeat");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Edit alarm");
 	focus_form_item(capture, 1);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Repeat");
 	repeat_key(capture, KEY_DOWN, 4);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Choose days");
 	wait_legends(capture, "Options", "Mark", "Back");
 	select_first_option(capture, "Done");
 	wait_label(capture, "Select at least one day.");
 	assert(!capture->has_request);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Choose days");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	repeat_key(capture, KEY_DOWN, 2);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	repeat_key(capture, KEY_DOWN, 2);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	save_frame(capture, "clocks-days");
 	select_first_option(capture, "Done");
 	wait_label(capture, "Edit alarm");
@@ -1764,19 +1766,19 @@ static void repeat_schedule(struct capture *capture)
 	assert(capture->owner.alarms[0].next_due_utc == INT64_C(1704185100));
 	wait_label(capture, "08:45");
 	wait_label(capture, "wake · Tue Thu Sat");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Edit alarm");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Choose days");
 	select_first_option(capture, "Done");
 	wait_label(capture, "Edit alarm");
 	wait_label(capture, "Tue Thu Sat");
 	focus_form_item(capture, 0);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_UP);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
+	press(capture, KEY_UP);
+	press(capture, KEY_OK);
 	assert(fplinux_ui_session_send(capture->session, &visibility));
 	pump_for(capture, 50);
 	visibility.visible = true;
@@ -1784,10 +1786,10 @@ static void repeat_schedule(struct capture *capture)
 	redraw(capture);
 	assert(capture->observed.time_value % 86400 == 9 * 3600 + 45 * 60);
 	assert(capture->owner.alarms[0].spec.hour == 8);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Leave without saving?");
 	wait_legends(capture, "Leave", "", "Stay");
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_label(capture, "08:45");
 	assert(capture->owner.alarms[0].spec.repeat_days == 0x2a);
 	assert(!capture->has_request);
@@ -1864,18 +1866,18 @@ static void idle_deadlines_follow_visible_clock_state(struct capture *capture)
 	expect_static_poll_deadline(capture);
 	snapshots = capture->snapshots;
 	repeat_key(capture, KEY_DOWN, 2);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "00:00.00");
 	wait_view_snapshot(capture, snapshots);
 	expect_static_poll_deadline(capture);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_STOPWATCH_START);
 	serial = capture->request.serial;
 	redraw(capture);
 	assert(capture->observed.poll_period_ms > 2000);
 	assert(capture->observed.poll_period_ms <= 3000);
 	callbacks = capture->observed.poll_callbacks;
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	pump_for(capture, 1200);
 	assert(capture->request.serial == serial);
 	assert(!capture->retransmissions);
@@ -1888,18 +1890,18 @@ static void idle_deadlines_follow_visible_clock_state(struct capture *capture)
 	assert(capture->observed.poll_callbacks >= callbacks + 4);
 	assert(capture->observed.poll_callbacks <= callbacks + 7);
 	assert(capture->snapshots >= snapshots + 4);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_STOPWATCH_PAUSE);
 	apply_request(capture);
 	wait_label_absent(capture, "Laps →");
 	expect_static_poll_deadline(capture);
 	snapshots = capture->snapshots;
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "World clock");
 	wait_view_snapshot(capture, snapshots);
 	snapshots = capture->snapshots;
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_label(capture, "No UTC offsets");
 	wait_view_snapshot(capture, snapshots);
 	expect_static_poll_deadline(capture);
@@ -1922,7 +1924,7 @@ static void stopwatch_hour_preserves_large_seconds(struct capture *capture)
 		&capture->observed.fraction;
 
 	repeat_key(capture, KEY_DOWN, 2);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, narrow ? "01:01:01" : "01:01:01.23");
 	redraw(capture);
 	expect_time_bounds(capture, narrow ? "01:01:01" : "01:01:01.23");
@@ -1947,12 +1949,12 @@ static void stopwatch_actions(struct capture *capture)
 		.visible = false,
 	};
 
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F14);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_label(capture, "Stopwatch");
 	wait_label(capture, "00:00.00");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_STOPWATCH_START);
 	apply_request(capture);
 	assert(clock_model_tick(&capture->owner, INT64_C(1704067223), 24000,
@@ -1971,7 +1973,7 @@ static void stopwatch_actions(struct capture *capture)
 	message.lifecycle = FPLINUX_UI_SESSION_FOREGROUND;
 	assert(fplinux_ui_session_send(capture->session, &message));
 	redraw(capture);
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	expect_request(capture, CLOCK_REQUEST_STOPWATCH_LAP);
 	pump_for(capture, 100);
 	assert(!has_label(capture, "Lap 1 · 00:02.00"));
@@ -1982,14 +1984,14 @@ static void stopwatch_actions(struct capture *capture)
 	wait_label(capture, "Lap 1 · 00:02.00");
 	wait_label(capture, "Laps →");
 	wait_legends(capture, "Lap", "Pause", "Back");
-	press(capture, 1, KEY_RIGHT);
+	press(capture, KEY_RIGHT);
 	wait_label(capture, "Laps");
 	wait_label(capture, "1  00:02.00");
 	assert(capture->owner.stopwatch.running);
 	assert(!capture->has_request);
 	assert(clock_model_tick(&capture->owner, INT64_C(1704067223), 24500,
 				NULL) == CLOCK_OK);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "00:02.50");
 	wait_label(capture, "Lap 1 · 00:02.00");
 	wait_legends(capture, "Lap", "Pause", "Back");
@@ -1997,7 +1999,7 @@ static void stopwatch_actions(struct capture *capture)
 	       capture->owner.stopwatch.lap_count == 1);
 	assert(clock_model_tick(&capture->owner, INT64_C(1704067223), 24750,
 				NULL) == CLOCK_OK);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_STOPWATCH_PAUSE);
 	apply_request(capture);
 	assert(capture->owner.stopwatch.elapsed_ms == 2750);
@@ -2005,15 +2007,15 @@ static void stopwatch_actions(struct capture *capture)
 	wait_label_absent(capture, "1/20");
 	expect_time_bounds(capture, "00:02.75");
 	save_frame(capture, "clocks-stopwatch");
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_label(capture, "Laps");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "1  00:02.00");
 	wait_label(capture, "Total 00:02.00");
 	save_frame(capture, "clocks-laps");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_legends(capture, "", "Select", "Back");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	puts("clocks-stopwatch: direct lap=2000ms; confirmed last lap; Right history keeps running; pause=2750ms");
 }
 
@@ -2024,7 +2026,7 @@ static void choose_offset(struct capture *capture, unsigned int direction,
 	wait_label(capture, "UTC offset");
 	wait_label(capture, "UTC+00:00");
 	repeat_key(capture, direction, steps);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_WORLD_ADD);
 	assert(capture->operation.offset_minutes == offset_minutes);
 }
@@ -2045,11 +2047,11 @@ static uint32_t add_offset(struct capture *capture, unsigned int direction,
 static void open_selected_offset(struct capture *capture, const char *name,
 				 const char *time, const char *date)
 {
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Time");
 	wait_label(capture, name);
 	wait_label(capture, time);
-	press(capture, 1, KEY_DOWN);
+	press(capture, KEY_DOWN);
 	wait_label(capture, date);
 }
 
@@ -2077,7 +2079,7 @@ static void world_late_acknowledgments(struct capture *capture)
 	added_id = capture->owner.world[count].id;
 	assert(capture->owner.world[count].offset_minutes == 60);
 	wait_label(capture, "Could not confirm the change. Retry?");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "World clock");
 	open_selected_offset(capture, "UTC+01:00", "01:00",
 			     "Monday, January 1");
@@ -2085,7 +2087,7 @@ static void world_late_acknowledgments(struct capture *capture)
 	select_first_option(capture, "Delete");
 	wait_label(capture, "Delete this UTC offset?");
 	wait_legends(capture, "", "Confirm", "Cancel");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_WORLD_DELETE);
 	assert(capture->operation.id == added_id);
 	retransmissions = capture->retransmissions;
@@ -2096,7 +2098,7 @@ static void world_late_acknowledgments(struct capture *capture)
 	apply_request(capture);
 	assert(capture->owner.world_count == count);
 	wait_label(capture, "Could not confirm the change. Retry?");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "World clock");
 	wait_label_absent(capture, "UTC+01:00");
 	assert(!capture->has_request);
@@ -2109,36 +2111,36 @@ static void world_edit(struct capture *capture, uint32_t id)
 	size_t count = capture->owner.world_count;
 
 	repeat_key(capture, KEY_LEFT, CLOCK_WORLD_LIMIT);
-	press(capture, 1, KEY_DOWN);
+	press(capture, KEY_DOWN);
 	open_selected_offset(capture, "UTC+05:30", "05:30",
 			     "Monday, January 1");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "UTC offset");
 	repeat_key(capture, KEY_DOWN, 4);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_WORLD_EDIT);
 	assert(capture->operation.id == id);
 	assert(capture->operation.offset_minutes == 390);
 	apply_request(capture);
 	wait_label(capture, "UTC+06:30");
-	press(capture, 1, KEY_UP);
+	press(capture, KEY_UP);
 	wait_label(capture, "06:30");
 	assert(capture->owner.world_count == count);
 	assert(capture->owner.world[1].id == id);
 	assert(capture->owner.world[1].offset_minutes == 390);
 	save_frame(capture, "clocks-offset-edited");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "UTC offset");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_F14);
 	wait_label(capture, "Time");
 	wait_label(capture, "UTC+06:30");
 	assert(!capture->has_request);
 	assert(capture->owner.world[1].offset_minutes == 390);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "UTC offset");
 	repeat_key(capture, KEY_UP, 3);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_WORLD_EDIT);
 	assert(capture->operation.id == id);
 	assert(capture->operation.offset_minutes == 345);
@@ -2149,14 +2151,14 @@ static void world_edit(struct capture *capture, uint32_t id)
 	wait_label(capture, "This UTC offset is already in your list.");
 	assert(capture->owner.world[1].id == id);
 	assert(capture->owner.world[1].offset_minutes == 390);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "UTC offset");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "Time");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "UTC offset");
 	repeat_key(capture, KEY_DOWN, 2);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_WORLD_EDIT);
 	assert(capture->operation.id == id);
 	assert(capture->operation.offset_minutes == 420);
@@ -2168,16 +2170,16 @@ static void world_edit(struct capture *capture, uint32_t id)
 	assert(capture->owner.world_count == count);
 	assert(capture->owner.world[1].id == id);
 	assert(capture->owner.world[1].offset_minutes == 420);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "UTC+07:00");
 	wait_label(capture, "Time");
 	wait_label(capture, "07:00");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "World clock");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "UTC+07:00");
 	wait_label(capture, "Time");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "World clock");
 	puts("clocks-world-edit: +05:30 to +06:30; Cancel and duplicate keep value; late +07:00 ACK keeps stable ID and order");
 }
@@ -2187,15 +2189,15 @@ static void world_view(struct capture *capture)
 	uint32_t half_hour_id;
 	size_t count;
 
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F14);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_label(capture, "World clock");
 	select_first_option(capture, "Add UTC offset");
 	wait_label(capture, "UTC offset");
 	wait_label(capture, "UTC+00:00");
 	save_frame(capture, "clocks-offset-picker");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_request(capture, CLOCK_REQUEST_WORLD_ADD);
 	assert(capture->operation.offset_minutes == 0);
 	apply_request(capture);
@@ -2203,30 +2205,30 @@ static void world_view(struct capture *capture)
 	wait_label(capture, "World clock");
 	open_selected_offset(capture, "UTC+00:00", "00:00",
 			     "Monday, January 1");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	half_hour_id = add_offset(capture, KEY_DOWN, 22, 330);
 	open_selected_offset(capture, "UTC+05:30", "05:30",
 			     "Monday, January 1");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	add_offset(capture, KEY_DOWN, 23, 345);
 	open_selected_offset(capture, "UTC+05:45", "05:45",
 			     "Monday, January 1");
 	save_frame(capture, "clocks-offset-detail");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	add_offset(capture, KEY_UP, 14, -210);
 	open_selected_offset(capture, "UTC-03:30", "20:30",
 			     "Sunday, December 31");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "20:30 · Yesterday");
 	save_frame(capture, "clocks-world");
 	add_offset(capture, KEY_UP, 48, -720);
 	open_selected_offset(capture, "UTC-12:00", "12:00",
 			     "Sunday, December 31");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	add_offset(capture, KEY_DOWN, 56, 840);
 	open_selected_offset(capture, "UTC+14:00", "14:00",
 			     "Monday, January 1");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	count = capture->owner.world_count;
 	choose_offset(capture, KEY_DOWN, 23, 345);
 	assert(clock_wire_request_apply(&capture->owner, &capture->operation) ==
@@ -2236,12 +2238,12 @@ static void world_view(struct capture *capture)
 	wait_label(capture, "This UTC offset is already in your list.");
 	assert(capture->owner.world_count == count);
 	save_frame(capture, "clocks-world-duplicate");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "UTC offset");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_legends(capture, "", "Select", "Back");
 	wait_label(capture, "Add UTC offset");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_legends(capture, "Options", "Select", "Back");
 	wait_label(capture, "World clock");
 	world_edit(capture, half_hour_id);
@@ -2253,15 +2255,15 @@ static void world_view(struct capture *capture)
 	set_world_time(capture, INT64_C(1706744700), 25000);
 	wait_label(capture, "05:30");
 	wait_label(capture, "Thursday, February 1");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "05:30 · Tomorrow");
 	save_frame(capture, "clocks-world-tomorrow");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "Time");
 	set_world_time(capture, INT64_C(1735689000), 26000);
 	wait_label(capture, "05:35");
 	wait_label(capture, "Wednesday, January 1");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, "05:35 · Tomorrow");
 	puts("clocks-world: UTC default; +05:30; +05:45; -03:30 yesterday; -12:00 and +14:00 endpoints; duplicate rejected");
 	puts("clocks-world-calendar: Jan 31 23:45 +05:45 = Feb 1 05:30; Dec 31 23:50 +05:45 = Jan 1 05:35; Tomorrow");
@@ -2269,16 +2271,16 @@ static void world_view(struct capture *capture)
 
 static void reopened_state(struct capture *capture)
 {
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, "08:45");
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F14);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_label(capture, "00:01:19");
 	wait_label(capture, "Paused");
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F14);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_label(capture, "00:02.75");
 	wait_label_absent(capture, "1/20");
 	puts("clocks-reopen: owner retains alarm, paused timer and stopwatch lap");
@@ -2299,7 +2301,7 @@ static void root_values_share_a_column(struct capture *capture, bool landscape,
 		const struct list_value_observation *row;
 
 		if (index)
-			press(capture, 1, KEY_DOWN);
+			press(capture, KEY_DOWN);
 		redraw(capture);
 		row = &capture->observed.root_values[index];
 		screen_check_list_value(row, landscape);
@@ -2315,16 +2317,16 @@ static void root_values_share_a_column(struct capture *capture, bool landscape,
 						 "clocks-root-world");
 	}
 	repeat_key(capture, KEY_UP, 3);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, russian ? "Будильники" : "Alarms");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_label(capture, russian ? "Изменить будильник" : "Edit alarm");
 	wait_legends(capture, russian ? "Сохранить" : "Save",
 		     russian ? "Изменить" : "Edit",
 		     russian ? "Отмена" : "Cancel");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	wait_label(capture, russian ? "Будильники" : "Alarms");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	puts("clocks-root-values: real glyphs and current alarm, timer, stopwatch and offset values fit; landscape shares a right column");
 }
 

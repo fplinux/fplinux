@@ -26,7 +26,7 @@ ui_host_build_application -I"$common" -I"$apidemo" \
 	"$common/native-glyph-resources.c" \
 	-Wl,--wrap=lv_label_set_text -Wl,--wrap=libintl_bindtextdomain \
 	-Wl,--wrap=lv_label_set_text_fmt -Wl,--wrap=fplinux_ui_text_set \
-	-Wl,--wrap=fplinux_language_load \
+	-Wl,--wrap=fplinux_language_load -Wl,--wrap=fplinux_language_list \
 	-Wl,--wrap=fplinux_ui_list_new -Wl,--wrap=fplinux_ui_list_new_virtual \
 	-Wl,--wrap=fplinux_ui_form_new -Wl,--wrap=fplinux_ui_alert_new \
 	-Wl,--wrap=fplinux_ui_text_box_new \

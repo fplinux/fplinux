@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 HERE = ROOT / "tests/host_tool/files"
+KEYPAD = ROOT / "tests/host_tool/gui/screens/keypad.xkb"
 BAR_HEIGHTS = {(128, 128): 32, (128, 160): 34, (176, 220): 43, (240, 320): 52, (320, 240): 41}
 
 
@@ -78,7 +79,7 @@ def run_scenario(  # noqa: PLR0913 -- process selection, display settings and di
         [
             str(files_native / "files-screens"),
             str(files_native / app),
-            str(HERE / "native/keyboard.xkb"),
+            str(KEYPAD),
             str(home / "session.sock"),
             str(home),
             str(width),
@@ -198,7 +199,7 @@ def test_files_stop_and_close_waits_for_worker_cleanup(
         [
             str(files_native / "files-screens"),
             str(files_native / "files"),
-            str(HERE / "native/keyboard.xkb"),
+            str(KEYPAD),
             str(populated_home / "session.sock"),
             str(populated_home),
             "240",
@@ -234,7 +235,7 @@ def test_files_repeated_conflict_reuses_draft_and_cancel_releases_open_protectio
         [
             str(files_native / "files-screens"),
             str(files_native / "files"),
-            str(HERE / "native/keyboard.xkb"),
+            str(KEYPAD),
             str(populated_home / "session.sock"),
             str(populated_home),
             "240",
@@ -562,7 +563,7 @@ def test_shared_picker_filters_navigates_and_returns_selection_or_cancel(
         [
             str(files_native / "files-screens"),
             str(files_native / "picker-app"),
-            str(HERE / "native/keyboard.xkb"),
+            str(KEYPAD),
             str(tmp_path / "session.sock"),
             str(tmp_path),
             "240",

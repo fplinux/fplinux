@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 SYSTEM_XKB = Path("/usr/share/X11/xkb")
 
 
-def test_packaged_rules_compile_us_and_ru_with_layout_switching(
+def test_packaged_rules_compile_the_compositor_keymap(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     """Actual package functions install a self-contained rules-based keymap.
@@ -32,24 +32,23 @@ def test_packaged_rules_compile_us_and_ru_with_layout_switching(
             shutil.copytree(SYSTEM_XKB / component, builddir / component)
         (builddir / "COPYING").write_text("Test package license input.\n")
         pkgdir = directory / "installed"
-        for package in ("fplinux-xkb", "fplinux-xkb-ru"):
-            aport = ROOT / "alpine/aports" / package
-            run_process(
-                [
-                    "sh",
-                    "-eu",
-                    "-c",
-                    'srcdir=$3; . "$1"; builddir=$2; pkgdir=$4; package',
-                    "package-xkb",
-                    str(aport / "APKBUILD"),
-                    str(builddir),
-                    str(aport),
-                    str(pkgdir),
-                ],
-                name=f"install {package} through package function",
-                timeout=10,
-                check=True,
-            )
+        aport = ROOT / "alpine/aports/fplinux-xkb"
+        run_process(
+            [
+                "sh",
+                "-eu",
+                "-c",
+                'srcdir=$3; . "$1"; builddir=$2; pkgdir=$4; package',
+                "package-xkb",
+                str(aport / "APKBUILD"),
+                str(builddir),
+                str(aport),
+                str(pkgdir),
+            ],
+            name="install the compositor keymap through its package function",
+            timeout=10,
+            check=True,
+        )
         executable = directory / "xkb-package"
         compile_c(
             executable,

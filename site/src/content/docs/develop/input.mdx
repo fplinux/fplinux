@@ -1,17 +1,17 @@
 ---
 title: Input
-description: What phone applications and keyboard layout packages can rely on from the shared input stack.
+description: The keypad events and input behavior available to phone applications.
 ---
 
 import Figure from "../../../components/Figure.astro";
 import KeypadCodes from "../../../assets/diagrams/keypad-codes.svg";
 import Key from "../../../components/Key.astro";
 
-The graphical session receives the phone keypad, keyboards and mice through Weston and libinput. Wayland applications receive input from the compositor. This page defines the Wayland input boundary and the keyboard layout package contract. See [Phone interface](/fplinux/use/session/) for user controls and [Terminal](/fplinux/use/terminal/) for shell input.
+The graphical session receives the built-in keypad through Weston and libinput. See [Phone interface](/fplinux/use/session/) for user controls and [Terminal](/fplinux/use/terminal/) for shell input.
 
-## Devices
+## Device identity
 
-The phone keypad, and [Bluetooth](/fplinux/use/bluetooth/) keyboards and mice appear as Linux evdev devices. The phone keypad has the evdev `phys` string `fplinux/keypad0` on every phone.
+The phone keypad has the evdev `phys` string `fplinux/keypad0`. The compositor exposes it on the `fplinux-keypad` Wayland seat.
 
 ## Phone keys
 
@@ -32,36 +32,22 @@ The keypad sends standard Linux input codes. `include/fplinux/fplinux-keypad.h` 
 | Power (<Key>Red</Key> key) | `KEY_POWER` |
 | Dedicated volume keys, where mapped | `KEY_VOLUMEUP`, `KEY_VOLUMEDOWN` |
 
-A code has its phone role only on the device whose `phys` string is `fplinux/keypad0`. On an external keyboard, `F13` and `F14` remain function keys. A key code alone never identifies a phone action: check the source too.
-
 Holding the power key for five seconds requests power-off even while an application holds the keypad; see [Power](/fplinux/use/power/).
 
 ## Wayland applications
 
-Graphical applications use ordinary Wayland keyboard input. The shared UI runtime in `include/fplinux/fplinux-ui.h` handles the compositor's keymap, focus changes and key releases and distinguishes phone keypad events from external keyboard events. It also supplies the multi-tap editor used by Notes and Settings. Applications must not open or grab evdev devices while the graphical session owns input.
+The UI runtime in `include/fplinux/fplinux-ui.h` delivers keypad codes and handles focus changes and releases. Its editor handles multi-tap in applications such as Notes and Settings. Applications must leave evdev ownership with the graphical session.
 
-The compositor reserves the short red-key action and <Key>Ctrl</Key>+<Key>Esc</Key> for session controls. Screen blanking and keyguard handling belong to the session, so a waking key press or a locked key must not reach an application. The [session guide](/fplinux/use/session/#home-and-applications) owns the user-facing controls.
+The compositor handles the short red-key action. Screen blanking and keyguard handling belong to the session, so a waking key press or a locked key must not reach an application. The [session guide](/fplinux/use/session/#home-and-applications) owns the user-facing controls.
 
-The session also consumes `KEY_VOLUMEUP` and `KEY_VOLUMEDOWN` from both the phone keypad and external keyboards. They change the same application-audio volume as Quick settings. Applications receive neither phase of these system keys. Pressing a key changes one level; holding repeats after 500 ms and then every 200 ms. A release, loss of input focus, keyguard or screen blanking cancels the repeat. A volume preview keeps its existing Save and Cancel behavior.
+The session also consumes `KEY_VOLUMEUP` and `KEY_VOLUMEDOWN` from the phone keypad. They change the same application-audio volume as Quick settings. Applications receive neither phase of these system keys. Pressing a key changes one level; holding repeats after 500 ms and then every 200 ms. A release, loss of input focus, keyguard or screen blanking cancels the repeat. A volume preview keeps its existing Save and Cancel behavior.
 
-The shared runtime repeats accepted navigation and text editing in Lists, Forms, TextBoxes, Alerts and Options menus. Raw text fields also participate when the application passes the received key to `fplinux_ui_text_key()`. The phone repeats only its four D-pad keys: the first step is immediate, the first repeat follows after 500 ms, and subsequent repeats follow at 200 ms intervals without acceleration or catch-up bursts. External keyboard input uses the compositor's delay, rate and XKB repeatability. A disabled compositor repeat setting disables both sources. Command activation stays a single action. Losing input focus, opening a menu or covering the current screen cancels the held repeat; returning requires a new press. Text fields keep their own Clear, held-digit and [text-mode gestures](/fplinux/use/session/#type-text).
+The shared runtime repeats accepted navigation and text editing in Lists, Forms, TextBoxes, Alerts and Options menus. Raw text fields also participate when the application passes the received key to `fplinux_ui_text_key()`. The phone repeats only its four D-pad keys: the first step is immediate, the first repeat follows after 500 ms, and subsequent repeats follow at 200 ms intervals without acceleration or catch-up bursts. Command activation stays a single action. Losing input focus, opening a menu or covering the current screen cancels the held repeat; returning requires a new press. Text fields keep their own Clear, held-digit and [text-mode gestures](/fplinux/use/session/#type-text).
 
-A Canvas selects its repeat policy with `fplinux_ui_canvas_set_key_repeat()`: `FPLINUX_UI_CANVAS_REPEAT_NONE` is the default; `FPLINUX_UI_CANVAS_REPEAT_NAVIGATION` repeats arrow keys without Ctrl or Alt; `FPLINUX_UI_CANVAS_REPEAT_KEYMAP` also allows repeatable keyboard text, as Terminal needs. A catalog uses navigation-only repetition so holding Enter cannot first open it and then launch an application. Leave repetition disabled for a physical-key tester or a drawing control that needs only the original presses and releases.
+A Canvas selects its repeat policy with `fplinux_ui_canvas_set_key_repeat()`. Use navigation repeat for D-pad movement or keep the default for controls that use individual presses and releases.
 
 Use `fplinux_ui_navigate()` to open a child page from a high-level Options command. The shared screen stack retains the originating menu's selection and scroll position. `fplinux_ui_go_back()` returns to that menu; `fplinux_ui_pop()` completes an action without reopening it. Ordinary `fplinux_ui_push()` does not create this return path, so an action's error alert returns to the application. The low-level `fplinux_ui_menu_open()` API displays one popup at a time and closes it before its callback; it does not create a page history.
 
-## Keyboard layout packages
+## Compositor keymap
 
-Keyboard layouts are XKB source files under `/usr/share/fplinux/xkb`. The `fplinux-xkb` package, part of every system, provides the US layout and the files that all layouts share.
-
-Each further layout is a separate optional APK that:
-
-- installs `symbols/<layout>` and an empty registration file `layouts/<layout>`;
-- installs no other XKB files, while retaining its required license notices;
-- depends on `fplinux-xkb`.
-
-`fplinux-xkb-ru`, which adds Russian, is the reference example.
-
-XKB allows four groups, so at most three layouts can be registered beside US. A registration name may contain only lowercase letters, digits and `_`. With more layouts or an invalid name, an application refuses to start and names the problem.
-
-The graphical session selects US and up to three registered XKB layouts named by installed input-language packages when it starts. Its clients use that compositor-provided keymap. Restart the session after adding keyboard language packages; the keypad input language can be changed in Settings without changing the interface language.
+Weston uses the base keymap supplied by `fplinux-xkb` to initialize its keyboard. Keypad text uses the installed [language definitions](/fplinux/develop/app/languages/).

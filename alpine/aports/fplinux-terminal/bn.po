@@ -125,10 +125,6 @@ msgid "Options"
 msgstr "বিকল্প"
 
 #: terminal-help.c
-msgid "Keyboard"
-msgstr "কিবোর্ড"
-
-#: terminal-help.c
 msgid "Exit"
 msgstr "বের হন"
 
@@ -158,13 +154,6 @@ msgid ""
 "Back returns to the latest output. While the shell is running, typing returns too.\n"
 "At the Bash prompt, Up/Down choose earlier commands, and Search finds one."
 msgstr "‘বিকল্প > আগের আউটপুট’ থেকে পুরোনো আউটপুট দেখুন। ওপর বা নিচ বোতামে এক লাইন, বাঁ বা ডান বোতামে এক পৃষ্ঠা সরুন। শিরোনামের ওপরের তীরের পাশের সংখ্যা সর্বশেষ আউটপুট থেকে দূরত্ব দেখায়। সংখ্যাটি শূন্য হলেও তীর বোতাম দিয়ে সরতে পারবেন।\n‘ফিরুন’ চাপলে সর্বশেষ আউটপুটে যাবেন। শেল চললে কিছু লিখলেও সেখানে ফিরবেন।\nBash-এর প্রম্পটে ওপর বা নিচ বোতামে আগের কমান্ড বাছুন। ‘খুঁজুন’ দিয়ে কমান্ড খুঁজুন।"
-
-#: terminal-help.c
-msgid ""
-"An external keyboard types directly, with its own Ctrl, Alt and Shift, Esc and Enter.\n"
-"Shift+PageUp and Shift+PageDown scroll the output.\n"
-"Ctrl+Esc returns to Home and keeps the shell running."
-msgstr "বাইরের কিবোর্ড দিয়ে সরাসরি লিখতে পারবেন। তার Ctrl, Alt, Shift, Esc ও Enter ব্যবহার করুন।\nShift+PageUp ও Shift+PageDown দিয়ে আউটপুটে ওপর-নিচে যান।\nCtrl+Esc চাপলে মূল পর্দায় ফিরবেন, শেল চলতে থাকবে।"
 
 #: terminal-help.c
 msgid ""

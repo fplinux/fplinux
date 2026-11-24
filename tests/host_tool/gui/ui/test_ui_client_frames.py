@@ -109,6 +109,7 @@ def client_frames(
             "-lm",
             "-Wl,--wrap=strdup",
             "-Wl,--wrap=fplinux_language_load",
+            "-Wl,--wrap=fplinux_language_list",
         ],
         name="link the complete UI client and test compositor",
     )
@@ -158,9 +159,7 @@ def form_boundary_frames(
                 str(output / "session.sock"),
                 str(output),
             ],
-            env={
-                "FPLINUX_TEST_FORM_KEYMAP": str(ROOT / "tests/host_tool/gui/ui/repeat-keymap.xkb")
-            },
+            env={"FPLINUX_TEST_FORM_KEYMAP": str(ROOT / "tests/host_tool/gui/screens/keypad.xkb")},
             name=f"render form boundaries at {geometry.profile}",
             timeout=15,
         )
@@ -505,7 +504,7 @@ def test_runtime_navigation_preserves_application_ownership_and_runtime_choices(
             str(client_frames),
             f"stack-{scenario}",
             str(tmp_path / "session.sock"),
-            str(ROOT / "tests/host_tool/gui/ui/repeat-keymap.xkb"),
+            str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
         ],
         name=f"exercise actual UI screen ownership and navigation: {scenario}",
         timeout=15,
@@ -522,7 +521,7 @@ def test_view_settings_lists_reopen_current_choices_and_preserve_parent_focus(
             str(client_frames),
             "view-settings",
             str(tmp_path / "session.sock"),
-            str(ROOT / "tests/host_tool/gui/ui/repeat-keymap.xkb"),
+            str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
         ],
         name="exercise runtime view settings lists and confirmed choices",
         timeout=15,
@@ -541,7 +540,7 @@ def test_wait_keeps_origin_and_shows_busy_alert_only_for_long_work(
             str(client_frames),
             f"wait-{scenario}",
             str(tmp_path / "session.sock"),
-            str(ROOT / "tests/host_tool/gui/ui/repeat-keymap.xkb"),
+            str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
         ],
         name=f"exercise actual UI wait for work: {scenario}",
         timeout=15,
@@ -1019,9 +1018,13 @@ def assert_repeat_scenario(client_frames: Path, tmp_path: Path, scenario: str) -
             str(client_frames),
             f"repeat-{scenario}",
             str(tmp_path / "session.sock"),
-            str(ROOT / "tests/host_tool/gui/ui/repeat-keymap.xkb"),
+            str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
         ],
         name=f"exercise real Wayland UI repeat: {scenario}",
+        env=os.environ
+        | {"FPLINUX_TEST_LANGUAGE_DIRECTORY": str(ROOT / "alpine/aports/fplinux-language")}
+        if scenario == "keypad-text"
+        else None,
         timeout=20 if scenario == "phone" else 10,
         check=True,
     )
@@ -1043,10 +1046,10 @@ def test_opted_in_canvas_moves_a_real_lvgl_textarea_during_one_wayland_hold(
     assert_repeat_scenario(client_frames, tmp_path, "lvgl-textarea")
 
 
-def test_canvas_navigation_policy_repeats_arrows_and_keeps_enter_and_tab_single(
+def test_canvas_navigation_policy_repeats_arrows_and_keeps_ok_and_call_single(
     client_frames: Path, tmp_path: Path
 ) -> None:
-    """Repeatable XKB Enter and Tab invoke one action while a held arrow keeps moving."""
+    """A held arrow keeps moving, while OK and the call key invoke one action."""
     assert_repeat_scenario(client_frames, tmp_path, "navigation-policy")
 
 
@@ -1079,11 +1082,11 @@ def test_raw_field_blur_during_the_initial_change_callback_revokes_pending_hold(
     assert_repeat_scenario(client_frames, tmp_path, "raw-pending-blur")
 
 
-def test_canvas_repeat_requires_opt_in_and_resolves_current_xkb_state(
+def test_runtime_ignores_other_seat_and_routes_the_same_key_from_the_keypad(
     client_frames: Path, tmp_path: Path
 ) -> None:
-    """Raw handling alone is quiet; enabled repeat observes fresh modifiers and layout."""
-    assert_repeat_scenario(client_frames, tmp_path, "keyboard")
+    """An unrelated keyboard cannot invoke commands through the client."""
+    assert_repeat_scenario(client_frames, tmp_path, "seat-filter")
 
 
 def test_phone_canvas_repeat_accepts_only_direction_keys(
@@ -1093,12 +1096,23 @@ def test_phone_canvas_repeat_accepts_only_direction_keys(
     assert_repeat_scenario(client_frames, tmp_path, "phone")
 
 
-@pytest.mark.parametrize("scenario", ["pause", "phone-pause"])
+def test_keypad_multitap_types_english_russian_and_numeric_text(
+    client_frames: Path, tmp_path: Path
+) -> None:
+    assert_repeat_scenario(client_frames, tmp_path, "keypad-text")
+
+
 def test_canvas_repeat_does_not_catch_up_after_a_blocked_application_callback(
-    client_frames: Path, tmp_path: Path, scenario: str
+    client_frames: Path, tmp_path: Path
 ) -> None:
     """A controlled pause leaves no burst of overdue key callbacks."""
-    assert_repeat_scenario(client_frames, tmp_path, scenario)
+    assert_repeat_scenario(client_frames, tmp_path, "phone-pause")
+
+
+def test_keymap_delivery_does_not_interrupt_a_keypad_hold(
+    client_frames: Path, tmp_path: Path
+) -> None:
+    assert_repeat_scenario(client_frames, tmp_path, "keymap")
 
 
 def test_raw_text_input_cancels_overdue_phone_gestures_before_synthetic_release(
@@ -1118,8 +1132,6 @@ def test_raw_text_input_cancels_overdue_phone_gestures_before_synthetic_release(
         "bounce",
         "replace",
         "disable",
-        "policy",
-        "keymap",
         "seat",
         "rate-zero",
         "home",

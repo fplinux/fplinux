@@ -89,39 +89,62 @@ wait_observation(struct capture *capture, enum apidemo_observation_kind kind,
 	}
 }
 
-static void send_press(struct capture *capture, unsigned int seat,
-		       unsigned int code)
+static void send_press(struct capture *capture, unsigned int code)
 {
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[seat], code, true);
-	fplinux_ui_frame_send_key(&capture->peer.keyboards[seat], code, false);
+	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], code, true);
+	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], code, false);
 }
 
-static void press(struct capture *capture, unsigned int seat, unsigned int code)
+static void press(struct capture *capture, unsigned int code)
 {
 	unsigned int previous = capture->peer.commits;
 
-	send_press(capture, seat, code);
+	send_press(capture, code);
 	wait_frame(capture, previous);
 }
 
-static void type_query(struct capture *capture, const char *query)
+static void tap_character(struct capture *capture, unsigned int digit,
+			  unsigned int taps)
 {
-	static const unsigned int letters[] = {
-		KEY_A, KEY_B, KEY_C, KEY_D, KEY_E, KEY_F, KEY_G, KEY_H, KEY_I,
-		KEY_J, KEY_K, KEY_L, KEY_M, KEY_N, KEY_O, KEY_P, KEY_Q, KEY_R,
-		KEY_S, KEY_T, KEY_U, KEY_V, KEY_W, KEY_X, KEY_Y, KEY_Z,
+	for (unsigned int index = 0; index < taps; ++index)
+		send_press(capture, digit);
+	/* Commit now so another character on the same key starts a new cycle. */
+	press(capture, KEY_RIGHT);
+}
+
+static void type_uppercase(struct capture *capture, const char *text)
+{
+	static const char *const letters[] = {
+		"ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ",
 	};
 
-	for (; *query; ++query) {
-		if (*query == ' ')
-			press(capture, 0, KEY_SPACE);
-		else if (*query == '_')
-			press(capture, 0, KEY_MINUS);
-		else {
-			assert(*query >= 'A' && *query <= 'Z');
-			press(capture, 0, letters[*query - 'A']);
+	press(capture, KEY_NUMERIC_POUND);
+	press(capture, KEY_NUMERIC_POUND);
+	for (; *text; ++text) {
+		unsigned int digit;
+		const char *letter = NULL;
+
+		if (*text == ' ') {
+			tap_character(capture, KEY_NUMERIC_0, 1);
+			continue;
 		}
+		if (*text == '_') {
+			/* The punctuation key cycles to underscore on tap 14. */
+			tap_character(capture, KEY_NUMERIC_1, 14);
+			continue;
+		}
+		for (digit = 0; digit < sizeof(letters) / sizeof(letters[0]);
+		     ++digit) {
+			letter = strchr(letters[digit], *text);
+			if (letter)
+				break;
+		}
+		assert(letter);
+		tap_character(capture, KEY_NUMERIC_2 + digit,
+			      (unsigned int)(letter - letters[digit]) + 1);
 	}
+	/* The retained field starts the next input in sentence case again. */
+	press(capture, KEY_NUMERIC_POUND);
 }
 
 static void redraw(struct capture *capture)
@@ -326,7 +349,7 @@ static void save_frame(struct capture *capture, const char *name)
 	save_geometry(capture, name);
 }
 
-static void start(struct capture *capture)
+static void start(struct capture *capture, const char *input_locale)
 {
 	char **arguments = capture->arguments;
 	struct fplinux_ui_session_message config = {
@@ -421,15 +444,13 @@ static void start(struct capture *capture)
 	assert(hello.type == FPLINUX_UI_SESSION_HELLO);
 	assert(!strcmp(hello.app_id, "org.fplinux.example.apidemo"));
 	strcpy(config.locale, capture->locale);
-	strcpy(config.input_locale, capture->locale);
+	strcpy(config.input_locale, input_locale);
 	assert(fplinux_ui_session_send(capture->session, &config));
 	wait_observation(capture, APIDEMO_LIST,
 			 !strcmp(capture->locale, "ru") ? "Демо API" :
 							  "API Demos");
 	wait_frame(capture, 0);
-	assert(capture->peer.keyboards[0].keyboard &&
-	       capture->peer.keyboards[1].keyboard);
-	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[0]);
+	assert(capture->peer.keyboards[1].keyboard);
 	fplinux_ui_frame_focus_keyboard(&capture->peer.keyboards[1]);
 }
 
@@ -464,21 +485,21 @@ static void search_query(struct capture *capture, const char *query,
 {
 	char results[128];
 
-	type_query(capture, query);
-	press(capture, 1, KEY_OK);
+	type_uppercase(capture, query);
+	press(capture, KEY_OK);
 	snprintf(results, sizeof(results),
 		 !strcmp(capture->locale, "ru") ? "Поиск: %s" : "Search: %s",
 		 query);
 	wait_observation(capture, APIDEMO_LIST, results);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_observation(capture, kind, title);
 }
 
 static void open_search(struct capture *capture, const char *query,
 			const char *title, enum apidemo_observation_kind kind)
 {
-	start(capture);
-	press(capture, 1, KEY_F13);
+	start(capture, "en");
+	press(capture, KEY_F13);
 	wait_observation(capture, APIDEMO_FORM,
 			 !strcmp(capture->locale, "ru") ? "Поиск" : "Search");
 	search_query(capture, query, title, kind);
@@ -489,9 +510,9 @@ static void next_demo(struct capture *capture, const char *previous_query,
 		      const char *query, const char *title,
 		      enum apidemo_observation_kind kind)
 {
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	for (size_t index = 0; index < strlen(previous_query); ++index)
-		press(capture, 0, KEY_BACKSPACE);
+		press(capture, KEY_F14);
 	search_query(capture, query, title, kind);
 }
 
@@ -499,56 +520,56 @@ static void catalogue_and_virtual(struct capture *capture)
 {
 	struct apidemo_observation selected;
 
-	start(capture);
+	start(capture, "en");
 	save_frame(capture, "apidemo-catalogue");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LIST, "Lists");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LIST, "Exclusive list");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	/* Returning preserves the category's focused example. */
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LIST, "Exclusive list");
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
+	press(capture, KEY_F14);
 	/* Search remains available after browsing the catalogue. */
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_observation(capture, APIDEMO_FORM, "Search");
-	type_query(capture, "ZZZ");
+	type_uppercase(capture, "ZZZ");
 	save_frame(capture, "apidemo-search");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LABEL, "No demo matches the search.");
 	save_frame(capture, "apidemo-no-results");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	/* A nonempty field keeps Clear; Back is the sole Options action. */
-	press(capture, 1, KEY_F13);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
+	press(capture, KEY_OK);
+	press(capture, KEY_F13);
 	wait_observation(capture, APIDEMO_FORM, "Search");
 	/* The query survived leaving and reopening the search screen. */
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LABEL, "No demo matches the search.");
 	close_and_reap(capture);
 
 	open_search(capture, "LIST", "List actions", APIDEMO_LIST);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	save_frame(capture, "apidemo-search-results");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LIST, "Exclusive list");
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F14);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LIST, "Exclusive list");
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F14);
+	press(capture, KEY_F14);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LIST, "Search: LIST");
 	close_and_reap(capture);
 
 	open_search(capture, "VIRTUAL", "Virtual list", APIDEMO_LIST);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	selected = wait_observation(capture, APIDEMO_ALERT, "Selected");
 	assert(strstr(selected.text, "Index 1: Message 999."));
 	save_frame(capture, "apidemo-virtual-selection");
@@ -564,12 +585,12 @@ static void list_steps(struct capture *capture, const char *prefix,
 
 	for (unsigned int row = 0; row < count; ++row) {
 		if (row)
-			press(capture, 1, KEY_DOWN);
+			press(capture, KEY_DOWN);
 		snprintf(name, sizeof(name), "%s-down-%02u", prefix, row);
 		save_frame(capture, name);
 	}
 	for (unsigned int row = count - 1; row-- > 0;) {
-		press(capture, 1, KEY_UP);
+		press(capture, KEY_UP);
 		snprintf(name, sizeof(name), "%s-up-%02u", prefix, row);
 		save_frame(capture, name);
 	}
@@ -577,7 +598,7 @@ static void list_steps(struct capture *capture, const char *prefix,
 
 static void list_rows(struct capture *capture)
 {
-	start(capture);
+	start(capture, "en");
 	list_steps(capture, "apidemo-rows-catalogue", 8);
 	close_and_reap(capture);
 	open_search(capture, "VIRTUAL", "Virtual list", APIDEMO_LIST);
@@ -589,12 +610,12 @@ static void list_rows(struct capture *capture)
 static void form_choice(struct capture *capture)
 {
 	open_search(capture, "FORM_APPEND_CHOICE", "Choices", APIDEMO_FORM);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LABEL, "Item 1: Large");
 	save_frame(capture, "apidemo-choice");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	close_and_reap(capture);
 	puts("apidemo: API-name search; real form choice changed to Large");
 }
@@ -609,10 +630,10 @@ static void preferences(struct capture *capture)
 
 		open_search(capture, "PREFERENCES", "Preferences",
 			    APIDEMO_FORM);
-		press(capture, 1, KEY_DOWN);
-		press(capture, 1, KEY_RIGHT);
+		press(capture, KEY_DOWN);
+		press(capture, KEY_RIGHT);
 		/* Stored may be below the viewport: its value is the save barrier. */
-		send_press(capture, 1, KEY_OK);
+		send_press(capture, KEY_OK);
 		snprintf(value, sizeof(value), "locale.count = %d", expected);
 		wait_observation(capture, APIDEMO_LABEL, value);
 		assert(fplinux_ui_session_send(capture->session, &visibility));
@@ -665,24 +686,24 @@ static void preference_round_trip(struct capture *capture)
 			"locale.format-errors = 1");
 	wait_preference(capture, "Save result", "No save attempted");
 	assert(preferences_inode(path) == original);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_RIGHT);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_RIGHT);
+	press(capture, KEY_F14);
 	close_and_reap(capture);
 	assert(preferences_inode(path) == original);
 
 	open_search(capture, "PREFERENCES", "Preferences", APIDEMO_FORM);
 	wait_preference(capture, "Stored", "locale.count = 0");
 	wait_preference(capture, "Save result", "No save attempted");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_RIGHT);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_RIGHT);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LIST, "Show number format errors");
-	press(capture, 1, KEY_UP);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_UP);
-	send_press(capture, 1, KEY_OK);
+	press(capture, KEY_UP);
+	press(capture, KEY_OK);
+	press(capture, KEY_UP);
+	send_press(capture, KEY_OK);
 	wait_preference(capture, "Stored",
 			"locale.name = \"KEPT\"\nlocale.count = 1\n"
 			"locale.format-errors = 0");
@@ -693,13 +714,13 @@ static void preference_round_trip(struct capture *capture)
 	wait_preference(capture, "Stored",
 			"locale.count = 1\nlocale.format-errors = 0");
 	wait_preference(capture, "Save result", "No save attempted");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_RIGHT);
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_RIGHT);
+	press(capture, KEY_F13);
 	redraw(capture);
 	assert(capture->frame.menu_count == 1);
 	assert(!strcmp(capture->frame.menu[0].text, "Reset error examples"));
-	send_press(capture, 1, KEY_OK);
+	send_press(capture, KEY_OK);
 	wait_preference(capture, "Stored",
 			"locale.name = \"KEPT\"\nlocale.count = 1\n"
 			"locale.format-errors = 1");
@@ -732,10 +753,10 @@ static void preference_storage_failure(struct capture *capture)
 	wait_preference(capture, "Stored", "locale.count = 0");
 	wait_preference(capture, "Save result", "No save attempted");
 	assert(access(path, F_OK) < 0 && errno == ENOENT);
-	type_query(capture, "BASE");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_RIGHT);
-	send_press(capture, 1, KEY_OK);
+	type_uppercase(capture, "BASE");
+	press(capture, KEY_DOWN);
+	press(capture, KEY_RIGHT);
+	send_press(capture, KEY_OK);
 	wait_preference(capture, "In memory", "locale.count = 1");
 	wait_preference(capture, "Stored",
 			"locale.name = \"BASE\"\nlocale.count = 1");
@@ -743,14 +764,14 @@ static void preference_storage_failure(struct capture *capture)
 	original = preferences_inode(path);
 
 	set_save_failure(failure_path, 'p');
-	press(capture, 1, KEY_UP);
-	type_query(capture, "X");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_RIGHT);
-	send_press(capture, 1, KEY_OK);
+	press(capture, KEY_UP);
+	type_uppercase(capture, "X");
+	press(capture, KEY_DOWN);
+	press(capture, KEY_RIGHT);
+	send_press(capture, KEY_OK);
 	alert = wait_observation(capture, APIDEMO_ALERT, "");
 	assert(strstr(alert.text, "Preparing preferences failed: ENOMEM"));
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	assert(fplinux_ui_session_send(capture->session, &visibility));
 	visibility.visible = true;
 	assert(fplinux_ui_session_send(capture->session, &visibility));
@@ -764,9 +785,9 @@ static void preference_storage_failure(struct capture *capture)
 			"locale.name = \"BASE\"\nlocale.count = 1");
 	wait_preference(capture, "Save result", "No save attempted");
 	set_save_failure(failure_path, 'f');
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_RIGHT);
-	send_press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_RIGHT);
+	send_press(capture, KEY_OK);
 	wait_preference(capture, "In memory", "locale.count = 2");
 	wait_preference(capture, "Stored", "locale.count = 1");
 	wait_preference(capture, "Save result",
@@ -775,7 +796,7 @@ static void preference_storage_failure(struct capture *capture)
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_OPEN);
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_RESUME);
 	assert(!strcmp(capture->right, "Close"));
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	for (int attempt = 0; attempt < 2; ++attempt) {
 		visibility.visible = false;
 		assert(fplinux_ui_session_send(capture->session, &visibility));
@@ -789,7 +810,7 @@ static void preference_storage_failure(struct capture *capture)
 		assert(capture->alerts == 1);
 	}
 	set_save_failure(failure_path, 'u');
-	send_press(capture, 1, KEY_OK);
+	send_press(capture, KEY_OK);
 	wait_preference(capture, "In memory", "locale.count = 2");
 	wait_preference(capture, "Stored", "locale.count = 2");
 	wait_preference(capture, "Save result",
@@ -797,11 +818,11 @@ static void preference_storage_failure(struct capture *capture)
 	published = preferences_inode(path);
 	assert(published != original);
 	assert(capture->alerts == 2);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	redraw(capture);
 	assert(!strcmp(capture->centre, "Retry"));
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F14);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_FORM, "Preferences");
 	wait_preference(capture, "In memory", "locale.count = 2");
 	wait_preference(capture, "Stored", "locale.count = 2");
@@ -810,7 +831,7 @@ static void preference_storage_failure(struct capture *capture)
 	redraw(capture);
 	assert(!strcmp(capture->centre, "Retry"));
 	assert(unlink(failure_path) == 0);
-	send_press(capture, 1, KEY_OK);
+	send_press(capture, KEY_OK);
 	wait_preference(capture, "In memory", "locale.count = 2");
 	wait_preference(capture, "Stored", "locale.count = 2");
 	wait_preference(capture, "Save result", "FPLINUX_STORAGE_DURABLE");
@@ -913,9 +934,9 @@ static void configure_mode(struct capture *capture, bool fullscreen, int width,
 	unsigned int previous;
 	char expected[192];
 
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	previous = capture->peer.commits;
-	send_press(capture, 1, KEY_OK);
+	send_press(capture, KEY_OK);
 	expect_mode_frame(capture, previous, fullscreen);
 	assert(capture->peer.width == width && capture->peer.height == height);
 	snprintf(expected, sizeof(expected),
@@ -955,7 +976,7 @@ static void fullscreen_canvas(struct capture *capture)
 	configure_mode(capture, false, width, geometry[index].normal_height,
 		       geometry[index].normal_content);
 	save_frame(capture, "apidemo-normal-view");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	close_and_reap(capture);
 	puts("apidemo: Canvas full screen and normal view keep content geometry and soft keys");
 }
@@ -967,20 +988,20 @@ static void frames_and_errors(struct capture *capture)
 	};
 
 	open_search(capture, "FRAME_PRESENT", "Direct drawing", APIDEMO_CANVAS);
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F14);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_CANVAS, "Interrupted painting");
 	save_frame(capture, "apidemo-frames");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	close_and_reap(capture);
 
 	open_search(capture, "TONE", "Tone", APIDEMO_FORM);
-	press(capture, 1, KEY_F13);
-	send_press(capture, 1, KEY_OK);
+	press(capture, KEY_F13);
+	send_press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LABEL, "ENOTSUP");
 	save_frame(capture, "apidemo-audio-unavailable");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	close_and_reap(capture);
 
 	open_search(capture, "PATTERNS", "Patterns", APIDEMO_FORM);
@@ -1010,12 +1031,12 @@ static const char *word(const struct capture *capture, const char *english,
 
 static void picker_capture(struct capture *capture, const char *name)
 {
-	press(capture, 1, KEY_NUMERIC_STAR);
+	press(capture, KEY_NUMERIC_STAR);
 	save_frame(capture, name);
 	assert(capture->frame.picker.width > 0);
 	expect_legends(capture, word(capture, "Insert", "Вставить"),
 		       word(capture, "Cancel", "Отмена"));
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	redraw(capture);
 	assert(capture->frame.picker.width == 0);
 }
@@ -1029,62 +1050,62 @@ static void popup_routes(struct capture *capture)
 		    word(capture, "Text editor", "Редактор текста"),
 		    APIDEMO_TEXT_BOX);
 	picker_capture(capture, "apidemo-picker-textbox");
-	type_query(capture, "A");
-	press(capture, 1, KEY_F13);
+	type_uppercase(capture, "A");
+	press(capture, KEY_F13);
 	save_frame(capture, "apidemo-text-options");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	result = wait_observation(capture, APIDEMO_ALERT,
 				  word(capture, "Text", "Текст"));
 	assert(!strcmp(result.text,
 		       word(capture, "1 character:\nA", "1 символ:\nA")));
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F14);
+	press(capture, KEY_F13);
 	/* Back has the first priority in the editor's Options. */
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	next_demo(capture, "TEXT EDITOR", "TEXT FIELDS",
 		  word(capture, "Text fields", "Поля ввода"), APIDEMO_FORM);
 	picker_capture(capture, "apidemo-picker-form-top");
 	for (unsigned int index = 0; index < 4; ++index)
-		press(capture, 1, KEY_DOWN);
+		press(capture, KEY_DOWN);
 	picker_capture(capture, "apidemo-picker-form-scrolled");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	next_demo(capture, "TEXT FIELDS", "CANVAS FIELDS",
 		  word(capture, "Canvas fields", "Поля на холсте"),
 		  APIDEMO_CANVAS);
 	picker_capture(capture, "apidemo-picker-canvas-first");
-	press(capture, 1, KEY_DOWN);
+	press(capture, KEY_DOWN);
 	picker_capture(capture, "apidemo-picker-canvas-second");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	next_demo(capture, "CANVAS FIELDS", "LINKS AND BUTTONS",
 		  word(capture, "Links and buttons", "Ссылки и кнопки"),
 		  APIDEMO_FORM);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_DOWN);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_DOWN);
 	save_frame(capture, "apidemo-image-link");
-	press(capture, 1, KEY_DOWN);
+	press(capture, KEY_DOWN);
 	save_frame(capture, "apidemo-image-button");
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	save_frame(capture, "apidemo-links-options");
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F14);
+	press(capture, KEY_OK);
 	result = wait_observation(capture, APIDEMO_ALERT,
 				  word(capture, "View", "Посмотреть"));
 	assert(!strcmp(
 		result.text,
 		word(capture, "Item 3 ran “View”.\nget_focus() = 3",
 		     "Элемент 3 выполнил «Посмотреть».\nget_focus() = 3")));
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
+	press(capture, KEY_F14);
 	next_demo(capture, "LINKS AND BUTTONS", "OPTIONS MENU WITH ICONS",
 		  word(capture, "Options menu with icons", "Меню со значками"),
 		  APIDEMO_FORM);
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	save_frame(capture, "apidemo-long-options");
 	for (unsigned int index = 0; index < 6; ++index)
-		press(capture, 1, KEY_DOWN);
+		press(capture, KEY_DOWN);
 	save_frame(capture, "apidemo-long-options-end");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	result = wait_observation(capture, APIDEMO_ALERT,
 				  word(capture, "Rename", "Переименовать"));
 	assert(!strcmp(result.text, word(capture, "The listener received id 7.",
@@ -1101,11 +1122,11 @@ static void compact_menu_layout(struct capture *capture)
 		    russian ? "Меню на холсте" : "Menu on a canvas",
 		    APIDEMO_CANVAS);
 	save_frame(capture, "apidemo-menu-before");
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	expect_legends(capture, russian ? "Выбрать" : "Select",
 		       russian ? "Назад" : "Back");
 	save_frame(capture, "apidemo-menu-open");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	expect_legends(capture, "", russian ? "Назад" : "Back");
 	save_frame(capture, "apidemo-menu-after");
 	close_and_reap(capture);
@@ -1115,36 +1136,36 @@ static void compact_menu_layout(struct capture *capture)
 static void help_returns_to_options(struct capture *capture)
 {
 	open_search(capture, "HELP COMMAND", "Help command", APIDEMO_FORM);
-	press(capture, 1, KEY_F13);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F13);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_ALERT, "Help");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	expect_legends(capture, "Select", "Back");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_ALERT, "Help");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	expect_legends(capture, "Select", "Back");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	expect_legends(capture, "", "Back");
 	close_and_reap(capture);
 
 	open_search(capture, "OPTIONS MENU WITH ICONS",
 		    "Options menu with icons", APIDEMO_FORM);
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	for (unsigned int index = 0; index < 7; ++index)
-		press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+		press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_ALERT, "Help");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	expect_legends(capture, "Select", "Back");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_ALERT, "Help");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	for (unsigned int index = 0; index < 7; ++index)
-		press(capture, 1, KEY_UP);
-	press(capture, 1, KEY_OK);
+		press(capture, KEY_UP);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_ALERT, "Save");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	expect_legends(capture, "", "Back");
 	close_and_reap(capture);
 	puts("apidemo: Help Close restores selected Options; result Close returns to its screen");
@@ -1152,20 +1173,25 @@ static void help_returns_to_options(struct capture *capture)
 
 static void russian_search(struct capture *capture)
 {
-	const unsigned int keys[] = { KEY_F1, KEY_F2, KEY_F3,
-				      KEY_F1, KEY_F4, KEY_F5 };
-
-	start(capture);
+	start(capture, "ru");
 	save_frame(capture, "apidemo-catalogue");
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_observation(capture, APIDEMO_FORM, "Поиск");
-	for (size_t index = 0; index < sizeof(keys) / sizeof(keys[0]); ++index)
-		press(capture, 0, keys[index]);
+	press(capture, KEY_NUMERIC_POUND);
+	press(capture, KEY_NUMERIC_POUND);
+	/* СПИСОК on the Russian keypad. */
+	tap_character(capture, KEY_NUMERIC_6, 2);
+	tap_character(capture, KEY_NUMERIC_5, 4);
+	tap_character(capture, KEY_NUMERIC_4, 1);
+	tap_character(capture, KEY_NUMERIC_6, 2);
+	tap_character(capture, KEY_NUMERIC_5, 3);
+	tap_character(capture, KEY_NUMERIC_4, 3);
+	press(capture, KEY_NUMERIC_POUND);
 	save_frame(capture, "apidemo-search");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LIST, "Поиск: СПИСОК");
 	save_frame(capture, "apidemo-search-results");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LIST, "Одиночный список");
 	save_frame(capture, "apidemo-russian-search");
 	close_and_reap(capture);
@@ -1238,19 +1264,19 @@ static void duration_edit(struct capture *capture)
 	open_search(capture, "APPEND_DURATION", "Dates and times",
 		    APIDEMO_FORM);
 	for (unsigned int index = 0; index < 3; index++)
-		press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_RIGHT);
-	press(capture, 1, KEY_UP);
-	press(capture, 1, KEY_OK);
+		press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
+	press(capture, KEY_RIGHT);
+	press(capture, KEY_UP);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LABEL, "Duration: 150 s");
-	press(capture, 1, KEY_F13);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
-	press(capture, 1, KEY_F13);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F13);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
+	press(capture, KEY_F13);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	values = wait_observation(capture, APIDEMO_ALERT, "Values");
 	assert(strstr(values.text, "Duration: 90 s"));
 	save_frame(capture, "apidemo-duration");
@@ -1261,10 +1287,10 @@ static void duration_edit(struct capture *capture)
 static void numeric_field_legend(struct capture *capture)
 {
 	open_search(capture, "CANVAS FIELDS", "Canvas fields", APIDEMO_CANVAS);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_F13);
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_F13);
+	press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LABEL,
 			 "Several lines, no limit: NUMERIC");
 	redraw(capture);
@@ -1275,15 +1301,14 @@ static void numeric_field_legend(struct capture *capture)
 	puts("apidemo: numeric Canvas field offers no New line command");
 }
 
-static void whole_surface_back(struct capture *capture, bool keyboard)
+static void whole_surface_back(struct capture *capture)
 {
 	open_search(capture, "WHOLE SURFACE", "", APIDEMO_CANVAS);
-	press(capture, keyboard ? 0 : 1, keyboard ? KEY_ESC : KEY_F14);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F14);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_CANVAS, "");
 	close_and_reap(capture);
-	puts(keyboard ? "apidemo: external Escape leaves Whole surface" :
-			"apidemo: phone Back leaves Whole surface");
+	puts("apidemo: phone Back leaves Whole surface");
 }
 
 static void sketch_cursor(struct capture *capture)
@@ -1293,18 +1318,18 @@ static void sketch_cursor(struct capture *capture)
 	expect_legends(capture, word(capture, "Paint", "Рисовать"),
 		       word(capture, "Back", "Назад"));
 	save_frame(capture, "apidemo-sketch-empty");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	expect_legends(capture, word(capture, "Erase", "Стереть"),
 		       word(capture, "Back", "Назад"));
 	save_frame(capture, "apidemo-sketch-painted");
-	press(capture, 1, KEY_RIGHT);
+	press(capture, KEY_RIGHT);
 	expect_legends(capture, word(capture, "Paint", "Рисовать"),
 		       word(capture, "Back", "Назад"));
 	save_frame(capture, "apidemo-sketch-neighbour");
-	press(capture, 1, KEY_LEFT);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_LEFT);
+	press(capture, KEY_OK);
 	save_frame(capture, "apidemo-sketch-erased");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	close_and_reap(capture);
 	puts("apidemo: Sketch Paint, move, return and Erase preserve the cursor frame");
 }
@@ -1315,9 +1340,9 @@ static void preview_resize(struct capture *capture, bool fullscreen)
 
 	redraw(capture);
 	assert(!strcmp(capture->left, word(capture, "Options", "Опции")));
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	previous = capture->peer.commits;
-	send_press(capture, 1, KEY_OK);
+	send_press(capture, KEY_OK);
 	expect_mode_frame(capture, previous, fullscreen);
 }
 
@@ -1329,7 +1354,7 @@ static void back_from_fullscreen(struct capture *capture)
 {
 	unsigned int previous = capture->peer.commits;
 
-	send_press(capture, 1, KEY_F14);
+	send_press(capture, KEY_F14);
 	expect_mode_frame(capture, previous, false);
 	save_frame(capture, "apidemo-preview-back");
 }
@@ -1342,9 +1367,9 @@ static void softkey_preview(struct capture *capture)
 		    APIDEMO_CANVAS);
 	save_frame(capture, "apidemo-preview-top");
 	for (int index = 0; index < 12; ++index)
-		send_press(capture, 1, KEY_DOWN);
+		send_press(capture, KEY_DOWN);
 	save_frame(capture, "apidemo-preview-end");
-	send_press(capture, 1, KEY_OK);
+	send_press(capture, KEY_OK);
 	expect_legends(capture, word(capture, "Restore", "Вернуть"),
 		       word(capture, "Back", "Назад"));
 	save_frame(capture, "apidemo-preview-changed");
@@ -1358,9 +1383,9 @@ static void softkey_preview(struct capture *capture)
 	 * Back in the integrated screen returns to the results, which show
 	 * again without a new observation; OK opens the example once more.
 	 */
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	save_frame(capture, "apidemo-preview-results");
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_CANVAS,
 			 word(capture, "Soft-key preview",
 			      "Просмотр подписей клавиш"));
@@ -1377,9 +1402,9 @@ static void move_shape(struct capture *capture, unsigned int horizontal,
 	for (int step = 0; step < horizontal_steps || step < vertical_steps;
 	     ++step) {
 		if (step < horizontal_steps)
-			send_press(capture, 1, horizontal);
+			send_press(capture, horizontal);
 		if (step < vertical_steps)
-			send_press(capture, 1, vertical);
+			send_press(capture, vertical);
 		/* An outward press at the edge may leave the frame unchanged. */
 		redraw(capture);
 	}
@@ -1473,19 +1498,19 @@ static void whole_scroll(struct capture *capture)
 	open_search(capture, "WHOLE SURFACE", "", APIDEMO_CANVAS);
 	canvas_scroll_observation(capture, "whole-scroll");
 	for (int index = 0; index < 8; ++index) {
-		send_press(capture, 1, KEY_DOWN);
+		send_press(capture, KEY_DOWN);
 		canvas_scroll_observation(capture, "whole-scroll");
 	}
 	for (int index = 0; index < 8; ++index) {
-		send_press(capture, 1, KEY_UP);
+		send_press(capture, KEY_UP);
 		canvas_scroll_observation(capture, "whole-scroll");
 	}
 	for (int index = 0; index < 2; ++index) {
-		send_press(capture, 1, KEY_RIGHT);
+		send_press(capture, KEY_RIGHT);
 		canvas_scroll_observation(capture, "whole-scroll");
 	}
 	for (int index = 0; index < 2; ++index) {
-		send_press(capture, 1, KEY_LEFT);
+		send_press(capture, KEY_LEFT);
 		canvas_scroll_observation(capture, "whole-scroll");
 	}
 	close_and_reap(capture);
@@ -1500,7 +1525,7 @@ static void reader_pages(struct capture *capture)
 		unsigned int code = direction ? KEY_LEFT : KEY_RIGHT;
 
 		for (int index = 0; index < 24; ++index) {
-			send_press(capture, 1, code);
+			send_press(capture, code);
 			canvas_scroll_observation(capture, "reader-page");
 		}
 	}
@@ -1512,22 +1537,22 @@ static void canvas_field_clear_hold(struct capture *capture)
 	uint64_t deadline;
 
 	open_search(capture, "CANVAS FIELDS", "Canvas fields", APIDEMO_CANVAS);
-	type_query(capture, "ABC");
+	type_uppercase(capture, "ABC");
 	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], KEY_F14, true);
 	deadline = fplinux_ui_frame_now_ms() + 1500;
 	while (fplinux_ui_frame_now_ms() < deadline)
 		fplinux_ui_frame_pump(&capture->peer);
 	fplinux_ui_frame_send_key(&capture->peer.keyboards[1], KEY_F14, false);
 	/* A held Clear and its release must leave the empty field open. */
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	for (int index = 0; index < 3; ++index)
-		press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_OK);
+		press(capture, KEY_DOWN);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_LABEL, "Text: “”\nEmpty: true");
-	press(capture, 1, KEY_F14);
+	press(capture, KEY_F14);
 	/* A new, separate Back press now leaves the empty field. */
-	press(capture, 1, KEY_F14);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_F14);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_CANVAS, "Canvas fields");
 	close_and_reap(capture);
 	puts("apidemo: held Clear empties Canvas field; release stays; next Back leaves");
@@ -1570,10 +1595,10 @@ static void search_from_root(struct capture *capture, const char *previous,
 	redraw(capture);
 	assert(!strcmp(capture->left, "Search"));
 	assert(!strcmp(capture->centre, "Open"));
-	press(capture, 1, KEY_F13);
+	press(capture, KEY_F13);
 	wait_observation(capture, APIDEMO_FORM, "Search");
 	for (size_t index = 0; index < strlen(previous); ++index)
-		press(capture, 0, KEY_BACKSPACE);
+		press(capture, KEY_F14);
 	search_query(capture, query, title, kind);
 }
 
@@ -1606,20 +1631,20 @@ static void activation_root_and_owned_resources(struct capture *capture)
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_OPEN);
 	assert(!memcmp(confirmation, capture->peer.pixels, bytes));
 	free(confirmation);
-	press(capture, 1, KEY_OK);
+	press(capture, KEY_OK);
 	wait_observation(capture, APIDEMO_ALERT, "Stay chosen");
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_OPEN);
 	search_from_root(capture, "CONF", "PREFERENCES", "Preferences",
 			 APIDEMO_FORM);
-	type_query(capture, "DRAFT");
-	press(capture, 1, KEY_DOWN);
-	press(capture, 1, KEY_RIGHT);
+	type_uppercase(capture, "DRAFT");
+	press(capture, KEY_DOWN);
+	press(capture, KEY_RIGHT);
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_OPEN);
 	search_from_root(capture, "PREFERENCES", "PREFERENCES", "Preferences",
 			 APIDEMO_FORM);
 	wait_preference(capture, "In memory", "locale.count = 0");
 	wait_preference(capture, "Stored", "locale.count = 0");
-	send_press(capture, 1, KEY_OK);
+	send_press(capture, KEY_OK);
 	wait_preference(capture, "In memory", "locale.count = 1");
 	wait_preference(capture, "Stored", "locale.name = \"DRAFT\"");
 	activate(capture, FPLINUX_UI_SESSION_ACTIVATION_OPEN);
@@ -1689,9 +1714,8 @@ int main(int argc, char **argv)
 		numeric_field_legend(&capture);
 		return 0;
 	}
-	if (!strcmp(argv[8], "whole-escape") ||
-	    !strcmp(argv[8], "whole-phone-back")) {
-		whole_surface_back(&capture, !strcmp(argv[8], "whole-escape"));
+	if (!strcmp(argv[8], "whole-phone-back")) {
+		whole_surface_back(&capture);
 		return 0;
 	}
 	if (!strcmp(argv[8], "canvas-clear-hold")) {

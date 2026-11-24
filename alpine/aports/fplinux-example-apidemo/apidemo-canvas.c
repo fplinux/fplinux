@@ -70,20 +70,6 @@ static const char *key_name(unsigned int code)
 		{ KEY_NUMERIC_STAR, "KEY_NUMERIC_STAR" },
 		{ KEY_NUMERIC_POUND, "KEY_NUMERIC_POUND" },
 		{ KEY_PICKUP_PHONE, "KEY_PICKUP_PHONE" },
-		{ KEY_ESC, "KEY_ESC" },
-		{ KEY_ENTER, "KEY_ENTER" },
-		{ KEY_KPENTER, "KEY_KPENTER" },
-		{ KEY_BACKSPACE, "KEY_BACKSPACE" },
-		{ KEY_DELETE, "KEY_DELETE" },
-		{ KEY_TAB, "KEY_TAB" },
-		{ KEY_SPACE, "KEY_SPACE" },
-		{ KEY_HOME, "KEY_HOME" },
-		{ KEY_END, "KEY_END" },
-		{ KEY_COMPOSE, "KEY_COMPOSE" },
-		{ KEY_LEFTSHIFT, "KEY_LEFTSHIFT" },
-		{ KEY_RIGHTSHIFT, "KEY_RIGHTSHIFT" },
-		{ KEY_LEFTCTRL, "KEY_LEFTCTRL" },
-		{ KEY_LEFTALT, "KEY_LEFTALT" },
 	};
 
 	for (size_t i = 0; i < APIDEMO_COUNT(names); i++)
@@ -123,7 +109,6 @@ static void tester_key(struct fplinux_ui *ui, struct fplinux_ui_screen *canvas,
 {
 	char code[32];
 	char state[64];
-	char source[64];
 	char text[256];
 	const char *soft =
 		fplinux_ui_is_softkey(key, true)  ? _("left soft key") :
@@ -136,7 +121,6 @@ static void tester_key(struct fplinux_ui *ui, struct fplinux_ui_screen *canvas,
 	if (!tester.label)
 		return;
 	format_code(key->code, code, sizeof(code));
-	/* time_ms measures intervals between keys of the same source. */
 	if (key->pressed) {
 		tester.pressed_ms = key->time_ms;
 		tester.pressed_code = key->code;
@@ -149,24 +133,7 @@ static void tester_key(struct fplinux_ui *ui, struct fplinux_ui_screen *canvas,
 	} else {
 		snprintf(state, sizeof(state), "%s", _("released"));
 	}
-	/*
-	 * The text is filled for presses and releases of a keyboard key.
-	 * Escape, Enter, Tab and Backspace type control characters, which no
-	 * font draws: show those by their code point.
-	 */
-	if (key->source == FPLINUX_UI_KEY_KEYBOARD && key->text[0] &&
-	    ((unsigned char)key->text[0] < 0x20 ||
-	     (unsigned char)key->text[0] == 0x7f))
-		snprintf(source, sizeof(source), "KEYBOARD U+%04X",
-			 (unsigned int)(unsigned char)key->text[0]);
-	else if (key->source == FPLINUX_UI_KEY_KEYBOARD && key->text[0])
-		snprintf(source, sizeof(source), "KEYBOARD “%s”", key->text);
-	else
-		snprintf(source, sizeof(source), "%s",
-			 key->source == FPLINUX_UI_KEY_KEYBOARD ? "KEYBOARD" :
-								  "PHONE");
-	snprintf(text, sizeof(text), "%s\n%s\n%s\n%s", code, state, source,
-		 soft);
+	snprintf(text, sizeof(text), "%s\n%s\nPHONE\n%s", code, state, soft);
 	lv_label_set_text(tester.label, text);
 }
 
@@ -234,8 +201,7 @@ static void whole_key(struct fplinux_ui *ui, struct fplinux_ui_screen *canvas,
 	(void)context;
 	if (!key->pressed || !whole.label)
 		return;
-	if (fplinux_ui_is_softkey(key, false) ||
-	    (key->source == FPLINUX_UI_KEY_KEYBOARD && key->code == KEY_ESC)) {
+	if (fplinux_ui_is_softkey(key, false)) {
 		fplinux_ui_go_back(ui);
 		return;
 	}

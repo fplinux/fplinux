@@ -253,14 +253,6 @@
     "status": "untested",
     "note": "The optional BlueALSA package provides Bluetooth audio; headset playback has not been tested."
   },
-  "bluetooth-keyboard": {
-    "status": "untested",
-    "note": "Bluetooth input support is configured; a keyboard connection has not been tested."
-  },
-  "bluetooth-mouse": {
-    "status": "untested",
-    "note": "Bluetooth input support is configured; a mouse connection has not been tested."
-  },
   "mobile-calls": {
     "stock": "unknown",
     "status": "unsupported",

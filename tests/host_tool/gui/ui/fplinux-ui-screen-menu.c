@@ -262,6 +262,15 @@ unsigned int lodepng_decode32(unsigned char **out, unsigned int *width,
 	*out = NULL;
 	return 1;
 }
+NOTHING(lodepng_state_init, LodePNGState *state)
+NOTHING(lodepng_state_cleanup, LodePNGState *state)
+unsigned int lodepng_decode(unsigned char **out, unsigned int *width,
+			    unsigned int *height, LodePNGState *state,
+			    const unsigned char *input, size_t size)
+{
+	return lodepng_decode32(out, width, height, input, size);
+}
+
 void lv_label_set_long_mode(lv_obj_t *obj, lv_label_long_mode_t mode)
 {
 	geometry(obj)->long_mode = mode;
@@ -576,10 +585,8 @@ bool fplinux_ui_text_key(struct fplinux_ui_text *field,
 			 const struct fplinux_ui_key *key)
 {
 	struct fplinux_ui_text_model_key input = {
-		.keyboard = key->source == FPLINUX_UI_KEY_KEYBOARD,
 		.code = key->code,
 		.pressed = key->pressed,
-		.text = key->text,
 	};
 
 	return fplinux_ui_text_model_key(&field->model, &input, 1000) ==
@@ -781,8 +788,7 @@ bool fplinux_ui_is_visible(const struct fplinux_ui *owner)
 
 bool fplinux_ui_is_softkey(const struct fplinux_ui_key *key, bool left)
 {
-	return key->source == FPLINUX_UI_KEY_PHONE &&
-	       key->code == (left ? KEY_F13 : KEY_F14);
+	return key->code == (left ? KEY_F13 : KEY_F14);
 }
 
 bool fplinux_ui_set_softkeys(struct fplinux_ui *owner, const char *left,
@@ -1020,7 +1026,6 @@ static const struct fplinux_ui_command back_command = {
 static void press_options(void)
 {
 	struct fplinux_ui_key key = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = KEY_F13,
 		.pressed = true,
 	};
@@ -1216,7 +1221,6 @@ static void test_only_navigated_informational_alert_close_restores_options(void)
 	struct navigation navigation = { .alert = true };
 	struct fplinux_ui_screen *list = open_list_options();
 	struct fplinux_ui_key close = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = KEY_F14,
 		.pressed = true,
 	};
@@ -1625,7 +1629,6 @@ static void test_header_status_without_title_and_allocation_failures(void)
 static void press(unsigned int code)
 {
 	struct fplinux_ui_key key = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = code,
 		.pressed = true,
 	};
@@ -2091,7 +2094,6 @@ static void test_text_box_cancels_picker_without_replacing_the_note(void)
 	struct fplinux_ui_screen *box =
 		fplinux_ui_text_box_new(&ui, "Note", "hello", 0);
 	struct fplinux_ui_key symbols = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = KEY_NUMERIC_STAR,
 		.pressed = true,
 	};
@@ -2121,7 +2123,6 @@ static void test_hidden_text_box_stops_clear_repeat(void)
 	struct fplinux_ui_screen *box =
 		fplinux_ui_text_box_new(&ui, "Note", "abcdef", 0);
 	struct fplinux_ui_key clear = {
-		.source = FPLINUX_UI_KEY_PHONE,
 		.code = KEY_F14,
 		.pressed = true,
 	};

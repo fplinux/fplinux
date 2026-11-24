@@ -607,11 +607,8 @@ bool fplinux_ui_text_key(struct fplinux_ui_text *field,
 			 const struct fplinux_ui_key *key)
 {
 	struct fplinux_ui_text_model_key input = {
-		.keyboard = key->source == FPLINUX_UI_KEY_KEYBOARD,
 		.code = key->code,
 		.pressed = key->pressed,
-		.shortcut = key->control || key->alt,
-		.text = key->text,
 	};
 	enum fplinux_ui_text_model_result result = fplinux_ui_text_model_key(
 		&field->model, &input, fplinux_ui_now_ms());
@@ -721,11 +718,8 @@ bool fplinux_ui_text_is_picker_open(const struct fplinux_ui_text *field)
 	return field->model.input.picker_open;
 }
 
-void fplinux_ui_text_cancel_input(struct fplinux_ui *ui,
-				  enum fplinux_ui_key_source source)
+void fplinux_ui_text_cancel_input(struct fplinux_ui *ui)
 {
-	if (source != FPLINUX_UI_KEY_PHONE)
-		return;
 	for (struct fplinux_ui_text *field = fields; field;
 	     field = field->next) {
 		if (field->ui != ui)

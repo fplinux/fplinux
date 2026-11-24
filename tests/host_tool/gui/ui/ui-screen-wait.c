@@ -347,8 +347,8 @@ static void pump_for(struct wait_check *check, unsigned int milliseconds)
 
 static void press(struct wait_check *check, unsigned int code)
 {
-	fplinux_ui_frame_send_key(&check->peer->keyboards[0], code, true);
-	fplinux_ui_frame_send_key(&check->peer->keyboards[0], code, false);
+	fplinux_ui_frame_send_key(&check->peer->keyboards[1], code, true);
+	fplinux_ui_frame_send_key(&check->peer->keyboards[1], code, false);
 	pump_for(check, 30);
 }
 
@@ -415,14 +415,14 @@ static void check_cancel(struct wait_check *check)
 
 	/* Before the alert: Back cancels and the origin ignores other keys. */
 	press(check, KEY_DOWN);
-	press(check, KEY_ENTER);
-	press(check, KEY_ESC);
+	press(check, KEY_OK);
+	press(check, KEY_F14);
 	state = wait_command(check, 'Q');
 	assert(state.cancels == 1 && state.current == CURRENT_ORIGIN);
 	assert(!state.origin_commands && !state.origin_moves);
 	state = wait_visible(check, true);
 	assert(!check->right[0]);
-	press(check, KEY_ESC);
+	press(check, KEY_F14);
 	state = wait_command(check, 'S');
 	state = wait_dones(check, 1);
 	assert(state.cancels == 1 && state.current == CURRENT_ORIGIN);
@@ -433,7 +433,7 @@ static void check_cancel(struct wait_check *check)
 	state = wait_command(check, 'B');
 	state = wait_visible(check, true);
 	assert(!strcmp(check->right, "Cancel"));
-	press(check, KEY_ESC);
+	press(check, KEY_F14);
 	state = wait_command(check, 'Q');
 	assert(state.cancels == 2 && state.waiting_visible &&
 	       state.current == CURRENT_ALERT && !check->right[0]);
@@ -443,7 +443,7 @@ static void check_cancel(struct wait_check *check)
 
 	/* Without a cancel callback Back is ignored as well. */
 	state = wait_command(check, 'N');
-	press(check, KEY_ESC);
+	press(check, KEY_F14);
 	state = wait_command(check, 'Q');
 	assert(state.cancels == 2 && state.current == CURRENT_ORIGIN);
 	state = wait_command(check, 'S');
@@ -464,7 +464,7 @@ static void check_question(struct wait_check *check)
 	state = wait_command(check, 'Q');
 	assert(state.current == CURRENT_QUESTION && !state.dones);
 	assert(!state.waiting_frames);
-	press(check, KEY_ESC);
+	press(check, KEY_F14);
 	state = wait_dones(check, 1);
 	assert(state.answers == 1 && state.current == CURRENT_RESULT);
 	assert(!state.waiting_frames && !state.cancels);
@@ -478,7 +478,7 @@ static void check_question(struct wait_check *check)
 	pump_for(check, 700);
 	state = wait_command(check, 'Q');
 	assert(state.current == CURRENT_QUESTION && state.dones == 1);
-	press(check, KEY_ESC);
+	press(check, KEY_F14);
 	state = wait_dones(check, 2);
 	assert(state.answers == 2 && state.current == CURRENT_RESULT &&
 	       !state.waiting_visible && !state.cancels);
@@ -503,7 +503,7 @@ static void check_legends(struct wait_check *check)
 	assert(state.current == CURRENT_ORIGIN && check->softkeys == softkeys);
 	state = wait_command(check, 'D');
 	assert(state.current == CURRENT_QUESTION);
-	press(check, KEY_ESC);
+	press(check, KEY_F14);
 	state = wait_command(check, 'Q');
 	assert(state.answers == 1 && state.current == CURRENT_ORIGIN);
 	assert(!strcmp(check->left, "Mark") && !strcmp(check->right, "Back"));
@@ -517,7 +517,7 @@ static void check_legends(struct wait_check *check)
 	assert(!strcmp(check->left, "Mark"));
 	state = wait_command(check, 'P');
 	assert(state.current == CURRENT_QUESTION);
-	press(check, KEY_ESC);
+	press(check, KEY_F14);
 	state = wait_command(check, 'Q');
 	assert(state.answers == 2 && state.current == CURRENT_ORIGIN);
 	assert(!strcmp(check->left, "Mark") && !strcmp(check->right, "Back"));
@@ -537,7 +537,7 @@ void fplinux_ui_test_wait_check(struct fplinux_ui_frame_peer *peer, int session,
 	struct wait_state state = wait_command(&check, 'I');
 
 	assert(state.current == CURRENT_ORIGIN);
-	fplinux_ui_frame_focus_keyboard(&peer->keyboards[0]);
+	fplinux_ui_frame_focus_keyboard(&peer->keyboards[1]);
 	if (!strcmp(scenario, "wait-fast"))
 		check_fast(&check);
 	else if (!strcmp(scenario, "wait-slow"))
