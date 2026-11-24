@@ -171,26 +171,12 @@ class SourceInventoryTests:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Application owners and registered shared code receive the same checks."""
-        recipes = (
-            "alpine/aports/fplinux-ui/APKBUILD",
-            "alpine/aports/fplinux-notes/APKBUILD",
-            "alpine/aports/demo-app/APKBUILD",
-        )
-        package_sources = (
-            "alpine/aports/fplinux-ui/app.c",
-            "alpine/aports/fplinux-notes/app.c",
-            "alpine/aports/demo-app/app.c",
-        )
-        shared_sources = (
-            "lib/fplinux/fplinux-ui-session.c",
-            "lib/fplinux/fplinux-ui-profile.c",
-            "lib/fplinux-shared/fplinux-desktop-entry.c",
-            "lib/fplinux/fplinux-language.c",
-            "lib/fplinux-shared/fplinux-keypad-light.c",
-            "lib/fplinux-shared/fplinux-cli.c",
-        )
+        recipe = "alpine/aports/demo-app/APKBUILD"
+        app = "alpine/aports/demo-app/app.c"
+        shared = "lib/fplinux-shared/used.c"
+        unregistered = "lib/fplinux-shared/unregistered.c"
         files = []
-        for relative in (*recipes, *package_sources, *shared_sources):
+        for relative in (recipe, app, shared, unregistered):
             path = tmp_path / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("# recipe\n" if path.name == "APKBUILD" else "int example;\n")
@@ -198,35 +184,14 @@ class SourceInventoryTests:
         monkeypatch.setattr(source_check, "ROOT", tmp_path)
         monkeypatch.setattr(userspace_c, "ROOT", tmp_path)
         monkeypatch.setattr(userspace_c, "discover_targets", lambda: ())
-        monkeypatch.setattr(registration, "SHARED_APORT_SOURCE_PATHS", frozenset(shared_sources))
+        monkeypatch.setattr(registration, "SHARED_APORT_SOURCE_PATHS", frozenset({shared}))
 
-        assert source_check.alpine_apkbuilds(files) == [
-            "alpine/aports/fplinux-ui/APKBUILD",
-            "alpine/aports/fplinux-notes/APKBUILD",
-            "alpine/aports/demo-app/APKBUILD",
-        ]
+        assert source_check.alpine_apkbuilds(files) == [recipe]
         assert userspace_c.userspace_c_sources(files) == [
-            ("alpine/aports/demo-app/app.c", False),
-            ("alpine/aports/fplinux-notes/app.c", False),
-            ("alpine/aports/fplinux-ui/app.c", False),
-            ("lib/fplinux-shared/fplinux-cli.c", False),
-            ("lib/fplinux-shared/fplinux-desktop-entry.c", False),
-            ("lib/fplinux-shared/fplinux-keypad-light.c", False),
-            ("lib/fplinux/fplinux-language.c", False),
-            ("lib/fplinux/fplinux-ui-profile.c", False),
-            ("lib/fplinux/fplinux-ui-session.c", False),
+            (app, False),
+            (shared, False),
         ]
-        assert userspace_c.project_c_format_sources(files) == [
-            "alpine/aports/demo-app/app.c",
-            "alpine/aports/fplinux-notes/app.c",
-            "alpine/aports/fplinux-ui/app.c",
-            "lib/fplinux-shared/fplinux-cli.c",
-            "lib/fplinux-shared/fplinux-desktop-entry.c",
-            "lib/fplinux-shared/fplinux-keypad-light.c",
-            "lib/fplinux/fplinux-language.c",
-            "lib/fplinux/fplinux-ui-profile.c",
-            "lib/fplinux/fplinux-ui-session.c",
-        ]
+        assert userspace_c.project_c_format_sources(files) == [app, shared]
 
     def test_boot_and_shared_driver_c_use_the_project_format_contract(self) -> None:
         """U-Boot, loader ports and shared drivers use the project C style."""

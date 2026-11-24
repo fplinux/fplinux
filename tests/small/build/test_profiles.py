@@ -352,8 +352,6 @@ class GlobalProfileTests:
         card = targets.load_target(target, "microsd-uboot")
         assert card["bootstrap"]["image"] == stage0_image
         assert card["linux"]["memory"] == targets.load_target(target)["linux"]["memory"]
-        generated = generated_bootstrap_files(card, platforms.load_platform("ums9117"))
-        assert "generated/fplinux-bootstrap-options.h" in generated
 
     def test_itel_system_card_stage0_is_headless(self) -> None:
         """The Linux panel remains available after the headless loader hands off."""

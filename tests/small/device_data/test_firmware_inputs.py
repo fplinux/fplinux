@@ -85,12 +85,7 @@ def firmware_generation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Firm
 class FirmwareInputTests:
     """Keep optional groups, build identity, and their consumers explicit."""
 
-    @pytest.mark.parametrize(
-        "case",
-        ["source directories", "escaping destinations", "duplicate destinations", "zero sizes"],
-        ids=["source-directory", "escaping-destination", "duplicate-destination", "zero-size"],
-    )
-    def test_firmware_schema_accepts_safe_records_and_rejects_bad_paths(self, case: str) -> None:
+    def test_firmware_schema_preserves_a_safe_record(self) -> None:
         """Each group declaration names one source and one firmware destination."""
         contents = b"firmware"
         digest = hashlib.sha256(contents).hexdigest()
@@ -109,19 +104,41 @@ class FirmwareInputTests:
                 }
             ]
         )
-        invalid_cases = {
-            "source directories": [
-                _declaration("private/controller.bin", "chip/controller.bin", 8)
-            ],
-            "escaping destinations": [_declaration("controller.bin", "../controller.bin", 8)],
-            "duplicate destinations": [
-                _declaration("controller.bin", "chip/controller.bin", 8),
-                _declaration("other.bin", "chip/controller.bin", 8),
-            ],
-            "zero sizes": [_declaration("controller.bin", "chip/controller.bin", 0)],
-        }
-        with pytest.raises(SystemExit):
-            values.firmware_array(invalid_cases[case], "target bluetooth firmware")
+
+    @pytest.mark.parametrize(
+        ("records", "reason"),
+        [
+            pytest.param(
+                [_declaration("private/controller.bin", "chip/controller.bin", 8)],
+                "source must be a filename without directories",
+                id="source-directory",
+            ),
+            pytest.param(
+                [_declaration("controller.bin", "../controller.bin", 8)],
+                "destination must be a normalized relative path",
+                id="escaping-destination",
+            ),
+            pytest.param(
+                [
+                    _declaration("controller.bin", "chip/controller.bin", 8),
+                    _declaration("other.bin", "chip/controller.bin", 8),
+                ],
+                "must not contain duplicate destinations",
+                id="duplicate-destination",
+            ),
+            pytest.param(
+                [_declaration("controller.bin", "chip/controller.bin", 0)],
+                r"size must be an integer in 1\.\.4294967295",
+                id="zero-size",
+            ),
+        ],
+    )
+    def test_firmware_schema_rejects_invalid_records(
+        self, records: list[dict[str, object]], reason: str
+    ) -> None:
+        """Reject each invalid field with its own diagnostic."""
+        with pytest.raises(SystemExit, match=reason):
+            values.firmware_array(records, "target bluetooth firmware")
 
     def test_absent_groups_are_independent_and_partial_group_names_its_error(
         self, firmware_generation: FirmwareInputs
