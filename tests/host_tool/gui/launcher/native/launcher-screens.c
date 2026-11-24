@@ -710,7 +710,56 @@ home_active(struct capture *capture,
 	active_frame(capture, &active);
 }
 
-static void home_standby(struct capture *capture, bool installed)
+static void home_clock_deadlines(struct capture *capture, bool check_lifecycle)
+{
+	struct fplinux_ui_session_clock_presentation presentation = {
+		.missed_total = 3,
+	};
+	bool russian = !strcmp(capture->locale, "ru");
+	struct fplinux_ui_session_message visibility = {
+		.type = FPLINUX_UI_SESSION_VISIBILITY,
+	};
+	uint64_t deadline;
+	unsigned int callbacks;
+
+	presentation.snooze_deadline_ms = fplinux_ui_frame_now_ms() + 9000;
+	presentation.timer_deadline_ms = fplinux_ui_frame_now_ms() + 9000;
+	home_active(capture, &presentation);
+	wait_label_prefix(capture, russian ? "Отложен 00:09" : "Snooze 00:09");
+	wait_label(capture, russian ? "Таймер: 00:09" : "Timer: 00:09");
+	assert(capture->observed.clock_period_ms <= 1000);
+	if (!check_lifecycle)
+		return;
+
+	callbacks = capture->observed.clock_callbacks;
+	wait_label(capture, russian ? "Таймер: 00:08" : "Timer: 00:08");
+	assert(capture->observed.clock_callbacks > callbacks);
+	assert(capture->observed.clock_period_ms <= 1000);
+	save_observation(capture, "launcher-home-countdown");
+	assert(fplinux_ui_session_send(capture->session, &visibility));
+	deadline = fplinux_ui_frame_now_ms() + 3000;
+	while (!capture->observed.clock_paused &&
+	       fplinux_ui_frame_now_ms() < deadline)
+		pump(capture);
+	assert(capture->observed.clock_paused);
+	callbacks = capture->observed.clock_callbacks;
+	deadline = fplinux_ui_frame_now_ms() + 1200;
+	while (fplinux_ui_frame_now_ms() < deadline)
+		pump(capture);
+	assert(capture->observed.clock_callbacks == callbacks);
+	assert(capture->observed.animations == 0);
+	visibility.visible = true;
+	assert(fplinux_ui_session_send(capture->session, &visibility));
+	deadline = fplinux_ui_frame_now_ms() + 3000;
+	while (capture->observed.clock_paused &&
+	       fplinux_ui_frame_now_ms() < deadline)
+		pump(capture);
+	assert(!capture->observed.clock_paused);
+	assert(capture->observed.clock_period_ms <= 1000);
+	puts("launcher-home: countdown ticks and pauses while hidden");
+}
+
+static void home_standby(struct capture *capture, const char *clock_mode)
 {
 	struct fplinux_ui_session_clock_presentation presentation = {
 		.alarm_utc = 1793086200,
@@ -719,12 +768,7 @@ static void home_standby(struct capture *capture, bool installed)
 		.missed_total = 3,
 	};
 	bool russian = !strcmp(capture->locale, "ru");
-	const char *timer = russian ? "Таймер: 00:08" : "Timer: 00:08";
-	struct fplinux_ui_session_message visibility = {
-		.type = FPLINUX_UI_SESSION_VISIBILITY,
-	};
-	uint64_t deadline;
-	unsigned int callbacks;
+	bool installed = strcmp(clock_mode, "absent") != 0;
 
 	wait_label(capture, "07:00");
 	save_observation(capture, "launcher-home-idle");
@@ -749,39 +793,7 @@ static void home_standby(struct capture *capture, bool installed)
 			capture->observed.line_objects_count);
 	assert(capture->observed.lines == 3);
 	assert(capture->observed.clock_period_ms == 1000);
-	presentation.analog = false;
-	presentation.alarm_utc = 0;
-	presentation.snooze_deadline_ms = fplinux_ui_frame_now_ms() + 9000;
-	presentation.timer_remaining_ms = 0;
-	presentation.timer_deadline_ms = fplinux_ui_frame_now_ms() + 9000;
-	home_active(capture, &presentation);
-	wait_label_prefix(capture, russian ? "Отложен 00:09" : "Snooze 00:09");
-	wait_label(capture, russian ? "Таймер: 00:09" : "Timer: 00:09");
-	callbacks = capture->observed.clock_callbacks;
-	wait_label(capture, timer);
-	assert(capture->observed.clock_callbacks > callbacks);
-	assert(capture->observed.clock_period_ms <= 1000);
-	save_observation(capture, "launcher-home-countdown");
-	assert(fplinux_ui_session_send(capture->session, &visibility));
-	deadline = fplinux_ui_frame_now_ms() + 3000;
-	while (!capture->observed.clock_paused &&
-	       fplinux_ui_frame_now_ms() < deadline)
-		pump(capture);
-	assert(capture->observed.clock_paused);
-	callbacks = capture->observed.clock_callbacks;
-	deadline = fplinux_ui_frame_now_ms() + 1200;
-	while (fplinux_ui_frame_now_ms() < deadline)
-		pump(capture);
-	assert(capture->observed.clock_callbacks == callbacks);
-	assert(capture->observed.animations == 0);
-	visibility.visible = true;
-	assert(fplinux_ui_session_send(capture->session, &visibility));
-	deadline = fplinux_ui_frame_now_ms() + 3000;
-	while (capture->observed.clock_paused &&
-	       fplinux_ui_frame_now_ms() < deadline)
-		pump(capture);
-	assert(!capture->observed.clock_paused);
-	assert(capture->observed.clock_period_ms <= 1000);
+	home_clock_deadlines(capture, !strcmp(clock_mode, "clock-lifecycle"));
 	presentation = (struct fplinux_ui_session_clock_presentation){ 0 };
 	home_active(capture, &presentation);
 	assert(capture->observed.clock_period_ms == 60000);
@@ -798,7 +810,7 @@ static void home_standby(struct capture *capture, bool installed)
 		redraw(capture);
 		assert(!capture->has_request);
 	}
-	puts("launcher-home: simultaneous events; local countdown; hidden timer paused; installed Clock launch");
+	puts("launcher-home: simultaneous events and Clock shortcut checked");
 }
 
 static void select_key(struct capture *capture, unsigned int key, int index)
@@ -2162,8 +2174,9 @@ int main(int argc, char **argv)
 	} else if (!strcmp(capture.scenario, "home")) {
 		assert(argc == 14);
 		assert(!strcmp(argv[13], "installed") ||
-		       !strcmp(argv[13], "absent"));
-		home_standby(&capture, !strcmp(argv[13], "installed"));
+		       !strcmp(argv[13], "absent") ||
+		       !strcmp(argv[13], "clock-lifecycle"));
+		home_standby(&capture, argv[13]);
 	} else if (!strcmp(capture.scenario, "grid")) {
 		save_observation(&capture, "launcher-grid-fit");
 	} else if (!strcmp(capture.scenario, "marquee")) {

@@ -33,6 +33,7 @@ from tests.process import run_process
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from typing import Literal
 
 SCREENS = ROOT / "tests/host_tool/gui/launcher/native"
 
@@ -387,10 +388,10 @@ def capture_standby(  # noqa: PLR0913 -- independent native boundary inputs.
     *,
     theme: str,
     locale: str,
-    clock_installed: bool,
+    clock: Literal["installed", "absent", "clock-lifecycle"],
 ) -> None:
     applications, icons = catalogue
-    assert (applications / "org.fplinux.clock.desktop").is_file() == clock_installed
+    assert (applications / "org.fplinux.clock.desktop").is_file() == (clock != "absent")
     result = run_process(
         [
             str(launcher_native / "launcher-screens"),
@@ -405,7 +406,7 @@ def capture_standby(  # noqa: PLR0913 -- independent native boundary inputs.
             "1",
             "home",
             locale,
-            "installed" if clock_installed else "absent",
+            clock,
         ],
         name=f"actual Launcher standby at {screen} in {theme}/{locale}",
         env={
@@ -415,12 +416,11 @@ def capture_standby(  # noqa: PLR0913 -- independent native boundary inputs.
         timeout=30,
     )
     (directory / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
-    clock = "installed" if clock_installed else "absent"
     retain_capture(directory, f"launcher-home-{screen[0]}x{screen[1]}-{theme}-{locale}-{clock}")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (
-        "launcher-home: simultaneous events; local countdown; hidden timer paused" in result.stdout
-    )
+    assert "launcher-home: simultaneous events and Clock shortcut checked" in result.stdout
+    if clock == "clock-lifecycle":
+        assert "launcher-home: countdown ticks and pauses while hidden" in result.stdout
 
 
 @pytest.fixture(scope="module")
@@ -441,7 +441,7 @@ def home_with_clock_capture(
             screen,
             theme=theme,
             locale=locale,
-            clock_installed=True,
+            clock="installed",
         )
         return directory
 
@@ -458,7 +458,7 @@ def test_actual_home_shows_simultaneous_events_and_selected_clock(
     theme: str,
     locale: str,
 ) -> None:
-    """Home keeps all events, ticks local deadlines and launches the installed Clock."""
+    """Home fits simultaneous localized events and launches the installed Clock."""
     capture = home_with_clock_capture(screen, theme, locale)
     idle = observed_frame(capture, "launcher-home-idle")
     events = observed_frame(capture, "launcher-home-events")
@@ -573,6 +573,22 @@ def test_actual_home_clocks_use_brand_for_colon_and_second_hand(
     assert max(abs(x - width // 2) for x, _ in brand) <= 3
 
 
+def test_home_countdown_ticks_pauses_while_hidden_and_resumes(
+    launcher_native: Path, launcher_catalogue: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """The native peer observes deadline updates, visibility changes and Clock launch."""
+    install_clock_entry(launcher_catalogue[0])
+    capture_standby(
+        launcher_native,
+        launcher_catalogue,
+        tmp_path,
+        (128, 128),
+        theme="light",
+        locale="en",
+        clock="clock-lifecycle",
+    )
+
+
 def test_home_without_installed_clock_has_no_dead_shortcut(
     launcher_native: Path, launcher_catalogue: tuple[Path, Path], tmp_path: Path
 ) -> None:
@@ -584,7 +600,7 @@ def test_home_without_installed_clock_has_no_dead_shortcut(
         (128, 128),
         theme="light",
         locale="en",
-        clock_installed=False,
+        clock="absent",
     )
     labels = observed_frame(tmp_path, "launcher-home-idle")["labels"]
     assert "Clock" not in [label["text"] for label in labels]
@@ -1029,7 +1045,8 @@ def test_actual_lock_clock_date_and_hints_keep_their_areas(
     assert hint_top + hint_height == body_bottom - gap
     for state, item in (("help", hint), ("armed", armed)):
         item_width, item_height = item["text_size"]
-        assert item_width <= hint_width and item_height <= hint_height
+        assert item_width <= hint_width
+        assert item_height <= hint_height
         columns = range(hint_left, hint_left + hint_width)
         painted = ink_rows(
             frames[state], width, columns, hint_top + hint_height, colours["background"]
@@ -1087,7 +1104,8 @@ def test_actual_lock_clock_date_and_hints_keep_their_areas(
     frame = frames["analog-idle"]
     dial = measure_dial(frame, width, body_top, colours["background"], colours["second"])
     analog_date_top = label("analog-idle", date_text)["bounds"][1]
-    assert dial.centre_x2 == width and dial.bottom < analog_date_top
+    assert dial.centre_x2 == width
+    assert dial.bottom < analog_date_top
     assert_hands_pivot_on_centre(frame, width, dial, colours["ink"])
 
 
