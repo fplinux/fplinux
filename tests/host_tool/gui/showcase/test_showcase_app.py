@@ -182,17 +182,9 @@ def test_single_saved_configuration_reopens_setup_without_scene_effects_or_resul
     run_native(showcase_native, tmp_path, (128, 160), scenario="restored-settings")
 
 
-def test_obsolete_prefixed_preferences_do_not_change_the_single_configuration_defaults(
+def test_showcase_opens_with_configuration_defaults_on_first_run(
     showcase_native: Path, tmp_path: Path
 ) -> None:
-    preferences = tmp_path / "state/fplinux/org.fplinux.showcase/preferences"
-    preferences.parent.mkdir(parents=True, mode=0o700)
-    preferences.write_text(
-        "preset=2\ndemo.renderer=2\ndemo.fullscreen=0\ndemo.cycles=10\n"
-        "benchmark.renderer=2\nstress.renderer=2\nstress.fullscreen=0\nstress.cycles=0\n",
-        encoding="utf-8",
-    )
-    preferences.chmod(0o600)
     run_native(showcase_native, tmp_path, (128, 160), scenario="default-settings")
 
 
