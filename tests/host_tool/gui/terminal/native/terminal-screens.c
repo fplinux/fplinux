@@ -311,12 +311,12 @@ static void save(struct fplinux_ui_frame_peer *peer, int observer,
 	printf("%s: %dx%d\n", name, peer->width, peer->height);
 }
 
-static void capture_symbols(struct fplinux_ui_frame_peer *peer, int session,
-			    int observer, int control, const char *directory)
+static void check_symbols_input(struct fplinux_ui_frame_peer *peer, int session,
+				int observer, int control)
 {
 	press(peer, observer, KEY_NUMERIC_STAR);
 	wait_legends(peer, session, "", "Insert", "Cancel");
-	save(peer, observer, directory, "terminal-symbols-star");
+	wait_frame(peer, observer);
 	press(peer, observer, KEY_F14);
 	wait_legends(peer, session, "Options", "Enter", "Clear");
 	press(peer, observer, KEY_F13);
@@ -324,7 +324,7 @@ static void capture_symbols(struct fplinux_ui_frame_peer *peer, int session,
 	press(peer, observer, KEY_DOWN);
 	press(peer, observer, KEY_OK);
 	wait_legends(peer, session, "", "Insert", "Cancel");
-	save(peer, observer, directory, "terminal-symbols-menu");
+	wait_frame(peer, observer);
 	press(peer, observer, KEY_OK);
 	wait_shell(peer, control, '.');
 	wait_legends(peer, session, "Options", "Enter", "Clear");
@@ -771,10 +771,11 @@ int main(int argc, char **argv)
 	unsigned int columns, rows, other_columns, other_rows;
 	pid_t application;
 	bool showcase;
+	bool idle_only = argc == 14 && !strcmp(argv[13], "--idle");
 
-	if (argc != 13) {
+	if (argc != 13 && !idle_only) {
 		fprintf(stderr,
-			"usage: %s WIDTH HEIGHT TERMINAL KEYMAP SESSION OUTPUT ISSUE HOSTNAME LANGUAGES THEME LOCALE CATALOGUES\n",
+			"usage: %s WIDTH HEIGHT TERMINAL KEYMAP SESSION OUTPUT ISSUE HOSTNAME LANGUAGES THEME LOCALE CATALOGUES [--idle]\n",
 			argv[0]);
 		return 2;
 	}
@@ -848,7 +849,8 @@ int main(int argc, char **argv)
 			      config.screen_height - profile->status_height -
 				      profile->softkey_height,
 			      argv[4]);
-	save_dimensions(&peer, argv[6]);
+	if (!idle_only)
+		save_dimensions(&peer, argv[6]);
 	session = fplinux_ui_frame_accept_session(&peer, listener);
 	hello = fplinux_ui_frame_wait_message(&peer, session);
 	assert(hello.type == FPLINUX_UI_SESSION_HELLO);
@@ -862,12 +864,12 @@ int main(int argc, char **argv)
 	assert(peer.keyboards[0].keyboard && peer.keyboards[1].keyboard);
 	fplinux_ui_frame_focus_keyboard(&peer.keyboards[0]);
 	fplinux_ui_frame_focus_keyboard(&peer.keyboards[1]);
-	if (showcase && config.screen_width == 240)
+	if (idle_only) {
 		measure_idle_states(&peer, session, observer[0]);
-	if (showcase) {
-		capture_symbols(&peer, session, observer[0], control[0],
-				argv[6]);
+		goto close;
 	}
+	if (showcase)
+		check_symbols_input(&peer, session, observer[0], control[0]);
 	for (unsigned int font = 0; font < 2; ++font) {
 		bool compact = (config.screen_width < 240) != (font != 0);
 
@@ -878,12 +880,8 @@ int main(int argc, char **argv)
 		press(&peer, observer[0], KEY_NUMERIC_STAR);
 		wait_legends(&peer, session, "", "Insert", "Cancel");
 		save_state(&peer, observer[0], argv[6], prefix, "symbols");
-		if (showcase && font)
-			save(&peer, observer[0], argv[6],
-			     "terminal-symbols-font-other");
-		if (!russian && !font && !showcase)
-			save(&peer, observer[0], argv[6],
-			     "terminal-symbols-light");
+		if ((showcase && font) || (!russian && !font && !showcase))
+			wait_frame(&peer, observer[0]);
 		press(&peer, observer[0], KEY_F14);
 		wait_legends(&peer, session, "Options", "Enter", "Clear");
 		capture_pending_letter(&peer, observer[0], control[0], !font);
@@ -917,13 +915,15 @@ int main(int argc, char **argv)
 	}
 	failed_shell_stays_readable(&peer, session, observer[0], control[0],
 				    argv[6], argv[10]);
+close:
 	finish(&peer, session, application);
 	close(control[0]);
 	close(observer[0]);
 	close(session);
 	close(listener);
-	printf("terminal-capture %dx%d %s %s: input=ec; both fonts; all modifiers; history=0,512; live restored; close=ok\n",
-	       peer.width, peer.height, argv[11], argv[10]);
+	if (!idle_only)
+		printf("terminal-capture %dx%d %s %s: input=ec; both fonts; all modifiers; history=0,512; live restored; close=ok\n",
+		       peer.width, peer.height, argv[11], argv[10]);
 	fplinux_ui_frame_cleanup(&peer);
 	assert(unlink(argv[5]) == 0);
 	return 0;

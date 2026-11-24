@@ -13,11 +13,15 @@ from typing import TYPE_CHECKING, TypedDict, cast
 import pytest
 
 from tests import ROOT
+from tests.c_harness import c_build_directory
 from tests.host_tool.gui.support.png_capture import png_pixels
 from tests.process import run_process
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+
+NATIVE = ROOT / "tests/host_tool/gui/terminal/native"
 
 
 class LabelObservation(TypedDict):
@@ -58,19 +62,35 @@ class TerminalObservation(TypedDict):
 
 
 @pytest.fixture(scope="module")
-def terminal_screens(
+def terminal_build(
     tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path
+) -> Iterator[Path]:
+    """Build the real application and peers once for both Terminal scenarios."""
+    with c_build_directory(tmp_path_factory, "terminal-build") as build:
+        run_process(
+            ["sh", str(NATIVE / "build-terminal.sh"), str(build), str(ui_host_inputs)],
+            name="build the actual Terminal application and peers",
+            timeout=900,
+            check=True,
+        )
+        yield build
+
+
+@pytest.fixture(scope="module")
+def terminal_screens(
+    tmp_path_factory: pytest.TempPathFactory, terminal_build: Path
 ) -> Iterator[tuple[Path, str]]:
     """Run the maintained producer, replacing only the shell's output stream."""
     output = tmp_path_factory.mktemp("terminal-screens")
     result = run_process(
         [
             "sh",
-            str(ROOT / "tests/host_tool/gui/terminal/native/render-terminal.sh"),
+            str(NATIVE / "render-terminal.sh"),
+            "--capture",
+            str(terminal_build),
             str(output),
-            str(ui_host_inputs),
         ],
-        name="build and capture the actual Terminal application",
+        name="capture the actual Terminal application",
         timeout=900,
     )
     (output / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -157,14 +177,21 @@ def terminal_screen_state(frame: FrameObservation) -> tuple[int, int, int, int, 
     )
 
 
-def test_actual_idle_terminal_sleeps_between_cursor_deadlines(
-    terminal_screens: tuple[Path, str],
-) -> None:
-    _, transcript = terminal_screens
+def test_actual_idle_terminal_sleeps_between_cursor_deadlines(terminal_build: Path) -> None:
+    result = run_process(
+        ["sh", str(NATIVE / "render-terminal.sh"), "--idle", str(terminal_build)],
+        name="measure the real Terminal on an idle PTY",
+        timeout=30,
+        check=True,
+    )
+    if log_root := os.environ.get("FPLINUX_LOG_ROOT"):
+        (Path(log_root) / "terminal-idle.log").write_text(
+            result.stdout + result.stderr, encoding="utf-8"
+        )
     samples = re.findall(
         r"terminal-idle ([a-z-]+): elapsed_ms=(\d+) cpu_us=(\d+) "
         r"poll_wakeups=(\d+) timeout_wakeups=(\d+) terminal_ticks=(\d+)",
-        transcript,
+        result.stdout,
     )
     assert [sample[0] for sample in samples] == ["visible-cursor", "hidden"]
     for state, elapsed, _cpu, _wakeups, timeouts, ticks in samples:
