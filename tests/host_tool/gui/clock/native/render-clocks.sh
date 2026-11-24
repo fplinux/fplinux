@@ -35,12 +35,8 @@ EOF
 		"$native/clocks" "$screens_dir/clocks-keyboard.xkb" \
 		"$frames.sock" "$frames"
 	read -r frame_width frame_height <"$frames/frame-size"
-	for frame in "$frames"/*.rgb565; do
-		state=${frame##*/}
-		state=${state%.rgb565}
-		python3 "$root/tests/host_tool/gui/support/rgb565_png.py" "$frame_width" "$frame_height" \
-			"$frame" "$output/$state$suffix.png"
-	done
+	python3 "$root/tests/host_tool/gui/support/rgb565_png.py" "$frame_width" "$frame_height" \
+		"$frames" "$output" --suffix="$suffix"
 }
 
 mkdir -p -- "$output"
