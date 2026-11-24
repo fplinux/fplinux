@@ -61,7 +61,6 @@ const struct marlin2_radio_board itel_neo_r60_marlin2 = {
 		0xff, 0xff, 0x91, 0x7a, 0x0d, 0xa7, 0xea, 0x84,
 		0xf4, 0x6a, 0x18, 0xf6, 0xd8, 0xb0, 0x26, 0x1e,
 	},
-	/* Verify the complete image at 400 kHz on the one-bit SDIO bus. */
 	.timeout_ms = 120000,
 	.wcn_voltage_uv = 1587500,
 	.wifipa_first = true,

@@ -363,16 +363,14 @@ def test_bq_compiled_audio_supplies_external_speaker_waveform(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize(
-    ("target", "input_rate", "bus_rate", "width"),
+    "target",
     [
-        pytest.param("bq-2830l-tank-connect-max", 192_000_000, 48_000_000, 4, id="bq"),
-        pytest.param("itel-neo-r60-plus", None, 400_000, 1, id="itel"),
+        pytest.param("bq-2830l-tank-connect-max", id="bq"),
+        pytest.param("itel-neo-r60-plus", id="itel"),
     ],
 )
-def test_compiled_marlin2_sdio_policy_is_board_specific(
-    tmp_path: Path, target: str, input_rate: int | None, bus_rate: int, width: int
-) -> None:
-    """The board's SDIO host refers to its selected clock and keeps its bus limits."""
+def test_compiled_marlin2_sdio_uses_four_bit_high_speed(tmp_path: Path, target: str) -> None:
+    """Each board connects its four-bit SDIO host to the selected clock provider."""
     dtb = _compile_target_dtb(tmp_path, target)
     controller = "/radio/mmc@20400000"
     provider = "/clock-controller@21500074"
@@ -380,12 +378,9 @@ def test_compiled_marlin2_sdio_policy_is_board_specific(
     clock = nodes[provider]
     host = nodes[controller]
     assert host["clocks"][:4] == clock["phandle"]
-    assert host["max-frequency"] == bus_rate.to_bytes(4, "big")
-    assert host["bus-width"] == width.to_bytes(4, "big")
-    if input_rate is None:
-        assert "clock-frequency" not in clock
-    else:
-        assert clock["clock-frequency"] == input_rate.to_bytes(4, "big")
+    assert clock["clock-frequency"] == (192_000_000).to_bytes(4, "big")
+    assert host["max-frequency"] == (48_000_000).to_bytes(4, "big")
+    assert host["bus-width"] == b"\x00\x00\x00\x04"
 
 
 @pytest.fixture(scope="module")
