@@ -250,9 +250,10 @@ static int get_transport_locked(struct marlin2_transport *transport,
 		if (ret)
 			return ret;
 	}
-	/* Publish the consumer before first IRQ delivery can begin. */
-	if (channel)
+	if (channel) {
+		/* Publish the consumer before first IRQ delivery can begin. */
 		smp_store_release(&channel->active, true);
+	}
 	if (!transport->users) {
 		ret = start_transport(transport);
 		if (ret) {
