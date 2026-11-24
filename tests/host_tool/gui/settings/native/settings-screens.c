@@ -2295,6 +2295,7 @@ int main(int argc, char **argv)
 	date_draft_survives_pending_home_and_refusal(&capture);
 	press(&capture, KEY_DOWN);
 	press(&capture, KEY_OK);
+	wait_label(&capture, "বাংলা");
 	wait_label(&capture, "English");
 	wait_label(&capture, "Русский");
 	press(&capture, KEY_DOWN);
@@ -2304,7 +2305,7 @@ int main(int argc, char **argv)
 	assert(!strcmp(
 		wait_setting_change(&capture, FPLINUX_UI_SETTING_LOCALE)->locale,
 		"ru"));
-	pending_choice_retains_applied_marker(&capture, 1);
+	pending_choice_retains_applied_marker(&capture, 2);
 	reply_and_check_frame(&capture, russian_locale,
 			      FPLINUX_STORAGE_PUBLISHED_UNSYNCED, EIO, "ru",
 			      "Язык", locale_error, true);
