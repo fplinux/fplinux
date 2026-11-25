@@ -433,8 +433,11 @@ class WindowsHost:
                 "/remove:g",
                 "*S-1-1-0",
             ],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            # icacls diagnostics use the Windows OEM code page.
+            encoding="oem",
+            errors="replace",
             timeout=20,
             check=False,
             creationflags=console_creation_flags(),

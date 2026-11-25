@@ -9,6 +9,9 @@ from pathlib import Path
 
 def main() -> None:
     """Replace native NTFS operations with persistent, controlled access rules."""
+    if os.environ.get("FPLINUX_TEST_ICACLS_FAILURE"):
+        sys.stderr.buffer.write("Отказано в доступе.\r\n".encode("cp866"))
+        raise SystemExit(5)
     state = Path(os.environ["FPLINUX_TEST_ACL_STATE"])
     acl = json.loads(state.read_text(encoding="utf-8"))
     assert Path(sys.argv[1]).exists()
@@ -34,6 +37,7 @@ def main() -> None:
         else:
             raise AssertionError("Unsupported icacls argument: " + argument)
     state.write_text(json.dumps(acl), encoding="utf-8")
+    sys.stdout.buffer.write("обработано файлов: 1\r\n".encode("cp866"))
 
 
 if __name__ == "__main__":

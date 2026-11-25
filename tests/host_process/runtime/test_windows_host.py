@@ -112,6 +112,9 @@ def windows_console_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
     ) -> subprocess.Popen[Any]:
         expected = 0 if "-tt" in arguments[0] else 0x08000000
         assert options.pop("creationflags", 0) == expected
+        if options.get("encoding") == "oem":
+            # Model a Russian Windows OEM code page on the Linux test host.
+            options["encoding"] = "cp866"
         return native_popen(*arguments, **options, creationflags=0)
 
     monkeypatch.setattr(subprocess, "Popen", launch)
@@ -270,7 +273,7 @@ def test_runtime_directory_does_not_admit_foreign_ownership_or_explicit_access(
 def test_new_public_key_loses_explicit_everyone_access_before_private_validation(
     explicit_public_key_acl: WindowsAclBoundary,
 ) -> None:
-    """Production protection removes a public grant through simulated Windows APIs."""
+    """Production protection removes a public grant despite localized icacls stdout."""
     boundary = explicit_public_key_acl
 
     boundary.host.secure_new(boundary.path)
@@ -284,6 +287,20 @@ def test_new_public_key_loses_explicit_everyone_access_before_private_validation
         "S-1-5-32-544",
     }
     boundary.host.require_private(boundary.path)
+
+
+def test_icacls_failure_preserves_localized_diagnostics(
+    explicit_public_key_acl: WindowsAclBoundary, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    boundary = explicit_public_key_acl
+    before = boundary.state.read_bytes()
+    monkeypatch.setenv("FPLINUX_TEST_ICACLS_FAILURE", "1")
+
+    message = r"Cannot protect the local session: Отказано в доступе\."
+    with pytest.raises(SystemExit, match=message):
+        boundary.host.secure_new(boundary.path)
+
+    assert boundary.state.read_bytes() == before
 
 
 def test_new_item_with_another_account_grant_remains_rejected(
