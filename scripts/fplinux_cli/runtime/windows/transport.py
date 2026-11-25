@@ -123,7 +123,7 @@ class WindowsTransport:
         shared: bool = False,
         timeout: float | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        """Run dedicated SSH; shared metadata operations leave caller input untouched."""
+        """Run SSH with captured streams or the caller's console."""
         self._require_bound(session)
         return subprocess.run(
             self._ssh_arguments(session, command),
@@ -132,7 +132,7 @@ class WindowsTransport:
             text=True,
             check=False,
             timeout=timeout,
-            creationflags=console_creation_flags(),
+            creationflags=console_creation_flags() if capture_output else 0,
         )
 
     def send_remote(

@@ -110,7 +110,13 @@ def windows_console_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
         *arguments: Any,  # noqa: ANN401 -- transparent subprocess forwarding.
         **options: Any,  # noqa: ANN401 -- transparent subprocess forwarding.
     ) -> subprocess.Popen[Any]:
-        expected = 0 if "-tt" in arguments[0] else 0x08000000
+        executable = Path(arguments[0][0]).name
+        visible_ssh = (
+            executable in {"ssh", "ssh.exe"}
+            and options.get("stdout") is None
+            and options.get("stderr") is None
+        )
+        expected = 0 if visible_ssh else 0x08000000
         assert options.pop("creationflags", 0) == expected
         if options.get("encoding") == "oem":
             # Model a Russian Windows OEM code page on the Linux test host.
@@ -582,6 +588,20 @@ def test_remote_command_keeps_captured_output_without_a_console(tmp_path: Path) 
     assert result.returncode == 7
     assert result.stdout == "partial"
     assert result.stderr == "reader failed\n"
+
+
+def test_remote_command_delivers_output_to_the_calling_console(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    transport = native_process_transport(tmp_path)
+    session = endpoint_session(tmp_path / "session")
+
+    result = transport.run_remote(session, "failure")
+
+    assert result.returncode == 7
+    output = capfd.readouterr()
+    assert output.out == "partial"
+    assert output.err == "reader failed\n"
 
 
 def test_running_build_uses_windows_transport_to_read_kernel_and_build_id(
