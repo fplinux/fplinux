@@ -57,6 +57,27 @@
 			reg = <0x81700000 0x00100000>;
 			no-map;
 		};
+
+		/*
+		 * CP ADX working blocks that lte_adx_init_interface() clears
+		 * before the cold DSP release. They sit inside the Linux memory
+		 * node, so they are reserved to keep the buddy allocator off
+		 * them.
+		 *
+		 * Deliberately *without* no-map: these boundaries are not 2 MiB
+		 * aligned, and a no-map hole there splits lowmem into ranges the
+		 * early section/PTE mapping cannot express, which hangs the
+		 * kernel before the display driver takes over. A plain
+		 * reservation leaves the linear map contiguous; the modem driver
+		 * writes through it (memremap WB) and flushes to PoC.
+		 */
+		adx_ul: adx-ul@81907000 {
+			reg = <0x81907000 0x0000a000>;
+		};
+
+		adx_misc: adx-misc@81e4a000 {
+			reg = <0x81e4a000 0x00002000>;
+		};
 	};
 
 	soc {
