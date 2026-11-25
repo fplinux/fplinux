@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "fplinux-ui-screen-private.h"
 #include "fplinux-activity.h"
+#include "fplinux-text-input.h"
 #include "fplinux-ui-activity.h"
 #include "fplinux-ui-listview.h"
 
@@ -58,6 +59,8 @@ struct soft_keys {
 	struct fplinux_ui_command_keys keys;
 	/* The centre legend when the focused element acts on OK. */
 	const char *action;
+	/* The editor that adds Input to Options, if any. */
+	struct fplinux_ui_text *input;
 	/* The right soft key clears the focused text. */
 	bool clear;
 	/* A caller retained its right command instead of the text's Clear. */
@@ -753,6 +756,9 @@ static void menu_rows_moved(struct fplinux_ui_screen *screen,
 	if (layer->options_source.owner == screen)
 		layer->options_source.entry.index =
 			move(layer->options_source.entry.index, a, b);
+	if (layer->input_menu_open && layer->input_menu.options.owner == screen)
+		layer->input_menu.options.entry.index =
+			move(layer->input_menu.options.entry.index, a, b);
 	for (struct fplinux_ui_screen *child = layer->all; child;
 	     child = child->next)
 		if (child->options_return.owner == screen)
@@ -1127,6 +1133,22 @@ static size_t build_candidates(struct fplinux_ui_screen *screen)
 	return count;
 }
 
+static struct fplinux_ui_text *
+input_menu_field(const struct fplinux_ui_screen *screen)
+{
+	struct fplinux_ui_text *field;
+
+	if (screen->kind == SCREEN_CANVAS)
+		field = fplinux_ui_text_active(screen->ui, screen->root);
+	else
+		field = fplinux_ui_form_focused_text(screen);
+
+	if (!field || fplinux_ui_text_is_picker_open(field) ||
+	    !fplinux_ui_text_input(field))
+		return NULL;
+	return field;
+}
+
 /* Use the same assignment for key dispatch, legends and the Options menu. */
 static void assign_keys(struct fplinux_ui_screen *screen,
 			struct soft_keys *soft)
@@ -1140,6 +1162,7 @@ static void assign_keys(struct fplinux_ui_screen *screen,
 	size_t count = 1;
 
 	soft->action = element_action(screen);
+	soft->input = input_menu_field(screen);
 	soft->clear = text && !fplinux_ui_text_is_read_only(text) &&
 		      !fplinux_ui_text_is_empty(text);
 	soft->keep_right = false;
@@ -1169,6 +1192,14 @@ static void assign_keys(struct fplinux_ui_screen *screen,
 		fplinux_ui_command_keys_assign(entries, count,
 					       soft->action != NULL, true,
 					       &soft->keys, screen->order);
+	}
+	if (soft->input) {
+		if (soft->keys.left != NONE) {
+			screen->order[0] = soft->keys.left;
+			soft->keys.menu_count = 1;
+			soft->keys.left = NONE;
+		}
+		soft->keys.options = true;
 	}
 	soft->legends[0] = soft->keys.left != NONE ?
 				   command_label(screen, soft->keys.left) :
@@ -1546,6 +1577,8 @@ void fplinux_ui_screen_delete(struct fplinux_ui_screen *screen)
 		layer->menu_screen = NULL;
 		fplinux_ui_menu_close(screen->ui);
 	}
+	if (layer->input_menu_open && layer->input_menu.owner == screen)
+		fplinux_ui_menu_close(screen->ui);
 	if (screen == layer->wait.origin || screen == layer->wait.alert)
 		drop_wait(layer, screen);
 	destroy_screen(screen);
@@ -2825,7 +2858,8 @@ static void open_options(struct fplinux_ui_screen *screen,
 			 const struct soft_keys *soft)
 {
 	struct fplinux_ui_screens *layer = screen->layer;
-	size_t count = soft->keys.menu_count;
+	size_t commands = soft->keys.menu_count;
+	size_t count = commands + (soft->input != NULL);
 	struct fplinux_ui_menu_item *items = calloc(count, sizeof(*items));
 	struct menu_entry *entries =
 		realloc(layer->menu_entries, count * sizeof(*entries));
@@ -2836,7 +2870,7 @@ static void open_options(struct fplinux_ui_screen *screen,
 		free(items);
 		return;
 	}
-	for (size_t i = 0; i < count; ++i) {
+	for (size_t i = 0; i < commands; ++i) {
 		size_t index = screen->order[i];
 		const struct candidate *candidate = &screen->candidates[index];
 
@@ -2850,6 +2884,13 @@ static void open_options(struct fplinux_ui_screen *screen,
 			.action = (int)i,
 			.text = command_label(screen, index),
 			.icon = command_icon(screen, candidate),
+		};
+	}
+	if (soft->input) {
+		entries[commands] = (struct menu_entry){ .field = soft->input };
+		items[commands] = (struct fplinux_ui_menu_item){
+			.action = (int)commands,
+			.text = dgettext(FPLINUX_UI_TEXT_DOMAIN, "Input"),
 		};
 	}
 	layer->menu_entry_count = count;
@@ -3088,6 +3129,8 @@ fplinux_ui_screens_key(struct fplinux_ui_screens *layer,
 static bool entry_current(const struct fplinux_ui_screen *screen,
 			  const struct menu_entry *entry)
 {
+	if (entry->field)
+		return entry->field == input_menu_field(screen);
 	if (entry->clear) {
 		struct fplinux_ui_text *text =
 			fplinux_ui_form_focused_text(screen);
@@ -3110,6 +3153,11 @@ static bool entry_current(const struct fplinux_ui_screen *screen,
 static void options_changed(struct fplinux_ui_screen *screen)
 {
 	struct fplinux_ui_screens *layer = screen->layer;
+	struct input_menu *input = &layer->input_menu;
+
+	if (layer->input_menu_open && input->options.owner == screen &&
+	    !entry_current(screen, &input->options.entry))
+		fplinux_ui_menu_close(screen->ui);
 
 	if (layer->options_source.owner == screen &&
 	    !entry_current(screen, &layer->options_source.entry))
@@ -3141,6 +3189,8 @@ void fplinux_ui_screens_menu_position(
 static bool same_entry(const struct menu_entry *first,
 		       const struct menu_entry *second)
 {
+	if (first->field || second->field)
+		return first->field == second->field;
 	return first->id == second->id && first->item == second->item &&
 	       first->clear == second->clear &&
 	       (!(first->item || first->clear) ||
@@ -3175,6 +3225,209 @@ static void restore_options(struct fplinux_ui_screens *layer,
 	fplinux_ui_menu_close(layer->ui);
 }
 
+static bool open_input_actions(struct fplinux_ui_screens *layer,
+			       bool select_language);
+
+static bool input_menu_current(const struct fplinux_ui_screens *layer,
+			       const struct input_menu *menu)
+{
+	return menu->owner == fplinux_ui_screens_active(layer) &&
+	       (menu->options.owner != menu->owner ||
+		entry_current(menu->owner, &menu->options.entry));
+}
+
+static void input_language_chosen(struct fplinux_ui *ui, int action,
+				  void *context)
+{
+	struct fplinux_ui_screens *layer = context;
+	const struct input_menu *menu = &layer->input_menu;
+
+	(void)ui;
+	if (!input_menu_current(layer, menu))
+		return;
+	if (action == FPLINUX_UI_MENU_CANCELLED)
+		open_input_actions(layer, true);
+	else if (action >= 0 && (size_t)action < menu->language_count) {
+		char code[FPLINUX_LANGUAGE_CODE_BYTES];
+
+		memcpy(code, menu->languages[action].code, sizeof(code));
+		menu->change(FPLINUX_UI_INPUT_LANGUAGE, code, menu->context);
+	}
+}
+
+static bool open_input_languages(struct fplinux_ui_screens *layer)
+{
+	const struct input_menu *menu = &layer->input_menu;
+	const void *check =
+		fplinux_ui_glyph(layer->ui, "check", FPLINUX_UI_GLYPH_ROW);
+	struct fplinux_ui_menu_item items[FPLINUX_UI_INPUT_LANGUAGE_MAX];
+	struct fplinux_ui_menu_position position = {
+		.selected = menu->current_language,
+	};
+
+	for (size_t i = 0; i < menu->language_count; ++i)
+		items[i] = (struct fplinux_ui_menu_item){
+			.action = (int)i,
+			.text = menu->languages[i].name,
+			.icon = i == menu->current_language ? check : NULL,
+		};
+	if (!fplinux_ui_menu_open(
+		    layer->ui, FPLINUX_UI_MENU_ORIGIN_LEFT,
+		    dgettext(FPLINUX_UI_TEXT_DOMAIN, "Input language"), items,
+		    menu->language_count, input_language_chosen, layer))
+		return false;
+	layer->input_menu_open = true;
+	fplinux_ui_menu_set_position(layer->ui, &position);
+	return true;
+}
+
+static void input_action_chosen(struct fplinux_ui *ui, int action,
+				void *context)
+{
+	struct fplinux_ui_screens *layer = context;
+	const struct input_menu *menu = &layer->input_menu;
+
+	(void)ui;
+	if (!input_menu_current(layer, menu))
+		return;
+	if (action == FPLINUX_UI_MENU_CANCELLED) {
+		struct options_return options = menu->options;
+
+		restore_options(layer, &options);
+	} else if (action == FPLINUX_UI_INPUT_LANGUAGE) {
+		if (!open_input_languages(layer))
+			open_input_actions(layer, true);
+	} else if (action == FPLINUX_UI_INPUT_LETTERS ||
+		   action == FPLINUX_UI_INPUT_DIGITS)
+		menu->change((enum fplinux_ui_input_action)action, NULL,
+			     menu->context);
+}
+
+static bool open_input_actions(struct fplinux_ui_screens *layer,
+			       bool select_language)
+{
+	bool numeric = layer->input_menu.numeric;
+	const struct fplinux_ui_menu_item items[] = {
+		{
+			.action = numeric ? FPLINUX_UI_INPUT_LETTERS :
+					    FPLINUX_UI_INPUT_DIGITS,
+			.text = numeric ? dgettext(FPLINUX_UI_TEXT_DOMAIN,
+						   "Letters") :
+					  dgettext(FPLINUX_UI_TEXT_DOMAIN,
+						   "Digits (123)"),
+		},
+		{
+			.action = FPLINUX_UI_INPUT_LANGUAGE,
+			.text = dgettext(FPLINUX_UI_TEXT_DOMAIN,
+					 "Input language"),
+		},
+	};
+	const struct fplinux_ui_menu_position position = { .selected = 1 };
+
+	if (!fplinux_ui_menu_open(layer->ui, FPLINUX_UI_MENU_ORIGIN_LEFT,
+				  dgettext(FPLINUX_UI_TEXT_DOMAIN, "Input"),
+				  items, sizeof(items) / sizeof(items[0]),
+				  input_action_chosen, layer))
+		return false;
+	layer->input_menu_open = true;
+	if (select_language)
+		fplinux_ui_menu_set_position(layer->ui, &position);
+	return true;
+}
+
+bool fplinux_ui_open_input_menu(struct fplinux_ui *ui,
+				const struct fplinux_ui_input_menu_view *view,
+				fplinux_ui_input_change_cb change,
+				void *context)
+{
+	struct fplinux_ui_screens *layer = navigation_layer(ui);
+	struct fplinux_ui_screen *owner = fplinux_ui_screens_active(layer);
+
+	if (!layer)
+		return false;
+	if (!view || !change || !view->languages ||
+	    view->language_count > FPLINUX_UI_INPUT_LANGUAGE_MAX ||
+	    view->current_language >= view->language_count) {
+		errno = EINVAL;
+		return false;
+	}
+	if (!owner) {
+		errno = ENOENT;
+		return false;
+	}
+	if (fplinux_ui_menu_is_open(ui)) {
+		errno = EBUSY;
+		return false;
+	}
+	layer->input_menu = (struct input_menu){
+		.owner = owner,
+		.numeric = view->numeric,
+		.language_count = view->language_count,
+		.current_language = view->current_language,
+		.change = change,
+		.context = context,
+	};
+	if (layer->options_source.owner == owner)
+		layer->input_menu.options = layer->options_source;
+	for (size_t i = 0; i < view->language_count; ++i) {
+		const struct fplinux_ui_input_language *language =
+			&view->languages[i];
+		size_t code_size = sizeof(layer->input_menu.languages[i].code);
+		size_t name_size = sizeof(layer->input_menu.languages[i].name);
+		size_t code_length =
+			language->code ? strnlen(language->code, code_size) : 0;
+		size_t name_length =
+			language->name ? strnlen(language->name, name_size) : 0;
+
+		if (code_length < 2 || code_length >= code_size ||
+		    !name_length || name_length >= name_size) {
+			errno = EINVAL;
+			return false;
+		}
+		memcpy(layer->input_menu.languages[i].code, language->code,
+		       code_length + 1);
+		memcpy(layer->input_menu.languages[i].name, language->name,
+		       name_length + 1);
+	}
+	return open_input_actions(layer, false);
+}
+
+static void change_field_input(enum fplinux_ui_input_action action,
+			       const char *language, void *context)
+{
+	struct fplinux_ui_text *field = context;
+	enum fplinux_ui_text_input_mode mode =
+		action == FPLINUX_UI_INPUT_LETTERS ?
+			FPLINUX_UI_TEXT_INPUT_LETTERS :
+			FPLINUX_UI_TEXT_INPUT_NUMERIC;
+
+	if (action == FPLINUX_UI_INPUT_LANGUAGE)
+		fplinux_ui_text_set_input_language(field, language);
+	else
+		fplinux_ui_text_set_input_mode(field, mode);
+}
+
+static void open_field_input_menu(struct fplinux_ui *ui,
+				  struct fplinux_ui_text *field)
+{
+	const struct fplinux_text_input *input = fplinux_ui_text_input(field);
+	struct fplinux_ui_input_language
+		languages[FPLINUX_MULTITAP_LANGUAGE_COUNT];
+	const struct fplinux_ui_input_menu_view view = {
+		.numeric = input->numeric,
+		.current_language = input->language,
+		.languages = languages,
+		.language_count = input->languages.count,
+	};
+
+	for (size_t i = 0; i < view.language_count; ++i)
+		languages[i] = (struct fplinux_ui_input_language){
+			.code = input->languages.language[i].code,
+			.name = input->languages.language[i].name,
+		};
+	fplinux_ui_open_input_menu(ui, &view, change_field_input, field);
+}
+
 /* The options menu reports here through the runtime. */
 static void options_chosen(struct fplinux_ui *ui, int action, void *context)
 {
@@ -3182,7 +3435,6 @@ static void options_chosen(struct fplinux_ui *ui, int action, void *context)
 	struct fplinux_ui_screen *screen = context;
 	struct fplinux_ui_screens *layer = screen->layer;
 
-	(void)ui;
 	if (action >= 0 && (size_t)action < layer->menu_entry_count) {
 		struct menu_entry entry = layer->menu_entries[action];
 
@@ -3192,7 +3444,10 @@ static void options_chosen(struct fplinux_ui *ui, int action, void *context)
 			.position = layer->menu_position,
 		};
 		layer->options_source.position.selected = (size_t)action;
-		if (entry.clear)
+		if (entry.field) {
+			if (entry_current(screen, &entry))
+				open_field_input_menu(ui, entry.field);
+		} else if (entry.clear)
 			clear_focused_text(screen);
 		else if (entry.item)
 			fire_item(screen, entry.index, entry.id);
@@ -3233,6 +3488,7 @@ void fplinux_ui_screens_reclaim(struct fplinux_ui_screens *layer)
 		return;
 	/* Any menu closed, also by fplinux_ui_menu_close(): Options is not open. */
 	layer->menu_screen = NULL;
+	layer->input_menu_open = false;
 	if (fplinux_ui_screens_active(layer) && !layer->closing)
 		set_active(fplinux_ui_screens_active(layer), true);
 }

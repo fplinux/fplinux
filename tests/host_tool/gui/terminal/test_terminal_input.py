@@ -60,6 +60,7 @@ def terminal_input(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
         "shortcuts",
         "gestures",
         "blocked",
+        "mode-selection",
         "special",
         "commands",
     ],

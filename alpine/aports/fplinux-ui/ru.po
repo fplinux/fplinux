@@ -16,6 +16,18 @@ msgstr "Открыть с помощью"
 msgid "Options"
 msgstr "Опции"
 
+msgid "Input"
+msgstr "Ввод"
+
+msgid "Digits (123)"
+msgstr "Цифры (123)"
+
+msgid "Letters"
+msgstr "Буквы"
+
+msgid "Input language"
+msgstr "Язык ввода"
+
 msgid "Select"
 msgstr "Выбрать"
 

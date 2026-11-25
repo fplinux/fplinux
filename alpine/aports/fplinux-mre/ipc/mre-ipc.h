@@ -18,6 +18,7 @@
 #define MRE_FILE_BUDGET (8U * 1024U * 1024U)
 #define MRE_EDITOR_UNITS 32768U
 #define MRE_EDITOR_BYTES (MRE_EDITOR_UNITS * 3U)
+#define MRE_INPUT_LOCALE_BYTES 4U
 #define MRE_CAMERA_WIDTH 240U
 #define MRE_CAMERA_HEIGHT 240U
 #define MRE_CAMERA_BYTES (MRE_CAMERA_WIDTH * MRE_CAMERA_HEIGHT * 2U)
@@ -29,6 +30,7 @@
  */
 struct mre_shared {
 	char exec_path[MRE_VFS_PATH_BYTES];
+	char input_locale[MRE_INPUT_LOCALE_BYTES];
 	uint32_t screen_width;
 	uint32_t screen_height;
 	uint32_t frame_sequence;

@@ -38,6 +38,7 @@
 #include "image/image-decode.h"
 #include "memory/mre-memory.h"
 #include <fplinux/fplinux-font.h>
+#include <fplinux/fplinux-text-input.h>
 
 #ifndef __arm__
 #error This runner must execute as a real ARM process.
@@ -1631,8 +1632,9 @@ int32_t MRE_ABI host_string_width(uint16_t *text)
 	check_guest_api_stack();
 	return (int32_t)(wide_length(text) * (size_t)glyph_advance());
 }
-static void draw_text(uint8_t *buffer, int32_t x, int32_t y, uint16_t *text,
-		      int32_t length, uint16_t color)
+static void draw_text(uint8_t *buffer, int32_t x, int32_t y,
+		      const uint16_t *text, int32_t length, uint16_t color,
+		      bool guest_text)
 {
 	struct pixel_surface surface;
 	if (!owned_surface(buffer, &surface))
@@ -1642,7 +1644,7 @@ static void draw_text(uint8_t *buffer, int32_t x, int32_t y, uint16_t *text,
 	char trace[256];
 	size_t trace_used = 0;
 	for (int32_t i = 0; i < length; ++i) {
-		if (!guest_data(text + i, 2, PF_R))
+		if (guest_text && !guest_data(text + i, 2, PF_R))
 			fail("graphics string scalar exceeds guest memory");
 		uint16_t code = text[i];
 		if (!code)
@@ -1709,7 +1711,7 @@ void MRE_ABI host_textout(uint8_t *buffer, int32_t x, int32_t y, uint16_t *text,
 			  int32_t length, uint16_t color)
 {
 	check_guest_api_stack();
-	draw_text(buffer, x, y, text, length, color);
+	draw_text(buffer, x, y, text, length, color, true);
 }
 int32_t MRE_ABI host_text_to_layer(int32_t handle, int32_t x, int32_t y,
 				   uint16_t *text, int32_t length)
@@ -1718,7 +1720,8 @@ int32_t MRE_ABI host_text_to_layer(int32_t handle, int32_t x, int32_t y,
 	uint8_t *buffer = host_layer_buffer(handle);
 	if (!buffer)
 		return -1;
-	draw_text(buffer, x, y, text, length, (uint16_t)app.draw_color[0]);
+	draw_text(buffer, x, y, text, length, (uint16_t)app.draw_color[0],
+		  true);
 	return 0;
 }
 int32_t MRE_ABI host_is_r2l(void)
@@ -1992,8 +1995,8 @@ void MRE_ABI host_text_baseline(uint8_t *buffer, int32_t x, int32_t y,
 	check_guest_api_stack();
 	if (baseline < 0 || baseline > 32 || y > INT32_MAX - 32)
 		fail("graphics baseline range");
-	draw_text(buffer, x, y + baseline - glyph_ascent(), text, length,
-		  color);
+	draw_text(buffer, x, y + baseline - glyph_ascent(), text, length, color,
+		  true);
 }
 static int compose_layers(const int32_t *handles, int32_t count)
 {
@@ -2453,6 +2456,9 @@ static bool receive_viewer_message(struct mre_control_message *message)
 static bool queue_service_message(const struct mre_control_message *message)
 {
 	switch (message->opcode) {
+	case MRE_CONTROL_INPUT_LOCALE:
+		editor_set_default_language(message->text.data);
+		return true;
 	case MRE_CONTROL_AUDIO_EVENT:
 		native_audio_receive(message->audio.handle,
 				     message->audio.event);
@@ -2695,6 +2701,8 @@ static int receive_interactive_command(struct mre_control_message *message)
 			     strerror(errno));
 		if (ready > 0)
 			return receive_viewer_message(message);
+		/* Deliver queued releases and loss of focus before firing a hold. */
+		editor_tick(monotonic_ms());
 	}
 }
 static void call_event(event_fn callback, int32_t first, int32_t second,
@@ -2774,6 +2782,7 @@ int main(int argc, char **argv)
 		fail("preparing bounded SDK allocation registry failed");
 	prepare_display();
 	prepare_input_text();
+	editor_prepare_input();
 	limits();
 	prepare_fault_diagnostic();
 	sdk_seccomp();

@@ -62,6 +62,10 @@ msgstr "Сохранение не подтверждено"
 msgid "Symbols"
 msgstr "Символы"
 
+#: terminal-input.c
+msgid "Input"
+msgstr "Ввод"
+
 #: fplinux-terminal.c terminal-input.c
 msgid "Special keys"
 msgstr "Служебные клавиши"

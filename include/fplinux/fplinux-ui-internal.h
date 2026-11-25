@@ -154,6 +154,16 @@ fplinux_ui_text_is_read_only(const struct fplinux_ui_text *field);
  */
 FPLINUX_UI_INTERNAL bool
 fplinux_ui_text_takes_newline(const struct fplinux_ui_text *field);
+/* Input state for an editable ANY field, or NULL. */
+struct fplinux_text_input;
+FPLINUX_UI_INTERNAL const struct fplinux_text_input *
+fplinux_ui_text_input(const struct fplinux_ui_text *field);
+FPLINUX_UI_INTERNAL bool
+fplinux_ui_text_set_input_language(struct fplinux_ui_text *field,
+				   const char *code);
+/* The field with focus beneath a Canvas, including while a menu covers it. */
+FPLINUX_UI_INTERNAL struct fplinux_ui_text *
+fplinux_ui_text_active(const struct fplinux_ui *ui, const lv_obj_t *canvas);
 /* A captured raw field still belongs to this UI, is focused and visible. */
 FPLINUX_UI_INTERNAL bool
 fplinux_ui_text_can_repeat(const struct fplinux_ui *ui,

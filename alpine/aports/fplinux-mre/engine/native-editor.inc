@@ -6,7 +6,6 @@
 #define INLINE_EDITOR_BYTES FILE_CAP
 #define INLINE_EDITOR_SOFTKEY_HEIGHT 24u
 #define INLINE_EDITOR_IME_CAP 16u
-#define INLINE_EDITOR_TAP_MS 800u
 
 typedef void(MRE_ABI *editor_softkey_fn)(void);
 typedef uint32_t(MRE_ABI *editor_ime_fn)(int32_t, void *);
@@ -26,9 +25,8 @@ struct inline_editor {
 	int32_t handle, x, y, width, height, layer;
 	uint16_t *text;
 	size_t buffer_bytes, cursor, first_row;
-	uint32_t input_type;
-	uint16_t input_mode;
-	uint8_t uppercase, disable_softkey, border;
+	bool numeric_only;
+	uint8_t disable_softkey, border;
 	uint16_t normal_border, focused_border;
 	struct editor_font font;
 	struct {
@@ -38,11 +36,11 @@ struct inline_editor {
 	editor_ime_fn ime;
 	editor_update_fn update;
 	uint8_t update_pending;
-	int tap_key;
-	unsigned tap_index;
-	size_t tap_cursor;
-	uint64_t tap_until;
+	struct fplinux_text_input input;
+	uint16_t preview[2];
+	size_t preview_units;
 };
+static struct fplinux_text_input initial_editor_input;
 static struct {
 	struct inline_editor slots[INLINE_EDITOR_CAP];
 	int32_t next_handle, active_handle;
@@ -53,6 +51,34 @@ static struct {
 	} ime[INLINE_EDITOR_IME_CAP];
 	size_t ime_count;
 } inline_editors;
+
+static void editor_prepare_input(void)
+{
+	char *locale = app.shared->input_locale;
+	const char *first =
+		memchr(locale, 0, sizeof(app.shared->input_locale)) ? locale :
+								      NULL;
+
+	fplinux_text_input_init(&initial_editor_input,
+				FPLINUX_LANGUAGE_DIRECTORY, first, false);
+	/* Classic fields also take a newline after the digit in the 1 cycle. */
+	for (size_t i = 0; i < initial_editor_input.languages.count; ++i) {
+		char *keys = initial_editor_input.languages.language[i].keys[1];
+		char *digit = strchr(keys, '1');
+
+		if (digit && !strchr(keys, '\n') &&
+		    strlen(keys) + 1 < FPLINUX_LANGUAGE_TEXT_BYTES) {
+			memmove(digit + 2, digit + 1, strlen(digit));
+			digit[1] = '\n';
+		}
+	}
+}
+
+static void editor_set_default_language(const char *code)
+{
+	fplinux_text_input_set_language(&initial_editor_input, code, NULL,
+					NULL);
+}
 
 static struct inline_editor *editor_find(int32_t handle)
 {
@@ -118,10 +144,32 @@ static size_t editor_previous(const uint16_t *text, size_t cursor)
 			2 :
 			1);
 }
-static void editor_commit_tap(struct inline_editor *editor)
+static void editor_finish_input(struct inline_editor *editor)
 {
-	editor->tap_key = 0;
-	editor->tap_until = 0;
+	/* The preview already belongs to the guest buffer. */
+	fplinux_text_input_cancel(&editor->input);
+	editor->preview_units = 0;
+}
+
+static void editor_cancel_input(void)
+{
+	struct inline_editor *editor =
+		editor_find(inline_editors.active_handle);
+
+	if (editor)
+		editor_finish_input(editor);
+}
+
+static void editor_set_focus(int32_t handle)
+{
+	bool changed = (inline_editors.active_handle != 0) != (handle != 0);
+
+	inline_editors.active_handle = handle;
+	if (changed)
+		send_control((struct mre_control_message){
+			.opcode = MRE_CONTROL_EDITOR_FOCUS,
+			.editor_focused = handle != 0,
+		});
 }
 static void editor_queue_ime(struct inline_editor *editor, uint32_t message)
 {
@@ -171,6 +219,11 @@ int32_t MRE_ABI host_editor_create(int32_t type, int32_t x, int32_t y,
 		editor->buffer_bytes = (size_t)bytes;
 		editor->cursor = length;
 		editor->disable_softkey = (uint8_t)disable_softkey;
+		editor->input = initial_editor_input;
+		fplinux_multitap_set_language(
+			&editor->input.compose,
+			&editor->input.languages
+				 .language[editor->input.language]);
 		debug_trace(
 			"EDITOR create handle=%d rect=%d,%d,%d,%d bytes=%d layer=%d\n",
 			editor->handle, x, y, width, height, bytes, layer);
@@ -186,7 +239,7 @@ void MRE_ABI host_editor_close(int32_t handle)
 	if (!editor)
 		return;
 	if (inline_editors.active_handle == handle)
-		inline_editors.active_handle = 0;
+		editor_set_focus(0);
 	/* The caller owns the original text allocation. */
 	memset(editor, 0, sizeof(*editor));
 }
@@ -214,9 +267,16 @@ void MRE_ABI host_editor_set_ime(int32_t handle, uint32_t input_type,
 		if (i == 10)
 			return;
 	}
-	editor->input_type = input_type;
-	editor->input_mode = (uint16_t)default_mode;
-	editor->uppercase = default_mode == 3 || default_mode == 5;
+	editor_finish_input(editor);
+	editor->numeric_only = default_mode == 1 || default_mode == 2 ||
+			       (input_type & 0x1f);
+	editor->input.numeric = editor->numeric_only;
+	editor->input.allow_sentence = default_mode == 7;
+	editor->input.letter_case = FPLINUX_LANGUAGE_LOWER;
+	if (default_mode == 3 || default_mode == 5)
+		editor->input.letter_case = FPLINUX_LANGUAGE_UPPER;
+	else if (editor->input.allow_sentence)
+		editor->input.letter_case = FPLINUX_LANGUAGE_SENTENCE;
 	editor->ime = callback;
 }
 
@@ -294,7 +354,7 @@ void MRE_ABI host_editor_set_text(int32_t handle, uint16_t *text, int32_t bytes)
 	editor->buffer_bytes = (size_t)bytes;
 	editor->cursor = length;
 	editor->first_row = 0;
-	editor_commit_tap(editor);
+	editor_finish_input(editor);
 }
 
 void MRE_ABI host_editor_set_update_text(int32_t handle,
@@ -328,7 +388,7 @@ void MRE_ABI host_editor_save(int32_t handle)
 	 * Settle the only transient IME state; cursor, scroll and input mode stay
 	 * attached to this handle across deactivate/activate. This is editor
 	 * history, not an application file save. */
-	editor_commit_tap(editor);
+	editor_finish_input(editor);
 }
 
 int32_t MRE_ABI host_editor_get_text(int32_t handle, uint16_t *out,
@@ -363,10 +423,10 @@ void MRE_ABI host_editor_activate(int32_t handle, int32_t virtual_keyboard)
 	struct inline_editor *previous =
 		editor_find(inline_editors.active_handle);
 	if (previous) {
-		editor_commit_tap(previous);
+		editor_finish_input(previous);
 		editor_queue_ime(previous, 3);
 	}
-	inline_editors.active_handle = handle;
+	editor_set_focus(handle);
 	editor_queue_ime(editor, 2);
 	app.paint_pending = 1;
 }
@@ -376,8 +436,8 @@ void MRE_ABI host_editor_deactivate(int32_t handle)
 	struct inline_editor *editor = editor_find(handle);
 	if (!editor || inline_editors.active_handle != handle)
 		return;
-	editor_commit_tap(editor);
-	inline_editors.active_handle = 0;
+	editor_finish_input(editor);
+	editor_set_focus(0);
 	editor_queue_ime(editor, 3);
 }
 
@@ -482,6 +542,7 @@ static void editor_draw_softkeys(struct inline_editor *editor, uint8_t *buffer)
 	app.clip_height = INLINE_EDITOR_SOFTKEY_HEIGHT;
 	host_fill(buffer, 0, app.clip_y, app.clip_width, app.clip_height,
 		  0xbdf7, 0xe71c);
+	int left_edge = 0, right_edge = app.clip_width;
 	for (int key = 0; key < 3; ++key) {
 		uint16_t *label = editor->softkeys[key].label;
 		if (!label)
@@ -498,6 +559,27 @@ static void editor_draw_softkeys(struct inline_editor *editor, uint8_t *buffer)
 					2;
 		host_textout(buffer, x, app.clip_y + 4, label, (int32_t)units,
 			     0);
+		if (key == 0)
+			left_edge = x + (int)units * advance;
+		else if (key == 1)
+			right_edge = x;
+	}
+	if (!editor->softkeys[2].label) {
+		const char *indicator =
+			fplinux_text_input_indicator(&editor->input);
+		uint16_t words[FPLINUX_LANGUAGE_TEXT_BYTES];
+		size_t units;
+
+		if (mre_utf8_decode((const unsigned char *)indicator,
+				    strlen(indicator), words,
+				    FPLINUX_LANGUAGE_TEXT_BYTES, &units)) {
+			int width = (int)units * advance;
+			int x = (app.clip_width - width) / 2;
+
+			if (x > left_edge && x + width < right_edge)
+				draw_text(buffer, x, app.clip_y + 4, words,
+					  (int32_t)units, 0, false);
+		}
 	}
 	app.clip_x = old_clip[0];
 	app.clip_y = old_clip[1];
@@ -631,27 +713,100 @@ static uint32_t editor_take_dirty_layers(void)
 	return dirty;
 }
 
-static int editor_insert(struct inline_editor *editor, size_t length,
-			 uint16_t character)
+struct editor_input_event {
+	struct inline_editor *editor;
+	size_t length;
+};
+
+static bool editor_input_begin(struct editor_input_event *event)
 {
-	if (length + 1 >= editor->buffer_bytes / 2)
-		return 0;
-	memmove(editor->text + editor->cursor + 1,
-		editor->text + editor->cursor,
-		(length - editor->cursor + 1) * 2);
-	editor->text[editor->cursor++] = character;
-	return 1;
+	struct inline_editor *editor =
+		editor_find(inline_editors.active_handle);
+	size_t length;
+
+	if (!editor_live_text(editor, &length)) {
+		editor_cancel_input();
+		return false;
+	}
+	/* A raw callback may change the borrowed text directly between events. */
+	if (editor->preview_units &&
+	    (editor->cursor < editor->preview_units ||
+	     memcmp(editor->text + editor->cursor - editor->preview_units,
+		    editor->preview, editor->preview_units * sizeof(uint16_t))))
+		editor_finish_input(editor);
+	*event = (struct editor_input_event){ editor, length };
+	return true;
 }
-static uint16_t editor_input_case(const struct inline_editor *editor,
-				  size_t position, uint16_t character)
+
+static void editor_text_changed(struct inline_editor *editor)
 {
-	int first_upper = editor->input_mode == 7 &&
-			  (!position || editor->text[position - 1] == '\n' ||
-			   editor->text[position - 1] == '\r');
-	if ((editor->uppercase || first_upper) && character >= 'a' &&
-	    character <= 'z')
-		character -= 'a' - 'A';
-	return character;
+	if (editor->update)
+		editor->update_pending = 1;
+	app.paint_pending = 1;
+}
+
+static bool editor_replace_preview(struct editor_input_event *event,
+				   uint32_t character)
+{
+	struct inline_editor *editor = event->editor;
+	size_t old_units = editor->preview_units;
+	size_t position = editor->cursor - old_units;
+	bool sentence = !position || editor->text[position - 1] == '\n' ||
+			editor->text[position - 1] == '\r';
+	uint16_t words[2];
+	size_t units = 1;
+
+	character = fplinux_text_input_apply_case(&editor->input, character,
+						  sentence);
+	if (!character || character > 0x10ffff ||
+	    (character >= 0xd800 && character <= 0xdfff))
+		return false;
+	if (character < 0x10000) {
+		words[0] = (uint16_t)character;
+	} else {
+		character -= 0x10000;
+		words[0] = (uint16_t)(0xd800 | (character >> 10));
+		words[1] = (uint16_t)(0xdc00 | (character & 0x3ff));
+		units = 2;
+	}
+	if (event->length - old_units + units >= editor->buffer_bytes / 2)
+		return false;
+	if (old_units == units &&
+	    !memcmp(editor->preview, words, units * sizeof(uint16_t)))
+		return true;
+	memmove(editor->text + position + units, editor->text + editor->cursor,
+		(event->length - editor->cursor + 1) * sizeof(uint16_t));
+	memcpy(editor->text + position, words, units * sizeof(uint16_t));
+	memcpy(editor->preview, words, units * sizeof(uint16_t));
+	editor->preview_units = units;
+	editor->cursor = position + units;
+	event->length = event->length - old_units + units;
+	editor_text_changed(editor);
+	return true;
+}
+
+static enum fplinux_multitap_emit_result editor_emit(void *context,
+						     uint32_t character)
+{
+	struct editor_input_event *event = context;
+	bool accepted = editor_replace_preview(event, character);
+
+	event->editor->preview_units = 0;
+	return accepted ? FPLINUX_MULTITAP_EMIT_ACCEPTED :
+			  FPLINUX_MULTITAP_EMIT_REJECTED;
+}
+
+static void editor_backspace(struct editor_input_event *event)
+{
+	struct inline_editor *editor = event->editor;
+	size_t previous = editor_previous(editor->text, editor->cursor);
+
+	if (previous == editor->cursor)
+		return;
+	memmove(editor->text + previous, editor->text + editor->cursor,
+		(event->length - editor->cursor + 1) * sizeof(uint16_t));
+	editor->cursor = previous;
+	editor_text_changed(editor);
 }
 
 static int editor_updates_pending(void)
@@ -697,25 +852,54 @@ static void editor_dispatch_updates(void)
 
 /* Host dispatcher hook: one DOWN event is one physical press. UP never
  * triggers a softkey callback, so Send is not duplicated by the key release. */
-static int editor_key(int32_t event, int32_t key)
+static void editor_key(enum mre_key_event event, int32_t key, uint64_t time_ms)
 {
-	if (app.exited || app.phase)
-		return 0;
+	struct editor_input_event input_event;
+
 	/* A burst of deferred keypad events must observe each preceding edit
 	 * before the next edit or a Save softkey can consume callback state. */
 	editor_dispatch_updates();
-	if (app.exited)
-		return 0;
-	struct inline_editor *editor =
-		editor_find(inline_editors.active_handle);
-	size_t length;
-	if (!editor_live_text(editor, &length))
-		return 0;
-	if (event != 2)
-		return 1;
+	if (app.exited || !editor_input_begin(&input_event))
+		return;
+	struct inline_editor *editor = input_event.editor;
+	struct fplinux_text_input *input = &editor->input;
+	bool text_key = (key >= '0' && key <= '9') || key == '*' || key == '#';
+	if (text_key) {
+		const char *indicator = fplinux_text_input_indicator(input);
+
+		if (editor->numeric_only && (key == '*' || key == '#')) {
+			if (key == '*' && event == MRE_KEY_EVENT_DOWN)
+				editor_backspace(&input_event);
+			return;
+		}
+		if (event == MRE_KEY_EVENT_DOWN) {
+			fplinux_text_input_press(input, (unsigned char)key,
+						 time_ms, editor_emit,
+						 &input_event);
+			if (fplinux_multitap_pending(&input->compose) &&
+			    !editor_replace_preview(&input_event,
+						    fplinux_multitap_candidate(
+							    &input->compose)))
+				editor_finish_input(editor);
+		} else {
+			fplinux_text_input_release(input, (unsigned char)key,
+						   time_ms, editor_emit,
+						   &input_event);
+			/* The classic short * action is Backspace. */
+			if (input->picker_open) {
+				fplinux_text_input_close_picker(input);
+				editor_backspace(&input_event);
+			}
+		}
+		if (indicator != fplinux_text_input_indicator(input))
+			app.paint_pending = 1;
+		return;
+	}
+	if (event != MRE_KEY_EVENT_DOWN)
+		return;
 	int softkey = key == -6 ? 0 : key == -7 ? 1 : key == -5 ? 2 : -1;
 	if (softkey >= 0 && !editor->disable_softkey) {
-		editor_commit_tap(editor);
+		editor_finish_input(editor);
 		editor_softkey_fn callback = editor->softkeys[softkey].callback;
 		if (callback && guest_code((uintptr_t)callback)) {
 			debug_trace(
@@ -726,73 +910,22 @@ static int editor_key(int32_t event, int32_t key)
 			app.phase = 0;
 		}
 		app.paint_pending = !app.exited;
-		return 1;
+		return;
 	}
-	int changed = 0;
 	if (key >= -4 && key <= -1) {
-		editor_commit_tap(editor);
+		editor_finish_input(editor);
 		if (key == -3)
 			editor->cursor =
 				editor_previous(editor->text, editor->cursor);
 		else if (key == -4)
-			editor->cursor = editor_next(editor->text, length,
+			editor->cursor = editor_next(editor->text,
+						     input_event.length,
 						     editor->cursor);
 		else
-			editor_move_vertical(editor, length,
+			editor_move_vertical(editor, input_event.length,
 					     key == -1 ? -1 : 1);
-	} else if (key == '*') {
-		editor_commit_tap(editor);
-		size_t previous = editor_previous(editor->text, editor->cursor);
-		memmove(editor->text + previous, editor->text + editor->cursor,
-			(length - editor->cursor + 1) * 2);
-		changed = previous != editor->cursor;
-		editor->cursor = previous;
-	} else if (key == '#') {
-		editor_commit_tap(editor);
-		editor->uppercase = !editor->uppercase;
-	} else if (key >= '0' && key <= '9') {
-		static const char *const choices[10] = {
-			" 0",	".,?!1\n", "abc2",  "def3", "ghi4",
-			"jkl5", "mno6",	   "pqrs7", "tuv8", "wxyz9"
-		};
-		const char *letters = choices[key - '0'];
-		uint64_t now = monotonic_ms();
-		int numeric = editor->input_mode == 1 ||
-			      editor->input_mode == 2 ||
-			      (editor->input_type & 0x1f);
-		if (!numeric && editor->tap_key == key &&
-		    now < editor->tap_until &&
-		    editor->cursor == editor->tap_cursor + 1) {
-			editor->tap_index =
-				(editor->tap_index + 1) % strlen(letters);
-			uint16_t character = editor_input_case(
-				editor, editor->tap_cursor,
-				(unsigned char)letters[editor->tap_index]);
-			editor->text[editor->tap_cursor] = character;
-			editor->tap_until = now + INLINE_EDITOR_TAP_MS;
-			changed = 1;
-		} else {
-			editor_commit_tap(editor);
-			uint16_t character =
-				numeric ? (uint16_t)key :
-					  (uint16_t)(unsigned char)letters[0];
-			character = editor_input_case(editor, editor->cursor,
-						      character);
-			size_t before = editor->cursor;
-			changed = editor_insert(editor, length, character);
-			if (changed && !numeric) {
-				editor->tap_key = key;
-				editor->tap_index = 0;
-				editor->tap_cursor = before;
-				editor->tap_until = now + INLINE_EDITOR_TAP_MS;
-			}
-		}
-	} else
-		return 0;
-	if (changed && editor->update)
-		editor->update_pending = 1;
-	app.paint_pending = 1;
-	return 1;
+		app.paint_pending = 1;
+	}
 }
 
 /* Raw TCP is unavailable. A positive
@@ -869,6 +1002,31 @@ int32_t MRE_ABI host_editor_tcp_write(int32_t handle, const void *buffer,
 	return -1;
 }
 
+static bool editor_input_deadline(uint64_t *deadline)
+{
+	struct inline_editor *active =
+		editor_find(inline_editors.active_handle);
+
+	return !app.exited && app.visible && active &&
+	       fplinux_text_input_deadline(&active->input, deadline);
+}
+
+static void editor_tick(uint64_t now)
+{
+	uint64_t deadline;
+	struct editor_input_event event;
+
+	if (!editor_input_deadline(&deadline) || now < deadline ||
+	    !editor_input_begin(&event))
+		return;
+	struct fplinux_text_input *input = &event.editor->input;
+	const char *indicator = fplinux_text_input_indicator(input);
+
+	fplinux_text_input_tick(input, now, editor_emit, NULL, &event);
+	if (indicator != fplinux_text_input_indicator(input))
+		app.paint_pending = 1;
+}
+
 static void editor_dispatch_due(void)
 {
 	if (app.phase)
@@ -925,13 +1083,16 @@ static void editor_dispatch_due(void)
 }
 static int editor_timeout_ms(uint64_t now)
 {
-	(void)now;
-	return !app.exited && (inline_editors.ime_count ||
-			       editor_tcp.failure_pending ||
-			       inline_editors.dirty_layers ||
-			       editor_updates_pending()) ?
-		       0 :
-		       -1;
+	uint64_t deadline;
+
+	if (app.exited)
+		return -1;
+	if (inline_editors.ime_count || editor_tcp.failure_pending ||
+	    inline_editors.dirty_layers || editor_updates_pending())
+		return 0;
+	if (!editor_input_deadline(&deadline))
+		return -1;
+	return deadline > now ? (int)(deadline - now) : 0;
 }
 static void editor_cleanup(void)
 {

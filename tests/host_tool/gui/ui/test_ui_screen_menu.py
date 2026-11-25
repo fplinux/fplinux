@@ -87,3 +87,18 @@ def test_options_preserves_command_priority_and_actions(
         timeout=10,
         check=True,
     )
+
+
+@pytest.mark.parametrize(
+    "scenario", ["input-password", "input-back", "input-constraint", "input-command-removed"]
+)
+def test_input_options_keep_the_editor_and_its_constraints(
+    screen_menu_consumer: Path, scenario: str
+) -> None:
+    """Input offers installed layouts and returns to the same editor and caret."""
+    run_process(
+        [str(screen_menu_consumer), str(ROOT / "alpine/aports/fplinux-language"), scenario],
+        name=f"editing through Input Options: {scenario}",
+        timeout=10,
+        check=True,
+    )

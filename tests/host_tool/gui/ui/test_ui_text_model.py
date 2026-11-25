@@ -67,6 +67,20 @@ def test_phone_controls_distinguish_taps_holds_and_cancellation(text_model: Path
     )
 
 
+def test_explicit_input_selection_preserves_pending_text_and_constraints(text_model: Path) -> None:
+    """Mode and layout actions commit once and preserve case, caret and masking."""
+    run_process(
+        [
+            str(text_model),
+            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            "input-selection",
+        ],
+        name="run explicit input selection",
+        timeout=10,
+        check=True,
+    )
+
+
 @pytest.mark.parametrize("scenario", ["overdue-digit-release", "overdue-phone-zero-release"])
 def test_normal_release_resolves_overdue_hold_before_tick(text_model: Path, scenario: str) -> None:
     """A queued release preserves the held digit or phone prefix exactly once."""

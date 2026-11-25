@@ -336,6 +336,9 @@ static void assert_language_files(const char *directory)
 	names_are(&languages, by_code, 3);
 	fplinux_multitap_load_languages(&languages, directory, "ru");
 	names_are(&languages, russian_first, 3);
+	assert(!strcmp(languages.language[0].name, "Русский"));
+	assert(!strcmp(languages.language[1].name, "English"));
+	assert(!strcmp(languages.language[2].name, "Test"));
 	assert(!strcmp(
 		languages.language[0].indicator[FPLINUX_LANGUAGE_SENTENCE],
 		"Абв"));

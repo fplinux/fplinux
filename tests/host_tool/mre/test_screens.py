@@ -228,6 +228,8 @@ def test_actual_mre_malformed_first_editor_reports_error_without_accepting(
         pytest.param(("edit-delete", "D"), id="clear-to-empty-and-confirm"),
         pytest.param(("edit-multiline", "M"), id="picker-and-newline"),
         pytest.param(("edit-readonly", "R"), id="read-only-close"),
+        pytest.param(("edit-numeric-start", "N"), id="numeric-start-then-letters"),
+        pytest.param(("edit-lowercase-start", "L"), id="lowercase-start-in-russian"),
     ],
 )
 def test_actual_mre_editor_keypad_commands_reach_guest(

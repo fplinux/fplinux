@@ -20,6 +20,7 @@ static uint32_t invoke_guest(uintptr_t callback, uint32_t first,
 
 static int dispatch_editor(void)
 {
+	editor_cancel_input();
 	call_event(app.system_callback, 3, 0, "INACTIVE for editor");
 	call_event(app.system_callback, 6, 0, "HIDE for editor");
 	if (!publish_frame())
@@ -75,6 +76,7 @@ static int dispatch_editor(void)
 
 static int dispatch_selector(void)
 {
+	editor_cancel_input();
 	call_event(app.system_callback, 3, 0, "INACTIVE for selector");
 	call_event(app.system_callback, 6, 0, "HIDE for selector");
 	if (!publish_frame())
@@ -160,17 +162,21 @@ static void dispatch_viewer(void)
 			continue;
 		switch (message.opcode) {
 		case MRE_CONTROL_KEY: {
-			int32_t event = message.input.key.event;
+			enum mre_key_event event = message.input.key.event;
 			int32_t key = message.input.key.code;
 
 			debug_trace("KEY concurrent mode=%d\n",
 				    handheld_two_key_mode());
 			if (app.visible) {
-				(void)editor_key(event, key);
+				editor_key(event, key,
+					   message.input.key.time_ms);
 				call_event(app.key_callback, event, key, "KEY");
 			}
 			break;
 		}
+		case MRE_CONTROL_KEY_CANCEL:
+			editor_cancel_input();
+			break;
 		case MRE_CONTROL_PEN: {
 			int32_t x = message.input.pen.x;
 			int32_t y = message.input.pen.y;
@@ -201,6 +207,8 @@ static void dispatch_viewer(void)
 
 			if (visible != app.visible) {
 				app.visible = visible;
+				if (!visible)
+					editor_cancel_input();
 				call_event(app.system_callback, visible ? 2 : 3,
 					   0, visible ? "ACTIVE" : "INACTIVE");
 				if (visible)

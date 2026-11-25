@@ -94,37 +94,77 @@ void fplinux_text_input_cancel(struct fplinux_text_input *input)
 }
 
 static enum fplinux_multitap_result
+select_mode(struct fplinux_text_input *input, bool numeric,
+	    enum fplinux_language_case letter_case, size_t language,
+	    fplinux_multitap_emit_fn emit, void *context)
+{
+	enum fplinux_multitap_result result =
+		fplinux_text_input_commit(input, emit, context);
+
+	if (result == FPLINUX_MULTITAP_BLOCKED)
+		return result;
+	input->numeric = numeric;
+	input->letter_case = letter_case;
+	if (input->language != language) {
+		input->language = language;
+		fplinux_multitap_set_language(
+			&input->compose, &input->languages.language[language]);
+	}
+	fplinux_text_input_cancel_held(input);
+	return result == FPLINUX_MULTITAP_IGNORED ? FPLINUX_MULTITAP_COMMITTED :
+						    result;
+}
+
+enum fplinux_multitap_result
+fplinux_text_input_set_mode(struct fplinux_text_input *input,
+			    enum fplinux_text_input_mode mode,
+			    fplinux_multitap_emit_fn emit, void *context)
+{
+	if ((unsigned int)mode > FPLINUX_TEXT_INPUT_LOWERCASE)
+		return FPLINUX_MULTITAP_IGNORED;
+	return select_mode(input, mode == FPLINUX_TEXT_INPUT_NUMERIC,
+			   mode == FPLINUX_TEXT_INPUT_LOWERCASE ?
+				   FPLINUX_LANGUAGE_LOWER :
+				   input->letter_case,
+			   input->language, emit, context);
+}
+
+enum fplinux_multitap_result
+fplinux_text_input_set_language(struct fplinux_text_input *input,
+				const char *code, fplinux_multitap_emit_fn emit,
+				void *context)
+{
+	for (size_t index = 0; code && index < input->languages.count; ++index)
+		if (!strcmp(input->languages.language[index].code, code))
+			return select_mode(input, false, input->letter_case,
+					   index, emit, context);
+	return FPLINUX_MULTITAP_IGNORED;
+}
+
+static enum fplinux_multitap_result
 control_action(struct fplinux_text_input *input, fplinux_multitap_emit_fn emit,
 	       void *context)
 {
-	enum fplinux_multitap_result result;
-
-	if (input->held_control == '*' &&
-	    input->control_gesture == FPLINUX_TEXT_INPUT_TAP)
-		return fplinux_text_input_open_picker(input, emit, context);
-	result = fplinux_text_input_commit(input, emit, context);
-	if (result == FPLINUX_MULTITAP_BLOCKED)
-		return result;
-	if (input->held_control == '#') {
-		if (input->control_gesture == FPLINUX_TEXT_INPUT_HOLD)
-			input->numeric = !input->numeric;
-		else if (input->numeric)
-			input->numeric = false;
-		else
-			input->letter_case =
-				input->letter_case == FPLINUX_LANGUAGE_UPPER ?
-					first_case(input) :
-					input->letter_case + 1;
-	} else {
-		input->language =
-			(input->language + 1) % input->languages.count;
-		input->numeric = false;
-		fplinux_multitap_set_language(
-			&input->compose,
-			&input->languages.language[input->language]);
+	if (input->held_control == '*') {
+		if (input->control_gesture == FPLINUX_TEXT_INPUT_TAP)
+			return fplinux_text_input_open_picker(input, emit,
+							      context);
+		return select_mode(input, false, input->letter_case,
+				   (input->language + 1) %
+					   input->languages.count,
+				   emit, context);
 	}
-	input->held_control = 0;
-	return result;
+	if (input->numeric)
+		return fplinux_text_input_set_mode(
+			input, FPLINUX_TEXT_INPUT_LETTERS, emit, context);
+	if (input->control_gesture == FPLINUX_TEXT_INPUT_HOLD)
+		return fplinux_text_input_set_mode(
+			input, FPLINUX_TEXT_INPUT_NUMERIC, emit, context);
+	return select_mode(input, false,
+			   input->letter_case == FPLINUX_LANGUAGE_UPPER ?
+				   first_case(input) :
+				   input->letter_case + 1,
+			   input->language, emit, context);
 }
 
 enum fplinux_multitap_result

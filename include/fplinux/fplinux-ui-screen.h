@@ -35,6 +35,42 @@
  */
 struct fplinux_ui_screen;
 
+enum fplinux_ui_input_action {
+	FPLINUX_UI_INPUT_LETTERS,
+	FPLINUX_UI_INPUT_DIGITS,
+	FPLINUX_UI_INPUT_LANGUAGE,
+};
+
+typedef void (*fplinux_ui_input_change_cb)(enum fplinux_ui_input_action action,
+					   const char *language, void *context);
+
+#define FPLINUX_UI_INPUT_LANGUAGE_MAX 8U
+
+struct fplinux_ui_input_language {
+	const char *code;
+	const char *name;
+};
+
+struct fplinux_ui_input_menu_view {
+	bool numeric;
+	size_t current_language;
+	const struct fplinux_ui_input_language *languages;
+	size_t language_count;
+};
+
+/*
+ * Opens Input for the active screen. A choice closes the menu before the
+ * callback. The language code is supplied only for FPLINUX_UI_INPUT_LANGUAGE
+ * and is valid during the callback. The view and its strings are copied.
+ * Supply one to FPLINUX_UI_INPUT_LANGUAGE_MAX languages, each with a two-
+ * or three-letter code and a native name shorter than 64 bytes. Back
+ * restores the originating Options when still available.
+ */
+bool fplinux_ui_open_input_menu(struct fplinux_ui *ui,
+				const struct fplinux_ui_input_menu_view *view,
+				fplinux_ui_input_change_cb change,
+				void *context);
+
 enum fplinux_ui_command_type {
 	FPLINUX_UI_COMMAND_BACK,
 	FPLINUX_UI_COMMAND_CANCEL,

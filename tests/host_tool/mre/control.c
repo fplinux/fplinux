@@ -15,14 +15,19 @@ static void write_bytes(int fd, const uint8_t *data, size_t bytes)
 
 static void check_encoding(void)
 {
-	static const uint8_t key[] = { 1, 5, 0, 2, 0xfd, 0xff, 0xff, 0xff };
+	static const uint8_t key[] = { 1,    13,   0,	 2,    0xfd, 0xff,
+				       0xff, 0xff, 0xf0, 0xde, 0xbc, 0x9a,
+				       0x78, 0x56, 0x34, 0x12 };
 	static const uint8_t display[] = { 16, 4, 0, 0xf0, 0, 0x40, 1 };
 	static const uint8_t audio[] = { 15,   8,    0,	   0x78, 0x56, 0x34,
 					 0x12, 0xff, 0xff, 0xff, 0xff };
+	static const uint8_t editor_focus[] = { 30, 1, 0, 1 };
 	uint8_t encoded[514];
 	struct mre_control_message message = {
 		.opcode = MRE_CONTROL_KEY,
-		.input.key = { .event = MRE_KEY_EVENT_DOWN, .code = -3 },
+		.input.key = { .event = MRE_KEY_EVENT_DOWN,
+			       .code = -3,
+			       .time_ms = UINT64_C(0x123456789abcdef0) },
 	};
 
 	assert(mre_control_encode(&message, MRE_CONTROL_FRONTEND, encoded,
@@ -30,7 +35,8 @@ static void check_encoding(void)
 	assert(!memcmp(encoded, key, sizeof(key)));
 	assert(!mre_control_encode(&message, MRE_CONTROL_ENGINE, encoded,
 				   sizeof(encoded)));
-	assert(!mre_control_encode(&message, MRE_CONTROL_FRONTEND, encoded, 7));
+	assert(!mre_control_encode(&message, MRE_CONTROL_FRONTEND, encoded,
+				   sizeof(key) - 1));
 
 	message = (struct mre_control_message){
 		.opcode = MRE_CONTROL_DISPLAY,
@@ -47,6 +53,16 @@ static void check_encoding(void)
 	assert(mre_control_encode(&message, MRE_CONTROL_FRONTEND, encoded,
 				  sizeof(encoded)) == sizeof(audio));
 	assert(!memcmp(encoded, audio, sizeof(audio)));
+
+	message = (struct mre_control_message){
+		.opcode = MRE_CONTROL_EDITOR_FOCUS,
+		.editor_focused = true,
+	};
+	assert(mre_control_encode(&message, MRE_CONTROL_ENGINE, encoded,
+				  sizeof(encoded)) == sizeof(editor_focus));
+	assert(!memcmp(encoded, editor_focus, sizeof(editor_focus)));
+	assert(!mre_control_encode(&message, MRE_CONTROL_FRONTEND, encoded,
+				   sizeof(encoded)));
 
 	char path[259];
 	static const uint8_t select_header[] = { 7, 3, 1 };
@@ -68,6 +84,7 @@ static void check_fragmented_read(void)
 	static const uint8_t fragment[] = { 4, 0, 0x12, 0x34 };
 	static const uint8_t joined[] = {
 		0x56, 0x78, /* end of FRAME */
+		30,   1,    0, 0, /* EDITOR_FOCUS lost */
 		28,   4,    0, 0xd1, 0x8f, '\n', 'x', /* ERROR with UTF-8 */
 		27,   0,    0, /* END */
 	};
@@ -91,6 +108,10 @@ static void check_fragmented_read(void)
 				&message) == MRE_CONTROL_MESSAGE);
 	assert(message.opcode == MRE_CONTROL_FRAME);
 	assert(message.sequence == UINT32_C(0x78563412));
+	assert(mre_control_read(&reader, pipe_fds[0], MRE_CONTROL_ENGINE,
+				&message) == MRE_CONTROL_MESSAGE);
+	assert(message.opcode == MRE_CONTROL_EDITOR_FOCUS &&
+	       !message.editor_focused);
 	assert(mre_control_read(&reader, pipe_fds[0], MRE_CONTROL_ENGINE,
 				&message) == MRE_CONTROL_MESSAGE);
 	assert(message.opcode == MRE_CONTROL_ERROR);
@@ -141,9 +162,12 @@ static void check_malformed_frames(void)
 			 MRE_CONTROL_INVALID);
 	check_read_error((const uint8_t[]){ 3, 1, 0, 2 }, 4,
 			 MRE_CONTROL_FRONTEND, MRE_CONTROL_INVALID);
-	check_read_error((const uint8_t[]){ 1, 5, 0, 0, 0xfe, 0xff, 0xff,
-					    0xff },
-			 8, MRE_CONTROL_FRONTEND, MRE_CONTROL_INVALID);
+	check_read_error((const uint8_t[]){ 1, 5, 0 }, 3, MRE_CONTROL_FRONTEND,
+			 MRE_CONTROL_INVALID);
+	check_read_error((const uint8_t[16]){ 1, 13, 0, 0 }, 16,
+			 MRE_CONTROL_FRONTEND, MRE_CONTROL_INVALID);
+	check_read_error((const uint8_t[]){ 31, 2, 0, '/', 'r' }, 5,
+			 MRE_CONTROL_FRONTEND, MRE_CONTROL_INVALID);
 	check_read_error((const uint8_t[]){ 2, 5, 0, 1, 0, 0, 0x40, 1 }, 8,
 			 MRE_CONTROL_FRONTEND, MRE_CONTROL_INVALID);
 	check_read_error((const uint8_t[]){ 22, 4, 0, 'E', ':', '\\', 0 }, 7,
@@ -185,15 +209,21 @@ static void check_viewer_reply_and_async_input(void)
 	static const uint8_t
 		pending
 			[] = {
-				1,    5,    0,	  2,	0xfd, 0xff,
-				0xff, 0xff, /* KEY down -3 */
+				1,    13,   0,	  2,	0xfd, 0xff,
+				0xff, 0xff, 0xf0, 0xde, 0xbc, 0x9a,
+				0x78, 0x56, 0x34, 0x12, /* KEY down -3 */
 				15,   8,    0,	  5,	0,    0,
 				0,    0xff, 0xff, 0xff, 0xff, /* AUDIO_EVENT */
+				1,    13,   0,	  1,	0xfd, 0xff,
+				0xff, 0xff, 0x54, 0xdf, 0xbc, 0x9a,
+				0x78, 0x56, 0x34, 0x12, /* KEY up -3 */
 				2,    5,    0,	  1,	0xef, 0,
 				0x3f, 1, /* PEN at edge */
 				13,   4,    0,	  7,	0,    0,
 				0, /* HTTP_RESPONSE */
+				31,   2,    0,	  'r',	'u', /* INPUT_LOCALE */
 				3,    1,    0,	  0, /* VISIBILITY hidden */
+				29,   0,    0, /* KEY_CANCEL */
 				4,    4,    0,	  0x78, 0x56, 0x34,
 				0x12, /* correct ACK */
 				4,    4,    0,	  0x79, 0x56, 0x34,
@@ -205,10 +235,12 @@ static void check_viewer_reply_and_async_input(void)
 				8,    0,    0, /* SELECT_CANCEL */
 			};
 	static const enum mre_control_reply_result results[] = {
-		MRE_CONTROL_REPLY_DEFERRED,	  MRE_CONTROL_REPLY_SERVICE,
-		MRE_CONTROL_REPLY_DEFERRED,	  MRE_CONTROL_REPLY_SERVICE,
-		MRE_CONTROL_REPLY_DEFERRED,	  MRE_CONTROL_REPLY_MATCH,
-		MRE_CONTROL_REPLY_WRONG_IDENTITY, MRE_CONTROL_REPLY_UNEXPECTED,
+		MRE_CONTROL_REPLY_DEFERRED,   MRE_CONTROL_REPLY_SERVICE,
+		MRE_CONTROL_REPLY_DEFERRED,   MRE_CONTROL_REPLY_DEFERRED,
+		MRE_CONTROL_REPLY_SERVICE,    MRE_CONTROL_REPLY_SERVICE,
+		MRE_CONTROL_REPLY_DEFERRED,   MRE_CONTROL_REPLY_DEFERRED,
+		MRE_CONTROL_REPLY_MATCH,      MRE_CONTROL_REPLY_WRONG_IDENTITY,
+		MRE_CONTROL_REPLY_UNEXPECTED,
 	};
 	struct mre_control_deferred deferred = { 0 };
 	struct mre_control_reader reader = { 0 };
@@ -231,6 +263,9 @@ static void check_viewer_reply_and_async_input(void)
 		       results[i]);
 		if (message.opcode == MRE_CONTROL_HTTP_RESPONSE)
 			assert(message.http_id == 7);
+		if (message.opcode == MRE_CONTROL_INPUT_LOCALE)
+			assert(message.text.length == 2 &&
+			       !strcmp(message.text.data, "ru"));
 		if (message.opcode == MRE_CONTROL_AUDIO_EVENT)
 			assert(message.audio.handle == 5 &&
 			       message.audio.event == -1);
@@ -254,7 +289,13 @@ static void check_viewer_reply_and_async_input(void)
 	assert(mre_control_take_input(&deferred, &message));
 	assert(message.opcode == MRE_CONTROL_KEY &&
 	       message.input.key.event == MRE_KEY_EVENT_DOWN &&
-	       message.input.key.code == -3);
+	       message.input.key.code == -3 &&
+	       message.input.key.time_ms == UINT64_C(0x123456789abcdef0));
+	assert(mre_control_take_input(&deferred, &message));
+	assert(message.opcode == MRE_CONTROL_KEY &&
+	       message.input.key.event == MRE_KEY_EVENT_UP &&
+	       message.input.key.code == -3 &&
+	       message.input.key.time_ms == UINT64_C(0x123456789abcdf54));
 	assert(mre_control_take_input(&deferred, &message));
 	assert(message.opcode == MRE_CONTROL_PEN &&
 	       message.input.pen.x == 239 && message.input.pen.y == 319 &&
@@ -262,6 +303,8 @@ static void check_viewer_reply_and_async_input(void)
 	assert(mre_control_take_input(&deferred, &message));
 	assert(message.opcode == MRE_CONTROL_VISIBILITY &&
 	       !message.input.visible);
+	assert(mre_control_take_input(&deferred, &message));
+	assert(message.opcode == MRE_CONTROL_KEY_CANCEL);
 	assert(!mre_control_take_input(&deferred, &message));
 }
 

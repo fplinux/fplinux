@@ -64,6 +64,10 @@ msgstr "সংরক্ষণ নিশ্চিত হয়নি"
 msgid "Symbols"
 msgstr "প্রতীক"
 
+#: terminal-input.c
+msgid "Input"
+msgstr "ইনপুট"
+
 #: fplinux-terminal.c terminal-input.c
 msgid "Special keys"
 msgstr "বিশেষ বোতাম"

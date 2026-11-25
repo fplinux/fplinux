@@ -18,6 +18,12 @@ enum fplinux_text_input_gesture {
 	FPLINUX_TEXT_INPUT_HOLD,
 };
 
+enum fplinux_text_input_mode {
+	FPLINUX_TEXT_INPUT_LETTERS,
+	FPLINUX_TEXT_INPUT_NUMERIC,
+	FPLINUX_TEXT_INPUT_LOWERCASE,
+};
+
 struct fplinux_text_input {
 	struct fplinux_multitap_languages languages;
 	size_t language;
@@ -67,6 +73,22 @@ uint32_t fplinux_text_input_apply_case(const struct fplinux_text_input *input,
 				       bool starts_sentence);
 const char *
 fplinux_text_input_indicator(const struct fplinux_text_input *input);
+
+/*
+ * Commits the pending character in its current layout before selection.
+ * BLOCKED leaves the input unchanged for a retry by the caller. IGNORED
+ * means an invalid mode or an unavailable language. A successful selection
+ * stops held keys. LETTERS restores the current letter case; selecting a
+ * language enters letters in the current case.
+ */
+enum fplinux_multitap_result
+fplinux_text_input_set_mode(struct fplinux_text_input *input,
+			    enum fplinux_text_input_mode mode,
+			    fplinux_multitap_emit_fn emit, void *context);
+enum fplinux_multitap_result
+fplinux_text_input_set_language(struct fplinux_text_input *input,
+				const char *code, fplinux_multitap_emit_fn emit,
+				void *context);
 
 enum fplinux_multitap_result
 fplinux_text_input_commit(struct fplinux_text_input *input,

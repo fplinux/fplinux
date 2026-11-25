@@ -125,6 +125,12 @@ def test_opening_options_cancels_a_queued_hold_before_pty_writes_resume(
     _run_application(terminal_app, "backpressure-options")
 
 
+def test_pending_mode_change_resumes_before_input_menu_is_available_again(
+    terminal_app: Path,
+) -> None:
+    _run_application(terminal_app, "backpressure-input-mode")
+
+
 def test_resuming_covered_input_retains_its_commit_delay(terminal_app: Path) -> None:
     _run_application(terminal_app, "resume-clock")
 

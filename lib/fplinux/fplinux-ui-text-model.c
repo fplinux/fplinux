@@ -844,6 +844,46 @@ bool fplinux_ui_text_model_set_type(struct fplinux_ui_text_model *model,
 	return true;
 }
 
+const struct fplinux_text_input *
+fplinux_ui_text_model_input(const struct fplinux_ui_text_model *model)
+{
+	return model->type == FPLINUX_UI_TEXT_MODEL_ANY && !model->read_only ?
+		       &model->input :
+		       NULL;
+}
+
+static bool finish_input_selection(struct fplinux_ui_text_model *model,
+				   enum fplinux_multitap_result result)
+{
+	if (result == FPLINUX_MULTITAP_IGNORED ||
+	    result == FPLINUX_MULTITAP_BLOCKED)
+		return false;
+	hide_held_digit(model);
+	model->dirty = true;
+	finish(model);
+	return true;
+}
+
+bool fplinux_ui_text_model_set_input_mode(struct fplinux_ui_text_model *model,
+					  enum fplinux_text_input_mode mode)
+{
+	if (!fplinux_ui_text_model_input(model))
+		return false;
+	return finish_input_selection(
+		model, fplinux_text_input_set_mode(&model->input, mode,
+						   emit_character, model));
+}
+
+bool fplinux_ui_text_model_set_input_language(
+	struct fplinux_ui_text_model *model, const char *code)
+{
+	if (!fplinux_ui_text_model_input(model))
+		return false;
+	return finish_input_selection(
+		model, fplinux_text_input_set_language(&model->input, code,
+						       emit_character, model));
+}
+
 void fplinux_ui_text_model_set_password(struct fplinux_ui_text_model *model,
 					bool password)
 {

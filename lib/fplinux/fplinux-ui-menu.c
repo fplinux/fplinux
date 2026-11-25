@@ -296,8 +296,9 @@ struct fplinux_ui_menu_view *fplinux_ui_menu_view_create(
 	layout(view);
 	fplinux_ui_listview_set_active(view->list, true);
 	fplinux_ui_listview_set_callbacks(view->list, NULL, item_chosen, view);
-	fplinux_ui_text_menu_suspend(ui);
+	/* Forms retain their own focused item. Only raw fields need saving. */
 	fplinux_ui_screens_suspend(*fplinux_ui_screens_slot(ui));
+	fplinux_ui_text_menu_suspend(ui);
 	return view;
 }
 

@@ -50,10 +50,9 @@ typedef void (*fplinux_ui_text_change_cb)(struct fplinux_ui_text *field,
 /*
  * Creates a focused, framed field on parent. The text is limited to
  * max_chars Unicode characters, shown as a counter; 0 means no limit and no
- * counter. The modes are the sentence, lower and upper case of each installed
- * input language, the preferred input language first, then digits; the field
- * starts in the first. Deleting the field's object or its parent deletes it as
- * well.
+ * counter. The field starts in sentence case for the preferred input
+ * language. Lower case, upper case and numeric entry are also available.
+ * Deleting the field's object or its parent deletes it as well.
  * Returns NULL with errno set.
  */
 struct fplinux_ui_text *fplinux_ui_text_create(struct fplinux_ui *ui,
@@ -96,6 +95,17 @@ bool fplinux_ui_text_set(struct fplinux_ui_text *field, const char *text);
  */
 bool fplinux_ui_text_set_constraint(struct fplinux_ui_text *field,
 				    enum fplinux_ui_text_constraint constraint);
+enum fplinux_ui_text_input_mode {
+	FPLINUX_UI_TEXT_INPUT_LETTERS,
+	FPLINUX_UI_TEXT_INPUT_NUMERIC,
+	FPLINUX_UI_TEXT_INPUT_LOWERCASE,
+};
+/*
+ * Selects the mode of an editable ANY field, committing pending input.
+ * LETTERS restores the selected letter case. Other fields return false.
+ */
+bool fplinux_ui_text_set_input_mode(struct fplinux_ui_text *field,
+				    enum fplinux_ui_text_input_mode mode);
 bool fplinux_ui_text_is_empty(const struct fplinux_ui_text *field);
 /* The mode's indicator from its language, such as "Abc" or "абв", or "123". */
 const char *fplinux_ui_text_indicator(const struct fplinux_ui_text *field);

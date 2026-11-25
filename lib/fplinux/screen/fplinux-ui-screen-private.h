@@ -29,6 +29,7 @@ struct menu_entry {
 	bool item;
 	bool clear;
 	size_t index;
+	struct fplinux_ui_text *field;
 };
 
 /* A child opened explicitly from its immediate owner's Options. */
@@ -36,6 +37,20 @@ struct options_return {
 	struct fplinux_ui_screen *owner;
 	struct menu_entry entry;
 	struct fplinux_ui_menu_position position;
+};
+
+struct input_menu {
+	struct fplinux_ui_screen *owner;
+	struct options_return options;
+	fplinux_ui_input_change_cb change;
+	void *context;
+	bool numeric;
+	size_t language_count;
+	size_t current_language;
+	struct {
+		char code[FPLINUX_LANGUAGE_CODE_BYTES];
+		char name[FPLINUX_LANGUAGE_TEXT_BYTES];
+	} languages[FPLINUX_UI_INPUT_LANGUAGE_MAX];
 };
 
 struct screen_form {
@@ -180,6 +195,8 @@ struct fplinux_ui_screens {
 	struct fplinux_ui_menu_position menu_position;
 	/* Valid only while a high-level Options callback runs. */
 	struct options_return options_source;
+	struct input_menu input_menu;
+	bool input_menu_open;
 	/* The short date pattern of the language named date_language. */
 	char date_language[FPLINUX_LANGUAGE_CODE_BYTES];
 	char date_pattern[FPLINUX_LANGUAGE_TEXT_BYTES];

@@ -1292,6 +1292,45 @@ static void verify_shared_clear_deadlines_preserve_blocked_repeat(void)
 	assert(!fplinux_text_input_deadline(&input, &deadline));
 }
 
+static void verify_explicit_selection_retries_blocked_emission(void)
+{
+	struct fplinux_text_input input;
+	struct input_sink sink = { 0 };
+
+	fplinux_text_input_init(&input, languages, "ru", false);
+	fplinux_text_input_press(&input, '3', 0, sink_character, &sink);
+	fplinux_text_input_release(&input, '3', 1, sink_character, &sink);
+	sink.blocked = true;
+	assert(fplinux_text_input_set_language(&input, "en", sink_character,
+					       &sink) ==
+	       FPLINUX_MULTITAP_BLOCKED);
+	assert(!strcmp(fplinux_text_input_indicator(&input), "абв"));
+	assert(fplinux_multitap_candidate(&input.compose) == 0x434);
+	assert(sink.count == 0);
+	sink.blocked = false;
+	assert(fplinux_text_input_set_language(&input, "en", sink_character,
+					       &sink) ==
+	       FPLINUX_MULTITAP_COMMITTED);
+	assert(!strcmp(fplinux_text_input_indicator(&input), "abc"));
+	assert(sink.count == 1 && sink.characters[0] == 0x434);
+	fplinux_text_input_press(&input, '2', 100, sink_character, &sink);
+	fplinux_text_input_press(&input, '#', 200, sink_character, &sink);
+	sink.blocked = true;
+	assert(fplinux_text_input_set_mode(&input, FPLINUX_TEXT_INPUT_NUMERIC,
+					   sink_character,
+					   &sink) == FPLINUX_MULTITAP_BLOCKED);
+	assert(!strcmp(fplinux_text_input_indicator(&input), "abc"));
+	assert(fplinux_multitap_candidate(&input.compose) == 'a');
+	sink.blocked = false;
+	assert(fplinux_text_input_set_mode(&input, FPLINUX_TEXT_INPUT_NUMERIC,
+					   sink_character, &sink) ==
+	       FPLINUX_MULTITAP_COMMITTED);
+	assert(fplinux_text_input_release(&input, '#', 800, sink_character,
+					  &sink) == FPLINUX_MULTITAP_IGNORED);
+	assert(!strcmp(fplinux_text_input_indicator(&input), "123"));
+	assert(sink.count == 2 && sink.characters[1] == 'a');
+}
+
 static void verify_shared_release_preserves_blocked_and_rejected_emission(void)
 {
 	struct fplinux_text_input input;
@@ -1421,6 +1460,71 @@ static void verify_control_gestures(void)
 	fplinux_ui_text_model_cleanup(&model);
 }
 
+static void verify_explicit_selection_in_text_field(void)
+{
+	struct fplinux_ui_text_model model;
+
+	init(&model, false, 0, UPPER);
+	assert(fplinux_ui_text_model_set_text(&model, "XY"));
+	fplinux_ui_text_model_set_caret(&model, 1);
+	phone(&model, KEY_NUMERIC_2, true, 0);
+	shows(&model, "XAY", 2);
+	assert(!fplinux_ui_text_model_set_input_language(&model, "bn"));
+	assert(pending_at(&model, 1));
+	assert(fplinux_ui_text_model_set_input_language(&model, "ru"));
+	phone(&model, KEY_NUMERIC_2, false, 600);
+	shows(&model, "XAY", 2);
+	assert(!pending_at(&model, 1));
+	assert(!strcmp(fplinux_ui_text_model_indicator(&model), "АБВ"));
+	tap(&model, KEY_NUMERIC_3, 700);
+	assert(fplinux_ui_text_model_set_input_mode(
+		&model, FPLINUX_TEXT_INPUT_NUMERIC));
+	tap(&model, KEY_NUMERIC_9, 800);
+	shows(&model, "XAД9Y", 4);
+	assert(!strcmp(fplinux_ui_text_model_indicator(&model), "123"));
+	assert(fplinux_ui_text_model_set_input_mode(
+		&model, FPLINUX_TEXT_INPUT_LETTERS));
+	assert(!strcmp(fplinux_ui_text_model_indicator(&model), "АБВ"));
+	assert(fplinux_ui_text_model_set_input_mode(
+		&model, FPLINUX_TEXT_INPUT_NUMERIC));
+	assert(fplinux_ui_text_model_set_input_language(&model, "ru"));
+	assert(!strcmp(fplinux_ui_text_model_indicator(&model), "АБВ"));
+	shows(&model, "XAД9Y", 4);
+
+	assert(fplinux_ui_text_model_set_text(&model, ""));
+	assert(fplinux_ui_text_model_set_type(
+		&model, FPLINUX_UI_TEXT_MODEL_PHONE, '.'));
+	assert(!fplinux_ui_text_model_set_input_mode(
+		&model, FPLINUX_TEXT_INPUT_LETTERS));
+	assert(!fplinux_ui_text_model_set_input_language(&model, "ru"));
+	tap(&model, KEY_NUMERIC_POUND, 900);
+	shows(&model, "#", 1);
+	assert(!strcmp(fplinux_ui_text_model_indicator(&model), "123"));
+	fplinux_ui_text_model_cleanup(&model);
+}
+
+static void verify_explicit_selection_in_password(void)
+{
+	struct fplinux_ui_text_model model;
+
+	init(&model, false, 3, SENTENCE);
+	fplinux_ui_text_model_set_password(&model, true);
+	assert(!strcmp(fplinux_ui_text_model_indicator(&model), "abc"));
+	tap(&model, KEY_NUMERIC_2, 0);
+	assert(fplinux_ui_text_model_set_input_mode(
+		&model, FPLINUX_TEXT_INPUT_NUMERIC));
+	shows_view(&model, "a", "•");
+	tap(&model, KEY_NUMERIC_9, 100);
+	shows_view(&model, "a9", "••");
+	tap(&model, KEY_NUMERIC_STAR, 200);
+	tap(&model, KEY_OK, 300);
+	assert(fplinux_ui_text_model_set_input_language(&model, "ru"));
+	assert(!strcmp(fplinux_ui_text_model_indicator(&model), "абв"));
+	tap(&model, KEY_NUMERIC_2, 400);
+	shows_view(&model, "a9.", "•••");
+	fplinux_ui_text_model_cleanup(&model);
+}
+
 int main(int argc, char **argv)
 {
 	assert(argc == 2 || argc == 3);
@@ -1432,7 +1536,11 @@ int main(int argc, char **argv)
 			verify_overdue_phone_zero_release();
 		else if (!strcmp(argv[2], "control-gestures"))
 			verify_control_gestures();
-		else
+		else if (!strcmp(argv[2], "input-selection")) {
+			verify_explicit_selection_retries_blocked_emission();
+			verify_explicit_selection_in_text_field();
+			verify_explicit_selection_in_password();
+		} else
 			assert(!"unknown text model scenario");
 		return 0;
 	}

@@ -25,7 +25,7 @@ ui_host_build_application -I"$aport" -I"$shared" \
 	"$fixtures/audio-boundary.c" \
 	"$shared/ui-observer.c" "$shared/commit-layout.c" "$screens/native-glyph-resources.c" \
 	-Wl,--wrap=open -Wl,--wrap=fsync \
-	-Wl,--wrap=execl -Wl,--wrap=fplinux_language_load \
+	-Wl,--wrap=execl -Wl,--wrap=fplinux_language_list -Wl,--wrap=fplinux_language_load \
 	-Wl,--wrap=libintl_bindtextdomain \
 	-Wl,--wrap=fplinux_ui_open -Wl,--wrap=lv_timer_create \
 	-Wl,--wrap=lv_timer_pause -Wl,--wrap=lv_timer_resume \

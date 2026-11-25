@@ -414,6 +414,7 @@ static void check_editor_action(struct capture *capture, const char *scenario,
 	const char *select = russian ? "Выбрать" : "Select";
 	const char *cancel = russian ? "Отмена" : "Cancel";
 	const char *done = russian ? "Готово" : "Done";
+	const char *options = russian ? "Опции" : "Options";
 
 	if (!strcmp(scenario, "edit-cancel")) {
 		press(capture, KEY_F13);
@@ -423,7 +424,8 @@ static void check_editor_action(struct capture *capture, const char *scenario,
 	} else if (!strcmp(scenario, "edit-delete")) {
 		for (size_t i = 0; i < 3; ++i)
 			press(capture, KEY_F14);
-		assert(!capture->left[0] && !strcmp(capture->centre, done) &&
+		assert(!strcmp(capture->left, options) &&
+		       !strcmp(capture->centre, done) &&
 		       !strcmp(capture->right, cancel));
 		press(capture, KEY_OK);
 	} else if (!strcmp(scenario, "edit-multiline")) {
@@ -436,6 +438,17 @@ static void check_editor_action(struct capture *capture, const char *scenario,
 		press(capture, KEY_F13);
 		wait_centre(capture, select);
 		wait_label(capture, done);
+		press(capture, KEY_OK);
+	} else if (!strcmp(scenario, "edit-numeric-start")) {
+		wait_label(capture, "123");
+		press(capture, KEY_NUMERIC_2);
+		press(capture, KEY_NUMERIC_POUND);
+		wait_label(capture, "Абв");
+		press(capture, KEY_NUMERIC_2);
+		press(capture, KEY_OK);
+	} else if (!strcmp(scenario, "edit-lowercase-start")) {
+		wait_label(capture, "абв");
+		press(capture, KEY_NUMERIC_2);
 		press(capture, KEY_OK);
 	} else {
 		assert(!strcmp(scenario, "edit-readonly"));
@@ -859,6 +872,9 @@ int main(int argc, char **argv)
 	capture.height = config.screen_height = atoi(argv[6]);
 	snprintf(config.locale, sizeof(config.locale), "%s", argv[7]);
 	strcpy(config.input_locale, "en");
+	if (argc == 9 && (!strcmp(argv[8], "edit-numeric-start") ||
+			  !strcmp(argv[8], "edit-lowercase-start")))
+		strcpy(config.input_locale, "ru");
 	const struct fplinux_ui_profile_spec *profile = fplinux_ui_profile_spec(
 		fplinux_ui_profile_for_screen(capture.width, capture.height));
 	capture.listener = fplinux_ui_frame_listen_session(argv[3]);

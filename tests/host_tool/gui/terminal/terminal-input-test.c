@@ -352,6 +352,37 @@ static void blocked_mode_change_preserves_pending_character_and_mode(void)
 	fplinux_terminal_destroy(&terminal);
 }
 
+static void explicit_input_change_preserves_pending_bytes(const char *directory)
+{
+	struct fplinux_terminal terminal;
+	size_t accepted = 0;
+	size_t escape = special_index("Esc");
+
+	assert(fplinux_terminal_init(&terminal, 12, 4));
+	fplinux_terminal_load_languages(&terminal, directory, "en");
+	while (accepted < sizeof(terminal.output) &&
+	       fplinux_terminal_send_special(&terminal, escape))
+		++accepted;
+	assert(accepted && accepted < sizeof(terminal.output));
+	digit(&terminal, 2, 1000);
+	assert(!fplinux_terminal_set_input(&terminal,
+					   FPLINUX_TEXT_INPUT_NUMERIC, NULL));
+	assert(fplinux_terminal_preedit(&terminal) == 'a');
+	assert(!strcmp(fplinux_text_input_indicator(&terminal.input), "abc"));
+	fplinux_terminal_consume(&terminal, accepted);
+	assert(fplinux_terminal_set_input(&terminal, FPLINUX_TEXT_INPUT_NUMERIC,
+					  NULL));
+	digit(&terminal, 2, 1100);
+	expect_output(&terminal, "a2", 2);
+	assert(fplinux_terminal_set_input(&terminal, FPLINUX_TEXT_INPUT_LETTERS,
+					  "ru"));
+	digit(&terminal, 2, 1200);
+	assert(fplinux_terminal_set_input(&terminal, FPLINUX_TEXT_INPUT_LETTERS,
+					  "en"));
+	expect_output(&terminal, "\xd0\xb0", 2);
+	fplinux_terminal_destroy(&terminal);
+}
+
 static void special_keys_encode_navigation_modifiers_and_pending_text(void)
 {
 	static const struct {
@@ -461,32 +492,37 @@ static void expect_command_keys(struct fplinux_terminal *terminal,
 static void screen_commands_assign_enter_clear_back_and_options(void)
 {
 	struct fplinux_terminal terminal;
-	const char *const live[] = {
-		"Modifiers",	 "Symbols",	     "Special keys",
-		"Scrollback",	 "Interrupt Ctrl+C", "End input Ctrl+D",
+	const char *const live[] = { "Modifiers",
+				     "Symbols",
+				     "Input",
+				     "Special keys",
+				     "Scrollback",
+				     "Interrupt Ctrl+C",
+				     "End input Ctrl+D",
+				     "Search Ctrl+R",
+				     "Font size",
+				     "Help",
+				     "Exit" };
+	const char *const history[] = {
+		"Modifiers",	 "Symbols",	     "Input",
+		"Special keys",	 "Interrupt Ctrl+C", "End input Ctrl+D",
 		"Search Ctrl+R", "Font size",	     "Help",
 		"Exit"
 	};
-	const char *const history[] = { "Modifiers",
-					"Symbols",
-					"Special keys",
-					"Interrupt Ctrl+C",
-					"End input Ctrl+D",
-					"Search Ctrl+R",
-					"Font size",
-					"Help",
-					"Exit" };
 
 	assert(fplinux_terminal_init(&terminal, 12, 4));
-	expect_command_keys(&terminal, "Clear", live, 10);
+	expect_command_keys(&terminal, "Clear", live,
+			    sizeof(live) / sizeof(live[0]));
 	fplinux_terminal_run(&terminal, FPLINUX_TERMINAL_COMMAND_SCROLLBACK);
-	expect_command_keys(&terminal, "Back", history, 9);
+	expect_command_keys(&terminal, "Back", history,
+			    sizeof(history) / sizeof(history[0]));
 	assert(terminal.history);
 	phone_key(&terminal, KEY_F14, 1000);
 	assert(!terminal.history);
 	fplinux_terminal_tick(&terminal, 2000, true);
 	expect_output(&terminal, "", 0);
-	expect_command_keys(&terminal, "Clear", live, 10);
+	expect_command_keys(&terminal, "Clear", live,
+			    sizeof(live) / sizeof(live[0]));
 	fplinux_terminal_run(&terminal, FPLINUX_TERMINAL_COMMAND_ENTER);
 	fplinux_terminal_run(&terminal, FPLINUX_TERMINAL_COMMAND_INTERRUPT);
 	fplinux_terminal_run(&terminal, FPLINUX_TERMINAL_COMMAND_END_INPUT);
@@ -543,6 +579,8 @@ int main(int argc, char **argv)
 		digit_hold_symbols_and_clear_have_shared_timing();
 	else if (!strcmp(argv[1], "blocked"))
 		blocked_mode_change_preserves_pending_character_and_mode();
+	else if (!strcmp(argv[1], "mode-selection"))
+		explicit_input_change_preserves_pending_bytes(argv[2]);
 	else if (!strcmp(argv[1], "special"))
 		special_keys_encode_navigation_modifiers_and_pending_text();
 	else {

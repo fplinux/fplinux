@@ -32,6 +32,7 @@ enum fplinux_terminal_command {
 	FPLINUX_TERMINAL_COMMAND_LIVE,
 	FPLINUX_TERMINAL_COMMAND_MODIFIERS,
 	FPLINUX_TERMINAL_COMMAND_SYMBOLS,
+	FPLINUX_TERMINAL_COMMAND_INPUT,
 	FPLINUX_TERMINAL_COMMAND_SPECIAL,
 	FPLINUX_TERMINAL_COMMAND_SCROLLBACK,
 	FPLINUX_TERMINAL_COMMAND_INTERRUPT,
@@ -129,6 +130,10 @@ bool fplinux_terminal_command(const struct fplinux_terminal *terminal,
  */
 bool fplinux_terminal_run(struct fplinux_terminal *terminal,
 			  enum fplinux_terminal_command command);
+/* When language is set, it selects that layout's letters. */
+bool fplinux_terminal_set_input(struct fplinux_terminal *terminal,
+				enum fplinux_text_input_mode mode,
+				const char *language);
 /* Ctrl, Alt and Shift as TSM masks, armed for the next phone key. */
 #define FPLINUX_TERMINAL_MODIFIER_COUNT 3U
 extern const unsigned int

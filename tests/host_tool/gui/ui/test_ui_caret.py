@@ -601,6 +601,22 @@ def test_options_keeps_text_box_suspended_across_visibility(
     )
 
 
+def test_options_releases_the_previous_form_field_on_focus_change(
+    caret_consumer: Path,
+) -> None:
+    """Only the new form field resumes editing when its predecessor loses focus."""
+    run_process(
+        [
+            str(caret_consumer),
+            "form-menu-focus",
+            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+        ],
+        name="close native form Options after its field loses focus",
+        timeout=10,
+        check=True,
+    )
+
+
 def test_menu_restores_only_focused_canvas_field_after_visibility(
     caret_consumer: Path,
 ) -> None:

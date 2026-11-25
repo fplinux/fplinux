@@ -126,6 +126,8 @@ static unsigned int task_title_updates;
 static bool screen_created;
 static bool shell_finished;
 static int shell_status;
+static fplinux_ui_input_change_cb input_menu_change;
+static void *input_menu_context;
 
 static void update_canvas_active(void)
 {
@@ -463,10 +465,11 @@ static void input_backpressure(void)
 	ssize_t count;
 	int send_buffer = 4096;
 	bool options = !strcmp(scenario, "backpressure-options");
+	bool mode = !strcmp(scenario, "backpressure-input-mode");
 	bool cancelled = !strcmp(scenario, "input-cancel");
 	bool hidden = !strcmp(scenario, "backpressure-hidden");
 	bool held = !strcmp(scenario, "backpressure");
-	bool phone_input = held || options || cancelled;
+	bool phone_input = held || options || mode || cancelled;
 	size_t expected_size = phone_input ? 8203 : 8202;
 
 	assert(setsockopt(ui.watched_fd, SOL_SOCKET, SO_SNDBUF, &send_buffer,
@@ -482,6 +485,16 @@ static void input_backpressure(void)
 		phone(KEY_NUMERIC_2, true, 9000);
 	if (held)
 		phone(KEY_NUMERIC_2, false, 9600);
+	if (mode) {
+		assert(screen.commands[FPLINUX_TERMINAL_COMMAND_INPUT]);
+		screen.command(&ui, &screen, FPLINUX_TERMINAL_COMMAND_INPUT,
+			       screen.command_context);
+		assert(ui.menu_open && input_menu_change);
+		set_menu(false);
+		input_menu_change(FPLINUX_UI_INPUT_DIGITS, NULL,
+				  input_menu_context);
+		assert(!screen.commands[FPLINUX_TERMINAL_COMMAND_INPUT]);
+	}
 	if (options || cancelled) {
 		phone(KEY_NUMERIC_POUND, true, 9700);
 		phone(KEY_NUMERIC_POUND, false, 10300);
@@ -527,7 +540,7 @@ static void input_backpressure(void)
 				if (phone_input && received == 8200)
 					expected = held ? '2' : 'a';
 				else if (received == expected_size - 2)
-					expected = 'd';
+					expected = mode ? '3' : 'd';
 				else if (received == expected_size - 1)
 					expected = '\r';
 
@@ -541,6 +554,10 @@ static void input_backpressure(void)
 	if (options || cancelled) {
 		expect_header("Terminal", "abc", "abc");
 		assert(!picker.open);
+	}
+	if (mode) {
+		expect_header("Terminal", "123", "123");
+		assert(screen.commands[FPLINUX_TERMINAL_COMMAND_INPUT]);
 	}
 	expect_shell_bytes("");
 	expect_quiet_watch();
@@ -872,6 +889,7 @@ int fplinux_ui_run(struct fplinux_ui *instance)
 		resumed_input_uses_time_after_unpause();
 	else if (!strcmp(scenario, "backpressure") ||
 		 !strcmp(scenario, "backpressure-hidden") ||
+		 !strcmp(scenario, "backpressure-input-mode") ||
 		 !strcmp(scenario, "backpressure-options"))
 		input_backpressure();
 	else if (!strcmp(scenario, "font-default")) {
@@ -966,6 +984,19 @@ bool fplinux_ui_is_visible(const struct fplinux_ui *instance)
 bool fplinux_ui_menu_is_open(const struct fplinux_ui *instance)
 {
 	return instance->menu_open;
+}
+
+bool fplinux_ui_open_input_menu(struct fplinux_ui *instance,
+				const struct fplinux_ui_input_menu_view *view,
+				fplinux_ui_input_change_cb change,
+				void *context)
+{
+	assert(instance == &ui && !instance->menu_open);
+	assert(view && !view->numeric && change);
+	input_menu_change = change;
+	input_menu_context = context;
+	set_menu(true);
+	return true;
 }
 
 void fplinux_ui_menu_close(struct fplinux_ui *instance)

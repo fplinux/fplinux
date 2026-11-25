@@ -268,7 +268,7 @@ int main(int argc, char **argv)
 
 	assert(argc == 9);
 	start(&capture, argv, "");
-	assert(!capture.left[0]);
+	assert(!strcmp(capture.left, word(&capture, "Options", "Опции")));
 	assert(!strcmp(capture.right, word(&capture, "Back", "Назад")));
 	assert(file_matches(&capture, NULL));
 	save_frame(&capture, "notes-clean");
@@ -304,6 +304,7 @@ int main(int argc, char **argv)
 	press(&capture, KEY_F13);
 	wait_view(&capture, "abc", false, true);
 	assert(!has_label(&capture, word(&capture, "Save", "Сохранить")));
+	assert(has_label(&capture, word(&capture, "Input", "Ввод")));
 	press(&capture, KEY_F14);
 	wait_view(&capture, "abc", false, false);
 	type_letter(&capture, KEY_NUMERIC_3, 1);

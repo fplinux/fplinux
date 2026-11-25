@@ -17,6 +17,18 @@ msgstr "অন্য অ্যাপ দিয়ে খুলুন"
 msgid "Options"
 msgstr "বিকল্প"
 
+msgid "Input"
+msgstr "লেখার পদ্ধতি"
+
+msgid "Digits (123)"
+msgstr "অঙ্ক (123)"
+
+msgid "Letters"
+msgstr "অক্ষর"
+
+msgid "Input language"
+msgstr "লেখার ভাষা"
+
 msgid "Select"
 msgstr "বাছুন"
 

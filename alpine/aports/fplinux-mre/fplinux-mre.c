@@ -10,7 +10,6 @@
 #include <fplinux/fplinux-ui-storage.h>
 #include <fplinux/fplinux-ui-view-settings.h>
 #include <fplinux/fplinux-keypad.h>
-#include <fplinux/fplinux-multitap.h>
 #include "fplinux-cli.h"
 
 #include "brokers/audio-broker.h"
@@ -138,6 +137,8 @@ struct app {
 	uint32_t http_active_id, http_last_id, http_requests;
 	bool picture_requested, picture_retained, has_frame;
 	bool viewer_visible, pointer_available, pointer_mode;
+	bool editor_focused, guest_pound_held;
+	char engine_input_locale[MRE_INPUT_LOCALE_BYTES];
 	bool pointer_toggle_held, pointer_fire_held, pointer_fire_withheld;
 	unsigned int pointer_arrows_withheld, native_keys_held;
 	unsigned int cancelled_keys;
@@ -189,6 +190,7 @@ static void replace_screen(struct app *app, struct fplinux_ui_screen *screen,
 {
 	fplinux_ui_program_settings_close(app->settings_editor);
 	if (app->view == VIEW_NATIVE && view != VIEW_NATIVE) {
+		app->guest_pound_held = false;
 		app->pointer_toggle_held = false;
 		app->pointer_fire_withheld = false;
 		app->pointer_arrows_withheld = 0;
@@ -240,6 +242,7 @@ static void close_pipe(struct app *app)
 static void reset_pointer(struct app *app)
 {
 	app->pointer_available = app->pointer_mode = false;
+	app->editor_focused = app->guest_pound_held = false;
 	app->pointer_toggle_held = app->pointer_fire_held = false;
 	app->pointer_fire_withheld = false;
 	app->pointer_arrows_withheld = app->native_keys_held = 0;
@@ -779,19 +782,28 @@ static bool send_control(struct app *app, struct mre_control_message message)
 	return flush_outgoing(app);
 }
 
-static bool send_key(struct app *app, enum mre_key_event event, int32_t code)
+static bool send_key(struct app *app, enum mre_key_event event, int32_t code,
+		     uint64_t time_ms)
 {
-	return send_control(
-		app, (struct mre_control_message){
-			     .opcode = MRE_CONTROL_KEY,
-			     .input.key = { .event = event, .code = code },
-		     });
+	return send_control(app, (struct mre_control_message){
+					 .opcode = MRE_CONTROL_KEY,
+					 .input.key = { .event = event,
+							.code = code,
+							.time_ms = time_ms },
+				 });
 }
 
 static bool cancel_guest_keys(struct app *app)
 {
 	unsigned int held = app->native_keys_held;
 
+	if (app->view == VIEW_NATIVE && app->input_fd >= 0 &&
+	    !send_control(app, (struct mre_control_message){
+				       .opcode = MRE_CONTROL_KEY_CANCEL,
+			       })) {
+		show_error(app, _("The application did not respond."));
+		return false;
+	}
 	app->cancelled_keys |= held | app->pointer_arrows_withheld |
 			       (app->pointer_fire_withheld ? 1U << 4 : 0);
 	app->pointer_arrows_withheld = 0;
@@ -801,7 +813,8 @@ static bool cancel_guest_keys(struct app *app)
 			int code = index < 4 && app->held_direction[index] ?
 					   app->held_direction[index] :
 					   -index - 1;
-			if (!send_key(app, MRE_KEY_EVENT_UP, code)) {
+			if (!send_key(app, MRE_KEY_EVENT_UP, code,
+				      fplinux_ui_now_ms())) {
 				show_error(
 					app,
 					_("The application did not respond."));
@@ -827,6 +840,24 @@ static void sync_visibility(struct app *app)
 				       .input.visible = visible,
 			       }))
 		show_error(app, _("The application did not respond."));
+}
+
+static void sync_input_locale(struct app *app)
+{
+	const char *locale = fplinux_ui_input_locale(app->ui);
+
+	if (app->input_fd < 0 || !strcmp(locale, app->engine_input_locale))
+		return;
+	if (!send_control(app, (struct mre_control_message){
+				       .opcode = MRE_CONTROL_INPUT_LOCALE,
+				       .text = { .data = locale,
+						 .length = strlen(locale) },
+			       })) {
+		show_error(app, _("The application did not respond."));
+		return;
+	}
+	snprintf(app->engine_input_locale, sizeof(app->engine_input_locale),
+		 "%s", locale);
 }
 
 static void leave_home(struct app *app)
@@ -893,7 +924,8 @@ static void layout_pointer(struct app *app)
 	lv_obj_set_pos(app->pointer, x - POINTER_SIZE_PX / 2,
 		       y - POINTER_SIZE_PX / 2);
 	lv_obj_set_hidden(app->pointer,
-			  !app->pointer_available || !app->pointer_mode ||
+			  app->editor_focused || !app->pointer_available ||
+				  !app->pointer_mode ||
 				  !fplinux_ui_is_fullscreen(app->ui));
 }
 
@@ -931,11 +963,12 @@ static bool pointer_key(struct app *app, const struct fplinux_ui_key *key,
 			int code)
 {
 	unsigned int bit;
+	bool available = app->pointer_available && !app->editor_focused;
 
 	if (app->view != VIEW_NATIVE)
 		return false;
-	if (key->code == FPLINUX_KEY_POUND &&
-	    (app->pointer_available || app->pointer_toggle_held)) {
+	if (key->code == FPLINUX_KEY_POUND && !app->guest_pound_held &&
+	    (available || app->pointer_toggle_held)) {
 		if (!key->pressed) {
 			app->pointer_toggle_held = false;
 		} else if (!app->pointer_toggle_held) {
@@ -957,7 +990,7 @@ static bool pointer_key(struct app *app, const struct fplinux_ui_key *key,
 		return false;
 	if (code == -5) {
 		if (!app->pointer_fire_withheld &&
-		    (!app->pointer_available || !app->pointer_mode))
+		    (!available || !app->pointer_mode))
 			return false;
 		if (key->pressed && !app->pointer_fire_withheld) {
 			app->pointer_fire_withheld = true;
@@ -973,14 +1006,14 @@ static bool pointer_key(struct app *app, const struct fplinux_ui_key *key,
 		return true;
 	}
 	if (!(app->pointer_arrows_withheld & bit) &&
-	    (!app->pointer_available || !app->pointer_mode))
+	    (!available || !app->pointer_mode))
 		return false;
 	if (!key->pressed) {
 		app->pointer_arrows_withheld &= ~bit;
 		return true;
 	}
 	app->pointer_arrows_withheld |= bit;
-	if (!app->pointer_available || !app->pointer_mode)
+	if (!available || !app->pointer_mode)
 		return true;
 	/* Without MOVE, keep a held pen's TAP and RELEASE at the same point. */
 	if (app->pointer_fire_held)
@@ -1060,6 +1093,8 @@ static void native_key(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 	}
 	if (pointer_key(app, key, code))
 		return;
+	if (code == '#')
+		app->guest_pound_held = key->pressed;
 	if (code >= -4 && code <= -1) {
 		int index = -code - 1;
 		if (key->pressed && !app->held_direction[index]) {
@@ -1081,7 +1116,7 @@ static void native_key(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 			app->held_direction[index] = 0;
 	}
 	if (!send_key(app, key->pressed ? MRE_KEY_EVENT_DOWN : MRE_KEY_EVENT_UP,
-		      code))
+		      code, key->time_ms))
 		show_error(app, _("The application did not respond."));
 	else if (physical_code <= -1 && physical_code >= -5) {
 		unsigned int bit = 1U << (-physical_code - 1);
@@ -1276,25 +1311,6 @@ static void editor_key(struct fplinux_ui *ui, struct fplinux_ui_screen *screen,
 	fplinux_ui_text_key(app->field, key);
 }
 
-static void select_input_mode(struct fplinux_ui_text *field, const char *mode)
-{
-	struct fplinux_ui_key key = {
-		.code = FPLINUX_KEY_POUND,
-	};
-	char first[FPLINUX_LANGUAGE_TEXT_BYTES];
-	snprintf(first, sizeof(first), "%s", fplinux_ui_text_indicator(field));
-	for (size_t i = 0; i < FPLINUX_MULTITAP_LANGUAGE_COUNT * 3U + 1U; ++i) {
-		if (!strcmp(fplinux_ui_text_indicator(field), mode))
-			return;
-		key.pressed = true;
-		fplinux_ui_text_key(field, &key);
-		key.pressed = false;
-		fplinux_ui_text_key(field, &key);
-		if (!strcmp(fplinux_ui_text_indicator(field), first))
-			return;
-	}
-}
-
 static bool show_editor(struct app *app)
 {
 	struct fplinux_ui_screen *screen;
@@ -1347,11 +1363,15 @@ static bool show_editor(struct app *app)
 	if (!fplinux_ui_text_set_constraint(field, constraint) ||
 	    !fplinux_ui_text_set(field, (const char *)shared->editor_data))
 		return false;
-	/* Method bits select the field's initial input mode. */
-	if (shared->editor_method & 4)
-		select_input_mode(field, "123");
-	else if (shared->editor_method & (8 | 16))
-		select_input_mode(field, "abc");
+	/* Method bits select the starting mode of the editable field. */
+	if (!(constraint & FPLINUX_UI_TEXT_UNEDITABLE)) {
+		if (shared->editor_method & 4)
+			fplinux_ui_text_set_input_mode(
+				field, FPLINUX_UI_TEXT_INPUT_NUMERIC);
+		else if (shared->editor_method & (8 | 16))
+			fplinux_ui_text_set_input_mode(
+				field, FPLINUX_UI_TEXT_INPUT_LOWERCASE);
+	}
 	add_command(app, screen, CMD_CANCEL, FPLINUX_UI_COMMAND_CANCEL, NULL, 1,
 		    NULL);
 	fplinux_ui_canvas_set_key_handler(screen, editor_key, app);
@@ -1625,6 +1645,12 @@ static void dispatch_engine_message(struct app *app,
 		layout_pointer(app);
 		return;
 	}
+	case MRE_CONTROL_EDITOR_FOCUS:
+		app->editor_focused = message->editor_focused;
+		if (app->editor_focused && !release_pointer(app))
+			return;
+		layout_pointer(app);
+		return;
 	case MRE_CONTROL_DISPLAY:
 		if (!app->shared)
 			goto malformed;
@@ -1884,6 +1910,10 @@ static void start_engine_document(struct app *app)
 		goto failed;
 	snprintf(app->shared->exec_path, sizeof(app->shared->exec_path),
 		 "E:\\%s", app->filename);
+	snprintf(app->engine_input_locale, sizeof(app->engine_input_locale),
+		 "%s", fplinux_ui_input_locale(app->ui));
+	memcpy(app->shared->input_locale, app->engine_input_locale,
+	       sizeof(app->shared->input_locale));
 	load_device_fixtures(app);
 	struct mre_http_broker *probe =
 		mre_http_broker_create("http://127.0.0.1/", 1);
@@ -2506,6 +2536,8 @@ static void event(struct fplinux_ui *ui, const struct fplinux_ui_event *event,
 	} else if (event->type == FPLINUX_UI_EVENT_INPUT_CANCEL) {
 		if (cancel_guest_keys(app))
 			release_pointer(app);
+	} else if (event->type == FPLINUX_UI_EVENT_SESSION) {
+		sync_input_locale(app);
 	} else if (event->type == FPLINUX_UI_EVENT_VISIBILITY) {
 		app->ui_visible = event->visible;
 		if (!event->visible)

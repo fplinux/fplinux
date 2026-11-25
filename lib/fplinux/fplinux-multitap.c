@@ -57,6 +57,7 @@ static bool add_language(struct fplinux_multitap_languages *languages,
 			return false;
 	input = &languages->language[languages->count++];
 	memcpy(input->code, language->code, sizeof(input->code));
+	memcpy(input->name, language->name, sizeof(input->name));
 	memcpy(input->indicator, language->indicator, sizeof(input->indicator));
 	memcpy(input->keys, language->multitap, sizeof(input->keys));
 	return true;

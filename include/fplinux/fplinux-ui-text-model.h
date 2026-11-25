@@ -128,6 +128,13 @@ bool fplinux_ui_text_model_set_text(struct fplinux_ui_text_model *model,
 bool fplinux_ui_text_model_set_type(struct fplinux_ui_text_model *model,
 				    enum fplinux_ui_text_model_type type,
 				    char separator);
+/* Editable ANY fields support these selections, even under a menu. */
+const struct fplinux_text_input *
+fplinux_ui_text_model_input(const struct fplinux_ui_text_model *model);
+bool fplinux_ui_text_model_set_input_mode(struct fplinux_ui_text_model *model,
+					  enum fplinux_text_input_mode mode);
+bool fplinux_ui_text_model_set_input_language(
+	struct fplinux_ui_text_model *model, const char *code);
 /* A password leaves out the sentence-case modes, so nothing is capitalized. */
 void fplinux_ui_text_model_set_password(struct fplinux_ui_text_model *model,
 					bool password);

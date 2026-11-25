@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
 #include <fplinux/fplinux-ui.h>
+#include "fplinux-language.h"
 
 #include <assert.h>
 #include <stdarg.h>
@@ -12,6 +13,22 @@
 static void *application_context;
 static lv_timer_t *child_timer;
 static lv_timer_cb_t child_callback;
+
+size_t __real_fplinux_language_list(const char *directory,
+				    char codes[][FPLINUX_LANGUAGE_CODE_BYTES],
+				    size_t capacity);
+
+size_t __wrap_fplinux_language_list(const char *directory,
+				    char codes[][FPLINUX_LANGUAGE_CODE_BYTES],
+				    size_t capacity)
+{
+	const char *languages = getenv("FPLINUX_NATIVE_LANGUAGE_DIR");
+
+	if (languages && directory &&
+	    !strcmp(directory, FPLINUX_LANGUAGE_DIRECTORY))
+		directory = languages;
+	return __real_fplinux_language_list(directory, codes, capacity);
+}
 
 static void record_tick(char state)
 {

@@ -693,6 +693,40 @@ bool fplinux_ui_text_set_constraint(struct fplinux_ui_text *field,
 	return true;
 }
 
+bool fplinux_ui_text_set_input_mode(struct fplinux_ui_text *field,
+				    enum fplinux_ui_text_input_mode mode)
+{
+	static const enum fplinux_text_input_mode modes[] = {
+		[FPLINUX_UI_TEXT_INPUT_LETTERS] = FPLINUX_TEXT_INPUT_LETTERS,
+		[FPLINUX_UI_TEXT_INPUT_NUMERIC] = FPLINUX_TEXT_INPUT_NUMERIC,
+		[FPLINUX_UI_TEXT_INPUT_LOWERCASE] =
+			FPLINUX_TEXT_INPUT_LOWERCASE,
+	};
+
+	if ((unsigned int)mode >= sizeof(modes) / sizeof(modes[0]) ||
+	    !fplinux_ui_text_model_set_input_mode(&field->model, modes[mode]))
+		return false;
+	fplinux_ui_cancel_text_key_repeat(field->ui, field);
+	update(field);
+	return true;
+}
+
+const struct fplinux_text_input *
+fplinux_ui_text_input(const struct fplinux_ui_text *field)
+{
+	return field ? fplinux_ui_text_model_input(&field->model) : NULL;
+}
+
+bool fplinux_ui_text_set_input_language(struct fplinux_ui_text *field,
+					const char *code)
+{
+	if (!fplinux_ui_text_model_set_input_language(&field->model, code))
+		return false;
+	fplinux_ui_cancel_text_key_repeat(field->ui, field);
+	update(field);
+	return true;
+}
+
 bool fplinux_ui_text_is_read_only(const struct fplinux_ui_text *field)
 {
 	return field->model.read_only;
@@ -729,16 +763,36 @@ void fplinux_ui_text_cancel_input(struct fplinux_ui *ui)
 	}
 }
 
+static bool field_in_canvas(const struct fplinux_ui_text *field,
+			    const lv_obj_t *canvas)
+{
+	for (lv_obj_t *parent = field->frame; parent;
+	     parent = lv_obj_get_parent(parent))
+		if (parent == canvas)
+			return true;
+	return false;
+}
+
+struct fplinux_ui_text *fplinux_ui_text_active(const struct fplinux_ui *ui,
+					       const lv_obj_t *canvas)
+{
+	for (struct fplinux_ui_text *field = fields; field; field = field->next)
+		if (field->ui == ui &&
+		    (field->model.focused || field->menu_focused) &&
+		    !field->model.input.picker_open &&
+		    lv_obj_is_visible(field->frame) &&
+		    field_in_canvas(field, canvas))
+			return field;
+	return NULL;
+}
+
 /* Canvas fields also lose focus while another screen or alert is on top. */
 void fplinux_ui_text_canvas_active(lv_obj_t *canvas, bool active)
 {
 	for (struct fplinux_ui_text *field = fields; field;
 	     field = field->next) {
-		lv_obj_t *parent = field->frame;
-
-		while (parent && parent != canvas)
-			parent = lv_obj_get_parent(parent);
-		if (!parent || field->canvas_suspended == !active)
+		if (field->canvas_suspended == !active ||
+		    !field_in_canvas(field, canvas))
 			continue;
 		field->canvas_suspended = !active;
 		if (!active) {

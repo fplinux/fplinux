@@ -29,6 +29,8 @@ static const struct {
 						 N_("Modifiers") },
 	[FPLINUX_TERMINAL_COMMAND_SYMBOLS] = { FPLINUX_TERMINAL_TYPE_SCREEN,
 					       N_("Symbols") },
+	[FPLINUX_TERMINAL_COMMAND_INPUT] = { FPLINUX_TERMINAL_TYPE_SCREEN,
+					     N_("Input") },
 	[FPLINUX_TERMINAL_COMMAND_SPECIAL] = { FPLINUX_TERMINAL_TYPE_SCREEN,
 					       N_("Special keys") },
 	[FPLINUX_TERMINAL_COMMAND_SCROLLBACK] = { FPLINUX_TERMINAL_TYPE_SCREEN,
@@ -462,6 +464,26 @@ bool fplinux_terminal_run(struct fplinux_terminal *terminal,
 	default:
 		return true;
 	}
+	terminal->dirty = true;
+	return true;
+}
+
+bool fplinux_terminal_set_input(struct fplinux_terminal *terminal,
+				enum fplinux_text_input_mode mode,
+				const char *language)
+{
+	enum fplinux_multitap_result result;
+
+	if (terminal->stopped)
+		return true;
+	if (language)
+		result = fplinux_text_input_set_language(
+			&terminal->input, language, send_character, terminal);
+	else
+		result = fplinux_text_input_set_mode(&terminal->input, mode,
+						     send_character, terminal);
+	if (result == FPLINUX_MULTITAP_BLOCKED)
+		return false;
 	terminal->dirty = true;
 	return true;
 }

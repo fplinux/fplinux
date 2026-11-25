@@ -197,6 +197,7 @@ global:
 	fplinux_ui_prefs_set_int;
 	fplinux_ui_push;
 	fplinux_ui_navigate;
+	fplinux_ui_open_input_menu;
 	fplinux_ui_quit;
 	fplinux_ui_replace;
 	fplinux_ui_run;
@@ -248,6 +249,7 @@ global:
 	fplinux_ui_text_set_change_cb;
 	fplinux_ui_text_set_constraint;
 	fplinux_ui_text_set_focused;
+	fplinux_ui_text_set_input_mode;
 	fplinux_ui_theme;
 	fplinux_ui_vibration_play;
 	fplinux_ui_vibration_stop;

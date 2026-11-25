@@ -38,7 +38,11 @@ source="
 	fplinux-cli.c
 	fplinux-cli.h
 	fplinux-keypad.h
+	fplinux-text-input.c
+	fplinux-text-input.h
+	fplinux-multitap.c
 	fplinux-multitap.h
+	fplinux-language.c
 	fplinux-language.h
 	LICENSE
 	0BSD.txt
@@ -59,6 +63,7 @@ prepare() {
 	# The UI and the engine use project headers outside the public UI ABI.
 	install -Dm644 fplinux-font.h include/fplinux/fplinux-font.h
 	install -Dm644 fplinux-keypad.h include/fplinux/fplinux-keypad.h
+	install -Dm644 fplinux-text-input.h include/fplinux/fplinux-text-input.h
 	install -Dm644 fplinux-multitap.h include/fplinux/fplinux-multitap.h
 	install -Dm644 fplinux-language.h include/fplinux/fplinux-language.h
 }
@@ -149,8 +154,10 @@ build() {
 		-c "$startdir/gif/gif-image.c" -o engine-objects/gif-image.o
 	"$CC" $CPPFLAGS $CFLAGS -marm -std=c11 -Wall -Wextra -Werror \
 		-I"$srcdir" -c fplinux-font.c -o engine-objects/fplinux-font.o
-	"$CC" $CPPFLAGS $CFLAGS -marm -std=c11 -Wall -Wextra -Werror \
-		-I"$srcdir" -c fplinux-utf8.c -o engine-objects/fplinux-utf8.o
+	for unit in fplinux-utf8 fplinux-text-input fplinux-multitap fplinux-language; do
+		"$CC" $CPPFLAGS $CFLAGS -marm -std=c11 -Wall -Wextra -Werror \
+			-I"$srcdir" -c "$unit.c" -o "engine-objects/$unit.o"
+	done
 	for unit in engine/guest_call engine/ads-host ads/ads_call; do
 		"$CC" $CPPFLAGS $CFLAGS -marm -Wa,-I"$startdir/ads" \
 			-c "$startdir/$unit.S" -o "engine-objects/${unit##*/}.o"
@@ -160,6 +167,8 @@ build() {
 		engine-objects/text-codec.o \
 		engine-objects/ads_image.o engine-objects/fplinux-font.o \
 		engine-objects/fplinux-utf8.o \
+		engine-objects/fplinux-text-input.o engine-objects/fplinux-multitap.o \
+		engine-objects/fplinux-language.o \
 		engine-objects/mre-memory.o engine-objects/gif-image.o \
 		engine-objects/resize-image.o engine-objects/image-decode.o \
 		engine-objects/guest_call.o engine-objects/ads-host.o \
@@ -200,7 +209,7 @@ package() {
 
 sha512sums="
 f199f96b30558ca3fa5b5b218d224519c74acf507a967d3ad45a2ac4195d090cb5edfd0d2184ed5f514df935b7accee8a28f71b86e59017ecd26347a0ef796c7  subblock-length.patch
-1cdffe06c10d8051b9cf8495fa20b5d91a8f8c0f24575dd5d04a70547facb933611d7d3de88a303c775718bbb50aeeded3e85434709333297035007102e48891  fplinux-mre.c
+97791bf3d2445279d4b3f3477277c5abe8da6a16f72efd1584d1fcd510fc3d4119a3b328e17f101ccc9b43741988a8ff87b63c3af57d7495205064222756336a  fplinux-mre.c
 3319217790f76d4180a0154aff6cbdff6daa0ee1947decaf13dccfd16fa1b92968ef7ababfb6bf61dd54e513e8823f3fdb96dc6ff1c44056aed7cc994fe4dd23  mre-selector-files.c
 403e538f2a6ba540d106086455336d7b2f0209453b01305bb36aeb5fb3f2afadc22bf33d3416f97f1661f81a87e99eb52f2354d9f1f8880330545dd2fabdb7df  mre-selector-files.h
 e2b895041dc513fe1bd4463d66a222ceeb2e941d2bcf83d71ec2541d00fa5c4eea423058083957c1b3a36cbe873a456ee0d972e4d63335cd56d38e789f2d3475  runtime-paths.c
@@ -217,7 +226,11 @@ ea1b7d5a48c7c0f6a06693e843620cc87a0553e0a1ea70604d4162bec7b44384e53d6eb946310f58
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
 176041e65ebde0bc06c829b93431b3bf71692b04e9a88f06103222b360c5c397a33e0c0791f3c66c56c43cc25371775d409a3735f9e6498ba755435c938282fd  fplinux-keypad.h
-0cccc5788f6a878ae1d48ae3af22fd0902e63e7fa7b06e7f00fb815aa51bbbaff88ba0b92bba917fd868dfdf8436e6977827231decb416d7cd15115f7ad845d4  fplinux-multitap.h
+8ad2c955c6f6b33560d58b560ea7d9edeb6ce83089fed479f6670f43620ad4b96adb9ef53ca600bb1da728367221773e84f0db83e231bc00554ebd839c386847  fplinux-text-input.c
+5ee12e23c1a30fb03d085fe09e5cdf3dfbb5da596ef778178b19db059ebb0b6beb0d0886f0e470c301cb1a9cddbde831d8caeada67529d7dfd56119c345627aa  fplinux-text-input.h
+f4c36a0572dc01410e2a8d92467032714353b9cec334de0a92b55a83767b213d880581d0d436f21cc3952233a927ee024421a5727d900247231c930d75263666  fplinux-multitap.c
+8925569d326c52a31c43f621885165068b3e81c2f481e167486cd22d8eaeb39eecaca621ceede11befd9d0770dcb050fa82e79bbe0ee65be621d1ea7476c4281  fplinux-multitap.h
+0fbc5372bc981b02d856b44c141194ad231ba3eef4769a6a1c7d0380b9fcbe32c198b9a6a6c014e2963bc398bcec3aaeb9c580d4dda28585f6f44b3a56d6c9b6  fplinux-language.c
 4200ed4f14720d6b2516f305096df3a11614b4ddaa93bc0a8f9adf256fdd3e56d62391d8aca8339412aa9ad709b84c8a35957f17a8484048489e98c6b46c98f8  fplinux-language.h
 260c02ff0a3e04ff0c2a95a936494b6a114a0a22121557059591d44af5fab5644ab8484be61eb33c12a6c9eef2170a108d51e2972adaef942568d94ae0d4ec83  LICENSE
 92021662bd640a211de47c97c9811f654924b849f4dd412e12eacac42cf1409014703e4182539c03eb443801f8428607ab4e39d02d793149f47237d2373e0c54  0BSD.txt

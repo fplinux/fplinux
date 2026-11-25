@@ -70,12 +70,17 @@ enum input_action {
 	INPUT_COMMAND,
 	INPUT_SPECIAL,
 	INPUT_MODIFIERS,
+	INPUT_MODE,
+	INPUT_LANGUAGE,
 };
 
 struct queued_input {
 	enum input_action action;
 	size_t value;
-	struct fplinux_ui_key key;
+	union {
+		struct fplinux_ui_key key;
+		char language[FPLINUX_LANGUAGE_CODE_BYTES];
+	};
 	bool hold_cancelled;
 };
 
@@ -283,6 +288,20 @@ static void update_watch(struct gui_terminal *app)
 		     _("The shell connection was lost. Open Terminal again."));
 }
 
+static bool has_pending_input_change(const struct gui_terminal *app)
+{
+	for (size_t index = 0; index < app->pending_count; ++index) {
+		const struct queued_input *input =
+			&app->pending_keys[(app->pending_start + index) %
+					   TERMINAL_PENDING_KEYS];
+
+		if (input->action == INPUT_MODE ||
+		    input->action == INPUT_LANGUAGE)
+			return true;
+	}
+	return false;
+}
+
 /*
  * Context changes add and remove commands; the runtime sets the legends. New
  * commands come first, so that a key never shows a command on its way out.
@@ -295,6 +314,7 @@ static void sync_commands(struct gui_terminal *app)
 		[FPLINUX_TERMINAL_COMMAND_LIVE] = "back",
 		[FPLINUX_TERMINAL_COMMAND_MODIFIERS] = "keyboard",
 		[FPLINUX_TERMINAL_COMMAND_SYMBOLS] = "symbols",
+		[FPLINUX_TERMINAL_COMMAND_INPUT] = "keyboard",
 		[FPLINUX_TERMINAL_COMMAND_SPECIAL] = "keyboard",
 		[FPLINUX_TERMINAL_COMMAND_SCROLLBACK] = "history",
 		[FPLINUX_TERMINAL_COMMAND_INTERRUPT] = "stop",
@@ -306,6 +326,7 @@ static void sync_commands(struct gui_terminal *app)
 		[FPLINUX_TERMINAL_COMMAND_INSERT] = "add",
 		[FPLINUX_TERMINAL_COMMAND_CANCEL] = "cancel",
 	};
+	bool changing_input = has_pending_input_change(app);
 
 	for (int pass = 0; pass < 2; ++pass)
 		for (int id = 0; id < FPLINUX_TERMINAL_COMMAND_COUNT; ++id) {
@@ -313,6 +334,9 @@ static void sync_commands(struct gui_terminal *app)
 			struct fplinux_terminal_command_info info;
 			bool shown = fplinux_terminal_command(&app->terminal,
 							      id, &info);
+			if (id == FPLINUX_TERMINAL_COMMAND_INPUT &&
+			    changing_input)
+				shown = false;
 			if (shown == app->shown[id] || shown != adding)
 				continue;
 			if (!shown) {
@@ -688,6 +712,49 @@ static void open_help(struct gui_terminal *app)
 	fplinux_ui_navigate(app->ui, form);
 }
 
+static void input_changed(enum fplinux_ui_input_action action,
+			  const char *language, void *context)
+{
+	struct gui_terminal *app = context;
+	struct queued_input input = {
+		.action = INPUT_MODE,
+		.value = action == FPLINUX_UI_INPUT_DIGITS ?
+				 FPLINUX_TEXT_INPUT_NUMERIC :
+				 FPLINUX_TEXT_INPUT_LETTERS,
+	};
+
+	if (action == FPLINUX_UI_INPUT_LANGUAGE) {
+		input.action = INPUT_LANGUAGE;
+		snprintf(input.language, sizeof(input.language), "%s",
+			 language);
+	}
+	queue_input(app, &input);
+	after_input(app);
+}
+
+static void open_input_menu(struct gui_terminal *app)
+{
+	const struct fplinux_text_input *input = &app->terminal.input;
+	struct fplinux_ui_input_language
+		languages[FPLINUX_MULTITAP_LANGUAGE_COUNT];
+	const struct fplinux_ui_input_menu_view view = {
+		.numeric = input->numeric,
+		.current_language = input->language,
+		.languages = languages,
+		.language_count = input->languages.count,
+	};
+
+	for (size_t i = 0; i < view.language_count; ++i) {
+		const struct fplinux_multitap_language *language =
+			&input->languages.language[i];
+		languages[i] = (struct fplinux_ui_input_language){
+			.code = language->code,
+			.name = language->name,
+		};
+	}
+	fplinux_ui_open_input_menu(app->ui, &view, input_changed, app);
+}
+
 static void canvas_command(struct fplinux_ui *ui,
 			   struct fplinux_ui_screen *screen, int command_id,
 			   void *context)
@@ -698,6 +765,9 @@ static void canvas_command(struct fplinux_ui *ui,
 	switch (command_id) {
 	case FPLINUX_TERMINAL_COMMAND_MODIFIERS:
 		open_modifiers(app);
+		break;
+	case FPLINUX_TERMINAL_COMMAND_INPUT:
+		open_input_menu(app);
 		break;
 	case FPLINUX_TERMINAL_COMMAND_SPECIAL:
 		open_special_keys(app);
@@ -778,6 +848,17 @@ static void drain_keys(struct gui_terminal *app)
 		case INPUT_MODIFIERS:
 			fplinux_terminal_set_modifiers(
 				&app->terminal, (unsigned int)input->value);
+			break;
+		case INPUT_MODE:
+			accepted = fplinux_terminal_set_input(
+				&app->terminal,
+				(enum fplinux_text_input_mode)input->value,
+				NULL);
+			break;
+		case INPUT_LANGUAGE:
+			accepted = fplinux_terminal_set_input(
+				&app->terminal, FPLINUX_TEXT_INPUT_LETTERS,
+				input->language);
 			break;
 		}
 		if (!accepted)

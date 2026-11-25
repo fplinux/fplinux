@@ -110,7 +110,7 @@ static void record_key(const char *path, const struct parent_message *message)
 	assert(output);
 	switch (message->opcode) {
 	case PARENT_KEY:
-		assert(message->length == 5);
+		assert(message->length == 13);
 		fprintf(output, "KEY\t%u\t%" PRId32 "\n", message->body[0],
 			signed_word(message->body + 1));
 		break;
@@ -190,7 +190,7 @@ int main(int argc, char **argv)
 	record('S', program);
 	if (program == 'A' && getenv("FPLINUX_MRE_CHECK_SNAPSHOT"))
 		check_snapshot(shared, program);
-	bool first_modal = strchr("ISXEDMR", program) != NULL;
+	bool first_modal = strchr("ISXEDMRNL", program) != NULL;
 	if (first_modal) {
 		send_bytes(display, sizeof(display));
 		wait_file(getenv("FPLINUX_MRE_ENGINE_RELEASE"));
@@ -204,6 +204,8 @@ int main(int argc, char **argv)
 			shared->editor_max_shorts = program == 'X' ? -1 : 32;
 			shared->editor_method = program == 'R' ? 0 :
 						program == 'M' ? 1 :
+						program == 'N' ? 4 | 8 :
+						program == 'L' ? 8 :
 								 4;
 		}
 		__atomic_thread_fence(__ATOMIC_RELEASE);
@@ -222,6 +224,8 @@ int main(int argc, char **argv)
 				const char *expected =
 					program == 'D' ? "" :
 					program == 'M' ? "2+3\n" :
+					program == 'N' ? "2+32а" :
+					program == 'L' ? "2+3а" :
 							 "2+3";
 
 				__atomic_thread_fence(__ATOMIC_ACQUIRE);
@@ -269,7 +273,7 @@ int main(int argc, char **argv)
 		if (parent.opcode == PARENT_ACK)
 			check_frame_ack(&parent);
 		else if (parent.opcode == PARENT_KEY) {
-			assert(parent.length == 5);
+			assert(parent.length == 13);
 			if (parent.body[0] == 2)
 				record('K', program);
 		} else if (parent.opcode == PARENT_VISIBILITY) {

@@ -20,6 +20,7 @@ static bool payload_bounds(enum mre_control_opcode opcode,
 	case MRE_CONTROL_SELECT_CANCEL:
 	case MRE_CONTROL_SNAPSHOT_DONE:
 	case MRE_CONTROL_SNAPSHOT_ERROR:
+	case MRE_CONTROL_KEY_CANCEL:
 		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 0, 0 };
 		break;
 	case MRE_CONTROL_ACK:
@@ -30,11 +31,17 @@ static bool payload_bounds(enum mre_control_opcode opcode,
 		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 4, 4 };
 		break;
 	case MRE_CONTROL_KEY:
+		*bounds =
+			(struct payload_bounds){ MRE_CONTROL_FRONTEND, 13, 13 };
+		break;
 	case MRE_CONTROL_PEN:
 		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 5, 5 };
 		break;
 	case MRE_CONTROL_VISIBILITY:
 		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 1, 1 };
+		break;
+	case MRE_CONTROL_INPUT_LOCALE:
+		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 2, 3 };
 		break;
 	case MRE_CONTROL_SELECT:
 		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 1,
@@ -58,6 +65,7 @@ static bool payload_bounds(enum mre_control_opcode opcode,
 		*bounds = (struct payload_bounds){ MRE_CONTROL_ENGINE, 4, 4 };
 		break;
 	case MRE_CONTROL_POINTER_AVAILABLE:
+	case MRE_CONTROL_EDITOR_FOCUS:
 		*bounds = (struct payload_bounds){ MRE_CONTROL_ENGINE, 1, 1 };
 		break;
 	case MRE_CONTROL_SNAPSHOT:
@@ -84,6 +92,11 @@ static uint32_t get_u32(const uint8_t *data)
 	return (uint32_t)get_u16(data) | (uint32_t)get_u16(data + 2) << 16;
 }
 
+static uint64_t get_u64(const uint8_t *data)
+{
+	return (uint64_t)get_u32(data) | (uint64_t)get_u32(data + 4) << 32;
+}
+
 static int32_t get_i32(const uint8_t *data)
 {
 	uint32_t value = get_u32(data);
@@ -105,6 +118,12 @@ static void put_u32(uint8_t *out, uint32_t value)
 	put_u16(out + 2, (uint16_t)(value >> 16));
 }
 
+static void put_u64(uint8_t *out, uint64_t value)
+{
+	put_u32(out, (uint32_t)value);
+	put_u32(out + 4, (uint32_t)(value >> 32));
+}
+
 static bool key_event_valid(enum mre_key_event event)
 {
 	return event == MRE_KEY_EVENT_UP || event == MRE_KEY_EVENT_DOWN;
@@ -116,6 +135,14 @@ static bool pen_valid(enum mre_pen_event event, uint16_t x, uint16_t y)
 	       x < MRE_FRAME_WIDTH && y < MRE_FRAME_HEIGHT;
 }
 
+static bool locale_code_valid(const char *code, size_t length)
+{
+	for (size_t i = 0; i < length; ++i)
+		if (code[i] < 'a' || code[i] > 'z')
+			return false;
+	return true;
+}
+
 static bool decode(enum mre_control_opcode opcode, const uint8_t *payload,
 		   size_t length, struct mre_control_message *message)
 {
@@ -124,6 +151,7 @@ static bool decode(enum mre_control_opcode opcode, const uint8_t *payload,
 	case MRE_CONTROL_KEY:
 		message->input.key.event = payload[0];
 		message->input.key.code = get_i32(payload + 1);
+		message->input.key.time_ms = get_u64(payload + 5);
 		return key_event_valid(message->input.key.event);
 	case MRE_CONTROL_PEN:
 		message->input.pen.event = payload[0];
@@ -137,6 +165,12 @@ static bool decode(enum mre_control_opcode opcode, const uint8_t *payload,
 	case MRE_CONTROL_POINTER_AVAILABLE:
 		message->pointer_available = payload[0];
 		return payload[0] <= 1;
+	case MRE_CONTROL_EDITOR_FOCUS:
+		message->editor_focused = payload[0];
+		return payload[0] <= 1;
+	case MRE_CONTROL_KEY_CANCEL:
+		message->input = (union mre_control_input){ 0 };
+		return true;
 	case MRE_CONTROL_DISPLAY:
 		message->display.width = get_u16(payload);
 		message->display.height = get_u16(payload + 2);
@@ -160,6 +194,10 @@ static bool decode(enum mre_control_opcode opcode, const uint8_t *payload,
 		message->audio.handle = get_u32(payload);
 		message->audio.event = get_i32(payload + 4);
 		return true;
+	case MRE_CONTROL_INPUT_LOCALE:
+		message->text.data = (const char *)payload;
+		message->text.length = length;
+		return locale_code_valid(message->text.data, length);
 	case MRE_CONTROL_SELECT:
 	case MRE_CONTROL_SNAPSHOT:
 	case MRE_CONTROL_ERROR:
@@ -196,6 +234,7 @@ size_t mre_control_encode(const struct mre_control_message *message,
 			return 0;
 		payload[0] = message->input.key.event;
 		put_u32(payload + 1, (uint32_t)message->input.key.code);
+		put_u64(payload + 5, message->input.key.time_ms);
 		break;
 	case MRE_CONTROL_PEN:
 		if (!pen_valid(message->input.pen.event, message->input.pen.x,
@@ -210,6 +249,9 @@ size_t mre_control_encode(const struct mre_control_message *message,
 		break;
 	case MRE_CONTROL_POINTER_AVAILABLE:
 		payload[0] = message->pointer_available;
+		break;
+	case MRE_CONTROL_EDITOR_FOCUS:
+		payload[0] = message->editor_focused;
 		break;
 	case MRE_CONTROL_DISPLAY:
 		if (message->display.width != MRE_FRAME_WIDTH ||
@@ -235,6 +277,12 @@ size_t mre_control_encode(const struct mre_control_message *message,
 	case MRE_CONTROL_AUDIO_EVENT:
 		put_u32(payload, message->audio.handle);
 		put_u32(payload + 4, (uint32_t)message->audio.event);
+		break;
+	case MRE_CONTROL_INPUT_LOCALE:
+		if (!message->text.data ||
+		    !locale_code_valid(message->text.data, length))
+			return 0;
+		memcpy(payload, message->text.data, length);
 		break;
 	case MRE_CONTROL_SELECT:
 	case MRE_CONTROL_SNAPSHOT:
@@ -352,10 +400,12 @@ mre_control_route_reply(struct mre_control_deferred *deferred,
 	switch (message->opcode) {
 	case MRE_CONTROL_AUDIO_EVENT:
 	case MRE_CONTROL_HTTP_RESPONSE:
+	case MRE_CONTROL_INPUT_LOCALE:
 		return MRE_CONTROL_REPLY_SERVICE;
 	case MRE_CONTROL_KEY:
 	case MRE_CONTROL_PEN:
 	case MRE_CONTROL_VISIBILITY:
+	case MRE_CONTROL_KEY_CANCEL:
 		if (deferred->count ==
 		    sizeof(deferred->events) / sizeof(deferred->events[0]))
 			return MRE_CONTROL_REPLY_QUEUE_FULL;

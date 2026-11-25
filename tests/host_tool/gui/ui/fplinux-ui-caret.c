@@ -927,6 +927,34 @@ static void test_menu_visibility(bool clear)
 	assert(!strcmp(fplinux_ui_text_box_get(box), clear ? "" : "Aa"));
 }
 
+static void test_form_focus_moves_while_options_is_open(void)
+{
+	struct fplinux_ui_screen *form = fplinux_ui_form_new(&ui, NULL);
+	lv_obj_t *first;
+	lv_obj_t *second;
+
+	assert(form);
+	assert(fplinux_ui_form_append_text_field(form, "First", "One", 16,
+						 FPLINUX_UI_TEXT_ANY) == 0);
+	assert(fplinux_ui_form_append_text_field(form, "Second", "Two", 16,
+						 FPLINUX_UI_TEXT_ANY) == 1);
+	assert(fplinux_ui_push(&ui, form));
+	advance(0);
+	first = area_at(0);
+	second = area_at(1);
+	assert(fplinux_ui_form_get_focus(form) == 0);
+	screen_key(KEY_F13);
+	assert(fplinux_ui_menu_is_open(&ui));
+	assert(lv_obj_get_style_border_opa(first, LV_PART_CURSOR) ==
+	       LV_OPA_TRANSP);
+	fplinux_ui_form_set_focus(form, 1);
+	assert(!fplinux_ui_menu_is_open(&ui));
+	assert(fplinux_ui_form_get_focus(form) == 1);
+	assert(lv_obj_get_style_border_opa(first, LV_PART_CURSOR) ==
+	       LV_OPA_TRANSP);
+	expect_blink(second);
+}
+
 static void test_canvas_menu_visibility(void)
 {
 	const struct fplinux_ui_menu_item action = { .action = 1,
@@ -4259,6 +4287,8 @@ int main(int argc, char **argv)
 		test_menu_visibility(false);
 	else if (!strcmp(argv[1], "menu-clear-visibility"))
 		test_menu_visibility(true);
+	else if (!strcmp(argv[1], "form-menu-focus"))
+		test_form_focus_moves_while_options_is_open();
 	else if (!strcmp(argv[1], "canvas-menu-visibility"))
 		test_canvas_menu_visibility();
 	else if (!strcmp(argv[1], "scrollbars"))

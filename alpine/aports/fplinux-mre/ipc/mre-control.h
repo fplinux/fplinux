@@ -49,6 +49,9 @@ enum mre_control_opcode {
 	MRE_CONTROL_VIEW_PICTURE = 26,
 	MRE_CONTROL_END = 27,
 	MRE_CONTROL_ERROR = 28,
+	MRE_CONTROL_KEY_CANCEL = 29,
+	MRE_CONTROL_EDITOR_FOCUS = 30,
+	MRE_CONTROL_INPUT_LOCALE = 31,
 };
 
 enum mre_key_event {
@@ -66,6 +69,8 @@ union mre_control_input {
 	struct {
 		enum mre_key_event event;
 		int32_t code;
+		/* Frontend CLOCK_MONOTONIC when the key event was received. */
+		uint64_t time_ms;
 	} key;
 	struct {
 		enum mre_pen_event event;
@@ -88,6 +93,7 @@ struct mre_control_message {
 		uint32_t sequence;
 		uint32_t http_id;
 		bool pointer_available;
+		bool editor_focused;
 		struct {
 			const char *data;
 			size_t length;

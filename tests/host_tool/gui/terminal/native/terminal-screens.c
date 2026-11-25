@@ -334,9 +334,8 @@ static void check_child_navigation(struct fplinux_ui_frame_peer *peer,
 	press(peer, observer, KEY_NUMERIC_2);
 	press(peer, observer, KEY_F13);
 	wait_legends(peer, session, "", "Select", "Back");
-	/* Modifiers, Symbols, then Special keys. */
-	press(peer, observer, KEY_DOWN);
-	press(peer, observer, KEY_DOWN);
+	/* Modifiers, Symbols, Input, then Special keys. */
+	press_repeated(peer, observer, KEY_DOWN, 3);
 	press(peer, observer, KEY_OK);
 	wait_legends(peer, session, "", "Send", "Back");
 	press(peer, observer, KEY_F14);
@@ -352,7 +351,7 @@ static void check_child_navigation(struct fplinux_ui_frame_peer *peer,
 	     index < sizeof(navigation) / sizeof(navigation[0]); ++index) {
 		press(peer, observer, KEY_F13);
 		wait_legends(peer, session, "", "Select", "Back");
-		press_repeated(peer, observer, KEY_DOWN, 2);
+		press_repeated(peer, observer, KEY_DOWN, 3);
 		press(peer, observer, KEY_OK);
 		wait_legends(peer, session, "", "Send", "Back");
 		press_repeated(peer, observer, KEY_DOWN, index + 1);
@@ -365,8 +364,7 @@ static void check_child_navigation(struct fplinux_ui_frame_peer *peer,
 	       peer->width, peer->height);
 	press(peer, observer, KEY_F13);
 	wait_legends(peer, session, "", "Select", "Back");
-	for (unsigned int index = 0; index < 8; ++index)
-		press(peer, observer, KEY_DOWN);
+	press_repeated(peer, observer, KEY_DOWN, 9);
 	press(peer, observer, KEY_OK);
 	wait_legends(peer, session, "", "", "Back");
 	press(peer, observer, KEY_F14);
@@ -462,6 +460,33 @@ static void open_option(struct fplinux_ui_frame_peer *peer, int session,
 	press(peer, observer, KEY_OK);
 }
 
+static void check_input_menu(struct fplinux_ui_frame_peer *peer, int session,
+			     int observer, int control)
+{
+	press(peer, observer, KEY_NUMERIC_2);
+	open_option(peer, session, observer, 2);
+	wait_legends(peer, session, "", "Select", "Back");
+	press(peer, observer, KEY_OK);
+	wait_legends(peer, session, "Options", "Enter", "Clear");
+	wait_shell(peer, control, 'a');
+	press(peer, observer, KEY_NUMERIC_2);
+	wait_shell(peer, control, '2');
+
+	open_option(peer, session, observer, 2);
+	wait_legends(peer, session, "", "Select", "Back");
+	press(peer, observer, KEY_DOWN);
+	press(peer, observer, KEY_OK);
+	wait_legends(peer, session, "", "Select", "Back");
+	press(peer, observer, KEY_DOWN);
+	press(peer, observer, KEY_OK);
+	wait_legends(peer, session, "Options", "Enter", "Clear");
+	press(peer, observer, KEY_NUMERIC_2);
+	press(peer, observer, KEY_OK);
+	wait_shell(peer, control, (char)0xd0);
+	wait_shell(peer, control, (char)0xb0);
+	wait_shell(peer, control, '\r');
+}
+
 static void expect_font_selection(size_t focused, size_t selected)
 {
 	assert(observation.list_count == 2);
@@ -477,7 +502,7 @@ static void change_font(struct fplinux_ui_frame_peer *peer, int session,
 	size_t current = compact ? 0 : 1;
 	unsigned int direction = compact ? KEY_DOWN : KEY_UP;
 
-	open_option(peer, session, observer, 7);
+	open_option(peer, session, observer, 8);
 	wait_legends(peer, session, "", "Select", "Back");
 	expect_font_selection(current, current);
 	press(peer, observer, direction);
@@ -522,7 +547,7 @@ static void capture_header(struct fplinux_ui_frame_peer *peer, int session,
 	press(peer, observer, KEY_OK);
 	wait_legends(peer, session, "Options", "Enter", "Clear");
 	save_state(peer, observer, directory, prefix, "armed");
-	open_option(peer, session, observer, 2);
+	open_option(peer, session, observer, 3);
 	wait_legends(peer, session, "", "Send", "Back");
 	save_state(peer, observer, directory, prefix, "special-modifiers");
 	press(peer, observer, KEY_F14);
@@ -542,7 +567,7 @@ static void capture_header(struct fplinux_ui_frame_peer *peer, int session,
 	assert(poll(&input, 1, 0) == 0);
 	assert(write(control, "H", 1) == 1);
 	wait_shell(peer, control, 'H');
-	open_option(peer, session, observer, 3);
+	open_option(peer, session, observer, 4);
 	wait_legends(peer, session, "Options", "Enter", "Back");
 	save_state(peer, observer, directory, prefix, "history-zero");
 	press_repeated(peer, observer, KEY_LEFT, 96);
@@ -888,8 +913,10 @@ int main(int argc, char **argv)
 					other_columns, other_rows);
 		}
 	}
-	if (showcase)
+	if (showcase) {
 		check_child_navigation(&peer, session, observer[0], control[0]);
+		check_input_menu(&peer, session, observer[0], control[0]);
+	}
 	failed_shell_stays_readable(&peer, session, observer[0], control[0],
 				    argv[6], argv[10]);
 close:

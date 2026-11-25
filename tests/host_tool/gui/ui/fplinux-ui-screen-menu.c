@@ -94,6 +94,7 @@ static struct fplinux_ui_text text_field;
 static const char *input_languages;
 static int legend_advance;
 static bool russian_labels;
+static bool check_icon;
 static int strdup_fail_after = -1;
 static bool fail_next_label;
 /* The session legends sent by the screen. */
@@ -138,6 +139,7 @@ static struct {
 	void *context;
 	size_t count;
 	int actions[MENU_ITEMS];
+	bool icons[MENU_ITEMS];
 	char texts[MENU_ITEMS][32];
 	struct fplinux_ui_menu_position position;
 } menu;
@@ -580,7 +582,28 @@ void fplinux_ui_text_cancel_picker(struct fplinux_ui_text *field)
 {
 	fplinux_ui_text_model_cancel_picker(&field->model);
 }
-ZERO(bool, fplinux_ui_text_is_read_only, const struct fplinux_ui_text *field)
+bool fplinux_ui_text_is_read_only(const struct fplinux_ui_text *field)
+{
+	return field->model.read_only;
+}
+const struct fplinux_text_input *
+fplinux_ui_text_input(const struct fplinux_ui_text *field)
+{
+	return fplinux_ui_text_model_input(&field->model);
+}
+bool fplinux_ui_text_set_input_mode(struct fplinux_ui_text *field,
+				    enum fplinux_ui_text_input_mode mode)
+{
+	return fplinux_ui_text_model_set_input_mode(
+		&field->model, (enum fplinux_text_input_mode)mode);
+}
+bool fplinux_ui_text_set_input_language(struct fplinux_ui_text *field,
+					const char *code)
+{
+	return fplinux_ui_text_model_set_input_language(&field->model, code);
+}
+ZERO(struct fplinux_ui_text *, fplinux_ui_text_active,
+     const struct fplinux_ui *owner, const lv_obj_t *canvas)
 bool fplinux_ui_text_key(struct fplinux_ui_text *field,
 			 const struct fplinux_ui_key *key)
 {
@@ -605,6 +628,17 @@ NOTHING(fplinux_ui_text_set_change_cb, struct fplinux_ui_text *field,
 bool fplinux_ui_text_set_constraint(struct fplinux_ui_text *field,
 				    enum fplinux_ui_text_constraint constraint)
 {
+	enum fplinux_ui_text_model_type type =
+		(enum fplinux_ui_text_model_type)(
+			constraint & ~(FPLINUX_UI_TEXT_PASSWORD |
+				       FPLINUX_UI_TEXT_UNEDITABLE));
+
+	if (!fplinux_ui_text_model_set_type(&field->model, type, '.'))
+		return false;
+	fplinux_ui_text_model_set_password(
+		&field->model, constraint & FPLINUX_UI_TEXT_PASSWORD);
+	fplinux_ui_text_model_set_read_only(
+		&field->model, constraint & FPLINUX_UI_TEXT_UNEDITABLE);
 	return true;
 }
 void fplinux_ui_text_set_focused(struct fplinux_ui_text *field, bool focused)
@@ -918,9 +952,11 @@ bool fplinux_ui_menu_open(struct fplinux_ui *owner,
 	menu.position = (struct fplinux_ui_menu_position){ 0 };
 	for (size_t i = 0; i < count; ++i) {
 		menu.actions[i] = items[i].action;
+		menu.icons[i] = items[i].icon != NULL;
 		snprintf(menu.texts[i], sizeof(menu.texts[i]), "%s",
 			 items[i].text);
 	}
+	fplinux_ui_screens_suspend(owner->screens);
 	return true;
 }
 
@@ -965,6 +1001,19 @@ static void choose(const char *text)
 		return;
 	}
 	CHECK(!"the menu offers text");
+}
+
+static void back_from_menu(void)
+{
+	fplinux_ui_menu_cb callback = menu.callback;
+	void *context = menu.context;
+
+	CHECK(menu.open);
+	if (!menu.open)
+		return;
+	fplinux_ui_screens_menu_position(ui.screens, &menu.position);
+	fplinux_ui_menu_close(&ui);
+	callback(&ui, FPLINUX_UI_MENU_CANCELLED, context);
 }
 
 /* The application */
@@ -1074,6 +1123,7 @@ static void finish(void)
 	strdup_fail_after = -1;
 	fail_next_label = false;
 	russian_labels = false;
+	check_icon = false;
 	metrics.screen_width = 240;
 	surface_width = 240;
 }
@@ -1670,7 +1720,7 @@ test_fullscreen_resize_keeps_current_form_legends_above_content(void)
 	ui.height = 268;
 	fplinux_ui_push(&ui, form);
 	CHECK(fplinux_ui_current(&ui) == form);
-	CHECK(legends_are("Clear", "Save", "Back"));
+	CHECK(legends_are("Options", "Save", "Back"));
 	CHECK(!(ui.modals & FPLINUX_UI_MODAL_SCREEN));
 
 	ui.fullscreen = true;
@@ -1678,7 +1728,7 @@ test_fullscreen_resize_keeps_current_form_legends_above_content(void)
 	fplinux_ui_screens_resize(ui.screens);
 	CHECK(fplinux_ui_current(&ui) == form);
 	CHECK(ui.modals & FPLINUX_UI_MODAL_SCREEN);
-	CHECK(legends_are("Clear", "Save", "Back"));
+	CHECK(legends_are("Options", "Save", "Back"));
 	CHECK(fplinux_ui_screen_get_content_size(form, &width, &height));
 	/* The title occupies 28 pixels and the local bar occupies 16. */
 	CHECK(width == 240 && height == 276);
@@ -1687,10 +1737,11 @@ test_fullscreen_resize_keeps_current_form_legends_above_content(void)
 	finish();
 }
 
-/* Runtime image resources are outside this command/callback harness. */
 const void *fplinux_ui_glyph(struct fplinux_ui *owner, const char *name,
 			     enum fplinux_ui_glyph_size size)
 {
+	if (check_icon && !strcmp(name, "check"))
+		return &check_icon;
 	errno = ENOENT;
 	return NULL;
 }
@@ -1711,7 +1762,8 @@ static void test_options_follows_priority_and_delivers_visible_actions(void)
 		{ .id = 34, .type = FPLINUX_UI_COMMAND_HELP, .priority = 1 },
 	};
 	const char *const expected[] = {
-		"Back", "Cancel", "Exit", "Stop", "Refresh", "Details", "Help",
+		"Back",	   "Cancel",  "Exit", "Stop",
+		"Refresh", "Details", "Help", "Input",
 	};
 	const int ids[] = { 30, 31, 32, 33, 20, 21, 34 };
 	struct fplinux_ui_screen *screen =
@@ -1768,12 +1820,13 @@ static void test_options_distinguishes_synthetic_clear_from_back(bool back)
 	fplinux_ui_push(&ui, screen);
 	CHECK(legends_are("Options", "", "Cancel"));
 	press_options();
-	CHECK(menu.count == (back ? 4 : 3));
+	CHECK(menu.count == (back ? 5 : 4));
 	if (back)
 		CHECK(!strcmp(menu.texts[0], "Back"));
 	CHECK(!strcmp(menu.texts[back], "Refresh"));
 	CHECK(!strcmp(menu.texts[back + 1], "Help"));
 	CHECK(!strcmp(menu.texts[back + 2], "Clear"));
+	CHECK(!strcmp(menu.texts[back + 3], "Input"));
 	choose("Clear");
 	CHECK(!fired.commands);
 	CHECK(!strcmp(fplinux_ui_text_box_get(screen), "abcde"));
@@ -1940,14 +1993,15 @@ static void test_retained_cancel_leaves_phone_text_correction_available(void)
 	CHECK(fplinux_ui_screen_add_command(form, &cancel));
 	fplinux_ui_screen_set_listener(form, on_command, NULL, NULL);
 	fplinux_ui_push(&ui, form);
-	CHECK(legends_are("Clear", "Done", "Cancel"));
+	CHECK(legends_are("Options", "Done", "Cancel"));
 	fired = (struct fired){ 0 };
 	press(KEY_F14);
 	CHECK(fired.commands == 1 && fired.command_id == BACK_ID);
 	CHECK(!strcmp(fplinux_ui_form_get_text(form, name), "abcdef"));
-	press(KEY_F13);
+	press_options();
+	choose("Clear");
 	CHECK(!strcmp(fplinux_ui_form_get_text(form, name), "abcde"));
-	CHECK(fired.commands == 1);
+	CHECK(fired.commands == 0);
 	CHECK(fplinux_ui_screen_add_command(form, &refresh_command));
 	CHECK(legends_are("Options", "Done", "Cancel"));
 	press_options();
@@ -2143,6 +2197,191 @@ static void test_hidden_text_box_stops_clear_repeat(void)
 	finish();
 }
 
+static void test_form_input_changes_preserve_password_and_caret(void)
+{
+	struct fplinux_ui_screen *form = fplinux_ui_form_new(&ui, "Wi-Fi");
+	size_t field = fplinux_ui_form_append_text_field(
+		form, "Password", "XY", 5, FPLINUX_UI_TEXT_PASSWORD);
+
+	CHECK(form && field == 0);
+	CHECK(fplinux_ui_push(&ui, form));
+	CHECK(!strcmp(fplinux_ui_text_model_indicator(&text_field.model),
+		      "abc"));
+	fplinux_ui_text_model_set_caret(&text_field.model, 1);
+	press(KEY_NUMERIC_2);
+	CHECK(!strcmp(fplinux_ui_form_get_text(form, field), "XaY"));
+	CHECK(!strcmp(text_field.model.text, "XY"));
+	check_icon = true;
+	press_options();
+	choose("Input");
+	choose("Input language");
+	CHECK(menu.count == 2);
+	CHECK(!strcmp(menu.texts[0], "English") && menu.icons[0]);
+	CHECK(!strcmp(menu.texts[1], "Русский") && !menu.icons[1]);
+	CHECK(menu.position.selected == 0);
+	choose("Русский");
+	CHECK(!menu.open && fplinux_ui_current(&ui) == form);
+	CHECK(!strcmp(fplinux_ui_text_model_indicator(&text_field.model),
+		      "абв"));
+	CHECK(!strcmp(fplinux_ui_form_get_text(form, field), "XaY"));
+	CHECK(!strcmp(fplinux_ui_text_model_view(&text_field.model), "•••"));
+	CHECK(fplinux_ui_text_model_caret(&text_field.model) == 2);
+	press_options();
+	choose("Input");
+	choose("Digits (123)");
+	CHECK(!menu.open);
+	CHECK(!strcmp(fplinux_ui_text_model_indicator(&text_field.model),
+		      "123"));
+	press(KEY_NUMERIC_7);
+	CHECK(!strcmp(fplinux_ui_form_get_text(form, field), "Xa7Y"));
+	press_options();
+	choose("Input");
+	choose("Letters");
+	CHECK(!strcmp(fplinux_ui_text_model_indicator(&text_field.model),
+		      "абв"));
+	press(KEY_NUMERIC_2);
+	CHECK(!strcmp(fplinux_ui_form_get_text(form, field), "Xa7аY"));
+	press(KEY_NUMERIC_STAR);
+	CHECK(fplinux_ui_text_is_picker_open(&text_field));
+	press(KEY_F13);
+	CHECK(fplinux_ui_text_is_picker_open(&text_field) && !menu.open);
+	press(KEY_OK);
+	CHECK(!fplinux_ui_text_is_picker_open(&text_field));
+	CHECK(!strcmp(fplinux_ui_form_get_text(form, field), "Xa7аY"));
+	CHECK(!strcmp(fplinux_ui_text_model_view(&text_field.model), "•••••"));
+	finish();
+}
+
+static void test_text_box_input_back_restores_selection(void)
+{
+	struct fplinux_ui_screen *box =
+		fplinux_ui_text_box_new(&ui, "Note", "hello", 0);
+
+	CHECK(box);
+	CHECK(fplinux_ui_screen_add_command(box, &refresh_command));
+	CHECK(fplinux_ui_push(&ui, box));
+	CHECK(legends_are("Options", "", "Clear"));
+	fplinux_ui_text_model_set_caret(&text_field.model, 2);
+	press_options();
+	menu.position.scroll_y = 18;
+	choose("Input");
+	CHECK(menu.titled);
+	choose("Input language");
+	back_from_menu();
+	CHECK(menu.open && menu.position.selected == 1);
+	CHECK(!strcmp(menu.texts[menu.position.selected], "Input language"));
+	back_from_menu();
+	CHECK(menu.open && menu.position.scroll_y == 18);
+	CHECK(!strcmp(menu.texts[menu.position.selected], "Input"));
+	back_from_menu();
+	CHECK(!menu.open && fplinux_ui_current(&ui) == box);
+	CHECK(legends_are("Options", "", "Clear"));
+	CHECK(!strcmp(fplinux_ui_text_box_get(box), "hello"));
+	CHECK(fplinux_ui_text_model_caret(&text_field.model) == 2);
+	press_options();
+	choose("Input");
+	choose("Digits (123)");
+	press(KEY_NUMERIC_4);
+	CHECK(!strcmp(fplinux_ui_text_box_get(box), "he4llo"));
+	finish();
+}
+
+static void test_input_menu_closes_when_the_field_loses_its_modes(void)
+{
+	const enum fplinux_ui_text_constraint constrained[] = {
+		FPLINUX_UI_TEXT_NUMERIC,
+		FPLINUX_UI_TEXT_DECIMAL,
+		FPLINUX_UI_TEXT_PHONE,
+		FPLINUX_UI_TEXT_UNEDITABLE,
+	};
+	struct fplinux_ui_screen *form = fplinux_ui_form_new(&ui, "Number");
+	size_t field = fplinux_ui_form_append_text_field(form, "Number", "", 12,
+							 FPLINUX_UI_TEXT_ANY);
+
+	CHECK(form && field == 0);
+	CHECK(fplinux_ui_screen_add_command(form, &back_command));
+	CHECK(fplinux_ui_push(&ui, form));
+	for (size_t i = 0; i < sizeof(constrained) / sizeof(constrained[0]);
+	     ++i) {
+		press_options();
+		choose("Input");
+		choose("Input language");
+		CHECK(menu.open);
+		CHECK(fplinux_ui_form_set_constraint(form, field,
+						     constrained[i]));
+		CHECK(!menu.open);
+		CHECK(legends_are("", "", "Back"));
+		CHECK(fplinux_ui_form_set_constraint(form, field,
+						     FPLINUX_UI_TEXT_ANY));
+		CHECK(legends_are("Options", "", "Back"));
+	}
+	finish();
+}
+
+static void on_application_input_change(enum fplinux_ui_input_action action,
+					const char *language, void *context)
+{
+	int *changes = context;
+
+	CHECK(!menu.open);
+	CHECK(action == FPLINUX_UI_INPUT_LANGUAGE);
+	CHECK(language && !strcmp(language, "en"));
+	++*changes;
+}
+
+static void open_application_input(struct fplinux_ui *owner, int *changes)
+{
+	char code[] = "en";
+	char name[] = "English";
+	const struct fplinux_ui_input_language language = {
+		.code = code,
+		.name = name,
+	};
+	const struct fplinux_ui_input_menu_view view = {
+		.languages = &language,
+		.language_count = 1,
+	};
+
+	CHECK(fplinux_ui_open_input_menu(owner, &view,
+					 on_application_input_change, changes));
+}
+
+static void on_application_input(struct fplinux_ui *owner,
+				 struct fplinux_ui_screen *screen, int id,
+				 void *context)
+{
+	CHECK(id == OPEN_ID);
+	open_application_input(owner, context);
+}
+
+static void test_input_options_closes_when_its_command_is_removed(void)
+{
+	const struct fplinux_ui_command input = {
+		.id = OPEN_ID,
+		.type = FPLINUX_UI_COMMAND_SCREEN,
+		.label = "Input",
+	};
+	struct fplinux_ui_screen *canvas = fplinux_ui_canvas_new(&ui, "Editor");
+	int changes = 0;
+
+	CHECK(canvas);
+	CHECK(fplinux_ui_screen_add_command(canvas, &input));
+	fplinux_ui_screen_set_listener(canvas, on_application_input, NULL,
+				       &changes);
+	CHECK(fplinux_ui_push(&ui, canvas));
+	press_options();
+	choose("Input");
+	choose("Input language");
+	CHECK(menu.open && !changes);
+	fplinux_ui_screen_remove_command(canvas, OPEN_ID);
+	CHECK(!menu.open && !changes);
+	open_application_input(&ui, &changes);
+	choose("Input language");
+	choose("English");
+	CHECK(changes == 1 && fplinux_ui_current(&ui) == canvas);
+	finish();
+}
+
 int main(int argc, char *argv[])
 {
 	if (argc != 2 && argc != 3)
@@ -2157,6 +2396,14 @@ int main(int argc, char *argv[])
 		else if (!strcmp(argv[2], "no-invented-back"))
 			test_options_distinguishes_synthetic_clear_from_back(
 				false);
+		else if (!strcmp(argv[2], "input-password"))
+			test_form_input_changes_preserve_password_and_caret();
+		else if (!strcmp(argv[2], "input-back"))
+			test_text_box_input_back_restores_selection();
+		else if (!strcmp(argv[2], "input-constraint"))
+			test_input_menu_closes_when_the_field_loses_its_modes();
+		else if (!strcmp(argv[2], "input-command-removed"))
+			test_input_options_closes_when_its_command_is_removed();
 		else
 			return EXIT_FAILURE;
 		return failures ? EXIT_FAILURE : EXIT_SUCCESS;
