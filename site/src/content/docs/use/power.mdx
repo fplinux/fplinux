@@ -120,11 +120,13 @@ echo freeze > /sys/power/state
 
 Wake it with a supported power-key action or a [clock alarm](#clock-and-alarms), as listed on the phone page. Ordinary keypad keys do not wake the phone, and keys pressed during sleep are lost. After waking, the screen turns on again if it was on before, and USB reconnects; open a new shell as described in [Connect from a computer](/fplinux/use/connect/).
 
+UMS9117 builds also provide hardware `standby`. It powers down the Cortex-A7 domain while the AP and DDR retain the session. Arm an RTC alarm first, then write `standby` to `/sys/power/state`. Writing `mem` after selecting `shallow` in `/sys/power/mem_sleep` uses the same mode. See each phone's checklist for the wake sources and active devices verified in this mode.
+
 - Keep any microSD card installed during sleep. A mounted card, swap on a card and a system card can stay in use only in target, profile and filesystem combinations documented as supported on the phone page.
 - Sleep is not a way to remove a card or end the session.
 - An active vibration stops and does not resume after waking.
-- The phone cannot sleep while the [FM receiver](/fplinux/use/fm-radio/) is on, or while a [Bluetooth](/fplinux/use/bluetooth/) connection is active.
-- This light sleep keeps the processor and memory powered, so it saves less power than a full suspend. Full suspend to RAM is not supported.
+- The [FM receiver](/fplinux/use/fm-radio/) blocks sleep while it is on. Close active [Bluetooth](/fplinux/use/bluetooth/) connections before sleeping. Depending on the phone, they block sleep or disconnect at sleep entry.
+- `freeze` keeps the processor and memory powered. The available modes cover suspend-to-idle and Cortex-A7 standby.
 
 ## Clock and alarms
 

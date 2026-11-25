@@ -195,8 +195,8 @@
     "note": ""
   },
   "suspend": {
-    "status": "partial",
-    "note": "USB-powered s2idle with RTC or red-handset wake restores the display and USB session; mounted ext4 storage remains usable after RTC wake."
+    "status": "verified",
+    "note": "USB-powered s2idle with RTC or red-handset wake restores the display and USB session. Mounted ext4 storage remains usable after RTC wake. Hardware standby and the shallow mem mode wake by RTC in RAM. Idle Bluetooth stays on and can scan after standby."
   },
   "reboot": {
     "status": "unsupported",

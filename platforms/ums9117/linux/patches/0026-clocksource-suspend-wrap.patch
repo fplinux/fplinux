@@ -1,0 +1,15 @@
+Calculate elapsed sleep with the clocksource mask so a short interval
+can cross the rollover of a finite-width hardware clock.
+
+--- a/kernel/time/clocksource.c
++++ b/kernel/time/clocksource.c
+@@ -949,8 +949,7 @@
+ 	else
+ 		now = suspend_clocksource->read(suspend_clocksource);
+ 
+-	if (now > suspend_start)
+-		nsec = cycles_to_nsec_safe(suspend_clocksource, suspend_start, now);
++	nsec = cycles_to_nsec_safe(suspend_clocksource, suspend_start, now);
+ 
+ 	/*
+ 	 * Disable the suspend timer to save power if current clocksource is

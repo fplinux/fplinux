@@ -4,6 +4,7 @@
 #include <linux/errno.h>
 #include <linux/init.h>
 #include <linux/io.h>
+#include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/sched_clock.h>
 
@@ -18,6 +19,19 @@ static u64 notrace ums9117_sched_clock_read(void)
 			     UMS9117_TIMER_SYSCNT_CURRENT);
 }
 
+static u64 ums9117_syscnt_clocksource_read(struct clocksource *source)
+{
+	return ums9117_sched_clock_read();
+}
+
+static struct clocksource ums9117_syscnt_clocksource = {
+	.name = "ums9117_syscnt",
+	.rating = 300,
+	.read = ums9117_syscnt_clocksource_read,
+	.mask = CLOCKSOURCE_MASK(32),
+	.flags = CLOCK_SOURCE_IS_CONTINUOUS | CLOCK_SOURCE_SUSPEND_NONSTOP,
+};
+
 static int __init ums9117_syscnt_init(struct device_node *node)
 {
 	void __iomem *base;
@@ -27,13 +41,13 @@ static int __init ums9117_syscnt_init(struct device_node *node)
 	if (!base)
 		return -ENXIO;
 
-	ret = clocksource_mmio_init(base + UMS9117_TIMER_SYSCNT_CURRENT,
-				    "ums9117_syscnt", UMS9117_TIMER_SYSCNT_HZ,
-				    300, 32, clocksource_mmio_readl_up);
-	if (ret)
+	ums9117_syscnt_base = base;
+	ret = clocksource_register_hz(&ums9117_syscnt_clocksource,
+				      UMS9117_TIMER_SYSCNT_HZ);
+	if (ret) {
 		iounmap(base);
-	else {
-		ums9117_syscnt_base = base;
+		ums9117_syscnt_base = NULL;
+	} else {
 		sched_clock_register(ums9117_sched_clock_read, 32,
 				     UMS9117_TIMER_SYSCNT_HZ);
 	}

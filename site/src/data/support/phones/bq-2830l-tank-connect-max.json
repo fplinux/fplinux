@@ -190,8 +190,8 @@
     "note": "Battery-only power-off and powerbank output are unverified."
   },
   "suspend": {
-    "status": "partial",
-    "note": "USB-powered s2idle with RTC and red-call-key wake, readable display restoration, mounted ext4 storage and idle Bluetooth retaining its bond and post-wake transfer. Active-radio sleep is unverified."
+    "status": "verified",
+    "note": "USB-powered s2idle with RTC and red-call-key wake, mounted ext4 storage and idle Bluetooth. Cortex-A7 hardware standby with RTC wake is verified in RAM and with a writable system microSD. Wi-Fi reconnects and idle Bluetooth resumes after standby. Active Bluetooth links disconnect at sleep entry."
   },
   "reboot": {
     "status": "unsupported",

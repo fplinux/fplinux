@@ -195,8 +195,8 @@
     "note": "Establish card safety before disconnecting USB power; battery-only power-off has not been tested."
   },
   "suspend": {
-    "status": "partial",
-    "note": "s2idle with RTC/red-handset wake and Bluetooth. Sleep with a mounted card or card-backed swap is unverified with the current card initialization at boot."
+    "status": "verified",
+    "note": "s2idle with RTC/red-handset wake and Bluetooth. RTC wake in s2idle is verified with the system microSD mounted read-write. Cortex-A7 hardware standby with RTC wake is verified in RAM."
   },
   "reboot": {
     "status": "unsupported",

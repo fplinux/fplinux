@@ -41,7 +41,9 @@ See the shared keypad bindings and application keys in [Terminal](/fplinux/use/t
 
 ## Power
 
-Battery-only power-off has not been tested. Use the session-ending procedure below. A short press of <Key>Red</Key> or an RTC alarm wakes the phone from s2idle; see [Power](/fplinux/use/power/) for the shared controls. Sleep with a mounted card or card-backed swap has not been verified with the current card initialization at boot.
+Battery-only power-off has not been tested. Use the session-ending procedure below. A short press of <Key>Red</Key> or an RTC alarm wakes the phone from s2idle. RTC wake in s2idle has been verified with a mounted ext4 system card. See [Power](/fplinux/use/power/) for the shared controls.
+
+Hardware standby switches off the Cortex-A7 domain while AP and DDR retain the running session. From a root shell, set an [RTC alarm](/fplinux/use/power/#clock-and-alarms) and write `standby` to `/sys/power/state`. RTC wake from hardware standby has been verified in RAM.
 
 ## End the session
 

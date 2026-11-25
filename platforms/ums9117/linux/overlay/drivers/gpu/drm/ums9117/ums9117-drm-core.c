@@ -14,7 +14,6 @@
 #include <drm/drm_damage_helper.h>
 #include <drm/drm_drv.h>
 #include <drm/drm_fb_dma_helper.h>
-#include <drm/drm_fb_helper.h>
 #include <drm/drm_fbdev_dma.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
@@ -179,22 +178,11 @@ static const struct drm_mode_config_funcs ums9117_drm_mode_config_funcs = {
 
 DEFINE_DRM_GEM_DMA_FOPS(ums9117_drm_fops);
 
-static int ums9117_drm_fbdev_probe(struct drm_fb_helper *helper,
-				   struct drm_fb_helper_surface_size *sizes)
-{
-	int ret = drm_fbdev_dma_driver_fbdev_probe(helper, sizes);
-
-	/* VT_PROCESS clients must release input ownership before suspend. */
-	if (!ret)
-		helper->info->skip_vt_switch = false;
-	return ret;
-}
-
 static const struct drm_driver ums9117_drm_driver = {
 	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
 	.fops = &ums9117_drm_fops,
 	DRM_GEM_DMA_DRIVER_OPS,
-	.fbdev_probe = ums9117_drm_fbdev_probe,
+	.fbdev_probe = drm_fbdev_dma_driver_fbdev_probe,
 	.name = "ums9117",
 	.desc = "UMS9117 command-mode display",
 	.major = 1,

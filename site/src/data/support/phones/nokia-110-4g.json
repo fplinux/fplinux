@@ -129,7 +129,7 @@
     "stock": "available",
     "hardware": "present",
     "status": "partial",
-    "note": "The CM4 controller powers on and discovers devices in the microSD system-card profile. Pairing, connections and additional profiles are unverified."
+    "note": "The CM4 controller powers on and discovers devices in RAM and in the microSD system-card profile. Pairing, connections and additional profiles are unverified."
   },
   "wi-fi": {
     "stock": "unknown",
@@ -166,7 +166,7 @@
   "real-time-clock": {
     "hardware": "present",
     "status": "partial",
-    "note": "Clock initialization and a five-second alarm with s2idle resume work under USB power with a read-only microSD system root. Accuracy and battery-backed retention are unverified."
+    "note": "Clock initialization and RTC-alarm wake work under USB power. In RAM, alarms wake s2idle and hardware standby. A five-second alarm wakes s2idle with a read-only microSD system root. Accuracy and battery-backed retention are unverified."
   },
   "other-battery-functions": {
     "hardware": "unknown",
@@ -190,8 +190,8 @@
     "note": "Battery-only power-off and the physical power-key action are unverified."
   },
   "suspend": {
-    "status": "partial",
-    "note": "s2idle resumes with an RTC alarm under USB power and a read-only microSD system root. Deep suspend, battery operation and other wake sources are unverified."
+    "status": "verified",
+    "note": "USB-powered RAM with RTC wake from s2idle, hardware standby and shallow mem. Idle Bluetooth stays on and can scan after standby. RTC wake from s2idle also works with a read-only microSD system root."
   },
   "reboot": {
     "status": "unsupported",
