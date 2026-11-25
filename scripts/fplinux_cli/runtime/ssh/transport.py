@@ -217,6 +217,7 @@ def _wait_for_authenticated_endpoint(
     deadline: float,
     scan_host_key: bool,
     on_linux_usb: Callable[[], None] | None = None,
+    usb_port: Path | None = None,
 ) -> dict[str, Any]:
     """Wait for the exact USB path and an authenticated session-id response."""
     announced_key = False
@@ -225,6 +226,8 @@ def _wait_for_authenticated_endpoint(
         devices = _usb_devices(session)
         if len(devices) > 1:
             fail("more than one USB device matches this RAM session")
+        if devices and usb_port is not None and devices[0].name != usb_port.name:
+            fail("The restarted phone appeared on a different USB port")
         if devices and not announced_usb:
             if on_linux_usb is not None:
                 on_linux_usb()
@@ -281,6 +284,7 @@ def wait_for_bound_session(
     *,
     expected_device_identity: str,
     on_linux_usb: Callable[[], None] | None = None,
+    usb_port: Path | None = None,
 ) -> dict[str, Any]:
     """Wait for exact USB/NCM state, then bind the observed host key to this RAM run."""
     return _authenticate_bound_session(
@@ -288,6 +292,7 @@ def wait_for_bound_session(
         expected_device_identity=expected_device_identity,
         scan_host_key=True,
         on_linux_usb=on_linux_usb,
+        usb_port=usb_port,
     )
 
 
@@ -297,11 +302,16 @@ def _authenticate_bound_session(
     expected_device_identity: str | None,
     scan_host_key: bool,
     on_linux_usb: Callable[[], None] | None = None,
+    usb_port: Path | None = None,
 ) -> dict[str, Any]:
     """Authenticate both identities and publish credentials only for a new RAM session."""
     deadline = time.monotonic() + session["wait_seconds"]
     candidate = _wait_for_authenticated_endpoint(
-        session, deadline=deadline, scan_host_key=scan_host_key, on_linux_usb=on_linux_usb
+        session,
+        deadline=deadline,
+        scan_host_key=scan_host_key,
+        on_linux_usb=on_linux_usb,
+        usb_port=usb_port,
     )
     remaining = deadline - time.monotonic()
     timeout_message = (
@@ -330,6 +340,17 @@ def usb_present(session: dict[str, Any], *, cancelled: Callable[[], bool] | None
         name = "system card" if session.get("card_access") else "RAM session"
         fail(f"more than one USB device matches this {name}")
     return bool(devices)
+
+
+def require_ram_usb_port(session: dict[str, Any]) -> Path:
+    """Return the physical port of the authenticated USB-NCM phone."""
+    devices = _usb_devices(session, require_absence_proof=True)
+    if (
+        len(devices) != 1
+        or _ncm_interface(devices[0], session["host_mac"]) != session["interface"]
+    ):
+        fail("Cannot identify the USB port of the running RAM session")
+    return Path("/sys/bus/usb/devices") / devices[0].name
 
 
 def _require_command_endpoint(session: dict[str, Any]) -> dict[str, Any]:

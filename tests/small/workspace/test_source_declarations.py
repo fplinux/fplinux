@@ -12,6 +12,7 @@ from fplinux_cli import common
 from fplinux_cli.build.inputs import selected_build_sources
 from fplinux_cli.build.runtime import runtime_source_files
 from fplinux_cli.device_data.inputs import capture_snapshot_device_data
+from fplinux_cli.manifests.assets import load_asset_sources
 from fplinux_cli.workspace import build_inputs, staging
 from fplinux_cli.workspace.capture import snapshot_from_inventory
 
@@ -560,6 +561,37 @@ def test_common_fdl1_pin_changes_every_consumer_build_recipe(
 
     for target in targets:
         assert declaration_checkout.snapshot(target).recipe != before[target].recipe
+
+
+def test_shared_warm_fdl1_patch_changes_each_ram_build_recipe(
+    declaration_checkout: SourceDeclarationCheckout,
+) -> None:
+    root = declaration_checkout.root
+    catalog = root / "sources.lock.toml"
+    with catalog.open("a", encoding="utf-8") as stream:
+        stream.write(
+            f'\n[loader_source]\nversion = "{"1" * 40}"\nname = "loader.tar.gz"\n'
+            'url = "https://example.invalid/loader.tar.gz"\nalgorithm = "sha256"\n'
+            f'checksum = "{"8" * 64}"\nlicense = "MIT"\n'
+        )
+    lock = root / "platforms/demo/loader/assets.lock.toml"
+    with lock.open("a", encoding="utf-8") as stream:
+        stream.write(
+            '\n[warm_fdl1]\nsource = "loader_source"\npath = "warm.bin"\n'
+            f'sha256 = "{"9" * 64}"\npatches = ["entry.patch"]\n'
+        )
+    declaration_checkout.target_config["loader_assets"] = load_asset_sources(lock)
+    patch = lock.with_name("entry.patch")
+    patch.write_bytes(b"first change\n")
+    targets = ("phone-a", "phone-b")
+    before = {target: declaration_checkout.snapshot(target).recipe for target in targets}
+
+    lock.with_name("unrelated.patch").write_bytes(b"not selected\n")
+    assert {target: declaration_checkout.snapshot(target).recipe for target in targets} == before
+
+    patch.write_bytes(b"replacement change\n")
+    for target in targets:
+        assert declaration_checkout.snapshot(target).recipe != before[target]
 
 
 @pytest.mark.parametrize(

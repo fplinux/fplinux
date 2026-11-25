@@ -371,6 +371,22 @@ class GlobalProfileTests:
         assert qin["uboot"]["kind"] == "none"
         assert qin["linux"]["root"]["kind"] == "external"
 
+    @staticmethod
+    @pytest.mark.parametrize(("target", "profile"), REPOSITORY_PROFILES)
+    def test_warm_fdl1_is_selected_by_the_shared_ram_boot_policy(
+        target: str, profile: str
+    ) -> None:
+        """Every UMS9117 RAM bundle exposes both first-stage loader roles."""
+        config = targets.load_target(target, profile)
+        assets = config["runtime"]["assets"]
+        if config["platform"] == "ums9117" and profile == "default":
+            assert assets == {
+                "fdl1": "assets/t117_fdl1.bin",
+                "warm-fdl1": "assets/t117_warm_fdl1.bin",
+            }
+        else:
+            assert "warm-fdl1" not in assets
+
     @pytest.mark.parametrize("profile", ["default", "microsd-uboot"])
     def test_nand_reader_stays_board_owned_across_boot_profiles(
         self, profile_context: ProfileContext, profile: str

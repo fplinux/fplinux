@@ -118,6 +118,7 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
     prepare_only: bool,
     replace: bool,
     loader_trace: bool,
+    warm_restart: bool = False,
     inspect_card: CardInspector | None = None,
     install_card: CardInstaller | None = None,
 ) -> None:
@@ -127,24 +128,47 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
     spec = phone_data_runtime.device_data_spec(bundle, runtime)
     selected = None
     card_action = inspect_card is not None or install_card is not None
+    restart_supported = (
+        sys.platform in {"linux", "win32"}
+        and runtime.get("profile") is None
+        and "warm-fdl1" in runtime.get("assets", {})
+    )
+    if warm_restart and (
+        not restart_supported or from_dump is not None or prepare_only or card_action
+    ):
+        fail("--warm-restart requires a supported RAM build on a Linux or Windows host")
+    auto_restart_reader = (
+        restart_supported
+        and spec is not None
+        and spec.nand is not None
+        and not (warm_restart or prepare_only or card_action)
+    )
+
+    def reader_progress(stage: str) -> None:
+        if stage != "complete":
+            emit("reader-ready" if stage == "ssh-ready" else stage)
+
     firmware = {}
     if spec is not None:
         from fplinux_cli.device_data.store import locked_phone_store  # noqa: PLC0415
 
         with locked_phone_store(runtime["target"], root=phone_data) as store:
-            if spec.required_declarations or prepare_only or from_dump is not None or card_action:
+            if not warm_restart and (
+                spec.required_declarations or prepare_only or from_dump is not None or card_action
+            ):
                 reader_used = phone_data_runtime.prepare_phone_data(
                     admitted,
                     data,
                     log,
-                    emit,
+                    reader_progress if auto_restart_reader else emit,
                     store=store,
                     from_dump=from_dump,
                     replace=replace,
                     loader_trace=loader_trace,
                     retain_reader=card_action,
+                    defer_reader_finish=auto_restart_reader,
                 )
-                if not card_action and (prepare_only or reader_used):
+                if not card_action and (prepare_only or (reader_used and not auto_restart_reader)):
                     return
             if not card_action:
                 selected = phone_data_runtime.selected_phone_data(spec, store / "phone")
@@ -177,7 +201,8 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
             )
             log.message("System card verified. Power off the phone before starting from the card.")
         return
-    if not system_card and (data / "reader").exists():
+    restart_from = None
+    if not warm_restart and not system_card and (data / "reader").exists():
         with log.capture():
             reader_connection = boot.reconnect_live_bundle(
                 admitted,
@@ -188,20 +213,43 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
             )
         if reader_connection is not None:
             with phone_data_runtime.preparation_progress(reader_connection, log) as progress:
-                phone_data_runtime.finish_reader(reader_connection, data, log, progress=progress)
-            return
-        shutil.rmtree(data / "reader")
+                if not auto_restart_reader:
+                    phone_data_runtime.finish_reader(
+                        reader_connection, data, log, progress=progress
+                    )
+                    return
+                phone_data_runtime.require_reader_storage_released(reader_connection, data, log)
+            restart_from = boot.RestartSource(reader_connection, reader=True)
+        else:
+            shutil.rmtree(data / "reader")
     contents = None if system_card else phone_data_runtime.selected_capsule(selected)
     identity = phone_data_runtime.content_identity(contents)
-    log.message("Checking the saved phone connection...")
-    with log.capture():
-        connection = boot.reconnect_live_bundle(
-            admitted,
-            session_root=data / "session",
-            prepared_data_sha256=identity,
-        )
-    if connection is None:
-        log.message("Starting FPLinux from microSD..." if system_card else "Starting FPLinux...")
+    connection = None
+    if restart_from is None:
+        log.message("Checking the saved phone connection...")
+        with log.capture():
+            connection = boot.reconnect_live_bundle(
+                admitted,
+                session_root=data / "session",
+                prepared_data_sha256=identity,
+                required=warm_restart,
+            )
+        if warm_restart and connection is not None:
+            restart_from = boot.RestartSource(connection)
+    if restart_from is not None or connection is None:
+        from_reader = restart_from is not None and restart_from.reader
+        if from_reader:
+            log.message("Phone data is ready. Keep USB connected while FPLinux restarts.")
+        elif warm_restart:
+            log.message("Restarting FPLinux in RAM...")
+        else:
+            log.message(
+                "Starting FPLinux from microSD..." if system_card else "Starting FPLinux..."
+            )
+
+        def restart_progress(stage: str) -> None:
+            emit("waiting-for-restart" if stage == "waiting-for-device" else stage)
+
         with tempfile.TemporaryDirectory(prefix=".boot-", dir=data) as temporary:
             staging = private_directory(Path(temporary))
             capsule = None
@@ -212,11 +260,14 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
                 admitted,
                 data / "session",
                 log,
-                emit,
+                restart_progress if from_reader else emit,
                 capsule=capsule,
                 prepared_data_sha256=identity,
                 loader_trace=loader_trace,
+                restart_from=restart_from,
             )
+        if from_reader:
+            shutil.rmtree(data / "reader")
     else:
         log.message("Connecting to the running phone...")
     if not os.isatty(0):
@@ -242,6 +293,7 @@ def run_phone(  # noqa: PLR0913 -- explicit CLI policies keep preparation and re
     replace: bool = False,
     events: Path | None = None,
     loader_trace: bool = False,
+    warm_restart: bool = False,
     nand_action: str | None = None,
     nand_output: Path | None = None,
     inspect_card: CardInspector | None = None,
@@ -281,7 +333,12 @@ def run_phone(  # noqa: PLR0913 -- explicit CLI policies keep preparation and re
             ) as loader_events:
 
                 def emit(stage: str) -> None:
-                    current_log.event(stage, invitation=runtime["adapter"]["boot_instructions"])
+                    invitation = (
+                        "Waiting for the running phone to restart into BootROM..."
+                        if warm_restart
+                        else runtime["adapter"]["boot_instructions"]
+                    )
+                    current_log.event(stage, invitation=invitation)
                     loader_events.emit(stage)
 
                 if nand_action is not None:
@@ -304,6 +361,7 @@ def run_phone(  # noqa: PLR0913 -- explicit CLI policies keep preparation and re
                         prepare_only=prepare_only,
                         replace=replace,
                         loader_trace=loader_trace,
+                        warm_restart=warm_restart,
                         inspect_card=inspect_card,
                         install_card=install_card,
                     )

@@ -333,15 +333,10 @@ def run_nand(  # noqa: PLR0913 -- the admitted connection, action and selected d
     log.record(report.rstrip("\n"))
 
 
-def finish_reader(
-    connection: tuple[Any, dict[str, Any]],
-    data: Path,
-    log: RunLog,
-    *,
-    progress: _PreparationProgress | None,
-    restart: bool = True,
+def require_reader_storage_released(
+    connection: tuple[Any, dict[str, Any]], data: Path, log: RunLog
 ) -> None:
-    """Keep recovery keys until read-only inspection proves no persistent storage is in use."""
+    """Keep reader access when inspection cannot establish that storage is idle."""
     transport, session = connection
     with log.capture():
         result = transport.run_remote(
@@ -382,6 +377,18 @@ def finish_reader(
             "Release it before disconnecting; "
             f"reader access is retained in {data / 'reader'}"
         )
+
+
+def finish_reader(
+    connection: tuple[Any, dict[str, Any]],
+    data: Path,
+    log: RunLog,
+    *,
+    progress: _PreparationProgress | None,
+    restart: bool = True,
+) -> None:
+    """Complete a standalone preparation or card operation and drop its reader state."""
+    require_reader_storage_released(connection, data, log)
     if progress is not None:
         progress.stage("ready")
     elif not restart:
@@ -403,8 +410,9 @@ def prepare_phone_data(  # noqa: PLR0913 -- preparation inputs and their state o
     replace: bool,
     loader_trace: bool,
     retain_reader: bool = False,
+    defer_reader_finish: bool = False,
 ) -> bool:
-    """Refresh shared data and report whether a preparation session ran."""
+    """Refresh shared data and keep any reader needed for the next RAM boot."""
     from fplinux_cli.device_data.cache import prepared_data_current  # noqa: PLC0415
     from fplinux_cli.device_data.nand_backup import current_backup  # noqa: PLC0415
     from fplinux_cli.device_data.prepare import (  # noqa: PLC0415
@@ -475,7 +483,7 @@ def prepare_phone_data(  # noqa: PLR0913 -- preparation inputs and their state o
         else:
             log.message("Using your saved phone data.")
         log.message(f"Your phone data is ready in {destination}.")
-        if connection is not None and not retain_reader:
+        if connection is not None and not retain_reader and not defer_reader_finish:
             finish_reader(connection, data, log, progress=progress)
         elif connection is None and (data / "reader").is_dir():
             shutil.rmtree(data / "reader")

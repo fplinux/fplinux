@@ -447,6 +447,135 @@ def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_p
         assert hashlib.file_digest(stream, "sha256").hexdigest() == digest
 
 
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+@pytest.mark.parametrize("failure", [None, "storage", "handoff"])
+def test_first_nand_launch_reboots_the_reader_after_preparation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str | None, platform: str
+) -> None:
+    """Keep reader access until a checked restart reaches the normal RAM session."""
+    data = tmp_path / "data"
+    events = tmp_path / "events.jsonl"
+    store = tmp_path / "phone-store"
+    reader_session = data / "reader/session"
+    capsule = b"prepared normal RAM capsule"
+    runtime = {
+        "target": "phone",
+        "profile": None,
+        "build_type": "release",
+        "assets": {"warm-fdl1": "assets/warm.bin"},
+        "identity": {"target": {"display_name": "Test phone"}},
+        "adapter": {"boot_instructions": "Connect the powered-off phone"},
+    }
+    admitted = ValidatedBundle(tmp_path, runtime, "a" * 64, "b" * 64, None)
+    spec = SimpleNamespace(nand={}, required_declarations=("bluetooth",))
+    requested: list[boot.RestartSource] = []
+    storage_checks: list[bool] = []
+
+    class Reader:
+        """Supply the mounted filesystems reported by the authenticated reader."""
+
+        def run_remote(
+            self, _session: object, command: str, **_options: object
+        ) -> subprocess.CompletedProcess[str]:
+            """Expose the known RAM mount or a mounted card to real storage checks."""
+            if "/proc/mounts" not in command:
+                return subprocess.CompletedProcess(command, 0, "", "")
+            storage_checks.append(True)
+            mounts = (
+                "/dev/mmcblk0p1 /card vfat rw 0 0"
+                if failure == "storage"
+                else "rootfs / overlay rw 0 0"
+            )
+            return subprocess.CompletedProcess(
+                command, 0, mounts + "\nFPLINUX_SWAPS\nFilename Type Size Used Priority\n", ""
+            )
+
+    reader = (Reader(), {"session_id": "reader"})
+
+    def prepare(
+        _bundle: ValidatedBundle,
+        _data: Path,
+        _log: RunLog,
+        emit: Callable[[str], None],
+        **options: object,
+    ) -> bool:
+        assert options["defer_reader_finish"] is True
+        assert options["retain_reader"] is False
+        reader_session.mkdir(parents=True)
+        (reader_session / "key").write_bytes(b"reader credentials")
+        for stage in ("waiting-for-device", "ssh-ready", "complete"):
+            emit(stage)
+        (store / "nand.bin").write_bytes(b"verified backup")
+        return True
+
+    def reconnect(_bundle: ValidatedBundle, **options: object) -> tuple[Reader, dict[str, str]]:
+        assert options["session_root"] == reader_session
+        assert (store / "nand.bin").is_file()
+        return reader
+
+    def load(
+        _bundle: ValidatedBundle,
+        session_root: Path,
+        _log: RunLog,
+        emit: Callable[[str], None],
+        **options: object,
+    ) -> tuple[None, dict[str, str]]:
+        source = options["restart_from"]
+        assert isinstance(source, boot.RestartSource)
+        requested.append(source)
+        assert source.connection == reader
+        assert source.reader
+        assert session_root == data / "session"
+        assert (reader_session / "key").is_file()
+        capsule_path = options["capsule"]
+        assert isinstance(capsule_path, Path)
+        assert capsule_path.read_bytes() == capsule
+        emit("waiting-for-device")
+        emit("restart-requested")
+        if failure == "handoff":
+            message = "controlled SSH failure"
+            raise SystemExit(message)
+        emit("ssh-ready")
+        emit("complete")
+        return None, {"session_id": "normal"}
+
+    monkeypatch.setattr(workflow, "host_preflight", lambda: None)
+    monkeypatch.setattr(workflow, "admit_bundle", lambda _bundle: admitted)
+    monkeypatch.setattr(
+        workflow,
+        "sys",
+        SimpleNamespace(platform=platform, stdout=workflow.sys.stdout, stderr=workflow.sys.stderr),
+    )
+    monkeypatch.setattr(workflow.os, "isatty", lambda _fd: False)
+    monkeypatch.setattr(phone_data, "device_data_spec", lambda *_args: spec)
+    monkeypatch.setattr(phone_data, "prepare_phone_data", prepare)
+    monkeypatch.setattr(phone_data, "selected_phone_data", lambda *_args: {})
+    monkeypatch.setattr(phone_data, "selected_capsule", lambda _selected: capsule)
+    monkeypatch.setattr(boot, "reconnect_live_bundle", reconnect)
+    monkeypatch.setattr(boot, "boot_connection", load)
+
+    status = workflow.run_phone(tmp_path, data, tmp_path / "logs", phone_data=store, events=events)
+    recorded = [json.loads(line)["event"] for line in events.read_text().splitlines()]
+    assert storage_checks == [True]
+    assert (store / "nand.bin").read_bytes() == b"verified backup"
+    assert recorded[:2] == ["waiting-for-device", "reader-ready"]
+    assert len(requested) == (0 if failure == "storage" else 1)
+    if failure is None:
+        assert status == 0
+        assert not (data / "reader").exists()
+        assert recorded[2:] == [
+            "waiting-for-restart",
+            "restart-requested",
+            "ssh-ready",
+            "complete",
+        ]
+    else:
+        assert status == 1
+        assert (reader_session / "key").read_bytes() == b"reader credentials"
+        assert "complete" not in recorded
+        assert recorded[-1] == "failure"
+
+
 @pytest.mark.parametrize(
     ("platform_name", "with_optional_data"),
     [
@@ -668,11 +797,16 @@ def test_system_card_boot_uses_stage0_and_skips_existing_ram_reader(
     actions: list[str] = []
 
     def reconnect(
-        bundle: ValidatedBundle, *, session_root: Path, prepared_data_sha256: str | None
+        bundle: ValidatedBundle,
+        *,
+        session_root: Path,
+        prepared_data_sha256: str | None,
+        required: bool,
     ) -> None:
         assert bundle is admitted
         assert session_root == data / "session"
         assert prepared_data_sha256 is None
+        assert not required
         actions.append("reconnect")
 
     def load(

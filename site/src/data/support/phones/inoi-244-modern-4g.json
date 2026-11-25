@@ -201,8 +201,8 @@
     "note": "s2idle with RTC/red-handset wake and Bluetooth. Sleep with a mounted card or card-backed swap is unverified with the current card initialization at boot."
   },
   "reboot": {
-    "status": "unsupported",
-    "note": ""
+    "status": "untested",
+    "note": "Uses the shared UMS9117 RAM restart through the USB launcher."
   },
   "fplinux-armada": {
     "status": "partial",

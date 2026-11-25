@@ -104,7 +104,10 @@ class NewTargetTests:
             }
         )
         assert (config["nand"]) == ({"raw_device": "/dev/ums9117-nand-raw"})
-        assert (config["runtime"]["assets"]) == ({"fdl1": "assets/t117_fdl1.bin"})
+        assert config["runtime"]["assets"] == {
+            "fdl1": "assets/t117_fdl1.bin",
+            "warm-fdl1": "assets/t117_warm_fdl1.bin",
+        }
         assert config["adapter"]["boot_instructions"] == (
             "Power the phone off, hold *, then connect USB while keeping * pressed."
         )
@@ -123,6 +126,7 @@ class NewTargetTests:
             targets.load_target("hammer-horizon-lte", "microsd-uboot")
         release = package.load_release_manifest("hammer-horizon-lte", config)
         assert "assets/t117_fdl1.bin" in release["bundle_files"]
+        assert "assets/t117_warm_fdl1.bin" in release["bundle_files"]
         assert not (target_checkout.targets / "hammer-horizon-lte/README.md").exists()
 
         lines = printed.splitlines()

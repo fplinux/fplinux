@@ -26,6 +26,9 @@ if TYPE_CHECKING:
 
 _USB_READY_RECORDS = (b"FPLINUX_BOOTROM_READY\n", b"FPLINUX_BOOTROM_READY\r\n")
 _USB_READY_READ_BYTES = max(map(len, _USB_READY_RECORDS)) + 1
+_USB_LOCATION_PATH = re.compile(
+    r"[^#]+(?:#[^#]+)*#USBROOT\([0-9A-F]+\)(?:#USB\([0-9A-F]+\))+", re.IGNORECASE
+)
 
 
 def console_creation_flags() -> int:
@@ -129,13 +132,55 @@ def _wait_usb_loader(  # noqa: PLR0913 -- native progress and reconnect observer
     return process.wait(timeout=max(0, deadline - time.monotonic()))
 
 
-def exact_usb_devices(snapshot: dict[str, Any], vendor: int, product: int) -> list[str]:
-    """Match device roots rather than one interface of a composite device."""
-    pattern = re.compile(
-        rf"USB\\VID_{vendor:04X}&PID_{product:04X}(?:&REV_[0-9A-F]{{4}})?\\[^\\]+\Z",
+def _usb_root_pattern(vendor: int, product: int, serial: str | None = None) -> re.Pattern[str]:
+    instance = r"[^\\]+" if serial is None else re.escape(serial)
+    return re.compile(
+        rf"USB\\VID_{vendor:04X}&PID_{product:04X}(?:&REV_[0-9A-F]{{4}})?\\{instance}",
         re.IGNORECASE,
     )
-    return sorted({item["id"] for item in snapshot["devices"] if pattern.fullmatch(item["id"])})
+
+
+def _usb_location_paths(device: dict[str, Any]) -> set[str]:
+    """Keep full USB topology paths from the root devnode, omitting ACPI aliases."""
+    paths = device.get("location_paths")
+    if not isinstance(paths, list):
+        return set()
+    return {
+        path.upper()
+        for path in paths
+        if isinstance(path, str) and _USB_LOCATION_PATH.fullmatch(path)
+    }
+
+
+def exact_usb_devices(
+    snapshot: dict[str, Any], vendor: int, product: int, *, location: str | None = None
+) -> list[str]:
+    """Match device roots, optionally requiring proof of the full physical port."""
+    pattern = _usb_root_pattern(vendor, product)
+    wanted = location.upper() if location is not None else None
+    devices = {
+        item["id"]
+        for item in snapshot["devices"]
+        if pattern.fullmatch(item["id"])
+        and (wanted is None or wanted in _usb_location_paths(item))
+    }
+    if wanted is not None and len(devices) > 1:
+        fail("Multiple USB devices match the selected physical USB port")
+    return sorted(devices)
+
+
+def require_usb_root_location(
+    snapshot: dict[str, Any], vendor: int, product: int, serial: str
+) -> str:
+    """Resolve the live session's exact USB root to one physical port."""
+    pattern = _usb_root_pattern(vendor, product, serial)
+    roots = [item for item in snapshot["devices"] if pattern.fullmatch(item["id"])]
+    if len(roots) != 1:
+        fail("Cannot identify the live USB device for the authenticated RAM session")
+    paths = _usb_location_paths(roots[0])
+    if len(paths) != 1:
+        fail("Cannot identify a unique physical USB port for the authenticated RAM session")
+    return paths.pop()
 
 
 def bound_interface(
@@ -143,14 +188,11 @@ def bound_interface(
     session: dict[str, Any],
     *,
     on_rndis: Callable[[], None] | None = None,
+    usb_location: str | None = None,
 ) -> int | None:
     """Require the exact RNDIS ancestry, MAC and private DHCP endpoint."""
     vendor, product = session["vendor_id"], session["product_id"]
-    root_pattern = re.compile(
-        rf"USB\\VID_{vendor:04X}&PID_{product:04X}(?:&REV_[0-9A-F]{{4}})?\\"
-        rf"{session['usb_serial']}\Z",
-        re.IGNORECASE,
-    )
+    root_pattern = _usb_root_pattern(vendor, product, session["usb_serial"])
     host_mac = None if session.get("card_access") else session["host_mac"]
     candidates = [
         adapter
@@ -163,6 +205,8 @@ def bound_interface(
     if not candidates:
         return None
     adapter = candidates[0]
+    if usb_location is not None and usb_location.upper() not in _usb_location_paths(adapter):
+        return None
     if adapter["provider"].lower() != "microsoft" or not any(
         re.fullmatch(
             r"USB\\(?:MS_COMP_RNDIS(?:&MS_SUBCOMP_[A-Z0-9]+)?|Class_EF&SubClass_04&Prot_01)",
@@ -296,12 +340,15 @@ class WindowsHost:
             fail("Windows discovery returned an unexpected result")
         return value
 
-    def network_snapshot(self, session: dict[str, Any], *, timeout: float = 20) -> dict[str, Any]:
+    def network_snapshot(
+        self, session: dict[str, Any], *, timeout: float = 20, location_info: bool = False
+    ) -> dict[str, Any]:
         """Inspect the bound USB adapters and retain the complete IPv4 route table."""
         host_mac = None if session.get("card_access") else session["host_mac"]
         return self.ps(
             "network.ps1",
             *(("-HostMac", host_mac) if host_mac is not None else ()),
+            *(("-LocationInfo",) if location_info else ()),
             "-UsbSerial",
             session["usb_serial"],
             "-VendorId",
@@ -311,25 +358,51 @@ class WindowsHost:
             timeout=timeout,
         )
 
+    def usb_locations(
+        self,
+        vendor: int,
+        product: int,
+        *,
+        timeout: float = 20,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:
+        """Return location paths of the present roots for one USB product."""
+        return self.ps(
+            "devices.ps1",
+            "-LocationInfo",
+            "-VendorId",
+            str(vendor),
+            "-ProductId",
+            str(product),
+            timeout=timeout,
+            cancelled=cancelled,
+        )
+
     def confirm_driver_install(self) -> bool:
         """Require native consent to driver replacement and certificate trust changes."""
         result = self.ps("driver-consent.ps1", timeout=300)
         return result["accepted"] is True
 
     def bootrom_driver_missing(
-        self, vendor: int, product: int, *, cancelled: Callable[[], bool] | None = None
+        self,
+        vendor: int,
+        product: int,
+        *,
+        cancelled: Callable[[], bool] | None = None,
+        location: str | None = None,
     ) -> bool:
         """Recognize a missing driver only on the selected physical USB root."""
         snapshot = self.ps(
             "devices.ps1",
             "-DriverInfo",
+            *(("-LocationInfo",) if location is not None else ()),
             "-VendorId",
             str(vendor),
             "-ProductId",
             str(product),
             cancelled=cancelled,
         )
-        devices = set(exact_usb_devices(snapshot, vendor, product))
+        devices = set(exact_usb_devices(snapshot, vendor, product, location=location))
         return any(
             device["id"] in devices and device.get("problem_code") == 28
             for device in snapshot["devices"]

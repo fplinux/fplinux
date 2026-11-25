@@ -101,6 +101,11 @@ def add_session_commands(
                 )
         _add_phone_data_argument(command)
     _add_loader_arguments(run)
+    run.add_argument(
+        "--warm-restart",
+        action="store_true",
+        help="restart a supported RAM session over USB on a Linux or Windows host",
+    )
     console.add_argument(
         "--allow-other-build",
         action="store_true",
@@ -154,6 +159,7 @@ def session_request(options: argparse.Namespace) -> RunRequest | LiveRequest:
             from_dump=options.from_dump,
             events=options.events,
             loader_trace=options.loader_trace,
+            warm_restart=options.warm_restart,
         )
     return LiveRequest(
         target=target,
@@ -178,6 +184,12 @@ def validate_session_request(
     error = session_selection_error(request, system_card_profile=profile == MICROSD_BOOT_PROFILE)
     if error is not None:
         parser.error(error)
+    if (
+        isinstance(request, RunRequest)
+        and request.warm_restart
+        and profile not in {None, "default"}
+    ):
+        parser.error("--warm-restart requires the default RAM profile")
     if (
         isinstance(request, LiveRequest)
         and request.card_cid is not None

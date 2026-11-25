@@ -40,6 +40,7 @@ from fplinux_cli.device_data import inputs as firmware_inputs
 from fplinux_cli.device_data.cpio import create_device_data_initramfs
 from fplinux_cli.environment.definition import environment_artifact_recipe_digest
 from fplinux_cli.manifests.identity import BUILD_TYPES
+from fplinux_cli.manifests.paths import platform_asset_lock_path
 from fplinux_cli.manifests.platforms import load_platform
 from fplinux_cli.manifests.releases import resolve_release
 from fplinux_cli.manifests.targets import load_target
@@ -328,7 +329,11 @@ def main() -> None:
             )
         else:
             asset_outputs = assets_build.build_assets(
-                target_config["loader_assets"], work / "assets", lock_output=asset_lock_path
+                target_config["loader_assets"],
+                work / "assets",
+                loader_root=platform_asset_lock_path(target_config["platform"]).parent,
+                jobs=args.jobs,
+                lock_output=asset_lock_path,
             )
     with process_build.report_stage(reporter, "host-tools"):
         required_tools = runtime_host_tools(

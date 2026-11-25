@@ -333,8 +333,9 @@ def _policy(relative: str) -> Mapping[str, Sequence[str]]:  # noqa: PLR0911
         return _PROFILE_ORDER
     if relative.startswith("platforms/") and relative.endswith("/loader/assets.lock.toml"):
         return {
-            "": ("fdl1",),
+            "": ("fdl1", "warm_fdl1"),
             "fdl1": ("source", "path"),
+            "warm_fdl1": ("source", "path", "sha256", "patches"),
         }
     if relative.endswith("/release/manifest.toml"):
         return {"": ("publish", "documents")}

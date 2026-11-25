@@ -49,9 +49,9 @@ Python and OpenSSH are bundled; no separate installation is needed. On Linux, th
 
 3. Select your model by number or target ID. Choose **Start in RAM** if the launcher offers more than one action. Wait for its connection instructions, then hold the indicated boot key and connect the powered-off phone, keeping the key pressed.
 
-4. Keep USB connected. If compatible saved inputs are available, the launcher prepares data from them as needed and continues to Linux and SSH. Otherwise, it reads the required data from your phone. UMS9117 shows the progress of its full NAND backup; Qin reads its selected sound files. Wait until preparation and the storage check finish.
+4. Release the boot key when the first RAM image has loaded and keep USB connected. If compatible saved inputs are available, the launcher prepares data from them as needed and continues to Linux and SSH. Otherwise, it reads the required data from your phone. UMS9117 shows the progress of its full NAND backup and Qin reads its selected sound files.
 
-5. If the launcher prints **`Disconnect USB.`**, disconnect the cable. If the phone stays on, briefly remove and reinsert its battery. Run the launcher again with the phone powered off. This restart is needed only after reading new data from the phone.
+5. The UMS9117 launcher restarts automatically after [device-data preparation](/fplinux/guides/device-data/#prepare-data-from-the-phone) in the default RAM profile. Keep USB connected until SSH is ready. If the launcher prints **`Disconnect USB.`**, disconnect the cable. If the phone stays on, briefly remove and reinsert its battery. Run the launcher again with the phone powered off.
 
 </Steps>
 

@@ -13,6 +13,8 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -31,6 +33,21 @@ if TYPE_CHECKING:
     from .events import RunLog
 
 USB_RULES_FILE = Path("/etc/udev/rules.d/60-fplinux.rules")
+BOOTROM_RESTART = "/usr/libexec/fplinux/restart-bootrom"
+BOOT_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+
+
+@dataclass(frozen=True)
+class RestartSource:
+    """Bind a warm reboot to its authenticated RAM session and guest mode."""
+
+    connection: tuple[Any, dict[str, Any]]
+    reader: bool = False
+
+    @property
+    def command(self) -> str:
+        """Use the helper mode matching the original RAM session."""
+        return f"{BOOTROM_RESTART} --reader" if self.reader else BOOTROM_RESTART
 
 
 def prepare_usb_access(bundle: Path) -> None:
@@ -97,9 +114,14 @@ def run_bundle(  # noqa: PLR0913 -- boot inputs and their resource destinations 
     session_root: Path,
     loader_trace: bool = False,
     log: Path,
+    restart_from: RestartSource | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Select a returning Linux session or a positively detected fresh BootROM."""
-    previous = saved_bundle_connection(admitted, session_root=session_root)
+    previous = (
+        saved_bundle_connection(admitted, session_root=session_root)
+        if restart_from is None
+        else None
+    )
     resumed: tuple[Any, dict[str, Any]]
     with _watch_previous_connection(previous) as (on_wait, stop_watching):
 
@@ -119,6 +141,7 @@ def run_bundle(  # noqa: PLR0913 -- boot inputs and their resource destinations 
                 loader_trace=loader_trace,
                 log=log,
                 on_wait=on_wait,
+                restart_from=restart_from,
             )
         except SessionResumedError as found:
             if previous is None:
@@ -133,6 +156,61 @@ def run_bundle(  # noqa: PLR0913 -- boot inputs and their resource destinations 
     return connection
 
 
+def _read_boot_id(
+    connection: tuple[Any, dict[str, Any]], *, restart_command: str | None = None
+) -> str:
+    transport, session = connection
+    command = "cat /proc/sys/kernel/random/boot_id"
+    if restart_command is not None:
+        command = f"{restart_command} --check && {command}"
+    result = transport.run_remote(session, command, capture_output=True, shared=True, timeout=10)
+    boot_id = result.stdout.strip()
+    if result.returncode or BOOT_ID.fullmatch(boot_id) is None:
+        detail = result.stderr.strip() or "the phone did not report a valid boot ID"
+        fail(f"Cannot verify the RAM session: {detail}")
+    return boot_id
+
+
+def request_bootrom_restart(
+    source: RestartSource, usb_port: Path | str, emit: Callable[[str], None]
+) -> None:
+    """Wait for the detached restart helper's acknowledgement on the current phone."""
+    transport, session = source.connection
+    if transport.require_ram_usb_port(session) != usb_port:
+        fail("The running phone moved to another USB port before the restart")
+    # Receive the helper's acknowledgement without holding its SSH session open.
+    command = (
+        "set -eu\n"
+        "restart_dir=$(mktemp -d /run/fplinux-bootrom.XXXXXX)\n"
+        'reply_pipe="$restart_dir/reply"\n'
+        """trap 'rm -f -- "${reply_pipe:?}"; rmdir -- "${restart_dir:?}"' EXIT\n"""
+        'mkfifo "$reply_pipe"\n'
+        f'nohup {source.command} </dev/null >"$reply_pipe" 2>&1 &\n'
+        'IFS= read -r reply <"$reply_pipe"\n'
+        """if [ "$reply" = restart-requested ]; then printf '%s\\n' "$reply"; """
+        """else printf '%s\\n' "$reply" >&2; exit 1; fi"""
+    )
+    result = transport.run_remote(session, command, capture_output=True, shared=True, timeout=15)
+    if result.returncode or result.stdout.strip() != "restart-requested":
+        detail = result.stderr.strip() or "the phone did not acknowledge the request"
+        fail(f"Cannot restart the RAM session: {detail}")
+    emit("restart-requested")
+
+
+def verify_restarted_session(
+    connection: tuple[Any, dict[str, Any]],
+    previous_boot_id: str,
+    *,
+    output: TextIO | None = None,
+) -> None:
+    """Confirm that the authenticated connection belongs to a new Linux boot."""
+    boot_id = _read_boot_id(connection)
+    if boot_id == previous_boot_id:
+        fail("The phone did not start a new Linux session")
+    print(f"Previous boot ID: {previous_boot_id}", file=output)
+    print(f"New boot ID: {boot_id}", file=output)
+
+
 def _run_new_bundle(  # noqa: PLR0913 -- the waiting observer preserves the admitted boot inputs.
     admitted: ValidatedBundle,
     emit: Callable[[str], None],
@@ -144,15 +222,32 @@ def _run_new_bundle(  # noqa: PLR0913 -- the waiting observer preserves the admi
     loader_trace: bool = False,
     log: Path,
     on_wait: Callable[[], None] | None = None,
+    restart_from: RestartSource | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Load RAM and keep keys only when the authenticated handoff succeeds."""
     host_preflight()
     bundle, runtime = admitted.root, admitted.runtime
+    usb_port: Path | str | None = None
+    previous_boot_id = None
+    if restart_from is not None:
+        transport, session = restart_from.connection
+        usb_port = transport.require_ram_usb_port(session)
+        previous_boot_id = _read_boot_id(
+            restart_from.connection, restart_command=restart_from.command
+        )
+        on_wait = partial(request_bootrom_restart, restart_from, usb_port, emit)
     if os.name == "nt":
         from fplinux_cli.runtime.windows.boot import boot_archive  # noqa: PLC0415
 
         if admitted.windows is None:
             fail("This bundle has no admitted Windows host tools")
+        if usb_port is not None and not isinstance(usb_port, str):
+            fail("Cannot identify the Windows USB location of the running phone")
+        windows_options: dict[str, Any] = (
+            {"bootrom_location": usb_port, "previous_boot_id": previous_boot_id}
+            if usb_port is not None
+            else {}
+        )
         return boot_archive(
             admitted.windows,
             device_data,
@@ -162,6 +257,7 @@ def _run_new_bundle(  # noqa: PLR0913 -- the waiting observer preserves the admi
             session_root=session_root,
             loader_trace=loader_trace,
             on_wait=on_wait,
+            **windows_options,
         )
     image = bundle / runtime["image"]
     with image.open("rb") as stream:
@@ -169,6 +265,8 @@ def _run_new_bundle(  # noqa: PLR0913 -- the waiting observer preserves the admi
     if runtime["identity"]["platform"]["name"] == "ums9117" and header != b"DHTB":
         fail("RAM payload does not have a DHTB header")
     adapter = load_adapter(bundle / adapter_path(runtime))
+    if usb_port is not None and not isinstance(usb_port, Path):
+        fail("Cannot identify the Linux USB port of the running phone")
     session = None
     previous_handlers: dict[signal.Signals, Any] = {}
 
@@ -195,6 +293,8 @@ def _run_new_bundle(  # noqa: PLR0913 -- the waiting observer preserves the admi
             platform_options["loader_trace"] = True
         if on_wait is not None:
             platform_options["on_wait"] = on_wait
+        if usb_port is not None:
+            platform_options["bootrom_port"] = usb_port
         ready: dict[str, Any] = adapter.run(
             bundle,
             runtime,
@@ -205,6 +305,8 @@ def _run_new_bundle(  # noqa: PLR0913 -- the waiting observer preserves the admi
             output=output,
             **platform_options,
         )
+        if previous_boot_id is not None:
+            verify_restarted_session((ssh_transport, ready), previous_boot_id, output=output)
     finally:
         original_error = sys.exception()
         try:
@@ -303,6 +405,7 @@ def boot_connection(  # noqa: PLR0913 -- loaded content and owned session/log ro
     capsule: Path | None,
     prepared_data_sha256: str | None,
     loader_trace: bool,
+    restart_from: RestartSource | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     resumed = False
 
@@ -322,6 +425,7 @@ def boot_connection(  # noqa: PLR0913 -- loaded content and owned session/log ro
             session_root=session_root,
             loader_trace=loader_trace,
             log=log.path,
+            restart_from=restart_from,
         )
     if not resumed:
         sync_clock(connection, log)

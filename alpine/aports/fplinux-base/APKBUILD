@@ -21,7 +21,7 @@ source="fstab inittab interfaces hostname issue os-release fplinux-zram.initd
 	fplinux-brightness.c fplinux-brightnessd.c
 	fplinux-brightness-client.c fplinux-brightness-client.h
 	fplinux-brightness-wire.c fplinux-brightness-wire.h
-	fplinux-vt-guardian.c"
+	fplinux-vt-guardian.c fplinux-restart-bootrom.c"
 builddir="$srcdir"
 
 build() {
@@ -40,6 +40,9 @@ build() {
 	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror \
 		"$srcdir/fplinux-vt-guardian.c" $LDFLAGS \
 		-o fplinux-vt-guardian
+	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror \
+		-I"$srcdir" "$srcdir/fplinux-restart-bootrom.c" "$srcdir/fplinux-cli.c" \
+		$LDFLAGS -o restart-bootrom
 }
 
 package() {
@@ -49,6 +52,8 @@ package() {
 		"$pkgdir/usr/libexec/fplinux/brightnessd"
 	install -Dm755 "$builddir/fplinux-vt-guardian" \
 		"$pkgdir/usr/libexec/fplinux/vt-guardian"
+	install -Dm755 "$builddir/restart-bootrom" \
+		"$pkgdir/usr/libexec/fplinux/restart-bootrom"
 	install -Dm644 "$srcdir/fstab" "$pkgdir/etc/fstab"
 	install -Dm644 "$srcdir/inittab" "$pkgdir/etc/inittab"
 	install -Dm644 "$srcdir/interfaces" "$pkgdir/etc/network/interfaces"
@@ -110,4 +115,5 @@ b24bf4a754f4afb0314899c0ab3e444015e476298cdb7c2231541a9d065081e4ce3af8ff9149422c
 0baf730d5808e7a468e9badab3abafaaacd0385e89f0a59f0c5cba5523ad86cccc795d44ac7af8ef337d1ad5fa146cc64662415da50bc1357cba771e17876cd1  fplinux-brightness-wire.c
 a201d36dadfba0139ad8b07c432475c8457f66f94e91bf71d6e5918b9d10b6239dd0ade9e6b90b7c4eb0355143c4b996a010f2fcfd4f54544c52dda311b6f0c3  fplinux-brightness-wire.h
 724c6b464ca56d711b60530e85277e3f006c8042e48b1220b2e4dcc9a0f1e6892f362a8847420d5edaafce9f4b31d4831c5982bfde7f30514e4a533a30943fef  fplinux-vt-guardian.c
+3758fd5ac6880ab11b4f5a3947a2c0629e73807d52b445d54991bb475ade7320f4d11ca1687808129e912e80a01c5f4eca327c97047e59ecfca4ff8c8ffc3de3  fplinux-restart-bootrom.c
 "

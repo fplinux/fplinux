@@ -1,4 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
+# Platform loader bindings
+[warm_fdl1]
+patches = ["z-first.patch", "a-second.patch"]
+sha256 = "7777777777777777777777777777777777777777777777777777777777777777"
+path = "warm.bin"
+source = "loader_source"
+
 # RAM loader
 [fdl1]
 path = "stage.bin"

@@ -206,8 +206,8 @@
     "note": "Suspend and wake behavior have not been tested on this phone."
   },
   "reboot": {
-    "status": "unsupported",
-    "note": "FPLinux reboot is not supported on this phone."
+    "status": "untested",
+    "note": "Uses the shared UMS9117 RAM restart through the USB launcher."
   },
   "fplinux-armada": {
     "status": "untested",

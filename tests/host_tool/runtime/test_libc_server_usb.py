@@ -60,12 +60,14 @@ def bridge_executable(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path
         yield executable
 
 
-def run_bridge(executable: Path, scenario: str, wait: int = 2) -> CompletedProcess[str]:
+def run_bridge(
+    executable: Path, scenario: str, wait: int = 2, *, options: tuple[str, ...] = ()
+) -> CompletedProcess[str]:
     """Run one bridge process against a selected peer response."""
     environment = os.environ.copy()
     environment["BRIDGE_USB_SCENARIO"] = scenario
     return run_process(
-        [str(executable), "--wait", str(wait), "--fplinux-handoff", "0" * 64],
+        [str(executable), "--wait", str(wait), "--fplinux-handoff", "0" * 64, *options],
         name=f"bridge USB scenario {scenario}",
         env=environment,
         timeout=10,
@@ -154,3 +156,39 @@ def test_missing_endpoint_is_not_retried(bridge_executable: Path) -> None:
     assert peer["transfers"] == 0
     assert peer["acknowledged"] == 0
     assert peer["waited_us"] == 0
+
+
+def test_handoff_opens_only_the_selected_bootrom(bridge_executable: Path) -> None:
+    result = run_bridge(
+        bridge_executable,
+        "selected",
+        options=("--usb-bus", "007", "--usb-device", "016"),
+    )
+    assert result.returncode == 0, result.stderr
+    peer = peer_report(result)
+    assert peer["opens"] == peer["closes"] == 1
+    assert peer["opened_address"] == 16
+    assert peer["acknowledged"] == 1
+    assert peer["list_live"] == peer["lifetime_errors"] == 0
+
+
+@pytest.mark.parametrize(
+    ("scenario", "address", "error"),
+    [
+        ("selected", "017", "selected USB device was not found"),
+        ("selected-other-identity", "016", "selected USB device is not 1782:4d00"),
+    ],
+)
+def test_handoff_never_falls_back_to_another_device(
+    bridge_executable: Path, scenario: str, address: str, error: str
+) -> None:
+    result = run_bridge(
+        bridge_executable,
+        scenario,
+        wait=0,
+        options=("--usb-bus", "007", "--usb-device", address),
+    )
+    assert result.returncode != 0
+    assert error in result.stderr
+    peer = peer_report(result)
+    assert peer["opens"] == peer["transfers"] == peer["list_live"] == 0

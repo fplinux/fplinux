@@ -47,7 +47,9 @@ Private connection keys remain separate in the selected [working data directory]
 
 ## Prepare data from the phone
 
-Build the default RAM image, then follow [Run FPLinux](/fplinux/start/run/#load-the-phone) from a checkout or [First run](/fplinux/guides/standalone-archive/#first-run) from an archive. The launcher first checks your saved phone data. When required inputs are absent or incompatible on a target with a supported storage reader, it reads the complete NAND or the selected sound files. Wait for its safe-disconnect instructions, then start the same command again with the phone powered off. The next RAM boot uses the prepared data without rebuilding the kernel or root filesystem.
+Build the default RAM image, then follow [Run FPLinux](/fplinux/start/run/#load-the-phone) from a checkout or [First run](/fplinux/guides/standalone-archive/#first-run) from an archive. The launcher first checks your saved phone data. When required inputs are absent or incompatible on a target with a supported storage reader, it reads the complete NAND or the selected sound files.
+
+On Linux and Windows, the UMS9117 launcher in the default RAM profile finishes preparing the data, restarts the phone into BootROM, and loads the normal RAM session in the same invocation. Release the boot key when the first RAM image has loaded and keep the USB cable connected. If the launcher instead prints **`Disconnect USB.`**, follow its instructions and start the same command again with the phone powered off. The next RAM boot uses the prepared data without rebuilding the kernel or root filesystem.
 
 With compatible saved inputs, the launcher reuses current prepared data or prepares it again from those inputs, then continues the normal boot in the same invocation. Changes to preparation, including parsing, ECC correction or audio policy, require preparation again. Changes to acquisition, its selected files or NAND geometry require another read from the phone. A new archive or build alone does not require another read.
 

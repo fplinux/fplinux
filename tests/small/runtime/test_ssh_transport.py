@@ -630,6 +630,23 @@ class SshTransportSmallTests:
         assert (ready["interface"]) == ("usb1")
         assert (ready["session_id"]) == (state["session_id"])
 
+    def test_warm_session_rejects_its_usb_identity_on_another_port(
+        self, ssh_runtime: SshRuntime
+    ) -> None:
+        """A matching session on a different port never reaches SSH authentication."""
+        state = ssh_runtime.session()
+        with (
+            mock.patch.object(ssh_transport, "_usb_devices", return_value=[Path("/usb/7-1.3")]),
+            mock.patch.object(ssh_transport, "_scan_host_key") as scan,
+            pytest.raises(SystemExit, match="appeared on a different USB port"),
+        ):
+            ssh_transport.wait_for_bound_session(
+                state,
+                expected_device_identity=IDENTITY_9,
+                usb_port=Path("/sys/bus/usb/devices/7-1.4"),
+            )
+        scan.assert_not_called()
+
     @pytest.mark.parametrize(
         ("devices", "diagnostic"),
         [

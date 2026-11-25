@@ -34,6 +34,7 @@ from .host import (
     console_creation_flags,
     exact_usb_devices,
     fail,
+    require_usb_root_location,
 )
 from .session import write_session
 
@@ -113,6 +114,14 @@ class WindowsTransport:
             name = "system card" if session.get("card_access") else "saved RAM session"
             fail(f"Multiple USB devices match this {name}")
         return bool(matching)
+
+    def require_ram_usb_port(self, session: dict[str, Any]) -> str:
+        """Resolve the authenticated RAM gadget's present root to its physical port."""
+        if session["status"] != "ready" or session.get("card_access"):
+            fail("A ready RAM session is required to identify the physical USB port")
+        vendor, product = session["vendor_id"], session["product_id"]
+        snapshot = self.host.usb_locations(vendor, product)
+        return require_usb_root_location(snapshot, vendor, product, session["usb_serial"])
 
     def run_remote(
         self,
@@ -290,7 +299,7 @@ class WindowsTransport:
 
         print(f"upload verified: {local} ({size} bytes, sha256={digest}) -> {remote}", flush=True)
 
-    def authenticate(
+    def authenticate(  # noqa: PLR0913 -- SSH policy and optional USB port stay explicit.
         self,
         session: dict[str, Any],
         *,
@@ -298,6 +307,7 @@ class WindowsTransport:
         timeout: float,
         scan_host_key: bool = True,
         events: Callable[[str], None] | None = None,
+        usb_location: str | None = None,
     ) -> None:
         """Pin a key only after USB binding, then verify RAM and kernel identities."""
         deadline = time.monotonic() + timeout
@@ -316,8 +326,12 @@ class WindowsTransport:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
-            snapshot = self.host.network_snapshot(session, timeout=min(20, remaining))
-            index = bound_interface(snapshot, session, on_rndis=report_rndis)
+            snapshot = self.host.network_snapshot(
+                session, timeout=min(20, remaining), location_info=usb_location is not None
+            )
+            index = bound_interface(
+                snapshot, session, on_rndis=report_rndis, usb_location=usb_location
+            )
             if events is not None and index is not None and not network_ready:
                 network_ready = True
                 events("linux-network")
@@ -411,8 +425,9 @@ class WindowsTransport:
                 session["status"] = "ready"
                 write_session(self.host, Path(session["directory"]), session)
             return
+        port = " on the selected physical USB port" if usb_location is not None else ""
         message = (
-            "The exact USB RNDIS and authenticated SSH endpoint "
+            f"The exact USB RNDIS and authenticated SSH endpoint{port} "
             "did not become ready before the deadline"
         )
         if events is None:

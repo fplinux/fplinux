@@ -28,6 +28,9 @@ from fplinux_cli.manifests.values import relative_value
 if TYPE_CHECKING:
     from typing import Any
 
+_USB_LOCATION_SOURCE = "fplinux-usb-location.c"
+_USB_LOCATION_FILES = (_USB_LOCATION_SOURCE, "fplinux-usb-location.h")
+
 _SYSTEM_DLLS = frozenset(
     {
         "advapi32.dll",
@@ -211,11 +214,15 @@ def _build_tools(  # noqa: PLR0913 -- source cache and compile paths are distinc
                 encoding="utf-8",
             )
         else:
+            for name in _USB_LOCATION_FILES:
+                shutil.copyfile(Path(__file__).with_name(name), source / name)
             command.extend(
                 [
+                    _USB_LOCATION_SOURCE,
                     "-DUSE_LIBUSB=1",
                     f"-I{libusb / 'include'}",
                     str(libusb / "MinGW64/static/libusb-1.0.dll.a"),
+                    "-lcfgmgr32",
                 ]
             )
         subprocess.run(command, cwd=source, check=True)

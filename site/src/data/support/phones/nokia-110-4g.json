@@ -194,8 +194,8 @@
     "note": "USB-powered RAM with RTC wake from s2idle, hardware standby and shallow mem. Idle Bluetooth stays on and can scan after standby. RTC wake from s2idle also works with a read-only microSD system root."
   },
   "reboot": {
-    "status": "unsupported",
-    "note": ""
+    "status": "verified",
+    "note": "Same-cable RAM restart after NAND preparation and with the warm-restart option is verified on Linux and Windows hosts."
   },
   "fplinux-armada": {
     "status": "unsupported",

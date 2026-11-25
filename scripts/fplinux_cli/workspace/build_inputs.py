@@ -203,7 +203,11 @@ def target_build_source_files(  # noqa: PLR0913 -- target inputs and captured da
     if release_policy.exists() or release_policy.is_symlink():
         add_source(release_policy)
     if platform["bootstrap"]["backend"] == "ums9117":
-        add_source(platform_asset_lock_path(target_config["platform"]))
+        asset_lock = platform_asset_lock_path(target_config["platform"])
+        add_source(asset_lock)
+        for asset in target_config.get("loader_assets", ()):
+            for relative in asset.get("patches", ()):
+                add_source(asset_lock.parent / relative)
     display_source = target_config["display"]["source"]
     if display_source is not None:
         add_source(target_root / display_source)
@@ -332,13 +336,14 @@ def _captured_toml(source: WorkspaceFile) -> dict[str, Any]:
         fail(f"invalid TOML in {source.path}: {error}")
 
 
-def _captured_source_declarations(
+def _captured_source_declarations(  # noqa: PLR0913 -- boot and host selections are distinct inputs.
     files: dict[str, WorkspaceFile],
     target: str,
     platform_name: str,
     *,
     uboot_source: str | None,
     nand_ecc: bool,
+    profile: str | None,
 ) -> tuple[dict[str, Any], bytes]:
     """Select source and loader records from the captured checkout bytes."""
     source_file = files["sources.lock.toml"]
@@ -374,7 +379,11 @@ def _captured_source_declarations(
     asset_declaration: dict[str, Any] = {"records": []}
     if platform["bootstrap"]["backend"] == "ums9117":
         asset_file = files[f"platforms/{platform_name}/loader/assets.lock.toml"]
-        assets = resolve_asset_sources(_captured_toml(asset_file), source_records=sources)
+        assets = resolve_asset_sources(
+            _captured_toml(asset_file),
+            source_records=sources,
+            include_warm_fdl1=profile is None,
+        )
         source_names.update(asset["source_id"] for asset in assets)
         asset_declaration = {"mode": asset_file.mode, "records": assets}
     selected = {name: source_lock_entry(sources, name) for name in sorted(source_names)}
@@ -421,6 +430,7 @@ def target_workspace_snapshot(  # noqa: PLR0913 -- target, build context and per
             target_config["uboot"]["source"] if target_config["uboot"]["kind"] == "full" else None
         ),
         nand_ecc=runtime_needs_nand_ecc(target_config),
+        profile=target_config.get("profile"),
     )
     linux_sources = shared_linux_source_files(
         target_config, sources, captured_files=causal_files, selected_data_root=cache

@@ -15,6 +15,26 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+def test_warm_restart_rejects_nand_preparation_before_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Restarting a running phone cannot fall back to a NAND preparation boot."""
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["fplinux.py", "run", "--warm-restart", "--from-dump", "nand.bin"],
+    )
+    with (
+        mock.patch.object(workflow, "run_phone") as run,
+        pytest.raises(SystemExit) as stopped,
+    ):
+        cli.main(bundle_root=tmp_path)
+
+    assert stopped.value.code == 2
+    assert "requires the existing RAM session and prepared phone data" in capsys.readouterr().err
+    run.assert_not_called()
+
+
 @pytest.mark.parametrize("allow_other_build", [False, True], ids=["strict", "diagnostic"])
 def test_console_dispatches_to_saved_connection_without_starting_phone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, allow_other_build: bool

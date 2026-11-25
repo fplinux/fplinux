@@ -2,3 +2,12 @@
 [fdl1]
 source = "t117_fdl1"
 path = "t117_fdl1.bin"
+
+[warm_fdl1]
+source = "spreadtrum_flash"
+path = "t117_warm_fdl1.bin"
+sha256 = "84a08c18187f41da6de4e8c4984a2bb737193469f81a5978ccfcd94eb9ce6a49"
+patches = [
+  "0001-initialize-bss-before-chip-id.patch",
+  "0002-train-ddr-on-entry.patch",
+]

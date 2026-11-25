@@ -1,0 +1,22 @@
+--- a/sdram_init.c
++++ b/sdram_init.c
+@@ -684,7 +684,6 @@
+ __attribute__((noinline))
+ int sdram_init(void) {
+ 	unsigned ddr_clk = ddr_clk_array[2];
+-	uint32_t tmp;
+ 
+ 	MEM4(0x402b0130) = 0;
+ 
+@@ -703,10 +702,7 @@
+ 	dmc_pub_qos_init();
+ 	dmc_print_str("qos init end\n");
+ 
+-	tmp = adi_read(0x40608e30);
+-	if (!(tmp & 0x1000) || (tmp & 0x80))
+-		if (!(adi_read(0x40608050) & 8))
+-			if (ddr_scan_online(ddr_clk)) return -6;
++	if (ddr_scan_online(ddr_clk)) return -6;
+ 
+ 	MEM4(0x30000100) |= 0x1000;
+ 	MEM4(0x402b2230) = 0x400;

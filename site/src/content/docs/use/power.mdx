@@ -104,7 +104,21 @@ For a phone reached through direct SSH, continue in the root shell:
 
 ### Return to the phone's own firmware
 
-After the phone is off, start it normally, without holding the boot key, to use its own firmware. Linux reboot is not supported: every FPLinux start needs a new load over USB, as described in [Run FPLinux](/fplinux/start/run/).
+After the phone is off, start it normally, without holding the boot key, to use its own firmware.
+
+## Restart a RAM session from the computer
+
+The USB launcher can restart a running UMS9117 phone in the default RAM profile from a Linux or Windows host. Save any work you want to keep, unmount microSD filesystems, and disable swap on persistent storage. Close the launcher's interactive SSH shell and keep the USB cable connected. Use the same checkout or extracted archive, target, and build options as the current session.
+
+```sh title="Linux checkout"
+./fplinux run TARGET --warm-restart
+```
+
+```bat title="Windows archive"
+.\Run.cmd run TARGET --warm-restart
+```
+
+The launcher requests the restart through the current SSH session, reloads FPLinux in RAM on the same USB port, and authenticates the new session.
 
 ## Sleep
 

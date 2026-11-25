@@ -171,6 +171,7 @@ patches = [
   "platforms/ums9117/linux/patches/0024-squashfs-ram-layer-uuid.patch",
   "platforms/ums9117/linux/patches/0025-marlin2-sdio-fixed-port.patch",
   "platforms/ums9117/linux/patches/0026-clocksource-suspend-wrap.patch",
+  "platforms/ums9117/linux/patches/0027-sc2720-bootrom-restart.patch",
 ]
 overlay = "platforms/ums9117/linux/overlay"
 

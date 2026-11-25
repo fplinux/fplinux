@@ -194,8 +194,8 @@
     "note": "USB-powered s2idle with RTC and red-call-key wake, mounted ext4 storage and idle Bluetooth. Cortex-A7 hardware standby with RTC wake is verified in RAM and with a writable system microSD. Wi-Fi reconnects and idle Bluetooth resumes after standby. Active Bluetooth links disconnect at sleep entry."
   },
   "reboot": {
-    "status": "unsupported",
-    "note": ""
+    "status": "verified",
+    "note": "RAM restart through BootROM over the same USB cable from a Linux host, with and without the battery installed."
   },
   "fplinux-armada": {
     "status": "untested",

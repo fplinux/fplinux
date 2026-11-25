@@ -9,9 +9,11 @@
 #include <unistd.h>
 
 static int device_token;
+static int other_address_token;
+static int other_bus_token;
 static int handle_token;
 static int opens, closes, allocated, freed, not_ready, transfers, acknowledged;
-static int handle_open, config_live, lifetime_errors;
+static int opened_address, handle_open, config_live, list_live, lifetime_errors;
 static unsigned long long waited_us;
 static const char *scenario;
 
@@ -19,9 +21,11 @@ static void report(void)
 {
 	fprintf(stderr,
 		"peer opens=%d closes=%d allocated=%d freed=%d not_ready=%d "
-		"transfers=%d acknowledged=%d lifetime_errors=%d waited_us=%llu\n",
+		"transfers=%d acknowledged=%d lifetime_errors=%d waited_us=%llu "
+		"opened_address=%d list_live=%d\n",
 		opens, closes, allocated, freed, not_ready, transfers,
-		acknowledged, lifetime_errors, waited_us);
+		acknowledged, lifetime_errors, waited_us, opened_address,
+		list_live);
 }
 
 int libusb_init(libusb_context **context)
@@ -39,6 +43,69 @@ void libusb_exit(libusb_context *context)
 	(void)context;
 }
 
+static libusb_device_handle *open_handle(void)
+{
+	if (handle_open || config_live)
+		lifetime_errors++;
+	handle_open = 1;
+	opens++;
+	return (libusb_device_handle *)&handle_token;
+}
+
+ssize_t libusb_get_device_list(libusb_context *context, libusb_device ***output)
+{
+	static libusb_device *devices[] = {
+		(libusb_device *)&other_bus_token,
+		(libusb_device *)&other_address_token,
+		(libusb_device *)&device_token,
+		NULL,
+	};
+
+	(void)context;
+	if (list_live)
+		lifetime_errors++;
+	list_live = 1;
+	*output = devices;
+	return 3;
+}
+
+void libusb_free_device_list(libusb_device **devices, int unref)
+{
+	if (!devices || !list_live || !unref)
+		lifetime_errors++;
+	list_live = 0;
+}
+
+uint8_t libusb_get_bus_number(libusb_device *device)
+{
+	return device == (libusb_device *)&other_bus_token ? 8 : 7;
+}
+
+uint8_t libusb_get_device_address(libusb_device *device)
+{
+	return device == (libusb_device *)&other_address_token ? 14 : 16;
+}
+
+int libusb_get_device_descriptor(libusb_device *device,
+				 struct libusb_device_descriptor *descriptor)
+{
+	descriptor->idVendor = 0x1782;
+	descriptor->idProduct = 0x4d00;
+	if (device == (libusb_device *)&device_token &&
+	    !strcmp(scenario, "selected-other-identity"))
+		descriptor->idProduct = 0x4d01;
+	return 0;
+}
+
+int libusb_open(libusb_device *device, libusb_device_handle **handle)
+{
+	if (device != (libusb_device *)&device_token)
+		abort();
+	opened_address = libusb_get_device_address(device);
+	*handle = open_handle();
+	return 0;
+}
+
 libusb_device_handle *libusb_open_device_with_vid_pid(libusb_context *context,
 						      uint16_t vendor,
 						      uint16_t product)
@@ -51,11 +118,7 @@ libusb_device_handle *libusb_open_device_with_vid_pid(libusb_context *context,
 		not_ready++;
 		return NULL;
 	}
-	if (handle_open || config_live)
-		lifetime_errors++;
-	handle_open = 1;
-	opens++;
-	return (libusb_device_handle *)&handle_token;
+	return open_handle();
 }
 
 void libusb_close(libusb_device_handle *handle)

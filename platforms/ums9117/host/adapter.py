@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -217,15 +218,20 @@ def payload_directory(bundle: Path, *, device_data: Path | None = None) -> Itera
         yield directory
 
 
-def usb_device_path(vendor: int, product: int) -> Path | None:
-    """Return the usbfs device node for one enumerated USB identity."""
-    for vendor_file in Path("/sys/bus/usb/devices").glob("*/idVendor"):
+def usb_device_path(vendor: int, product: int, *, port: Path | None = None) -> Path | None:
+    """Return the usbfs node for the USB identity, optionally on one physical port."""
+    vendor_files = (
+        (port / "idVendor",)
+        if port is not None
+        else Path("/sys/bus/usb/devices").glob("*/idVendor")
+    )
+    for vendor_file in vendor_files:
         device = vendor_file.parent
         try:
-            current_vendor = int(vendor_file.read_text().strip(), 16)
-            current_product = int(vendor_file.with_name("idProduct").read_text().strip(), 16)
-            bus = int((device / "busnum").read_text().strip())
-            number = int((device / "devnum").read_text().strip())
+            current_vendor = int(vendor_file.read_text(encoding="ascii"), 16)
+            current_product = int((device / "idProduct").read_text(encoding="ascii"), 16)
+            bus = int((device / "busnum").read_text(encoding="ascii"))
+            number = int((device / "devnum").read_text(encoding="ascii"))
         except FileNotFoundError, PermissionError, ValueError:
             continue
         if (current_vendor, current_product) == (vendor, product):
@@ -282,6 +288,7 @@ def complete_linux_handoff(
     *,
     expected_device_identity: str,
     events: Callable[[str], None] | None = None,
+    usb_port: Path | None = None,
 ) -> dict[str, Any]:
     """Return the verified USB-NCM SSH session after the bridge acknowledgement."""
     linux_id = f"{linux_usb['vendor_id']:04x}:{linux_usb['product_id']:04x}"
@@ -295,7 +302,10 @@ def complete_linux_handoff(
         if events is not None:
             events("linux-usb")
 
-    ready: dict[str, Any] = ssh_transport.wait_for_bound_session(
+    wait_for_session = ssh_transport.wait_for_bound_session
+    if usb_port is not None:
+        wait_for_session = partial(wait_for_session, usb_port=usb_port)
+    ready = wait_for_session(
         session,
         expected_device_identity=expected_device_identity,
         on_linux_usb=linux_usb_observed,
@@ -317,13 +327,21 @@ def run(  # noqa: PLR0913 -- runtime, session, handoff, user data and output are
     output: TextIO | None = None,
     loader_trace: bool = False,
     on_wait: Callable[[], None] | None = None,
+    bootrom_port: Path | None = None,
 ) -> dict[str, Any]:
     """Load the selected UMS9117 payload and authenticate its SSH session."""
     display_name = runtime_target_display_name(runtime)
     session_token = prepared_session_token(session)
     assets = runtime["assets"]
-    if set(assets) != {"fdl1"}:
+    if set(assets) not in ({"fdl1"}, {"fdl1", "warm-fdl1"}):
         fail("runtime assets do not match the UMS9117 platform contract")
+    fdl1_asset = "fdl1"
+    if bootrom_port is not None:
+        fdl1_asset = "warm-fdl1"
+        if fdl1_asset not in assets:
+            fail("runtime is missing the warm FDL1")
+        if on_wait is None:
+            fail("warm boot requires a restart request")
     tools = runtime["host_tools"]
     if not {"loader", "bridge"}.issubset(tools) or set(tools) - {
         "loader",
@@ -338,7 +356,7 @@ def run(  # noqa: PLR0913 -- runtime, session, handoff, user data and output are
         fail("GNU stdbuf is required (install coreutils before starting the RAM loader)")
 
     image = Path(session["image"])
-    fdl1 = bundle / assets["fdl1"]
+    fdl1 = bundle / assets[fdl1_asset]
     loader = bundle / tools["loader"]
     bridge = bundle / tools["bridge"]
     addresses = runtime["addresses"]
@@ -369,7 +387,10 @@ def run(  # noqa: PLR0913 -- runtime, session, handoff, user data and output are
             "progress is reported here."
         )
     print()
-    print(config["boot_instructions"])
+    if bootrom_port is None:
+        print(config["boot_instructions"])
+    else:
+        print(f"Restarting the phone into BootROM on USB port {bootrom_port.name}.")
     print(
         f"Waiting up to {bootrom_usb['wait_seconds']} seconds for BootROM USB {bootrom_id}...",
         flush=True,
@@ -379,23 +400,27 @@ def run(  # noqa: PLR0913 -- runtime, session, handoff, user data and output are
         events("waiting-for-device")
     max_loader_attempts = 3
     successful_bootrom_device: Path | None = None
+    usb_options: list[str] = []
+    select_bootrom = usb_device_path
+    if bootrom_port is not None:
+        select_bootrom = partial(select_bootrom, port=bootrom_port)
     try:
+        if bootrom_port is not None and on_wait is not None:
+            on_wait()
+            on_wait = None
         for attempt in range(1, max_loader_attempts + 1):
             while True:
-                bootrom_device = usb_device_path(
+                bootrom_device = select_bootrom(
                     bootrom_usb["vendor_id"],
                     bootrom_usb["product_id"],
                 )
-                while bootrom_device is None:
+                if bootrom_device is None:
                     if time.monotonic() >= deadline:
                         fail("BootROM USB was not detected")
                     if on_wait is not None:
                         on_wait()
                     time.sleep(0.01)
-                    bootrom_device = usb_device_path(
-                        bootrom_usb["vendor_id"],
-                        bootrom_usb["product_id"],
-                    )
+                    continue
                 on_wait = None
                 try:
                     require_usb_device_access(bootrom_device, bootrom_id)
@@ -411,8 +436,15 @@ def run(  # noqa: PLR0913 -- runtime, session, handoff, user data and output are
             if events is not None:
                 events("device-found")
                 events("ram-loader-start")
+            if bootrom_port is not None:
+                usb_options = [
+                    "--usb-bus",
+                    bootrom_device.parent.name,
+                    "--usb-device",
+                    bootrom_device.name,
+                ]
             result = subprocess.run(
-                loader_argv,
+                [loader_argv[0], *usb_options, *loader_argv[1:]],
                 check=False,
                 stdout=output,
                 stderr=subprocess.STDOUT if output is not None else None,
@@ -422,6 +454,8 @@ def run(  # noqa: PLR0913 -- runtime, session, handoff, user data and output are
                 if events is not None:
                     events("ram-loader-complete")
                 break
+            if bootrom_port is not None:
+                fail(f"warm RAM loader failed with exit status {result.returncode}")
             if attempt == max_loader_attempts:
                 fail(
                     f"RAM loader failed after {max_loader_attempts} attempts; "
@@ -448,6 +482,7 @@ def run(  # noqa: PLR0913 -- runtime, session, handoff, user data and output are
         "-oL",
         "-eL",
         str(bridge),
+        *usb_options,
     ]
     bridge_argv.extend(
         [
@@ -494,4 +529,5 @@ def run(  # noqa: PLR0913 -- runtime, session, handoff, user data and output are
         linux_usb,
         expected_device_identity=expected_device_identity,
         events=events,
+        usb_port=bootrom_port,
     )

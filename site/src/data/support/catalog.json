@@ -357,7 +357,7 @@
       "id": "reboot",
       "label": "Reboot",
       "kind": "system",
-      "guide": "features#not-implemented",
+      "guide": "use/power#restart-a-ram-session-from-the-computer",
       "group": "Power and sensors",
       "scope": "both"
     },

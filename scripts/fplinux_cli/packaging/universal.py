@@ -51,8 +51,9 @@ def _readme(host: str, source_stem: str, *, has_documents: bool) -> bytes:
         {platform}
 
         FPLinux runs in RAM. Files saved on the phone in RAM disappear at
-        power-off. If a fresh backup is needed, wait for the launcher to
-        ask you to disconnect. Run the same launcher again when prompted.
+        power-off. Keep USB connected through backup and phone-data preparation.
+        If the launcher asks you to disconnect, follow its instructions and
+        run the same launcher again.
 
         For models with a system card, choose Install on microSD. Leave the
         card in the phone. The launcher shows which card will be erased and
@@ -177,6 +178,8 @@ class HostArchive:
                 members[name] = [name]
             elif name == "assets.lock.toml":
                 path = f"assets/{target}.lock.toml"
+                if not ram and self.files.get(path) != contents:
+                    path = f"assets/microsd/{target}.lock.toml"
                 self._shared(path, contents)
                 members[name] = [path]
             elif metadata is not None and name == runtime["image"]:

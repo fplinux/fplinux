@@ -160,6 +160,8 @@ def bundle_fixture(
         "runtime-manifest.json": json_bytes(runtime),
     }
     if profile is None:
+        if platform == "ums9117":
+            files["assets.lock.toml"] += b"warm = true\n"
         files["boot-components.json"] = json_bytes(
             {
                 "platform": platform,

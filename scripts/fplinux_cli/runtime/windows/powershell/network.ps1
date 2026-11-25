@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 param(
     [string]$HostMac,
+    [switch]$LocationInfo,
     [Parameter(Mandatory = $true)]
     [string]$UsbSerial,
     [Parameter(Mandatory = $true)]
@@ -69,17 +70,31 @@ $Adapters = @($MatchingAdapters | ForEach-Object {
                             origin = [string]$_.PrefixOrigin
                         }
                     })
-                @{
-                    index = [int]$Adapter.ifIndex
-                    mac = [string]$Adapter.MacAddress
-                    status = [string]$Adapter.Status
-                    compatible = @($CompatibleIds)
-                    provider = [string]$Provider
-                    lineage = @($Lineage)
-                    dhcp = [string]$IpInterface.Dhcp
-                    addresses = $Addresses
+            $Endpoint = @{
+                index = [int]$Adapter.ifIndex
+                mac = [string]$Adapter.MacAddress
+                status = [string]$Adapter.Status
+                compatible = @($CompatibleIds)
+                provider = [string]$Provider
+                lineage = @($Lineage)
+                dhcp = [string]$IpInterface.Dhcp
+                addresses = $Addresses
+            }
+            if ($LocationInfo) {
+                $UsbRoot = @(Get-PnpDevice -PresentOnly -InstanceId $InstanceId `
+                        -ErrorAction SilentlyContinue | Where-Object {
+                            $_.InstanceId -eq $InstanceId
+                        })
+                if ($UsbRoot.Count -eq 1) {
+                    $Location = @(Get-PnpDeviceProperty -InstanceId $UsbRoot[0].InstanceId `
+                        -KeyName DEVPKEY_Device_LocationPaths -ErrorAction SilentlyContinue)
+                    if ($Location.Count -eq 1) {
+                        $Endpoint.location_paths = @($Location[0].Data)
+                    }
                 }
             }
+            $Endpoint
+        }
         })
     $Routes = @(Get-NetRoute -AddressFamily IPv4 -PolicyStore ActiveStore |
             ForEach-Object {

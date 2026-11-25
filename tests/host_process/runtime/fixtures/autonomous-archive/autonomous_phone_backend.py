@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from typing import BinaryIO, TextIO
 
+    from fplinux_cli.runtime.boot import RestartSource
     from fplinux_cli.runtime.bundle import ValidatedBundle
 
 
@@ -27,9 +28,11 @@ def run_bundle(  # noqa: PLR0913 -- match the delivered runner's loader boundary
     prepared_data_sha256: str | None = None,
     loader_trace: bool = False,
     log: Path | None = None,
+    restart_from: RestartSource | None = None,
 ) -> tuple[Any, dict[str, str]]:
     """Supply controlled phone bytes, or fail at the host startup boundary."""
     del loader_trace
+    assert restart_from is None
     bundle, runtime = admitted.root, admitted.runtime
     failure = bundle / "phone-startup-failure"
     if failure.is_file():

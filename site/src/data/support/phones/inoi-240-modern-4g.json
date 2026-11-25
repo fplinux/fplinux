@@ -199,8 +199,8 @@
     "note": "s2idle with RTC/red-handset wake and Bluetooth. RTC wake in s2idle is verified with the system microSD mounted read-write. Cortex-A7 hardware standby with RTC wake is verified in RAM."
   },
   "reboot": {
-    "status": "unsupported",
-    "note": ""
+    "status": "untested",
+    "note": "Uses the shared UMS9117 RAM restart through the USB launcher."
   },
   "fplinux-armada": {
     "status": "partial",

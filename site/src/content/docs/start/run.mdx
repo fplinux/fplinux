@@ -61,9 +61,9 @@ Run the loader as your regular user, not as root.
 
 4. Only now hold your phone's boot key and connect the USB cable to the powered-off phone, keeping the key pressed. The Nokia example uses <Key>\*</Key>.
 
-5. Keep USB connected while the loader works. Targets with required phone data reuse compatible saved inputs when available. On first launch, UMS9117 targets with required groups make a complete read-only NAND backup, while Qin reads selected sound files from eMMC. During preparation, the phone shows progress and the PC keeps the detailed log. Targets with only optional groups start Linux directly.
+5. Release the boot key when the first RAM image has loaded and keep USB connected. Targets with required phone data reuse compatible saved inputs when available. On first launch, UMS9117 targets with required groups make a complete read-only NAND backup, while Qin reads selected sound files from eMMC. During preparation, the phone shows progress and the PC keeps the detailed log. Targets with only optional groups start Linux directly.
 
-6. After reading new data from the phone, wait for **`Disconnect USB.`** before disconnecting. If the phone stays on, briefly remove and reinsert its battery. Start again from step 1 with the same command. No rebuild is needed. With compatible saved inputs, the loader prepares data as needed and continues without this restart.
+6. Supported UMS9117 RAM builds restart automatically after [device-data preparation](/fplinux/guides/device-data/#prepare-data-from-the-phone). If the launcher prints **`Disconnect USB.`**, disconnect the cable. If the phone stays on, briefly remove and reinsert its battery. Start again from step 1 with the same command.
 
 7. Wait for Linux and the SSH session. Targets without required phone data boot directly on their first run.
 
@@ -107,7 +107,7 @@ verify: the phone runs the current release build (…)
 
 ## End the session
 
-To end the session without losing data on a microSD card, follow [Power](/fplinux/use/power/). Linux reboot is not supported; for the next session, start again from step 1 with the phone powered off.
+To shut down or restart a supported session from your computer, follow [Power](/fplinux/use/power/).
 
 ## Troubleshooting
 
@@ -147,4 +147,4 @@ The file is overwritten. Each line is one JSON object with `event`, `target`, `p
 
 On Windows, `linux-usb` confirms that Windows detected the exact session's RNDIS adapter. `linux-network` confirms the expected DHCP IPv4 address and on-link route. The Windows loader's successful handoff ends with `ssh-ready` after session authentication. If the handoff deadline expires after `linux-transition`, the failure uses `cause: "timeout"` and names the last confirmed stage.
 
-`linux-usb` records the first observation of the exact device bound to this load; `ssh-ready` records session authentication. Live NAND reading ends after the backup and data are ready; a later launch performs the normal boot. Reusing or preparing a saved compatible backup continues into the normal boot in the same invocation. Live device-data preparation and fresh standalone loads accept the same option. `device-data prepare` rejects `--events` with `--from-dump`.
+`linux-usb` records the first observation of the exact device bound to each load. In a launch that restarts automatically after live NAND preparation, `reader-ready` records authentication of the preparation system. After the backup and data are ready, `waiting-for-restart` and `restart-requested` precede detection of BootROM on the same port. The final `ssh-ready` records authentication of the normal RAM session. On Linux it is followed by `complete`. Live device-data preparation and fresh standalone loads accept the same option. `device-data prepare` rejects `--events` with `--from-dump`.

@@ -122,6 +122,11 @@ def test_release_contains_the_complete_matrix_sources_and_dependency_transport(
         assert runtime.read_bytes() == (packages / record["archive"]).read_bytes()
         if record["target"] in CARD_TARGETS:
             sd = catalog["targets"][record["target"]]["microsd"]["files"]
+            cold_lock = f'target = "{record["target"]}"\n'.encode()
+            assert b"".join(files[part] for part in sd["assets.lock.toml"]) == cold_lock
+            assert b"".join(files[part] for part in target_files["assets.lock.toml"]) == (
+                cold_lock + b"warm = true\n"
+            )
             assert (
                 b"".join(files[part] for part in sd["image/ramboot.bin"])
                 == b"USB stage0 with U-Boot"

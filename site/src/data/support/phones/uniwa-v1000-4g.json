@@ -195,8 +195,8 @@
     "note": "Five-second idle s2idle with RTC wake returns to the same SSH session in the microSD profile with the system root read-only. Writable-root sleep, active peripherals, keypad wake and battery operation are unverified."
   },
   "reboot": {
-    "status": "unsupported",
-    "note": ""
+    "status": "untested",
+    "note": "Uses the shared UMS9117 RAM restart through the USB launcher."
   },
   "fplinux-armada": {
     "status": "untested",

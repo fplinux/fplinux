@@ -50,7 +50,7 @@ def test_build_assets_delivers_local_bytes_and_a_self_contained_lock(
     lock.unlink()
     effective = tmp_path / "delivered.lock.toml"
     output = tmp_path / "assets"
-    result = assets.build_assets(resolved, output, lock_output=effective)
+    result = assets.build_assets(resolved, output, loader_root=root, jobs=1, lock_output=effective)
     assert tomllib.loads(effective.read_text()) == {
         "source": [
             {
@@ -91,7 +91,7 @@ def test_mismatched_loader_bytes_cannot_publish_an_output_or_lock(
     effective = tmp_path / "delivered.lock.toml"
     output = tmp_path / "assets"
     with pytest.raises(SystemExit, match="offline locked input is missing or mismatched"):
-        assets.build_assets(resolved, output, lock_output=effective)
+        assets.build_assets(resolved, output, loader_root=root, jobs=1, lock_output=effective)
     assert not (output / "loader.bin").exists()
     assert not effective.exists()
 

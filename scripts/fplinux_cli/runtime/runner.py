@@ -51,6 +51,7 @@ def run_target(  # noqa: PLR0913 -- build selectors and runtime inputs are indep
     events: Path | None = None,
     loader_trace: bool = False,
     phone_data: Path | None = None,
+    warm_restart: bool = False,
 ) -> None:
     """Replace the selector with the selected generation's isolated runtime."""
     bundle, selected_profile = _runnable_target_bundle(
@@ -67,6 +68,8 @@ def run_target(  # noqa: PLR0913 -- build selectors and runtime inputs are indep
         arguments.extend(["--events", str(events.resolve())])
     if loader_trace:
         arguments.append("--loader-trace")
+    if warm_restart:
+        arguments.append("--warm-restart")
     os.execv(sys.executable, arguments)
 
 

@@ -545,7 +545,12 @@ def load_target(
         config[key] = selected_profile[key]
     transport = selected_profile["runtime"]["transport"]
     config["loader_assets"] = (
-        load_asset_sources(platform_asset_lock_path(platform_name)) if backend == "ums9117" else []
+        load_asset_sources(
+            platform_asset_lock_path(platform_name),
+            include_warm_fdl1=profile is None,
+        )
+        if backend == "ums9117"
+        else []
     )
     runtime_adapter = {**platform_runtime["adapter"], **adapter}
     if backend == "sc9820e":

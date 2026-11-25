@@ -10,7 +10,25 @@
 +	$(CC) -s $(CFLAGS) -o $@ $(APPNAME).c $(LIBS)
 --- a/libc_server.c
 +++ b/libc_server.c
-@@ -32,6 +32,9 @@
+@@ -16,6 +16,7 @@
+ #include <stdio.h>
+ #include <stdint.h>
+ #include <string.h>
++#include <errno.h>
+ 
+ #ifndef LIBUSB_DETACH
+ /* detach the device from crappy kernel drivers */
+@@ -24,6 +25,9 @@
+ 
+ #if USE_LIBUSB
+ #include <libusb-1.0/libusb.h>
++#ifdef _WIN32
++#include "fplinux-usb-location.h"
++#endif
+ #else
+ #include <termios.h>
+ #include <fcntl.h>
+@@ -32,6 +36,9 @@
  #include <unistd.h>
  
  #include "cmd_def.h"
@@ -20,16 +38,60 @@
  
  static void print_mem(FILE *f, const uint8_t *buf, size_t len) {
  	size_t i; int a, j, n;
-@@ -92,7 +95,7 @@
+@@ -92,7 +99,51 @@
  } usbio_t;
  
  #if USE_LIBUSB
 -static void find_endpoints(libusb_device_handle *dev_handle, int result[4]) {
++static int usb_selector_number(const char *value, unsigned int limit)
++{
++	unsigned long number;
++	char *end;
++
++	if (!*value || strspn(value, "0123456789") != strlen(value))
++		ERR_EXIT("invalid USB selector\n");
++	errno = 0;
++	number = strtoul(value, &end, 10);
++	if (errno || *end || !number || number > limit)
++		ERR_EXIT("invalid USB selector\n");
++	return (int)number;
++}
++
++static int open_selected_usb(int bus, int address, libusb_device_handle **handle)
++{
++	struct libusb_device_descriptor descriptor;
++	libusb_device **devices;
++	libusb_device *device;
++	ssize_t count, i;
++	int ret = LIBUSB_ERROR_NOT_FOUND;
++
++	count = libusb_get_device_list(NULL, &devices);
++	if (count < 0)
++		return (int)count;
++	for (i = 0; i < count; i++) {
++		device = devices[i];
++		if (libusb_get_bus_number(device) != bus ||
++		    libusb_get_device_address(device) != address)
++			continue;
++		ret = libusb_get_device_descriptor(device, &descriptor);
++		if (ret)
++			break;
++		if (descriptor.idVendor != 0x1782 || descriptor.idProduct != 0x4d00) {
++			libusb_free_device_list(devices, 1);
++			ERR_EXIT("selected USB device is not 1782:4d00\n");
++		}
++		ret = libusb_open(device, handle);
++		break;
++	}
++	libusb_free_device_list(devices, 1);
++	return ret;
++}
++
 +static int find_endpoints(libusb_device_handle *dev_handle, int result[4]) {
  	int endp_in = -1, endp_out = -1, endp_in_blk = 0, endp_out_blk = 0;
  	int i, k, err;
  	//struct libusb_device_descriptor desc;
-@@ -103,8 +106,7 @@
+@@ -103,8 +154,7 @@
  	//if (libusb_get_device_descriptor(device, &desc) < 0)
  	//	ERR_EXIT("libusb_get_device_descriptor failed");
  	err = libusb_get_config_descriptor(device, 0, &config);
@@ -39,7 +101,7 @@
  
  	for (k = 0; k < config->bNumInterfaces; k++) {
  		const struct libusb_interface *interface;
-@@ -136,16 +138,24 @@
+@@ -136,16 +186,24 @@
  			i = interface_desc->bInterfaceNumber;
  #if LIBUSB_DETACH
  			err = libusb_kernel_driver_active(dev_handle, i);
@@ -68,7 +130,7 @@
  			break;
  		}
  	}
-@@ -159,6 +169,7 @@
+@@ -159,6 +217,7 @@
  	result[1] = endp_out;
  	result[2] = endp_in_blk;
  	result[3] = endp_out_blk;
@@ -76,7 +138,7 @@
  }
  #else
  static void init_serial(int serial) {
-@@ -182,16 +193,13 @@
+@@ -182,16 +241,13 @@
  #endif
  
  #if USE_LIBUSB
@@ -95,7 +157,7 @@
  	init_serial(serial);
  	// fcntl(serial, F_SETFL, FNDELAY);
  	tcflush(serial, TCIOFLUSH);
-@@ -393,6 +401,80 @@
+@@ -393,6 +449,80 @@
  	return crc & 0xffff;
  }
  
@@ -176,7 +238,7 @@
  static int read_msg(usbio_t *io) {
  	if (usb_recv(io, 3) != 3)
  		ERR_EXIT("response timeout\n");
-@@ -409,6 +491,7 @@
+@@ -409,6 +539,7 @@
  
  	io->buf[len] = 0;
  	printf("!!! %s\n", io->buf);
@@ -184,11 +246,15 @@
  	return len;
  }
  
-@@ -482,14 +565,19 @@
+@@ -482,14 +613,23 @@
  int main(int argc, char **argv) {
  #if USE_LIBUSB
  	libusb_device_handle *device;
 +	int endpoints[4];
++	int usb_bus = 0, usb_address = 0;
++#ifdef _WIN32
++	const char *usb_location = NULL;
++#endif
  #else
  	int serial;
  #endif
@@ -205,7 +271,7 @@
  #if USE_LIBUSB
  	ret = libusb_init(NULL);
  	if (ret < 0)
-@@ -509,6 +597,12 @@
+@@ -509,6 +649,29 @@
  			if (argc <= 2) ERR_EXIT("bad option\n");
  			verbose = atoi(argv[2]);
  			argc -= 2; argv += 2;
@@ -215,16 +281,63 @@
 +				ERR_EXIT("invalid FPLinux handoff session\n");
 +			handoff_configured = 1;
 +			argc -= 2; argv += 2;
++#if USE_LIBUSB
++		} else if (!strcmp(argv[1], "--usb-bus")) {
++			if (argc <= 2 || usb_bus) ERR_EXIT("bad USB selector\n");
++			usb_bus = usb_selector_number(argv[2], 255);
++			argc -= 2; argv += 2;
++		} else if (!strcmp(argv[1], "--usb-device")) {
++			if (argc <= 2 || usb_address) ERR_EXIT("bad USB selector\n");
++			usb_address = usb_selector_number(argv[2], 127);
++			argc -= 2; argv += 2;
++#ifdef _WIN32
++		} else if (!strcmp(argv[1], "--usb-location")) {
++			if (argc <= 2 || usb_location || !*argv[2] || argv[2][0] == '-')
++				ERR_EXIT("bad USB location selector\n");
++			usb_location = argv[2];
++			argc -= 2; argv += 2;
++#endif
++#endif
  		} else if (!strcmp(argv[1], "--")) {
  			argc -= 1; argv += 1;
  			break;
-@@ -520,9 +614,19 @@
+@@ -517,12 +680,53 @@
+ 		} else break;
+ 	}
+ 
++#if USE_LIBUSB
++#ifdef _WIN32
++	if (usb_location && (usb_bus || usb_address))
++		ERR_EXIT("--usb-location cannot be combined with --usb-bus or --usb-device\n");
++#endif
++	if (!!usb_bus != !!usb_address)
++		ERR_EXIT("USB bus and device must be specified together\n");
++#endif
  	for (i = 0; ; i++) {
  #if USE_LIBUSB
- 		device = libusb_open_device_with_vid_pid(NULL, 0x1782, 0x4d00);
+-		device = libusb_open_device_with_vid_pid(NULL, 0x1782, 0x4d00);
 -		if (device) break;
 -		if (i >= wait)
 -			ERR_EXIT("libusb_open_device failed\n");
++#ifdef _WIN32
++		if (usb_location) {
++			ret = fplinux_open_bootrom_usb_location(usb_location, &device);
++			if (ret == FPLINUX_USB_LOCATION_AMBIGUOUS)
++				ERR_EXIT("multiple BootROM USB devices match --usb-location\n");
++			if (ret && ret != LIBUSB_ERROR_NOT_FOUND && ret != LIBUSB_ERROR_NO_DEVICE)
++				ERR_EXIT("USB location open failed: %s\n", libusb_error_name(ret));
++		} else
++#endif
++		if (usb_bus) {
++			device = NULL;
++			ret = open_selected_usb(usb_bus, usb_address, &device);
++			if (ret && ret != LIBUSB_ERROR_NOT_FOUND &&
++			    ret != LIBUSB_ERROR_NO_DEVICE)
++				ERR_EXIT("selected USB device open failed: %s\n",
++					 libusb_error_name(ret));
++		} else {
++			device = libusb_open_device_with_vid_pid(NULL, 0x1782, 0x4d00);
++		}
 +		if (device) {
 +			ret = find_endpoints(device, endpoints);
 +			if (!ret) break;
@@ -235,13 +348,18 @@
 +		if (i >= wait) {
 +			if (device)
 +				ERR_EXIT("libusb device not ready: %s\n", libusb_error_name(ret));
-+			else
-+				ERR_EXIT("libusb_open_device failed\n");
++#ifdef _WIN32
++			if (usb_location)
++				ERR_EXIT("BootROM USB device was not found at the selected location\n");
++#endif
++			if (usb_bus)
++				ERR_EXIT("selected USB device was not found\n");
++			ERR_EXIT("libusb_open_device failed\n");
 +		}
  #else
  		serial = open(tty, O_RDWR | O_NOCTTY | O_SYNC);
  		if (serial >= 0) break;
-@@ -534,7 +638,7 @@
+@@ -534,7 +738,7 @@
  	}
  
  #if USE_LIBUSB
@@ -250,7 +368,7 @@
  #else
  	io = usbio_init(serial, 0);
  #endif
-@@ -812,6 +916,17 @@
+@@ -812,6 +1016,17 @@
  			}
  			break;
  

@@ -207,8 +207,8 @@
     "status": "untested"
   },
   "reboot": {
-    "note": "The RAM session ends at power-off. Start a fresh session with the USB loader.",
-    "status": "unsupported"
+    "note": "Uses the shared UMS9117 RAM restart through the USB launcher.",
+    "status": "untested"
   },
   "fplinux-armada": {
     "note": "ARMADA has not been tested on this handset.",

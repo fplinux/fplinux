@@ -1,0 +1,14 @@
+--- a/entry.c
++++ b/entry.c
+@@ -176,6 +176,11 @@ static void init_adi_wdg(void) {
+ uint32_t chip_id;
+ 
+ uint32_t init_chip(void) {
++#if !FDL2
++	extern uint8_t __bss_start[], __bss_end[];
++
++	memset(__bss_start, 0, (size_t)(__bss_end - __bss_start));
++#endif
+ 	chip_id = MEM4(0x402e00fc);
+ #if FDL2
+ 	return 0x80100000;

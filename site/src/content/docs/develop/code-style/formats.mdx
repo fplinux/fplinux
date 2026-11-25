@@ -23,7 +23,7 @@ Document sections use this order; absent sections are skipped:
 | Source lock | Direct-original records in source-ID order |
 | Alpine lock | release/branch/architecture/triplet, repositories, minirootfs, runtime, runtime additions, sysroot, package catalogue |
 | Environment lock | Kern, Alpine base, package selection, tools, ordered inputs |
-| Loader asset lock | FDL1 |
+| Loader asset lock | FDL1, warm FDL1 |
 
 Target fields follow their consumer roles:
 
@@ -56,7 +56,7 @@ Profiles group root kind/filesystem/wait, package selection, boot kinds, residen
 
 The environment lock groups Kern, Alpine base, direct APK selection, tools and ordered inputs. Kern uses `source`, `binary_sha256`; the base uses `source`, `arch`. Selection uses `arch`, `apk_groups` and `bootstrap_apks`. The bootstrap list references locked APK inputs by key. Named tools select an `input`; input records use `key`, `purpose`, `arch`, `source`. Input records, package groups and packages within those groups retain their order. The installation recipe reads these selections rather than repeating original URLs and checksums.
 
-The platform loader asset lock's `[fdl1]` uses `source`, `path`. Generated standalone asset locks retain their resolved source/output form.
+The platform loader asset lock's `[fdl1]` uses `source`, `path`. Its `[warm_fdl1]` uses `source`, `path`, `sha256`, `patches`, with patch paths relative to the lock. Generated standalone asset locks retain their resolved source/output form.
 
 Source records, independent source-file hash dictionaries, spelling identifier/word dictionaries, Alpine repositories and runtime additions use case-sensitive lexical key order. The two reordered array families are target and platform rootfs/bundle package sets, which use package-name order, and Alpine package records, which use filename order. Other arrays, including profile packages and Alpine runtime/sysroot packages, retain their order.
 

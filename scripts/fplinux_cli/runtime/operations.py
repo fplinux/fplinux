@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -37,6 +38,7 @@ class RunRequest(_PhoneInputs):
 
     target: str | None = None
     boot: str | None = None
+    warm_restart: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -128,21 +130,14 @@ def session_selection_error(
     request: RunRequest | LiveRequest, *, system_card_profile: bool = False
 ) -> str | None:
     """Validate the selection before a frontend acquires state or a USB session."""
-    if isinstance(request, LiveRequest):
-        actions = int(request.shutdown) + sum(
-            action is not None
-            for action in (request.exec_command, request.transfer, request.screenshot)
-        )
-        if request.verify_only and (request.allow_other_build or actions):
-            return "Verification requires a selected build and no remote action"
-        if actions > 1:
-            return "Select one console action"
-        if request.shutdown and (request.allow_other_build or request.phone_data is not None):
-            return "--shutdown cannot be combined with --allow-other-build or --phone-data"
-        if request.allow_other_build and (
-            request.boot is not None or request.phone_data is not None
-        ):
-            return "--allow-other-build cannot be combined with --boot or --phone-data"
+    if isinstance(request, RunRequest) and request.warm_restart:
+        if sys.platform not in {"linux", "win32"}:
+            return "--warm-restart requires a Linux or Windows host"
+        if request.boot is not None or system_card_profile or request.from_dump is not None:
+            return "--warm-restart requires the existing RAM session and prepared phone data"
+        return None
+    if isinstance(request, LiveRequest) and (error := _console_action_error(request)):
+        return error
     card_cid = request.card_cid if isinstance(request, LiveRequest) else None
     if (request.boot == MICROSD_BOOT_MODE or system_card_profile or card_cid is not None) and (
         request.phone_data is not None
@@ -150,6 +145,22 @@ def session_selection_error(
     ):
         return "system microSD boot uses the phone data already on the card"
     return _enrolled_card_selection_error(request.target, card_cid)
+
+
+def _console_action_error(request: LiveRequest) -> str | None:
+    actions = int(request.shutdown) + sum(
+        action is not None
+        for action in (request.exec_command, request.transfer, request.screenshot)
+    )
+    if request.verify_only and (request.allow_other_build or actions):
+        return "Verification requires a selected build and no remote action"
+    if actions > 1:
+        return "Select one console action"
+    if request.shutdown and (request.allow_other_build or request.phone_data is not None):
+        return "--shutdown cannot be combined with --allow-other-build or --phone-data"
+    if request.allow_other_build and (request.boot is not None or request.phone_data is not None):
+        return "--allow-other-build cannot be combined with --boot or --phone-data"
+    return None
 
 
 def _enrolled_card_selection_error(target: str | None, cid: str | None) -> str | None:
@@ -280,4 +291,5 @@ def execute_operation(
         replace=isinstance(request, PrepareRequest) and request.replace,
         events=request.events,
         loader_trace=request.loader_trace,
+        warm_restart=isinstance(request, RunRequest) and request.warm_restart,
     )

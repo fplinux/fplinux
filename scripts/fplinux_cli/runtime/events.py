@@ -154,12 +154,15 @@ class RunLog:
             "session-preparation": "Creating SSH keys for this boot...",
             "payload-preparation": "Preparing the RAM image...",
             "waiting-for-device": invitation,
+            "waiting-for-restart": "Waiting for the preparation system to restart into BootROM...",
+            "restart-requested": "The phone scheduled its restart.",
             "device-found": "Phone detected...",
             "ram-loader-start": "Loading the phone into RAM; keep USB connected...",
             "ram-loader-complete": "Phone loaded into RAM.",
             "bootstrap-handoff": "Connecting to the RAM bootstrap...",
             "linux-start": "Starting Linux...",
             "linux-transition": "Waiting for the phone's USB network and SSH...",
+            "reader-ready": "The phone-data preparation system is ready.",
             "ssh-ready": "Secure phone connection is ready.",
             "connection-lost": (
                 "SSH connection lost. Waiting for the running phone; "

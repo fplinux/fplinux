@@ -84,6 +84,95 @@ class LoaderArgumentsTests:
 class LoaderExecutionTests:
     """The loader result, bridge exit status and BootROM release gate the Linux transition."""
 
+    def test_warm_loader_uses_the_restarted_phones_port(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        """Both USB tools get the fresh address on the selected phone's port."""
+        port = tmp_path / "7-1.4"
+        other_port = tmp_path / "7-1.5"
+        for device, vendor, product, address in (
+            (port, "0525", "a4a6", "11"),
+            (other_port, "1782", "4d00", "12"),
+        ):
+            device.mkdir()
+            for field, value in (
+                ("idVendor", vendor),
+                ("idProduct", product),
+                ("busnum", "7"),
+                ("devnum", address),
+            ):
+                (device / field).write_text(value, encoding="ascii")
+
+        runtime = bridge_runtime()
+        runtime["assets"]["warm-fdl1"] = "assets/fdl1-warm.bin"
+        session = prepared_session()
+        observations: list[str] = []
+        clock = FakeClock()
+
+        def wait_for_restart(seconds: float) -> None:
+            clock.sleep(seconds)
+            if clock.now >= 0.02:
+                (port / "idVendor").write_text("1782", encoding="ascii")
+                (port / "idProduct").write_text("4d00", encoding="ascii")
+                (port / "devnum").write_text("16", encoding="ascii")
+
+        transport = mock.Mock()
+        with (
+            mock.patch.object(ADAPTER.time, "sleep", side_effect=wait_for_restart),
+            mock.patch.object(ADAPTER.time, "monotonic", clock.monotonic),
+            mock.patch.object(ADAPTER, "require_usb_device_access") as open_bootrom,
+            mock.patch.object(ADAPTER, "wait_for_bootrom_disconnect") as release,
+            mock.patch.object(ADAPTER.shutil, "which", return_value="/usr/bin/stdbuf"),
+            mock.patch.object(
+                ADAPTER.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
+            ) as loader,
+            mock.patch.object(
+                ADAPTER.subprocess, "Popen", return_value=BridgeProcess(0)
+            ) as bridge,
+            mock.patch.object(ADAPTER, "ssh_transport", transport),
+            mock.patch.object(ADAPTER, "ssh_session", transport),
+        ):
+            ADAPTER.run(
+                tmp_path,
+                runtime,
+                session,
+                expected_device_identity="9" * 64,
+                events=observations.append,
+                bootrom_port=port,
+                on_wait=lambda: observations.append("restart-request"),
+            )
+
+        assert observations[:3] == ["waiting-for-device", "restart-request", "device-found"]
+        assert observations.count("restart-request") == 1
+        open_bootrom.assert_called_once_with(Path("/dev/bus/usb/007/016"), "1782:4d00")
+        assert loader.call_args.args[0] == [
+            str(tmp_path / "host/spd_dump"),
+            "--usb-bus",
+            "007",
+            "--usb-device",
+            "016",
+            "--wait",
+            "0",
+            "t117_exec_dist",
+            "0x314d",
+            "fdl",
+            str(tmp_path / "assets/fdl1-warm.bin"),
+            "0x6200",
+            "fdl",
+            session["image"],
+            "0x80100000",
+        ]
+        assert bridge.call_args.args[0][3:8] == [
+            str(tmp_path / "host/libc_server"),
+            "--usb-bus",
+            "007",
+            "--usb-device",
+            "016",
+        ]
+        release.assert_called_once_with(Path("/dev/bus/usb/007/016"), 10)
+        assert transport.wait_for_bound_session.call_args.kwargs["usb_port"] == port
+        assert "Hold the boot key" not in capsys.readouterr().out
+
     @pytest.mark.parametrize(
         ("loader_trace", "trace_arguments"),
         [(False, []), (True, ["--verbose", "1"])],
@@ -98,6 +187,8 @@ class LoaderExecutionTests:
             bootrom = bundle / "bootrom-usbfs"
             bootrom.write_bytes(b"")
             transport_module = mock.Mock()
+            runtime = bridge_runtime()
+            runtime["assets"]["warm-fdl1"] = "assets/fdl1-warm.bin"
 
             def expire_on_long_sleep(seconds: float) -> None:
                 if seconds >= 0.5:
@@ -125,7 +216,7 @@ class LoaderExecutionTests:
             ):
                 ADAPTER.run(
                     bundle,
-                    bridge_runtime(),
+                    runtime,
                     prepared_session(),
                     expected_device_identity="9" * 64,
                     loader_trace=loader_trace,

@@ -321,6 +321,8 @@ def command_action(
         )
         if args.loader_trace:
             action = partial(action, loader_trace=True)
+        if args.warm_restart:
+            action = partial(action, warm_restart=True)
         if args.from_dump is not None:
             action = partial(action, from_dump=args.from_dump)
     elif args.command == "console":

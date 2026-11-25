@@ -49,7 +49,7 @@ Display targets select one target-owned panel description through `[display].pan
 
 Use `targets/nokia-ta1618/` as an example of a display target with both RAM and microSD boot inputs. Keep the new phone's panel, keypad, board wiring and device-data declarations in its own target.
 
-The platform's `loader/assets.lock.toml` pins the common RAM loader in `[fdl1]`. Target-owned early initialization supplies the board setup needed before Linux; the panel description supplies the display and pad settings. Linux reads its keypad map from the target's Devicetree. Normal boot needs no external pin-map or keymap archive and no maps extracted from the phone.
+The platform's `loader/assets.lock.toml` pins the common cold loader in `[fdl1]` and the warm RAM loader in `[warm_fdl1]`. The RAM bundle includes both outputs. Target-owned early initialization supplies the board setup needed before Linux; the panel description supplies the display and pad settings. Linux reads its keypad map from the target's Devicetree. Normal boot needs no external pin-map or keymap archive and no maps extracted from the phone.
 
 ## Headless targets
 
@@ -94,6 +94,6 @@ Image rotation uses its fixed peripheral request through this controller. Generi
 ## Limitations
 
 - USB works only in device mode.
-- UART, general SPI, the watchdog, system reset and Linux reboot are not supported.
+- UART and general SPI are unsupported. The [RAM restart](/fplinux/use/power/#restart-a-ram-session-from-the-computer) uses the SC2720 watchdog to enter BootROM. General watchdog control and regular Linux reboot remain unsupported.
 - CPU frequency selection does not change the voltage.
 - General use of GPIO and I2C beyond the cameras has not been checked.

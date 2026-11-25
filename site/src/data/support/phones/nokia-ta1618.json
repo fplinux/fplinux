@@ -198,8 +198,8 @@
     "note": "s2idle in both profiles, including Bluetooth, mounted data cards and card-backed swap; the red handset key and RTC alarms are wake sources."
   },
   "reboot": {
-    "status": "unsupported",
-    "note": ""
+    "status": "untested",
+    "note": "Uses the shared UMS9117 RAM restart through the USB launcher."
   },
   "fplinux-armada": {
     "status": "partial",
