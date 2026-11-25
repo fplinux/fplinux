@@ -12,8 +12,9 @@ param(
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 
+$UsbDevicePattern = '^USB\\VID_{0:X4}&PID_{1:X4}[&\\]' -f $VendorId, $ProductId
 $MatchingAdapters = @(Get-NetAdapter -IncludeHidden | Where-Object {
-        $_.PnPDeviceID -and
+        $_.PnPDeviceID -match $UsbDevicePattern -and
             (-not $HostMac -or ([string]$_.MacAddress -replace '-', ':') -eq $HostMac)
     })
 $RootPattern = '^USB\\VID_{0:X4}&PID_{1:X4}(?:&REV_[0-9A-F]{{4}})?\\{2}$' -f `
