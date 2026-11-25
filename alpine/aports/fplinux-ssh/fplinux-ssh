@@ -108,4 +108,4 @@ mv -f -- "$authorized_keys_tmp" "$authorized_keys"
 
 cleanup_temporary_files
 trap - EXIT
-exec /usr/sbin/dropbear -F -E -r "$host_key" -D "$state_dir" -p "$phone_address:22" -s -j -k
+exec /usr/sbin/dropbear -F -E -r "$host_key" -D "$state_dir" -l usb0 -p "$phone_address:22" -s -j -k

@@ -59,6 +59,25 @@ verify_card_root() {
 	done <"$card_directories"
 }
 
+mount_root_ssh() {
+	card_slot_ssh=/newroot/root/.ssh
+	card_shared_ssh=/newroot/var/lib/fplinux/root-ssh
+	busybox mkdir -p -m 0700 "$card_slot_ssh" || card_fail "cannot create root's SSH directory"
+	if [ ! -d "$card_shared_ssh" ]; then
+		# Keep existing cards bootable and seed the shared directory only once.
+		card_ssh_stage=$(busybox mktemp -d "$card_shared_ssh.XXXXXXXX") ||
+			card_fail "cannot stage the shared SSH directory"
+		busybox cp -a "$card_slot_ssh" "$card_ssh_stage/root-ssh" &&
+			busybox chown 0:0 "$card_ssh_stage/root-ssh" &&
+			busybox chmod 0700 "$card_ssh_stage/root-ssh" &&
+			busybox mv -T "$card_ssh_stage/root-ssh" "$card_shared_ssh" &&
+			busybox rmdir "$card_ssh_stage" ||
+			card_fail "cannot initialize the shared SSH directory"
+	fi
+	busybox mount --bind "$card_shared_ssh" "$card_slot_ssh" ||
+		card_fail "cannot mount the shared SSH directory"
+}
+
 busybox mount -t devtmpfs -o nosuid,noexec,mode=0755 dev /dev || card_fail "cannot mount /dev"
 busybox mount -t proc -o nosuid,nodev,noexec proc /proc || card_fail "cannot mount /proc"
 busybox mount -t sysfs -o nosuid,nodev,noexec sysfs /sys || card_fail "cannot mount /sys"
@@ -97,6 +116,7 @@ while read -r card_path _card_mode; do
 	busybox mount --bind "$card_backing/data/$card_path" "/newroot/$card_path" ||
 		card_fail "cannot mount shared directory /$card_path"
 done <"$card_directories"
+mount_root_ssh
 for card_mount in dev proc sys run; do
 	busybox mount --move "/$card_mount" "/newroot/$card_mount" ||
 		card_fail "cannot transfer /$card_mount"

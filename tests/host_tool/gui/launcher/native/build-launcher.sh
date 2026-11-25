@@ -64,6 +64,7 @@ ui_host_compile -pthread -I"$common" -I"$screens_dir" -I"$session" \
 	"$session/session-power.c" "$session/session-settings.c" \
 	"$session/session-battery.c" "$session/session-clock.c" \
 	"$session/session-wireless.c" \
+	"$session/session-ssh.c" \
 	"$session/session-wifi-station.c" "$session/session-wifi-dhcp.c" \
 	"$ui_host_shared/fplinux-settings-values.c" \
 	"$ui_host_shared/fplinux-clock-model.c" "$ui_host_shared/fplinux-clock-wire.c" \

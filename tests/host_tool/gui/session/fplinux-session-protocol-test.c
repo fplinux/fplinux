@@ -1859,6 +1859,53 @@ static void check_bluetooth_handoff(int sender, int receiver)
 	      "a decision without an offer ID is invalid");
 }
 
+static void check_ssh_access(int sender, int receiver)
+{
+	struct fplinux_ui_session_message received;
+	const struct fplinux_ui_session_message ready = {
+		.type = FPLINUX_UI_SESSION_SSH_STATE,
+		.serial = 7,
+		.ssh_state = {
+			.available = true,
+			.wifi_available = true,
+			.enabled = true,
+			.listening = true,
+			.has_password = true,
+			.auth = FPLINUX_UI_SSH_PASSWORD,
+			.address = "192.0.2.12",
+		},
+	};
+
+	check(receive_raw(sender, receiver,
+			  "{\"type\":\"SSH_REQUEST\",\"serial\":7,"
+			  "\"ssh\":{\"action\":3,\"auth\":0,\"root\":true,"
+			  "\"value\":\"local test password\"}}",
+			  &received) == 1 &&
+		      received.type == FPLINUX_UI_SESSION_SSH_REQUEST &&
+		      received.serial == 7 &&
+		      received.ssh_request.action ==
+			      FPLINUX_UI_SSH_SET_PASSWORD &&
+		      received.ssh_request.root &&
+		      !strcmp(received.ssh_request.value,
+			      "local test password") &&
+		      !received.value[0],
+	      "SSH password is carried only in its credential field");
+	check(fplinux_ui_session_send(sender, &ready) &&
+		      fplinux_ui_session_receive(receiver, &received) == 1 &&
+		      received.type == FPLINUX_UI_SESSION_SSH_STATE &&
+		      received.serial == 7 && received.ssh_state.listening &&
+		      received.ssh_state.has_password &&
+		      !strcmp(received.ssh_state.address, "192.0.2.12"),
+	      "SSH state reports the listening address and accepted request");
+	check(receive_raw(sender, receiver,
+			  "{\"type\":\"SSH_REQUEST\",\"serial\":8,"
+			  "\"ssh\":{\"action\":1,\"auth\":0,"
+			  "\"enabled\":false,\"value\":\"unexpected\"}}",
+			  &received) == -1 &&
+		      errno == EPROTO,
+	      "SSH toggle cannot carry credential data");
+}
+
 int main(void)
 {
 	static const char *const invalid[] = {
@@ -1934,6 +1981,7 @@ int main(void)
 	check_volumes(pair[0], pair[1]);
 	check_system_levels(pair[0], pair[1]);
 	check_wifi_status(pair[0], pair[1]);
+	check_ssh_access(pair[0], pair[1]);
 	check_bluetooth_power(pair[0], pair[1]);
 	check_bluetooth_handoff(pair[0], pair[1]);
 	check_light_effects(pair[0], pair[1]);

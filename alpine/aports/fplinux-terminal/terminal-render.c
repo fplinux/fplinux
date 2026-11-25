@@ -147,7 +147,8 @@ static lv_color_t cursor_color(const struct tsm_screen_attr *defaults,
 void fplinux_terminal_render(struct fplinux_terminal *terminal,
 			     const struct fplinux_terminal_grid *grid,
 			     lv_layer_t *layer, const lv_area_t *bounds,
-			     lv_color_t accent, lv_color_t accent_text)
+			     lv_color_t accent, lv_color_t accent_text,
+			     uint32_t preedit)
 {
 	const struct tsm_screen_cell *cells =
 		tsm_screen_draw2(terminal->screen);
@@ -165,8 +166,6 @@ void fplinux_terminal_render(struct fplinux_terminal *terminal,
 					   2;
 	struct tsm_screen_attr defaults;
 	lv_color_t foreground, background;
-	uint32_t preedit =
-		terminal->history ? 0 : fplinux_terminal_preedit(terminal);
 
 	if (!cells)
 		return;

@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +24,7 @@ static void write_output(const char *bytes, size_t size)
 	}
 }
 
-static void keep_job(const char *path)
+static void keep_job(const char *path, bool foreign_uid)
 {
 	FILE *file;
 
@@ -31,6 +32,8 @@ static void keep_job(const char *path)
 	assert(signal(SIGTERM, SIG_IGN) != SIG_ERR);
 	file = fopen(path, "w");
 	assert(file);
+	if (foreign_uid)
+		assert(!setuid(100));
 	assert(fprintf(file, "%ld\n", (long)getpid()) > 0);
 	assert(!fclose(file));
 	for (;;)
@@ -75,8 +78,9 @@ int main(int argc, char **argv)
 {
 	const char *scenario;
 
-	if (argc == 3 && !strcmp(argv[1], "job")) {
-		keep_job(argv[2]);
+	if (argc == 3 &&
+	    (!strcmp(argv[1], "job") || !strcmp(argv[1], "foreign-job"))) {
+		keep_job(argv[2], !strcmp(argv[1], "foreign-job"));
 		return 0;
 	}
 	assert(argc == 5);

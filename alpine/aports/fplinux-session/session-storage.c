@@ -371,6 +371,16 @@ static bool shared_mount_valid(const struct fplinux_session_storage *storage,
 	       !strcmp(mount->source + device_root_length + 1, volume->device);
 }
 
+static bool is_system_data_mount(const struct storage_mount *mount)
+{
+	if (!strncmp(mount->root, "/data/", 6) &&
+	    !strcmp(mount->root + 5, mount->path))
+		return true;
+	/* Keep root's standard SSH directory on the shared system-card state. */
+	return !strcmp(mount->root, "/data/var/lib/fplinux/root-ssh") &&
+	       !strcmp(mount->path, "/root/.ssh");
+}
+
 static void inspect_card_mount(const struct fplinux_session_storage *storage,
 			       const struct storage_volume *volume,
 			       struct card_mounts *card,
@@ -391,9 +401,7 @@ static void inspect_card_mount(const struct fplinux_session_storage *storage,
 	} else if (system_ext4 && !strcmp(mount->path, "/run/fplinux-card") &&
 		   !strcmp(mount->root, "/")) {
 		card->system_backing = true;
-	} else if (system_ext4 && !strncmp(mount->root, "/data/", 6) &&
-		   !strcmp(mount->root + 5, mount->path)) {
-		/* cardroot-init binds the persistent directories at these paths. */
+	} else if (system_ext4 && is_system_data_mount(mount)) {
 		card->system_data = true;
 	} else if (mount->number == volume->number &&
 		   !strcmp(mount->path, storage->mountpoint) &&

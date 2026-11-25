@@ -132,6 +132,7 @@ def add_system_card(tree: Path, root: str = "slot") -> None:
             "21 20 0:1 / /run rw - tmpfs tmpfs rw\n"
             "22 21 179:2 / /run/fplinux-card rw - ext4 /dev/mmcblk0p2 rw\n"
             "23 20 179:2 /data/home/fplinux /home/fplinux rw - ext4 /dev/mmcblk0p2 rw\n"
+            "24 20 179:2 /data/var/lib/fplinux/root-ssh /root/.ssh rw - ext4 /dev/mmcblk0p2 rw\n"
         )
     (tree / "system-mounts").write_text(mounts)
     (tree / "mountinfo").write_text(mounts)
@@ -424,7 +425,7 @@ def test_system_root_with_unverified_profile_keeps_first_partition_protected(
     assert effects(storage_tree) == []
 
 
-@pytest.mark.parametrize("in_use", ["swap", "orphan-bind", "foreign-mount"])
+@pytest.mark.parametrize("in_use", ["swap", "orphan-bind", "foreign-mount", "foreign-ext4-bind"])
 def test_system_files_refuse_active_swap_and_foreign_mounts(
     storage_peer: Path, storage_tree: Path, in_use: str
 ) -> None:
@@ -432,6 +433,11 @@ def test_system_files_refuse_active_swap_and_foreign_mounts(
     if in_use == "swap":
         with (storage_tree / "swaps").open("a") as stream:
             stream.write(f"{storage_tree}/dev/mmcblk0p1 partition 4096 0 -2\n")
+    elif in_use == "foreign-ext4-bind":
+        with (storage_tree / "mountinfo").open("a") as stream:
+            stream.write(
+                "25 20 179:2 /data/var/lib/fplinux/root-ssh /unexpected rw - ext4 /dev/mmcblk0p2 rw\n"
+            )
     else:
         root = "/Shared" if in_use == "orphan-bind" else "/"
         target = str(storage_tree / "card data").replace(" ", "\\040")

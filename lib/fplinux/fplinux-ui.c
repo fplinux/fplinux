@@ -854,6 +854,7 @@ static bool receive_session(struct fplinux_ui *ui)
 		/* These requests travel only from client to manager. */
 		if (message.type == FPLINUX_UI_SESSION_LAUNCH ||
 		    message.type == FPLINUX_UI_SESSION_WIFI_REQUEST ||
+		    message.type == FPLINUX_UI_SESSION_SSH_REQUEST ||
 		    (message.type == FPLINUX_UI_SESSION_SETTING &&
 		     !setting_reply) ||
 		    message.type == FPLINUX_UI_SESSION_OPEN_FILE ||
@@ -2798,6 +2799,7 @@ bool fplinux_ui_send(struct fplinux_ui *ui,
 	    message->type == FPLINUX_UI_SESSION_WIFI_STATE ||
 	    message->type == FPLINUX_UI_SESSION_WIFI_RESULT ||
 	    message->type == FPLINUX_UI_SESSION_WIFI_STATUS ||
+	    message->type == FPLINUX_UI_SESSION_SSH_STATE ||
 	    message->type == FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS ||
 	    (message->type >= FPLINUX_UI_SESSION_OPEN_FILE &&
 	     message->type <= FPLINUX_UI_SESSION_DOCUMENT_RESULT)) {

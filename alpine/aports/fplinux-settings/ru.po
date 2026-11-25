@@ -724,3 +724,102 @@ msgstr "Стоп"
 
 msgid "Choose Refresh to find devices."
 msgstr "Выберите «Обновить» для поиска устройств."
+
+msgid "Access"
+msgstr "Доступ"
+
+msgid "fplinux password"
+msgstr "Пароль fplinux"
+
+msgid "Root login"
+msgstr "Вход root"
+
+msgid "Root password"
+msgstr "Пароль root"
+
+msgid "Root public key"
+msgstr "Публичный ключ root"
+
+msgid "Remote access"
+msgstr "Удалённый доступ"
+
+msgid "Authentication"
+msgstr "Способ входа"
+
+msgid "Key"
+msgstr "Ключ"
+
+msgid "Key or password"
+msgstr "Ключ или пароль"
+
+msgid "Public key"
+msgstr "Открытый ключ"
+
+msgid "Server fingerprint"
+msgstr "Отпечаток сервера"
+
+msgid "Checking…"
+msgstr "Проверка…"
+
+msgid "Available"
+msgstr "Доступен"
+
+msgid "Disabled"
+msgstr "Выключен"
+
+msgid "Error"
+msgstr "Ошибка"
+
+msgid "Waiting for Wi-Fi"
+msgstr "Ожидает Wi-Fi"
+
+msgid "Credentials required"
+msgstr "Требуется настройка входа"
+
+msgid "Set a password to allow SSH access."
+msgstr "Задайте пароль для входа по SSH."
+
+msgid "Add a public key to allow SSH access."
+msgstr "Добавьте открытый ключ для входа по SSH."
+
+msgid "Set a password or add a public key."
+msgstr "Задайте пароль или добавьте открытый ключ."
+
+msgid "SSH access failed"
+msgstr "Ошибка доступа по SSH"
+
+msgid "Configured"
+msgstr "Задано"
+
+msgid "Not set"
+msgstr "Не задано"
+
+msgid "Set password"
+msgstr "Задать пароль"
+
+msgid "Access settings are unavailable"
+msgstr "Настройки доступа недоступны"
+
+msgid "Access change failed"
+msgstr "Не удалось изменить настройки доступа"
+
+msgid "Choose an Ed25519 public key (.pub)"
+msgstr "Выберите открытый ключ Ed25519 (.pub)"
+
+msgid "Enter a password of 1–100 bytes."
+msgstr "Введите пароль длиной от 1 до 100 байт."
+
+msgid "Secure password entry is unavailable"
+msgstr "Защищённый ввод пароля недоступен"
+
+msgid "New password"
+msgstr "Новый пароль"
+
+msgid "Could not read the public key"
+msgstr "Не удалось прочитать открытый ключ"
+
+msgid "Choose public key"
+msgstr "Выбрать открытый ключ"
+
+msgid "Could not open the file picker"
+msgstr "Не удалось открыть выбор файла"

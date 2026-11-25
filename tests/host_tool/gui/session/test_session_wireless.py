@@ -29,6 +29,7 @@ def test_wireless_state_requests_and_external_changes(tmp_path: Path) -> None:
             f"-I{ROOT / 'include/fplinux'}",
             str(ROOT / "tests/host_tool/gui/session/session-wireless-test.c"),
             str(session / "session-wireless.c"),
+            str(session / "session-ssh.c"),
             "-Wl,--wrap=access",
             "-Wl,--wrap=if_nameindex",
             "-Wl,--wrap=if_freenameindex",

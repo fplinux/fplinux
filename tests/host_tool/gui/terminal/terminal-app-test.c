@@ -1440,11 +1440,13 @@ void fplinux_terminal_grid_close(struct fplinux_terminal_grid *grid)
 void fplinux_terminal_render(struct fplinux_terminal *terminal,
 			     const struct fplinux_terminal_grid *grid,
 			     lv_layer_t *layer, const lv_area_t *bounds,
-			     lv_color_t accent, lv_color_t accent_text)
+			     lv_color_t accent, lv_color_t accent_text,
+			     uint32_t preedit)
 {
 	const struct tsm_screen_cell *cells =
 		tsm_screen_draw2(terminal->screen);
 
+	(void)preedit;
 	assert(grid_opened == 2 && !grid_closed && layer);
 	assert(accent == 0xadcfde && accent_text == 0x083442);
 	assert(grid == opened_grids[0] || grid == opened_grids[1]);

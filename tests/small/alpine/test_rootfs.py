@@ -59,6 +59,11 @@ def verified_rootfs(alpine_source: AlpineSourceContext) -> Path:
     (root / "etc/runlevels/boot").mkdir(parents=True)
     (root / "etc/network").mkdir(parents=True)
     (root / "usr/bin").mkdir(parents=True)
+    (root / "etc/doas.d").mkdir()
+    (root / "etc/doas.d/fplinux.conf").write_text("permit fplinux as root\n", encoding="ascii")
+    (root / "etc/doas.d/fplinux.conf").chmod(0o640)
+    (root / "usr/bin/doas").touch()
+    (root / "usr/bin/doas").chmod(0o4755)
     (root / "etc/fstab").write_text(
         "tmpfs\t/tmp\ttmpfs\trw,nosuid,nodev,mode=1777\t0 0\n",
         encoding="utf-8",
@@ -118,6 +123,24 @@ def fake_apk_owner(owners: dict[str, str]) -> Callable[[Path, str, str], None]:
 
 class AlpineRootfsTests:
     """Protect Alpine rootfs behavior with controlled temporary inputs."""
+
+    @pytest.mark.parametrize(
+        ("path", "mode"), [("usr/bin/doas", 0o755), ("etc/doas.d/fplinux.conf", 0o660)]
+    )
+    def test_rootfs_requires_doas_and_its_rule_to_have_secure_modes(
+        self, alpine_source: AlpineSourceContext, path: str, mode: int
+    ) -> None:
+        root = verified_rootfs(alpine_source)
+        packages = ("fplinux-base",)
+        write_world(root, packages)
+        (root / path).chmod(mode)
+        with (
+            mock.patch.object(alpine_rootfs_verify, "_require_apk_owner"),
+            pytest.raises(
+                SystemExit, match=re.escape(f"/{path} must be a regular root-owned file")
+            ),
+        ):
+            alpine_rootfs_verify._verify_alpine_rootfs(root, packages)  # noqa: SLF001
 
     def test_graphical_rootfs_accepts_its_compositor_and_startup_service(
         self, alpine_source: AlpineSourceContext

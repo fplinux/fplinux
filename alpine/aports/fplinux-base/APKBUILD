@@ -6,7 +6,7 @@ pkgdesc="Base userspace policy for FPLinux phones"
 url="https://github.com/fplinux/fplinux"
 arch="armv7"
 license="GPL-2.0-only"
-depends="openrc busybox-ifupdown"
+depends="openrc busybox-ifupdown doas"
 makedepends_build="clang23 lld23"
 makedepends_host="musl-dev"
 replaces="alpine-baselayout-data alpine-release"
@@ -15,6 +15,7 @@ options="!check"
 source="fstab inittab interfaces hostname issue os-release fplinux-zram.initd
 	fplinux-devices.initd
 	fplinux-accounts
+	doas.conf
 	fplinux-brightness.initd
 	fplinux-kmsg.c fplinux-cli.c fplinux-cli.h
 	fplinux-brightness.c fplinux-brightnessd.c
@@ -62,6 +63,8 @@ package() {
 		"$pkgdir/etc/init.d/fplinux-devices"
 	install -Dm755 "$srcdir/fplinux-accounts" \
 		"$pkgdir/usr/libexec/fplinux/accounts"
+	install -d -m 0750 "$pkgdir/etc/doas.d"
+	install -m 0640 "$srcdir/doas.conf" "$pkgdir/etc/doas.d/fplinux.conf"
 
 	mkdir -p "$pkgdir/sbin"
 	ln -s /bin/busybox "$pkgdir/sbin/ifup"
@@ -94,7 +97,8 @@ d4f32b008bfadf39d86f04cd29e3d39a2124d3c3cd59481f61f573caee2be2ff5b074e9959a02543
 c78d6b9b4995a018827d2a36fec591310cc90fe3e1e31d9ac9ca3c1dbac7d10445e46f19cce2c312ec6d19135d3009388d75ff405c16180ebb70ce29cc001b1b  os-release
 d94e93733a6df7c6e04f559675d93c54241fb7809caee9a6134d3d829d0011d3e6b65c3cb88e20f1f1ec9a8ff5fb956436c49545161b799fb1daafd82d2cdd52  fplinux-zram.initd
 420a449f3934b0ba6b96941562e57364a624faec724dc98dd3367f0545757c77efed62a8badb5a914d1f8ad1a5612437e62c9cced758a528761c73dd891040e9  fplinux-devices.initd
-f57b07700c891e7e6ba31beabcdb0e158714f5aa57840a250e00286efbb41c2bf9e6fd4145fd5c2c1c76f3ea232d981fdc00636cc79951822660f7911c0e2cb9  fplinux-accounts
+648194a0ce8521a1d2de12e20ffd611147ec6528b6e377f6fadd5bc4b1383ac1296e750b4fe2b8837317427f8360821c6aee03df0ad44030db91e96dd204fac1  fplinux-accounts
+7403357e16f60ab348a11bdfe18b9ddf4954ba82bdc8f0df500421573e1271c8b95dd1f0e93d89b39ee6dbed481c44b40b1d41fc839dd86fba58646f872d61c7  doas.conf
 14adb002d72cc77bdf106c2d3ec4e655c20ed34710af77e6c613a4f3cd1543eca381ff99946c8cba68a27883ffee537839dae1603b135498f856a331cf1a8240  fplinux-brightness.initd
 61ac67c34c4879c58956b59ca4ba3806b11bb04be2200c9010f1c8772b223a947678c2450611a69ea23d4eb0afa2508a6ca75c8eee5842dd5b1ae3dbbd25a596  fplinux-kmsg.c
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c

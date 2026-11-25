@@ -175,7 +175,7 @@ void fplinux_terminal_pty_close(struct fplinux_terminal_pty *pty)
 	if (pty->owner_fd >= 0)
 		close(pty->owner_fd);
 	pty->owner_fd = -1;
-	/* The guardian exits only after the PTY session is empty and reaped. */
+	/* Wait for the guardian to finish cleanup of the jobs it can signal. */
 	if (pty->supervisor > 0)
 		while (waitpid(pty->supervisor, &status, 0) < 0 &&
 		       errno == EINTR)

@@ -43,4 +43,14 @@ bool fplinux_session_wireless_take_wifi_result(
 	enum fplinux_ui_wifi_result *result,
 	struct fplinux_ui_wifi_network *connected);
 
+void fplinux_session_wireless_ssh_state(
+	struct fplinux_session_wireless *wireless,
+	struct fplinux_ui_ssh_state *state);
+int fplinux_session_wireless_ssh_request(
+	struct fplinux_session_wireless *wireless,
+	const struct fplinux_ui_ssh_request *request, uint32_t ticket);
+bool fplinux_session_wireless_take_ssh_result(
+	struct fplinux_session_wireless *wireless, uint32_t *ticket,
+	int *error);
+
 #endif

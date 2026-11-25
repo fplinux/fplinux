@@ -63,6 +63,12 @@ At the Bash prompt, <Key>Up</Key> and <Key>Down</Key> choose earlier commands; *
 
 A failed history write leaves command input and the current shell's in-memory history available. Terminal reports an unsuccessful font save without stopping the shell; the selected font remains active. Follow the [storage-error guidance](/fplinux/use/session/#saving-and-storage-errors) before relying on a saved choice or history file.
 
+## Administrator commands
+
+Set the **fplinux password** in **Settings → Access**. Prefix an administrative command with `doas` and enter that password when prompted. To open an administrator shell, run `doas -s`. Use `exit` to return to the original shell.
+
+Closing Terminal hangs up the terminal device. Administrator jobs that survive the hangup can continue after Terminal closes.
+
 ## Home, lock and close
 
 The [shared application controls](/fplinux/use/session/#home-and-applications) apply to Terminal. The red key returns to Home and keeps the shell and its programs running. Open Terminal from **Tasks** to continue. Locking or turning off the screen also leaves programs running.

@@ -32,6 +32,8 @@
 #define FPLINUX_UI_SESSION_PATTERN FPLINUX_UI_VIBRATION_PATTERN_MAX
 #define FPLINUX_UI_SESSION_PATH_BYTES 4096
 #define FPLINUX_UI_SESSION_DOCUMENT_CHOICE_MAX 32
+#define FPLINUX_UI_SSH_VALUE_BYTES 256
+#define FPLINUX_UI_SSH_PASSWORD_BYTES 101
 
 /* Each packet is one JSON object on a Unix SOCK_SEQPACKET connection. */
 enum fplinux_ui_session_message_type {
@@ -86,6 +88,49 @@ enum fplinux_ui_session_message_type {
 	FPLINUX_UI_SESSION_BACK_KEEP_RUNNING,
 	FPLINUX_UI_SESSION_BLUETOOTH_POWER,
 	FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS,
+	FPLINUX_UI_SESSION_SSH_REQUEST,
+	FPLINUX_UI_SESSION_SSH_STATE,
+};
+
+enum fplinux_ui_ssh_auth {
+	FPLINUX_UI_SSH_PASSWORD,
+	FPLINUX_UI_SSH_KEY,
+	FPLINUX_UI_SSH_EITHER,
+};
+
+enum fplinux_ui_ssh_action {
+	FPLINUX_UI_SSH_STATUS,
+	FPLINUX_UI_SSH_SET_ENABLED,
+	FPLINUX_UI_SSH_SET_AUTH,
+	FPLINUX_UI_SSH_SET_PASSWORD,
+	FPLINUX_UI_SSH_SET_KEY,
+	FPLINUX_UI_SSH_SET_ROOT,
+};
+
+struct fplinux_ui_ssh_request {
+	enum fplinux_ui_ssh_action action;
+	enum fplinux_ui_ssh_auth auth;
+	bool enabled;
+	bool root;
+	/* Only credential updates carry a value. */
+	char value[FPLINUX_UI_SSH_VALUE_BYTES];
+};
+
+struct fplinux_ui_ssh_state {
+	bool available;
+	bool wifi_available;
+	bool enabled;
+	bool listening;
+	bool allow_root;
+	bool has_password;
+	bool has_key;
+	bool root_has_password;
+	bool root_has_key;
+	enum fplinux_ui_ssh_auth auth;
+	int error;
+	int request_error;
+	char address[16];
+	char fingerprint[64];
 };
 
 enum fplinux_ui_bluetooth_power_phase {
@@ -570,6 +615,9 @@ struct fplinux_ui_session_message {
 		struct fplinux_ui_wifi_state wifi_state;
 		struct fplinux_ui_wifi_status wifi_status;
 		enum fplinux_ui_wifi_result wifi_result;
+		/* Replies echo the request serial. An unsolicited snapshot uses zero. */
+		struct fplinux_ui_ssh_request ssh_request;
+		struct fplinux_ui_ssh_state ssh_state;
 	};
 };
 

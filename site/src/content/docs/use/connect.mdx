@@ -1,6 +1,6 @@
 ---
 title: Connect from a computer
-description: Open a shell on the phone, run commands and copy files over the USB cable.
+description: Open a shell on the phone over USB or Wi-Fi and copy files from your computer.
 source:
   - alpine/aports/fplinux-ssh
 ---
@@ -68,6 +68,20 @@ To inspect or shut down an earlier build that is still running, add `--allow-oth
 ## Verify the running build
 
 Run `./fplinux verify` from a checkout, `sh Run.sh verify` from a Linux ZIP, or `Run.cmd verify` from a Windows ZIP. The command authenticates the running session, checks the selected build and exits with the result. You can open `console` directly when you need a shell.
+
+## Open a shell over Wi-Fi
+
+Connect the phone and your computer to the same network. On the phone, open **Settings → Access**, choose **Password**, **Key** or **Key or password**, set the credentials for `fplinux` and turn on **Remote access**. For key access, select an OpenSSH Ed25519 public key file. Keep its corresponding private key on the computer.
+
+Run SSH with the IPv4 address from the phone once its status says **Available**.
+
+```sh title="PC"
+ssh fplinux@192.168.1.42
+```
+
+Replace the example address with the one on the screen. On the first connection, compare the server fingerprint reported by the client with the fingerprint shown on the phone. In password mode, enter the password you set for `fplinux`. Use [doas](/fplinux/use/terminal/#administrator-commands) for administrative commands in an interactive shell. To connect directly as `root`, turn on **Root login** and configure its own password or public key in **Access**.
+
+Turning off access closes the Wi-Fi listener and its connections. If the phone loses its Wi-Fi address, wait for **Available** and use the new address. A system card saves the access settings and credentials. A RAM boot keeps them until power-off.
 
 ## Reconnect after unplugging
 

@@ -1,0 +1,377 @@
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -48,7 +48,7 @@
+ 		gensignkey.o gendss.o genrsa.o gened25519.o
+ COMMONOBJS = $(patsubst %,$(OBJ_DIR)/%,$(_COMMONOBJS))
+ 
+-_SVROBJS=svr-kex.o svr-auth.o sshpty.o \
++_SVROBJS=fplinux-wifi-ssh.o svr-kex.o svr-auth.o sshpty.o \
+ 		svr-authpasswd.o svr-authpubkey.o svr-authpubkeyoptions.o svr-session.o svr-service.o \
+ 		svr-chansession.o svr-runopts.o svr-agentfwd.o svr-main.o svr-x11fwd.o\
+ 		svr-forward.o svr-tcpfwd.o svr-streamfwd.o svr-authpam.o
+--- a/src/common-session.c
++++ b/src/common-session.c
+@@ -55,6 +55,7 @@
+ 
+ 	ses.sock_in = sock_in;
+ 	ses.sock_out = sock_out;
++	ses.listener_fd = -1;
+ 	ses.maxfd = MAX(sock_in, sock_out);
+ 
+ 	if (sock_in >= 0) {
+@@ -183,6 +184,7 @@
+ 		{
+ 		dropbear_fd_set(ses.signal_pipe[0], &readfd);
+ 		}
++		dropbear_fd_set(ses.listener_fd, &readfd);
+ 
+ 		/* set up for channels which can be read/written */
+ 		setchannelfds(&readfd, &writefd, writequeue_has_space);
+@@ -218,6 +220,10 @@
+ 			dropbear_exit("Error in select");
+ 		}
+ 
++		if (val > 0 && ses.listener_fd >= 0 && FD_ISSET(ses.listener_fd, &readfd)) {
++			dropbear_close("Listener stopped");
++		}
++
+ 		if (val <= 0) {
+ 			/* If we were interrupted or the select timed out, we still
+ 			 * want to iterate over channels etc for reading, to handle
+@@ -427,6 +433,7 @@
+ 	char in;
+ 	int pos = 0;
+ 	int num = 0;
++	int maxfd = MAX(fd, ses.listener_fd);
+ 	fd_set fds;
+ 	struct timeval timeout;
+ 
+@@ -438,4 +445,2 @@
+ 
+-	DROPBEAR_FD_ZERO(&fds);
+-
+ 	/* select since it's a non-blocking fd */
+@@ -444,15 +449,20 @@
+ 	while (pos < count-1) {
+ 
++		DROPBEAR_FD_ZERO(&fds);
+ 		dropbear_fd_set(fd, &fds);
++		dropbear_fd_set(ses.listener_fd, &fds);
+ 
+ 		timeout.tv_sec = 1;
+ 		timeout.tv_usec = 0;
+-		if (select(fd+1, &fds, NULL, NULL, &timeout) < 0) {
++		if (select(maxfd+1, &fds, NULL, NULL, &timeout) < 0) {
+ 			if (errno == EINTR) {
+ 				continue;
+ 			}
+ 			TRACE(("leave ident_readln: select error"))
+ 			return -1;
+ 		}
++		if (ses.listener_fd >= 0 && FD_ISSET(ses.listener_fd, &fds)) {
++			dropbear_close("Listener stopped");
++		}
+ 
+ 		checktimeouts();
+--- a/src/dbmulti.c
++++ b/src/dbmulti.c
+@@ -24,6 +24,7 @@
+ 
+ #include "includes.h"
+ #include "dbutil.h"
++#include "fplinux-wifi-ssh.h"
+ 
+ static int runprog(const char *multipath,
+ 		const char *progname, int argc, char ** argv, int *match) {
+@@ -33,6 +34,9 @@
+ 		if (strcmp(progname, "dropbear") == 0) {
+ 			return dropbear_main(argc, argv, multipath);
+ 		}
++		if (strcmp(progname, "wifi-ssh") == 0) {
++			return fplinux_wifi_ssh_main(argc, argv);
++		}
+ #endif
+ #ifdef DBMULTI_dbclient
+ 		if (strcmp(progname, "dbclient") == 0
+--- a/src/netio.c
++++ b/src/netio.c
+@@ -619,9 +619,12 @@
+ 		setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (void*) &val, sizeof(val));
+ 
+ #ifdef SO_BINDTODEVICE
+-		if(interface && setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE, interface, strlen(interface)) < 0) {
+-			dropbear_log(LOG_WARNING, "Couldn't set SO_BINDTODEVICE");
+-			TRACE(("Failed setsockopt with errno failure, %d %s", errno, strerror(errno)))
++		if (interface && setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE,
++				interface, strlen(interface) + 1) < 0) {
++			err = errno;
++			close(sock);
++			TRACE(("Failed setsockopt SO_BINDTODEVICE: %s", strerror(err)))
++			continue;
+ 		}
+ #endif
+ 
+--- a/src/runopts.h
++++ b/src/runopts.h
+@@ -25,6 +25,8 @@
+ #ifndef DROPBEAR_RUNOPTS_H_
+ #define DROPBEAR_RUNOPTS_H_
+ 
++#include "fplinux-wifi-ssh.h"
++
+ #include "includes.h"
+ #include "signkey.h"
+ #include "buffer.h"
+@@ -102,6 +104,8 @@
+ #endif
+ 
+ 	int noauthpass;
++	enum fplinux_wifi_ssh_auth wifi_ssh;
++	int wifi_listener_fd;
+ 	int norootpass;
+ 	int allowblankpass;
+ 	int multiauthmethod;
+--- a/src/session.h
++++ b/src/session.h
+@@ -124,6 +124,7 @@
+ 							A monotonic time, not realworld */
+ 
+ 	int sock_in;
++	int listener_fd;
+ 	int sock_out;
+ 
+ 	/* remotehost will be initially NULL as we delay
+--- a/src/svr-auth.c
++++ b/src/svr-auth.c
+@@ -42,7 +42,9 @@
+ void svr_authinitialise() {
+ 	memset(&ses.authstate, 0, sizeof(ses.authstate));
+ #if DROPBEAR_SVR_PUBKEY_AUTH
+-	ses.authstate.authtypes |= AUTH_TYPE_PUBKEY;
++	if (svr_opts.wifi_ssh != FPLINUX_WIFI_SSH_AUTH_PASSWORD) {
++		ses.authstate.authtypes |= AUTH_TYPE_PUBKEY;
++	}
+ #endif
+ #if DROPBEAR_SVR_PASSWORD_AUTH || DROPBEAR_SVR_PAM_AUTH
+ 	if (!svr_opts.noauthpass) {
+@@ -170,7 +172,8 @@
+ 
+ #if DROPBEAR_SVR_PUBKEY_AUTH
+ 	/* user wants to try pubkey auth */
+-	if (methodlen == AUTH_METHOD_PUBKEY_LEN &&
++	if ((ses.authstate.authtypes & AUTH_TYPE_PUBKEY) &&
++			methodlen == AUTH_METHOD_PUBKEY_LEN &&
+ 			strncmp(methodname, AUTH_METHOD_PUBKEY,
+ 				AUTH_METHOD_PUBKEY_LEN) == 0) {
+ 		svr_auth_pubkey(valid_user);
+@@ -271,6 +274,11 @@
+ 
+ 	/* check if we are running as non-root, and login user is different from the server */
+ 	uid = geteuid();
++	if (svr_opts.wifi_ssh &&
++			!fplinux_wifi_ssh_accepts_account(username, ses.authstate.pw_uid)) {
++		ses.authstate.checkusername_failed = 1;
++		return DROPBEAR_FAILURE;
++	}
+ 	if (!(DROPBEAR_SVR_MULTIUSER && uid == 0) && uid != ses.authstate.pw_uid) {
+ 		TRACE(("running as nonroot, only server uid is allowed"))
+ 		dropbear_log(LOG_WARNING,
+--- a/src/svr-main.c
++++ b/src/svr-main.c
+@@ -143,6 +143,7 @@
+ 
+ 	int childsock;
+ 	int childpipe[2];
++	int listener_pipe[2];
+ 
+ 	(void)argc;
+ 	(void)argv;
+@@ -203,12 +204,28 @@
+ 	}
+ 
+ 	/* create a PID file so that we can be killed easily */
+-	pidfile = fopen(svr_opts.pidfile, "w");
++	/* Session owns the foreground Wi-Fi listener's PID. */
++	if (!svr_opts.wifi_ssh) {
++		pidfile = fopen(svr_opts.pidfile, "w");
++	}
+ 	if (pidfile) {
+ 		fprintf(pidfile, "%d\n", getpid());
+ 		fclose(pidfile);
+ 	}
+ 
++	if (svr_opts.wifi_ssh) {
++		int nullfd = open("/dev/null", O_WRONLY | O_CLOEXEC);
++		/* The listener alone holds the write end for its entire lifetime. */
++		if (pipe2(listener_pipe, O_CLOEXEC) < 0) {
++			dropbear_exit("Failed to open Wi-Fi SSH listener pipe");
++		}
++		if (nullfd < 0 || write(STDOUT_FILENO, "1", 1) != 1 ||
++				dup2(nullfd, STDOUT_FILENO) < 0) {
++			dropbear_exit("Failed to notify Wi-Fi SSH controller");
++		}
++		m_close(nullfd);
++	}
++
+ 	/* incoming connection select loop */
+ 	for(;;) {
+ 
+@@ -230,7 +247,9 @@
+ 		val = select(maxsock+1, &fds, NULL, NULL, NULL);
+ 
+ 		if (ses.exitflag) {
+-			unlink(svr_opts.pidfile);
++			if (!svr_opts.wifi_ssh) {
++				unlink(svr_opts.pidfile);
++			}
+ 			dropbear_close("Terminated by signal");
+ 		}
+ 
+@@ -330,6 +349,10 @@
+ 			} else {
+ 
+ 				/* child */
++				if (svr_opts.wifi_ssh) {
++					m_close(listener_pipe[1]);
++					svr_opts.wifi_listener_fd = listener_pipe[0];
++				}
+ 				getaddrstring(&remoteaddr, NULL, &remote_port, 0);
+ 				if (strchr(remote_host, ':') != NULL) {
+ 					dropbear_log(LOG_INFO, "Child connection from [%s]:%s", remote_host, remote_port);
+@@ -355,10 +378,9 @@
+ 
+ 				if (execfd >= 0) {
+ #if DROPBEAR_DO_REEXEC
+-					/* Add "-2 childpipe[1]" to the args and re-execute ourself. */
+-					char **new_argv = m_malloc(sizeof(char*) * (argc+4));
+-					char buf[10];
+-					int pos0 = 0, new_argc = argc+2;
++					char **new_argv = m_malloc(sizeof(char*) * (argc+6));
++					char childpipe_arg[16], listener_arg[16];
++					int pos0 = 0, new_argc = argc;
+ 
+ 					/* We need to specially handle "dropbearmulti dropbear". */
+ 					if (multipath) {
+@@ -368,9 +390,18 @@
+ 					}
+ 
+ 					memcpy(&new_argv[pos0], argv, sizeof(char*) * argc);
+-					new_argv[new_argc-2] = "-2";
+-					snprintf(buf, sizeof(buf), "%d", childpipe[1]);
+-					new_argv[new_argc-1] = buf;
++					new_argv[new_argc++] = "-2";
++					snprintf(childpipe_arg, sizeof(childpipe_arg), "%d", childpipe[1]);
++					new_argv[new_argc++] = childpipe_arg;
++					if (svr_opts.wifi_ssh) {
++						/* Pass the read end through re-exec only. */
++						if (fcntl(listener_pipe[0], F_SETFD, 0) < 0) {
++							dropbear_exit("Could not pass Wi-Fi SSH listener fd");
++						}
++						new_argv[new_argc++] = "-3";
++						snprintf(listener_arg, sizeof(listener_arg), "%d", listener_pipe[0]);
++						new_argv[new_argc++] = listener_arg;
++					}
+ 					new_argv[new_argc] = NULL;
+ 
+ 					if ((dup2(childsock, STDIN_FILENO) < 0)) {
+--- a/src/svr-runopts.c
++++ b/src/svr-runopts.c
+@@ -157,6 +157,8 @@
+ 	char* reexec_fd_arg = NULL;
+ 	char* keyfile = NULL;
+ 	char *algo_print_arg = NULL;
++	char *wifi_ssh_arg = NULL;
++	char *wifi_listener_fd_arg = NULL;
+ 	char c;
+ #if DROPBEAR_PLUGIN
+         char* pubkey_plugin = NULL;
+@@ -173,7 +175,7 @@
+ 	svr_opts.restrict_group = NULL;
+ 	svr_opts.restrict_group_gid = 0;
+ #endif
+-	svr_opts.noauthpass = 0;
++	svr_opts.noauthpass = 1;
+ 	svr_opts.norootpass = 0;
+ 	svr_opts.allowblankpass = 0;
+ 	svr_opts.multiauthmethod = 0;
+@@ -196,6 +198,7 @@
+ #endif
+ 	svr_opts.pass_on_env = 0;
+ 	svr_opts.reexec_childpipe = -1;
++	svr_opts.wifi_listener_fd = -1;
+ 
+ #ifndef DISABLE_ZLIB
+ 	opts.compression = 1;
+@@ -290,6 +293,9 @@
+ 				case '2':
+ 					next = &reexec_fd_arg;
+ 					break;
++				case '3':
++					next = &wifi_listener_fd_arg;
++					break;
+ #endif
+ 				case 'p':
+ 					nextisport = 1;
+@@ -314,6 +320,9 @@
+ 				case 'w':
+ 					svr_opts.norootlogin = 1;
+ 					break;
++				case 'Y':
++					next = &wifi_ssh_arg;
++					break;
+ #ifdef HAVE_GETGROUPLIST
+ 				case 'G':
+ 					next = &svr_opts.restrict_group;
+@@ -483,6 +492,16 @@
+ 		dropbear_log(LOG_INFO, "Binding to interface '%s'", svr_opts.interface);
+ 	}
+ 
++	if (wifi_ssh_arg) {
++		svr_opts.wifi_ssh = fplinux_wifi_ssh_parse_auth(wifi_ssh_arg);
++		if (!svr_opts.wifi_ssh || geteuid() != 0 || svr_opts.forkbg ||
++				!svr_opts.interface || !*svr_opts.interface) {
++			dropbear_exit("Invalid Wi-Fi SSH listener configuration");
++		}
++		svr_opts.noauthpass = svr_opts.wifi_ssh == FPLINUX_WIFI_SSH_AUTH_KEY;
++		svr_opts.allowblankpass = 0;
++	}
++
+ 	if (reexec_fd_arg) {
+ 		if (m_str_to_uint(reexec_fd_arg, &svr_opts.reexec_childpipe) == DROPBEAR_FAILURE
+ 			|| svr_opts.reexec_childpipe < 0) {
+@@ -490,6 +509,18 @@
+ 		}
+ 	}
+ 
++	if (wifi_listener_fd_arg) {
++		if (!svr_opts.wifi_ssh || svr_opts.reexec_childpipe < 0 ||
++				m_str_to_uint(wifi_listener_fd_arg, &svr_opts.wifi_listener_fd) == DROPBEAR_FAILURE ||
++				svr_opts.wifi_listener_fd <= STDERR_FILENO ||
++				svr_opts.wifi_listener_fd == svr_opts.reexec_childpipe) {
++			dropbear_exit("Bad Wi-Fi SSH listener fd");
++		}
++	}
++	if (svr_opts.wifi_ssh && svr_opts.reexec_childpipe >= 0 && svr_opts.wifi_listener_fd < 0) {
++		dropbear_exit("Missing Wi-Fi SSH listener fd");
++	}
++
+ 	if (svr_opts.multiauthmethod && svr_opts.noauthpass) {
+ 		dropbear_exit("-t and -s are incompatible");
+ 	}
+--- a/src/svr-session.c
++++ b/src/svr-session.c
+@@ -111,6 +111,14 @@
+ 
+ 	common_session_init(sock, sock);
+ 
++	if (svr_opts.wifi_listener_fd >= 0) {
++		if (fcntl(svr_opts.wifi_listener_fd, F_SETFD, FD_CLOEXEC) < 0) {
++			dropbear_exit("Could not set Wi-Fi SSH listener fd close-on-exec");
++		}
++		ses.listener_fd = svr_opts.wifi_listener_fd;
++		ses.maxfd = MAX(ses.maxfd, ses.listener_fd);
++	}
++
+ 	/* Initialise server specific parts of the session */
+ 	svr_ses.childpipe = childpipe;
+ #if DROPBEAR_VFORK

@@ -140,6 +140,21 @@ def test_gui_process_group_death_leaves_no_shell_jobs_or_guardian(
     assert _run_session(terminal_session_harness, tmp_path, "owner-death") == 0
 
 
+@pytest.mark.parametrize("scenario", ["foreign-job-close", "foreign-job-owner-death"])
+def test_guardian_finishes_cleanup_when_a_job_in_the_pty_has_another_uid(
+    terminal_session_harness: TerminalSessionHarness, tmp_path: Path, scenario: str
+) -> None:
+    if os.geteuid():
+        pytest.skip("requires the project's root-mapped test runtime")
+    assert _run_session(terminal_session_harness, tmp_path, scenario) == 0
+
+
+def test_password_hides_pending_multitap_and_readline_shows_it(
+    terminal_session_harness: TerminalSessionHarness, tmp_path: Path
+) -> None:
+    assert _run_session(terminal_session_harness, tmp_path, "password-preedit") == 0
+
+
 def test_shipped_bashrc_keeps_readline_editing_completion_history_and_shell_reads(
     terminal_session_harness: TerminalSessionHarness, tmp_path: Path
 ) -> None:

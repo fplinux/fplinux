@@ -157,7 +157,12 @@ msgstr "‘বিকল্প > আগের আউটপুট’ থেকে 
 
 #: terminal-help.c
 msgid ""
-"Options > Exit closes the terminal and its shell and returns to the app list. Save files first.\n"
-"The red key returns to Home and keeps the shell running. Reopen it from Tasks. Quit in Tasks stops its programs.\n"
+"Run doas -s to open a root shell. Type exit to return to your shell.\n"
+"Options > Exit closes Terminal and returns to the app list. Quit in Tasks also closes Terminal. Closing the PTY sends SIGHUP. A privileged job can keep running if it survives the signal. Save files first.\n"
+"The red key returns to Home and keeps the shell running. Reopen it from Tasks.\n"
 "A successful shell exit closes Terminal. After an unsuccessful exit, read the final output or Scrollback, then choose Close."
-msgstr "‘বিকল্প > বের হন’ টার্মিনাল ও শেল বন্ধ করে অ্যাপের তালিকায় ফেরায়। আগে ফাইল সংরক্ষণ করুন।\nলাল বোতাম চাপলে মূল পর্দায় ফিরবেন, শেল চলতে থাকবে। ‘চলতি কাজ’ থেকে আবার টার্মিনাল খুলুন। সেখানে ‘বের হন’ চাপলে টার্মিনালের প্রোগ্রামগুলো থামবে।\nশেল স্বাভাবিকভাবে বন্ধ হলে টার্মিনালও বন্ধ হয়। ত্রুটির কারণে বন্ধ হলে শেষ আউটপুট বা আগের আউটপুট দেখে ‘বন্ধ’ বাছুন।"
+msgstr ""
+"root শেল খুলতে doas -s চালান। আগের শেলে ফিরতে exit লিখুন।\n"
+"‘বিকল্প > বের হন’ টার্মিনাল বন্ধ করে অ্যাপের তালিকায় ফেরায়। ‘চলতি কাজ’ থেকেও টার্মিনাল বন্ধ করা যায়। টার্মিনাল বন্ধ হলে SIGHUP সংকেত পাঠানো হয়। বাড়তি অনুমতিতে চলা কোনো কাজ এই সংকেতের পরও চলতে পারে। আগে ফাইল সংরক্ষণ করুন।\n"
+"লাল বোতাম চাপলে মূল পর্দায় ফিরবেন, শেল চলতে থাকবে। ‘চলতি কাজ’ থেকে আবার টার্মিনাল খুলুন।\n"
+"শেল স্বাভাবিকভাবে বন্ধ হলে টার্মিনালও বন্ধ হয়। ত্রুটির কারণে বন্ধ হলে শেষ আউটপুট বা আগের আউটপুট দেখে ‘বন্ধ’ বাছুন।"

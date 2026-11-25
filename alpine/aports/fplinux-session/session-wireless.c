@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
 #include "session-wireless.h"
+#include "session-ssh.h"
 #include "session-wifi-dhcp.h"
 #include "session-wifi-station.h"
 
@@ -85,6 +86,11 @@ struct fplinux_session_wireless {
 	struct fplinux_ui_wifi_state wifi_state;
 	struct wifi_request wifi_request;
 	struct wifi_result wifi_result;
+	struct fplinux_ui_ssh_state ssh_state;
+	struct fplinux_ui_ssh_request ssh_request;
+	uint32_t ssh_ticket;
+	uint32_t ssh_result_ticket;
+	int ssh_result_error;
 };
 
 /* A zero index means absent; ambiguity and failures are explicit errors. */
@@ -337,6 +343,25 @@ static void publish(struct fplinux_session_wireless *wireless,
 	}
 	pthread_mutex_unlock(&wireless->mutex);
 	if (changed)
+		wake(wireless->notification[1]);
+}
+
+static void publish_ssh(struct fplinux_session_wireless *wireless,
+			const struct fplinux_ui_ssh_state *state,
+			uint32_t ticket, int error)
+{
+	bool changed;
+
+	pthread_mutex_lock(&wireless->mutex);
+	changed = memcmp(&wireless->ssh_state, state, sizeof(*state)) != 0;
+	wireless->ssh_state = *state;
+	if (ticket) {
+		wireless->ssh_ticket = 0;
+		wireless->ssh_result_ticket = ticket;
+		wireless->ssh_result_error = error;
+	}
+	pthread_mutex_unlock(&wireless->mutex);
+	if (changed || ticket)
 		wake(wireless->notification[1]);
 }
 
@@ -651,6 +676,7 @@ static void *worker(void *context)
 	struct fplinux_ui_wifi_state wifi_state = { 0 };
 	struct wireless_interface interface = { 0 };
 	struct wifi_worker wifi = { 0 };
+	struct fplinux_session_ssh ssh;
 	bool has_supplicant = access("/sbin/wpa_supplicant", X_OK) == 0;
 	struct pollfd fds[2] = { { .fd = wireless->command[0],
 				   .events = POLLIN },
@@ -671,10 +697,15 @@ static void *worker(void *context)
 				   FPLINUX_UI_WIFI_UNAVAILABLE;
 	if (wifi.station)
 		update_wifi(&wifi, &interface, &wifi_state);
+	fplinux_session_ssh_init(&ssh, has_supplicant);
+	publish_ssh(wireless, &ssh.state, 0, 0);
 	publish(wireless, &state, &wifi_state, (struct wifi_result){ 0 }, false,
 		0, true);
 	for (;;) {
 		struct wifi_request request;
+		struct fplinux_ui_ssh_request ssh_request;
+		uint32_t ssh_ticket;
+		int ssh_error = 0;
 		struct wifi_result reply = { 0 };
 		struct wifi_result updated;
 		bool stop, pending, requested;
@@ -729,6 +760,10 @@ static void *worker(void *context)
 		pending = wireless->pending;
 		requested = wireless->requested;
 		request = wireless->wifi_request;
+		ssh_ticket = wireless->ssh_ticket;
+		ssh_request = wireless->ssh_request;
+		explicit_bzero(&wireless->ssh_request,
+			       sizeof(wireless->ssh_request));
 		explicit_bzero(&wireless->wifi_request,
 			       sizeof(wireless->wifi_request));
 		pthread_mutex_unlock(&wireless->mutex);
@@ -739,6 +774,7 @@ static void *worker(void *context)
 						  &interface, &reply);
 			explicit_bzero(request.action.key,
 				       sizeof(request.action.key));
+			explicit_bzero(&ssh_request, sizeof(ssh_request));
 			break;
 		}
 		if (fds[1].revents) {
@@ -794,9 +830,29 @@ static void *worker(void *context)
 		updated = update_wifi(&wifi, &interface, &wifi_state);
 		if (updated.ticket)
 			reply = updated;
+		if (ssh_ticket)
+			ssh_error =
+				fplinux_session_ssh_request(&ssh, &ssh_request);
+		explicit_bzero(&ssh_request, sizeof(ssh_request));
+		fplinux_session_ssh_update(
+			&ssh, interface.index, interface.name,
+			wifi_state.link == FPLINUX_UI_WIFI_CONNECTED ?
+				wifi_state.address :
+				"",
+			monotonic_ms());
+		publish_ssh(wireless, &ssh.state, ssh_ticket, ssh_error);
 		publish(wireless, &state, &wifi_state, reply, pending, error,
 			fds[1].revents != 0);
 	}
+	fplinux_session_ssh_stop(&ssh);
+	ssh.state.available = false;
+	ssh.state.wifi_available = false;
+	pthread_mutex_lock(&wireless->mutex);
+	uint32_t final_ssh_ticket = wireless->ssh_ticket;
+	explicit_bzero(&wireless->ssh_request, sizeof(wireless->ssh_request));
+	pthread_mutex_unlock(&wireless->mutex);
+	publish_ssh(wireless, &ssh.state, final_ssh_ticket,
+		    listener_error ? listener_error : ECANCELED);
 	stop_wifi(&wifi);
 	if (fds[1].fd >= 0)
 		close(fds[1].fd);
@@ -935,6 +991,59 @@ void fplinux_session_wireless_wifi_state(
 	pthread_mutex_lock(&wireless->mutex);
 	*state = wireless->wifi_state;
 	pthread_mutex_unlock(&wireless->mutex);
+}
+
+void fplinux_session_wireless_ssh_state(
+	struct fplinux_session_wireless *wireless,
+	struct fplinux_ui_ssh_state *state)
+{
+	if (!wireless) {
+		*state = (struct fplinux_ui_ssh_state){ 0 };
+		return;
+	}
+	pthread_mutex_lock(&wireless->mutex);
+	*state = wireless->ssh_state;
+	pthread_mutex_unlock(&wireless->mutex);
+}
+
+int fplinux_session_wireless_ssh_request(
+	struct fplinux_session_wireless *wireless,
+	const struct fplinux_ui_ssh_request *request, uint32_t ticket)
+{
+	int error = 0;
+
+	if (!wireless || !ticket)
+		return EINVAL;
+	pthread_mutex_lock(&wireless->mutex);
+	if (wireless->stop)
+		error = ECANCELED;
+	else if (wireless->worker_error)
+		error = wireless->worker_error;
+	else if (!wireless->ssh_state.available)
+		error = ENODEV;
+	else if (wireless->ssh_ticket || wireless->ssh_result_ticket)
+		error = EBUSY;
+	else {
+		wireless->ssh_request = *request;
+		wireless->ssh_ticket = ticket;
+	}
+	pthread_mutex_unlock(&wireless->mutex);
+	if (!error)
+		wake(wireless->command[1]);
+	return error;
+}
+
+bool fplinux_session_wireless_take_ssh_result(
+	struct fplinux_session_wireless *wireless, uint32_t *ticket, int *error)
+{
+	if (!wireless)
+		return false;
+	pthread_mutex_lock(&wireless->mutex);
+	*ticket = wireless->ssh_result_ticket;
+	*error = wireless->ssh_result_error;
+	wireless->ssh_result_ticket = 0;
+	pthread_mutex_unlock(&wireless->mutex);
+	return *ticket != 0;
 }
 
 int fplinux_session_wireless_wifi_request(

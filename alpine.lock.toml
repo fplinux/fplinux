@@ -13,6 +13,7 @@ source = "alpine_target"
 [runtime]
 packages = [
   "busybox-ifupdown-1.37.0-r31.apk",
+  "doas-6.8.2-r8.apk",
   "libcap2-2.78-r0.apk",
   "libgcc-15.2.0-r5.apk",
   "openssh-sftp-server-10.3_p1-r2.apk",
@@ -302,6 +303,12 @@ repository = "main"
 file = "dbus-openrc-1.16.2-r2.apk"
 sha256 = "4c7a378a388a10c50faae5d0cfd4357073266b4557196166075f3b761d6f1d84"
 bytes = 2799
+
+[[package]]
+repository = "main"
+file = "doas-6.8.2-r8.apk"
+sha256 = "30541c05eaa12fd684c8b0d636aa590e02174ebb408c357adca49acff49aa4b7"
+bytes = 15891
 
 [[package]]
 repository = "main"

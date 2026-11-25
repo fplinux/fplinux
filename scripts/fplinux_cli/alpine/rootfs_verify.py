@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -141,12 +142,14 @@ def _verify_alpine_rootfs(
         fail("Alpine rootfs /init must point to /sbin/init")
 
     owners = {
+        "/etc/doas.d/fplinux.conf": "fplinux-base",
         "/etc/fstab": "fplinux-base",
         "/etc/inittab": "fplinux-base",
         "/etc/network/interfaces": "fplinux-base",
         "/etc/init.d/networking": "fplinux-openrc",
         "/etc/os-release": "fplinux-base",
         "/etc/init.d/fplinux-brightness": "fplinux-base",
+        "/usr/bin/doas": "doas",
         "/usr/bin/fplinux-brightness": "fplinux-base",
         "/usr/libexec/fplinux/brightnessd": "fplinux-base",
     }
@@ -195,9 +198,22 @@ def _verify_alpine_rootfs(
                 "/etc/init.d/fplinux-ssh": "fplinux-ssh-openrc",
             }
         )
+        helper = root / "usr/libexec/fplinux/wifi-ssh"
+        if not helper.is_symlink() or helper.readlink() != Path("../../bin/dropbearmulti"):
+            fail("Wi-Fi SSH helper must point to the packaged Dropbear multicall binary")
+        require_file(root / "usr/bin/dropbearmulti")
+        _require_apk_owner(root, "/usr/libexec/fplinux/wifi-ssh", "fplinux-dropbear")
     for path, package in owners.items():
         require_file(root / path.removeprefix("/"))
         _require_apk_owner(root, path, package)
+    for path, mode in (("etc/doas.d/fplinux.conf", 0o640), ("usr/bin/doas", 0o4755)):
+        metadata = (root / path).lstat()
+        if (
+            not stat.S_ISREG(metadata.st_mode)
+            or stat.S_IMODE(metadata.st_mode) != mode
+            or (metadata.st_uid, metadata.st_gid) != (0, 0)
+        ):
+            fail(f"Alpine rootfs /{path} must be a regular root-owned file with mode {mode:04o}")
     if "fplinux-bluetooth" in packages:
         for path in (
             "/usr/lib/bluetooth/bluetoothd",

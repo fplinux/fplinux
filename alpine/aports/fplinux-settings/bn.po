@@ -726,3 +726,102 @@ msgstr "থামান"
 
 msgid "Choose Refresh to find devices."
 msgstr "যন্ত্র খুঁজতে ‘হালনাগাদ’ বেছে নিন।"
+
+msgid "Access"
+msgstr "প্রবেশাধিকার"
+
+msgid "fplinux password"
+msgstr "fplinux পাসওয়ার্ড"
+
+msgid "Root login"
+msgstr "root লগইন"
+
+msgid "Root password"
+msgstr "root পাসওয়ার্ড"
+
+msgid "Root public key"
+msgstr "root পাবলিক কী"
+
+msgid "Remote access"
+msgstr "দূরবর্তী প্রবেশাধিকার"
+
+msgid "Authentication"
+msgstr "প্রবেশের পদ্ধতি"
+
+msgid "Key"
+msgstr "চাবি"
+
+msgid "Key or password"
+msgstr "চাবি অথবা পাসওয়ার্ড"
+
+msgid "Public key"
+msgstr "সর্বজনীন চাবি"
+
+msgid "Server fingerprint"
+msgstr "সার্ভারের আঙুলের ছাপ"
+
+msgid "Checking…"
+msgstr "যাচাই করা হচ্ছে…"
+
+msgid "Available"
+msgstr "চালু আছে"
+
+msgid "Disabled"
+msgstr "বন্ধ"
+
+msgid "Error"
+msgstr "ত্রুটি"
+
+msgid "Waiting for Wi-Fi"
+msgstr "Wi-Fi এর জন্য অপেক্ষা"
+
+msgid "Credentials required"
+msgstr "প্রবেশের পদ্ধতি সেট করুন"
+
+msgid "Set a password to allow SSH access."
+msgstr "SSH দিয়ে প্রবেশ করতে পাসওয়ার্ড সেট করুন।"
+
+msgid "Add a public key to allow SSH access."
+msgstr "SSH দিয়ে প্রবেশ করতে সর্বজনীন চাবি যোগ করুন।"
+
+msgid "Set a password or add a public key."
+msgstr "পাসওয়ার্ড সেট করুন অথবা সর্বজনীন চাবি যোগ করুন।"
+
+msgid "SSH access failed"
+msgstr "SSH প্রবেশে ত্রুটি"
+
+msgid "Configured"
+msgstr "সেট করা হয়েছে"
+
+msgid "Not set"
+msgstr "সেট করা হয়নি"
+
+msgid "Set password"
+msgstr "পাসওয়ার্ড সেট করুন"
+
+msgid "Access settings are unavailable"
+msgstr "প্রবেশাধিকার সেটিংস অনুপলব্ধ"
+
+msgid "Access change failed"
+msgstr "প্রবেশাধিকার সেটিংস বদলানো যায়নি"
+
+msgid "Choose an Ed25519 public key (.pub)"
+msgstr "একটি Ed25519 সর্বজনীন চাবি (.pub) বেছে নিন"
+
+msgid "Enter a password of 1–100 bytes."
+msgstr "১–১০০ বাইটের পাসওয়ার্ড লিখুন।"
+
+msgid "Secure password entry is unavailable"
+msgstr "নিরাপদে পাসওয়ার্ড লেখা যাচ্ছে না"
+
+msgid "New password"
+msgstr "নতুন পাসওয়ার্ড"
+
+msgid "Could not read the public key"
+msgstr "সর্বজনীন চাবিটি পড়া যায়নি"
+
+msgid "Choose public key"
+msgstr "সর্বজনীন চাবি বেছে নিন"
+
+msgid "Could not open the file picker"
+msgstr "ফাইল বেছে নেওয়ার পর্দা খোলা যায়নি"

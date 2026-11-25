@@ -126,11 +126,8 @@ static int signal_session(pid_t shell, int number)
 			continue;
 		pid = (pid_t)value;
 		/* Never signal another terminal, the GUI group, or an unrelated PID. */
-		if (getsid(pid) != shell)
-			continue;
-		++count;
-		if (number)
-			kill(pid, number);
+		if (getsid(pid) == shell && kill(pid, number) == 0)
+			++count;
 	}
 	closedir(directory);
 	return count;
@@ -200,6 +197,7 @@ static int close_session(pid_t shell)
 			kill(shell, SIGKILL);
 		}
 		reap_available(shell, &status);
+		/* Jobs under another UID can outlive the PTY hangup. */
 		if (signal_session(shell, 0) <= 0)
 			break;
 		nanosleep(&retry, NULL);

@@ -959,9 +959,11 @@ static void draw_terminal(lv_event_t *event)
 	lv_area_t bounds;
 
 	lv_obj_get_coords(app->canvas, &bounds);
-	fplinux_terminal_render(&app->terminal, &app->grids[app->font_index],
-				lv_event_get_layer(event), &bounds,
-				theme->accent, theme->accent_text);
+	fplinux_terminal_render(
+		&app->terminal, &app->grids[app->font_index],
+		lv_event_get_layer(event), &bounds, theme->accent,
+		theme->accent_text,
+		fplinux_terminal_session_preedit(&app->session));
 }
 
 static bool create_screen(struct gui_terminal *app)
@@ -1086,7 +1088,7 @@ int main(int argc, char **argv)
 done:
 	if (app.timer)
 		lv_timer_delete(app.timer);
-	/* Every exit path closes the master, terminates its job and reaps Bash. */
+	/* Every exit path closes the master and lets the guardian reap Bash. */
 	close_symbol_picker(&app);
 	if (app.ui)
 		unwatch_pty(&app);

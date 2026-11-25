@@ -87,13 +87,15 @@ lv_color_t lv_color_hex(uint32_t color)
 static void render(struct fplinux_terminal *terminal, const lv_area_t *bounds)
 {
 	struct fplinux_terminal_grid grid;
+	uint32_t preedit =
+		terminal->history ? 0 : fplinux_terminal_preedit(terminal);
 
 	letter_count = rectangle_count = 0;
 	assert(fplinux_terminal_grid_open(&grid, font_path));
 	assert(grid.cell_width == (unsigned int)cell_width &&
 	       grid.cell_height == (unsigned int)cell_height);
 	fplinux_terminal_render(terminal, &grid, &drawing_layer, bounds,
-				0xadcfde, 0x083442);
+				0xadcfde, 0x083442, preedit);
 	fplinux_terminal_grid_close(&grid);
 }
 

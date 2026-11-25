@@ -59,8 +59,10 @@ def settings_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 *flags,
                 str(ROOT / "tests/host_tool/gui/settings/settings_app.c"),
                 str(aport / "settings-core.c"),
+                str(aport / "settings-ssh.c"),
                 str(ROOT / "lib/fplinux-shared/fplinux-settings-values.c"),
                 str(ROOT / "lib/fplinux-shared/fplinux-system-info.c"),
+                str(ROOT / "lib/fplinux/fplinux-files-browse.c"),
                 str(ROOT / "lib/fplinux/fplinux-multitap.c"),
                 str(ROOT / "lib/fplinux/fplinux-ui-session.c"),
                 str(ROOT / "lib/fplinux/fplinux-utf8.c"),
@@ -323,6 +325,43 @@ def test_settings_visibility_only_preserves_foreground_brightness_preview(
         check=True,
     )
     assert result.stdout == "settings-app: preview-hidden passed\n"
+    assert result.stderr == ""
+
+
+def test_settings_ssh_reports_listener_state_and_imports_a_public_key(
+    settings_app: Path, tmp_path: Path
+) -> None:
+    files = tmp_path / "Files"
+    files.mkdir()
+    valid = files / "id_ed25519.pub"
+    valid.write_bytes(
+        b"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA "
+        + b"c" * 300
+        + b"\r\n"
+    )
+    invalid = files / "two-lines.pub"
+    invalid.write_bytes(valid.read_bytes() + valid.read_bytes())
+    result = run_process(
+        [str(settings_app), "ssh-access", str(valid), str(invalid)],
+        name="Settings SSH listener and public-key import",
+        timeout=10,
+        env={**os.environ, "HOME": str(tmp_path)},
+        check=True,
+    )
+    assert result.stdout == "settings-app: ssh-access passed\n"
+    assert result.stderr == ""
+
+
+def test_settings_ssh_submits_masked_password_field_and_discards_hidden_draft(
+    settings_app: Path,
+) -> None:
+    result = run_process(
+        [str(settings_app), "ssh-password"],
+        name="Settings SSH password enrollment and task visibility",
+        timeout=10,
+        check=True,
+    )
+    assert result.stdout == "settings-app: ssh-password passed\n"
     assert result.stderr == ""
 
 

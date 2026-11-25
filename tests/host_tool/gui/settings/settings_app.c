@@ -7,11 +7,13 @@
 #include "settings-wifi.h"
 
 #include <fplinux/fplinux-ui.h>
+#include <fplinux/fplinux-ui-file-picker.h>
 #include <fplinux/fplinux-ui-locale.h>
 #include <fplinux/fplinux-ui-screen.h>
 #include <fplinux/fplinux-ui-session.h>
 #include <fplinux/fplinux-ui-session-internal.h>
 #include <fplinux/fplinux-ui-system.h>
+#include <fplinux/fplinux-ui-text.h>
 
 #include <assert.h>
 #include <errno.h>
@@ -48,8 +50,11 @@ struct row {
 	int value;
 	time_t date;
 	bool hidden;
+	bool interactive;
 	bool selected;
 	bool image;
+	enum fplinux_ui_text_constraint constraint;
+	const char *choices[3];
 };
 
 struct fplinux_ui_screen {
@@ -90,6 +95,13 @@ struct fplinux_ui {
 	enum fplinux_ui_lifecycle lifecycle;
 	struct fplinux_system_levels system_levels;
 	bool system_levels_received;
+	struct fplinux_ui_file_picker *picker;
+};
+
+struct fplinux_ui_file_picker {
+	struct fplinux_ui *ui;
+	fplinux_ui_file_picker_cb callback;
+	void *context;
 };
 
 struct lv_timer_t {
@@ -101,6 +113,8 @@ static bool resources_opened;
 static int selected_profile;
 static bool dark_theme;
 static const char *expected_logo;
+static const char *valid_public_key_path;
+static const char *invalid_public_key_path;
 static const struct settings_session_boundary *session_boundary;
 int fplinux_settings_main(int argc, char **argv);
 
@@ -1559,6 +1573,212 @@ static void test_activation_pending_choice(struct fplinux_ui *ui, bool theme,
 	}
 }
 
+static uint32_t expect_ssh_request(const struct fplinux_ui *ui, size_t index,
+				   enum fplinux_ui_ssh_action action)
+{
+	const struct fplinux_ui_session_message *message = &ui->sent[index];
+
+	assert(ui->sent_count == index + 1);
+	assert(message->type == FPLINUX_UI_SESSION_SSH_REQUEST);
+	assert(message->ssh_request.action == action);
+	assert(message->serial);
+	return message->serial;
+}
+
+static void reply_ssh(struct fplinux_ui *ui, uint32_t serial,
+		      struct fplinux_ui_ssh_state state)
+{
+	const struct fplinux_ui_session_message message = {
+		.type = FPLINUX_UI_SESSION_SSH_STATE,
+		.serial = serial,
+		.ssh_state = state,
+	};
+
+	deliver_reply(ui, &message);
+}
+
+static void choose_ssh_key(struct fplinux_ui *ui, const char *row,
+			   const char *path)
+{
+	struct fplinux_ui_file_picker *picker;
+
+	activate_form_row(ui, row);
+	picker = ui->picker;
+	assert(picker);
+	picker->callback(picker, FPLINUX_UI_FILE_PICKER_SELECTED, path, 0,
+			 picker->context);
+	assert(!ui->picker);
+}
+
+static void test_ssh_access(struct fplinux_ui *ui)
+{
+	struct fplinux_ui_ssh_state state = {
+		.available = true,
+		.wifi_available = true,
+	};
+	struct fplinux_ui_screen *form;
+	size_t sent = ui->sent_count;
+	size_t auth, status, address, fingerprint;
+	uint32_t serial;
+
+	open_row(ui, "Access");
+	form = current(ui, "Access");
+	assert(ui->depth == 2);
+	status = row_named(form, "Status");
+	auth = row_named(form, "Authentication");
+	address = row_named(form, "IP address");
+	fingerprint = row_named(form, "Server fingerprint");
+	serial = expect_ssh_request(ui, sent++, FPLINUX_UI_SSH_STATUS);
+	reply_ssh(ui, serial, state);
+	assert(!strcmp(form->rows[status].detail, "Disabled"));
+	assert(!strcmp(form->rows[auth].choices[0], "Password"));
+	assert(!strcmp(form->rows[auth].choices[1], "Key"));
+	assert(!strcmp(form->rows[auth].choices[2], "Key or password"));
+	form->rows[auth].value = 1;
+	form->change(ui, form, auth, form->context);
+	assert(form->rows[auth].value == 0);
+	serial = expect_ssh_request(ui, sent, FPLINUX_UI_SSH_SET_AUTH);
+	assert(ui->sent[sent++].ssh_request.auth == FPLINUX_UI_SSH_KEY);
+	state.auth = FPLINUX_UI_SSH_KEY;
+	reply_ssh(ui, serial, state);
+	assert(form->rows[auth].value == 1);
+
+	activate_form_row(ui, "Remote access");
+	serial = expect_ssh_request(ui, sent, FPLINUX_UI_SSH_SET_ENABLED);
+	assert(ui->sent[sent++].ssh_request.enabled);
+	state.enabled = true;
+	reply_ssh(ui, serial, state);
+	assert(!strcmp(form->rows[status].detail, "Credentials required"));
+	assert(!strcmp(form->rows[row_named(form, "")].detail,
+		       "Add a public key to allow SSH access."));
+	assert(form->rows[address].hidden);
+
+	choose_ssh_key(ui, "Public key", valid_public_key_path);
+	serial = expect_ssh_request(ui, sent, FPLINUX_UI_SSH_SET_KEY);
+	assert(!ui->sent[sent].ssh_request.root);
+	assert(!strcmp(
+		ui->sent[sent++].ssh_request.value,
+		"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
+	state.has_key = true;
+	state.listening = true;
+	strcpy(state.address, "192.0.2.10");
+	strcpy(state.fingerprint, "SHA256:example-fingerprint");
+	reply_ssh(ui, serial, state);
+	assert(!strcmp(form->rows[status].detail, "Available"));
+	assert(!form->rows[address].hidden);
+	assert(!strcmp(form->rows[address].detail, "192.0.2.10"));
+	assert(!form->rows[fingerprint].hidden);
+	assert(!strcmp(form->rows[fingerprint].detail,
+		       "SHA256:example-fingerprint"));
+
+	choose_ssh_key(ui, "Public key", invalid_public_key_path);
+	assert(ui->sent_count == sent);
+	assert(!strcmp(form->rows[row_named(form, "")].detail,
+		       "Choose an Ed25519 public key (.pub)"));
+	assert(!strcmp(form->rows[status].detail, "Available"));
+
+	choose_ssh_key(ui, "Public key", valid_public_key_path);
+	serial = expect_ssh_request(ui, sent++, FPLINUX_UI_SSH_SET_KEY);
+	state.request_error = EROFS;
+	reply_ssh(ui, serial, state);
+	assert(strstr(form->rows[row_named(form, "")].detail,
+		      "Access change failed"));
+	assert(!strcmp(form->rows[status].detail, "Available"));
+	assert(!strcmp(form->rows[address].detail, "192.0.2.10"));
+	state.request_error = 0;
+
+	assert(form->rows[row_named(form, "Root public key")].hidden);
+	activate_form_row(ui, "Root login");
+	serial = expect_ssh_request(ui, sent, FPLINUX_UI_SSH_SET_ROOT);
+	assert(ui->sent[sent++].ssh_request.enabled);
+	state.allow_root = true;
+	reply_ssh(ui, serial, state);
+	assert(!form->rows[row_named(form, "Root public key")].hidden);
+	choose_ssh_key(ui, "Root public key", valid_public_key_path);
+	serial = expect_ssh_request(ui, sent, FPLINUX_UI_SSH_SET_KEY);
+	assert(ui->sent[sent++].ssh_request.root);
+	state.root_has_key = true;
+	reply_ssh(ui, serial, state);
+	assert(!strcmp(form->rows[row_named(form, "Root public key")].detail,
+		       "Configured"));
+
+	state.listening = false;
+	state.address[0] = '\0';
+	reply_ssh(ui, 0, state);
+	assert(!strcmp(form->rows[status].detail, "Waiting for Wi-Fi"));
+	assert(form->rows[address].hidden && !form->rows[address].detail[0]);
+
+	state.error = EADDRINUSE;
+	reply_ssh(ui, 0, state);
+	assert(!strcmp(form->rows[status].detail, "Error"));
+	activate_form_row(ui, "Remote access");
+	serial = expect_ssh_request(ui, sent, FPLINUX_UI_SSH_SET_ENABLED);
+	assert(!ui->sent[sent++].ssh_request.enabled);
+	state.enabled = false;
+	state.error = 0;
+	reply_ssh(ui, serial, state);
+	assert(!strcmp(form->rows[status].detail, "Disabled"));
+	command(ui, FPLINUX_UI_COMMAND_BACK);
+	assert(current(ui, "Settings") && ui->depth == 1);
+}
+
+static void test_ssh_password(struct fplinux_ui *ui)
+{
+	struct fplinux_ui_ssh_state state = { .available = true };
+	struct fplinux_ui_screen *form;
+	char password[101];
+	char too_long[103];
+	size_t sent = ui->sent_count;
+	size_t field;
+	uint32_t serial;
+
+	open_row(ui, "Access");
+	serial = expect_ssh_request(ui, sent++, FPLINUX_UI_SSH_STATUS);
+	reply_ssh(ui, serial, state);
+	form = current(ui, "Access");
+	assert(form->rows[row_named(form, "Remote access")].hidden);
+	assert(!form->rows[row_named(form, "fplinux password")].hidden);
+	activate_form_row(ui, "fplinux password");
+	form = current(ui, "fplinux password");
+	field = row_named(form, "New password");
+	assert(form->rows[field].constraint & FPLINUX_UI_TEXT_PASSWORD);
+	for (size_t i = 0; i < sizeof(too_long) - 1; i += 2) {
+		too_long[i] = (char)0xc3;
+		too_long[i + 1] = (char)0xa9;
+	}
+	too_long[sizeof(too_long) - 1] = '\0';
+	assert(fplinux_ui_form_set_text(form, field, too_long));
+	command(ui, FPLINUX_UI_COMMAND_OK);
+	assert(current(ui, "fplinux password") == form &&
+	       ui->sent_count == sent);
+	assert(!strcmp(form->rows[row_named(form, "")].detail,
+		       "Enter a password of 1–100 bytes."));
+
+	set_visible(ui, false);
+	assert(current(ui, "Access") && ui->sent_count == sent);
+	set_visible(ui, true);
+	serial = expect_ssh_request(ui, sent++, FPLINUX_UI_SSH_STATUS);
+	reply_ssh(ui, serial, state);
+	activate_form_row(ui, "fplinux password");
+	form = current(ui, "fplinux password");
+	field = row_named(form, "New password");
+	assert(!*fplinux_ui_form_get_text(form, field));
+	memset(password, 'x', sizeof(password) - 1);
+	password[0] = password[99] = ' ';
+	password[100] = '\0';
+	assert(fplinux_ui_form_set_text(form, field, password));
+	command(ui, FPLINUX_UI_COMMAND_OK);
+	serial = expect_ssh_request(ui, sent, FPLINUX_UI_SSH_SET_PASSWORD);
+	assert(!ui->sent[sent].ssh_request.root);
+	assert(!strcmp(ui->sent[sent++].ssh_request.value, password));
+	form = current(ui, "Access");
+	field = row_named(form, "fplinux password");
+	assert(!strcmp(form->rows[field].detail, "Not set"));
+	state.has_password = true;
+	reply_ssh(ui, serial, state);
+	assert(!strcmp(form->rows[field].detail, "Configured"));
+}
+
 int fplinux_ui_run(struct fplinux_ui *ui)
 {
 	struct fplinux_ui_event close = { .type = FPLINUX_UI_EVENT_CLOSE };
@@ -1609,6 +1829,10 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		test_brightness_hidden(ui);
 	else if (!strcmp(scenario, "input"))
 		test_input_language(ui);
+	else if (!strcmp(scenario, "ssh-access"))
+		test_ssh_access(ui);
+	else if (!strcmp(scenario, "ssh-password"))
+		test_ssh_password(ui);
 	else if (!strcmp(scenario, "brightness-retry-current"))
 		test_brightness_save_retries_current_value(ui);
 	else if (!strcmp(scenario, "sound-speaker") ||
@@ -1839,6 +2063,66 @@ bool fplinux_ui_pop(struct fplinux_ui *ui)
 		return false;
 	free(ui->stack[--ui->depth]);
 	return true;
+}
+
+bool fplinux_ui_pop_to(struct fplinux_ui *ui, struct fplinux_ui_screen *target)
+{
+	for (size_t depth = ui->depth; depth > 0; --depth) {
+		if (ui->stack[depth - 1] != target)
+			continue;
+		while (ui->depth > depth)
+			assert(fplinux_ui_pop(ui));
+		return true;
+	}
+	return false;
+}
+
+void fplinux_ui_set_storage_handler(struct fplinux_ui *ui,
+				    fplinux_ui_storage_cb callback,
+				    void *context)
+{
+	(void)ui;
+	(void)callback;
+	(void)context;
+}
+
+struct fplinux_ui_file_picker *fplinux_ui_file_picker_open(
+	struct fplinux_ui *ui,
+	const struct fplinux_ui_file_picker_options *options,
+	fplinux_ui_file_picker_cb callback, void *context)
+{
+	struct fplinux_ui_file_picker *picker = malloc(sizeof(*picker));
+	char home[1024];
+
+	assert(picker && !ui->picker);
+	assert(options->mode == FPLINUX_UI_FILE_PICKER_FILE);
+	assert(!strcmp(options->extensions[0], "pub") &&
+	       !options->extensions[1]);
+	snprintf(home, sizeof(home), "%s/Files", getenv("HOME"));
+	assert(!strcmp(options->home, home));
+	*picker = (struct fplinux_ui_file_picker){
+		.ui = ui,
+		.callback = callback,
+		.context = context,
+	};
+	ui->picker = picker;
+	return picker;
+}
+
+void fplinux_ui_file_picker_close(struct fplinux_ui_file_picker *picker)
+{
+	if (picker) {
+		picker->ui->picker = NULL;
+		free(picker);
+	}
+}
+
+void fplinux_ui_file_picker_storage_result(
+	struct fplinux_ui_file_picker *picker,
+	const struct fplinux_volume_result *result)
+{
+	(void)picker;
+	(void)result;
 }
 
 bool fplinux_ui_replace(struct fplinux_ui *ui, struct fplinux_ui_screen *screen)
@@ -2303,6 +2587,7 @@ size_t fplinux_ui_form_append_gauge(struct fplinux_ui_screen *form,
 
 	assert((minimum == 0 || minimum == 1) && maximum == 10 && interactive);
 	form->rows[index].value = value;
+	form->rows[index].interactive = interactive;
 	return index;
 }
 
@@ -2324,12 +2609,75 @@ size_t fplinux_ui_form_append_value(struct fplinux_ui_screen *form,
 	return fplinux_ui_list_append(form, label, value);
 }
 
+bool fplinux_ui_form_set_value_text(struct fplinux_ui_screen *form, size_t item,
+				    const char *value)
+{
+	return fplinux_ui_form_set_string(form, item, value);
+}
+
+size_t fplinux_ui_form_append_choice(struct fplinux_ui_screen *form,
+				     const char *label,
+				     enum fplinux_ui_choice_kind kind,
+				     const char *const *choices, size_t count)
+{
+	size_t item = fplinux_ui_list_append(form, label, NULL);
+	struct row *row = &form->rows[item];
+
+	assert(kind == FPLINUX_UI_CHOICE_POPUP);
+	assert(count <= sizeof(row->choices) / sizeof(row->choices[0]));
+	row->interactive = true;
+	for (size_t i = 0; i < count; ++i)
+		row->choices[i] = choices[i];
+	return item;
+}
+
+size_t fplinux_ui_form_get_choice(const struct fplinux_ui_screen *form,
+				  size_t item)
+{
+	assert(item < form->count);
+	return (size_t)form->rows[item].value;
+}
+
+void fplinux_ui_form_set_choice(struct fplinux_ui_screen *form, size_t item,
+				size_t index)
+{
+	assert(item < form->count && index < 3 &&
+	       form->rows[item].choices[index]);
+	form->rows[item].value = (int)index;
+}
+
+size_t fplinux_ui_form_append_text_field(
+	struct fplinux_ui_screen *form, const char *label, const char *text,
+	size_t max_chars, enum fplinux_ui_text_constraint constraint)
+{
+	size_t item = fplinux_ui_list_append(form, label, text);
+
+	(void)max_chars;
+	form->rows[item].constraint = constraint;
+	form->rows[item].interactive = true;
+	return item;
+}
+
+const char *fplinux_ui_form_get_text(const struct fplinux_ui_screen *form,
+				     size_t item)
+{
+	assert(item < form->count);
+	return form->rows[item].detail;
+}
+
+bool fplinux_ui_form_set_text(struct fplinux_ui_screen *form, size_t item,
+			      const char *text)
+{
+	return fplinux_ui_form_set_string(form, item, text);
+}
+
 bool fplinux_ui_form_add_item_command(struct fplinux_ui_screen *form,
 				      size_t item,
 				      const struct fplinux_ui_command *command)
 {
 	assert(item < form->count);
 	form->rows[item].action = *command;
+	form->rows[item].interactive = true;
 	return true;
 }
 
@@ -2338,10 +2686,20 @@ bool fplinux_ui_form_set_hidden(struct fplinux_ui_screen *form, size_t item,
 {
 	assert(item < form->count);
 	form->rows[item].hidden = hidden;
-	if (hidden && form->focused == item) {
-		assert(item > 0);
-		form->focused = item - 1;
-	}
+	if (!hidden || form->focused != item)
+		return true;
+	form->focused = SIZE_MAX;
+	for (size_t next = item + 1; next < form->count; ++next)
+		if (form->rows[next].interactive && !form->rows[next].hidden) {
+			form->focused = next;
+			return true;
+		}
+	for (size_t previous = item; previous-- > 0;)
+		if (form->rows[previous].interactive &&
+		    !form->rows[previous].hidden) {
+			form->focused = previous;
+			break;
+		}
 	return true;
 }
 
@@ -2375,6 +2733,7 @@ size_t fplinux_ui_form_append_date(struct fplinux_ui_screen *form,
 
 	(void)mode;
 	form->rows[item].date = value;
+	form->rows[item].interactive = true;
 	return item;
 }
 
@@ -2543,6 +2902,10 @@ int main(int argc, char **argv)
 		assert(!strcmp(argv[3], "light") || !strcmp(argv[3], "dark"));
 		dark_theme = !strcmp(argv[3], "dark");
 		expected_logo = argv[4];
+	} else if (!strcmp(scenario, "ssh-access")) {
+		assert(argc == 4);
+		valid_public_key_path = argv[2];
+		invalid_public_key_path = argv[3];
 	} else {
 		assert(argc == 2);
 	}

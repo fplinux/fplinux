@@ -3,6 +3,7 @@
 #include "fplinux-ui-session-internal.h"
 #include "fplinux-utf8.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -132,6 +133,8 @@ static const char *const message_names[] = {
 	[FPLINUX_UI_SESSION_BACK_KEEP_RUNNING] = "BACK_KEEP_RUNNING",
 	[FPLINUX_UI_SESSION_BLUETOOTH_POWER] = "BLUETOOTH_POWER",
 	[FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS] = "BLUETOOTH_POWER_STATUS",
+	[FPLINUX_UI_SESSION_SSH_REQUEST] = "SSH_REQUEST",
+	[FPLINUX_UI_SESSION_SSH_STATE] = "SSH_STATE",
 };
 
 static const char *const level_names[] = {
@@ -324,6 +327,7 @@ static const char *const field_names[] = {
 	"light_effects",
 	"light_effect",
 	"wifi",
+	"ssh",
 	"bluetooth_prompt",
 	"bluetooth_power",
 };
@@ -924,6 +928,163 @@ static bool get_wifi_fields(struct json_object *object,
 	default:
 		return !wifi;
 	}
+}
+
+static bool ssh_fields_valid(const struct fplinux_ui_session_message *message)
+{
+	if (message->type == FPLINUX_UI_SESSION_SSH_REQUEST) {
+		const struct fplinux_ui_ssh_request *request =
+			&message->ssh_request;
+		bool credential = request->action ==
+					  FPLINUX_UI_SSH_SET_PASSWORD ||
+				  request->action == FPLINUX_UI_SSH_SET_KEY;
+
+		return message->serial &&
+		       (unsigned int)request->action <=
+			       FPLINUX_UI_SSH_SET_ROOT &&
+		       (unsigned int)request->auth <= FPLINUX_UI_SSH_EITHER &&
+		       !!request->value[0] == credential &&
+		       (!request->root || credential) &&
+		       wifi_text_valid(request->value,
+				       sizeof(request->value)) &&
+		       (request->action != FPLINUX_UI_SSH_SET_PASSWORD ||
+			strlen(request->value) < FPLINUX_UI_SSH_PASSWORD_BYTES);
+	}
+	if (message->type == FPLINUX_UI_SESSION_SSH_STATE) {
+		const struct fplinux_ui_ssh_state *state = &message->ssh_state;
+		struct in_addr address;
+
+		return (unsigned int)state->auth <= FPLINUX_UI_SSH_EITHER &&
+		       state->error >= 0 && state->request_error >= 0 &&
+		       (!state->request_error || message->serial) &&
+		       wifi_text_valid(state->address,
+				       sizeof(state->address)) &&
+		       wifi_text_valid(state->fingerprint,
+				       sizeof(state->fingerprint)) &&
+		       (state->listening ?
+				state->available && state->wifi_available &&
+					state->enabled &&
+					inet_pton(AF_INET, state->address,
+						  &address) == 1 :
+				!state->address[0]);
+	}
+	return true;
+}
+
+static void add_ssh_fields(struct json_object *object,
+			   const struct fplinux_ui_session_message *message)
+{
+	struct json_object *ssh;
+
+	if (message->type != FPLINUX_UI_SESSION_SSH_REQUEST &&
+	    message->type != FPLINUX_UI_SESSION_SSH_STATE)
+		return;
+	ssh = json_object_new_object();
+	json_object_object_add(object, "ssh", ssh);
+	if (message->serial)
+		json_object_object_add(object, "serial",
+				       json_object_new_int64(message->serial));
+	if (message->type == FPLINUX_UI_SESSION_SSH_REQUEST) {
+		const struct fplinux_ui_ssh_request *request =
+			&message->ssh_request;
+
+		json_object_object_add(ssh, "action",
+				       json_object_new_int(request->action));
+		json_object_object_add(ssh, "auth",
+				       json_object_new_int(request->auth));
+		json_object_object_add(
+			ssh, "enabled",
+			json_object_new_boolean(request->enabled));
+		json_object_object_add(ssh, "root",
+				       json_object_new_boolean(request->root));
+		add_string(ssh, "value", request->value);
+	} else {
+		const struct fplinux_ui_ssh_state *state = &message->ssh_state;
+
+		json_object_object_add(ssh, "auth",
+				       json_object_new_int(state->auth));
+		json_object_object_add(ssh, "error",
+				       json_object_new_int(state->error));
+		if (state->request_error)
+			json_object_object_add(
+				ssh, "request_error",
+				json_object_new_int(state->request_error));
+		json_object_object_add(
+			ssh, "available",
+			json_object_new_boolean(state->available));
+		json_object_object_add(
+			ssh, "wifi_available",
+			json_object_new_boolean(state->wifi_available));
+		json_object_object_add(ssh, "enabled",
+				       json_object_new_boolean(state->enabled));
+		json_object_object_add(
+			ssh, "listening",
+			json_object_new_boolean(state->listening));
+		json_object_object_add(
+			ssh, "allow_root",
+			json_object_new_boolean(state->allow_root));
+		json_object_object_add(
+			ssh, "has_password",
+			json_object_new_boolean(state->has_password));
+		json_object_object_add(ssh, "has_key",
+				       json_object_new_boolean(state->has_key));
+		json_object_object_add(
+			ssh, "root_has_password",
+			json_object_new_boolean(state->root_has_password));
+		json_object_object_add(
+			ssh, "root_has_key",
+			json_object_new_boolean(state->root_has_key));
+		add_string(ssh, "address", state->address);
+		add_string(ssh, "fingerprint", state->fingerprint);
+	}
+}
+
+static bool get_ssh_fields(struct json_object *object,
+			   struct fplinux_ui_session_message *message)
+{
+	struct json_object *ssh = NULL;
+	int action = -1;
+	int auth = -1;
+
+	json_object_object_get_ex(object, "ssh", &ssh);
+	if (message->type != FPLINUX_UI_SESSION_SSH_REQUEST &&
+	    message->type != FPLINUX_UI_SESSION_SSH_STATE)
+		return !ssh;
+	if (!json_object_is_type(ssh, json_type_object) ||
+	    !get_int(ssh, "auth", &auth) ||
+	    (unsigned int)auth > FPLINUX_UI_SSH_EITHER)
+		return false;
+	if (message->type == FPLINUX_UI_SESSION_SSH_REQUEST) {
+		struct fplinux_ui_ssh_request *request = &message->ssh_request;
+
+		if (!get_int(ssh, "action", &action) ||
+		    (unsigned int)action > FPLINUX_UI_SSH_SET_ROOT)
+			return false;
+		request->action = action;
+		request->auth = auth;
+		return get_bool(ssh, "enabled", &request->enabled) &&
+		       get_bool(ssh, "root", &request->root) &&
+		       get_string(ssh, "value", request->value,
+				  sizeof(request->value));
+	}
+	struct fplinux_ui_ssh_state *state = &message->ssh_state;
+
+	state->auth = auth;
+	return get_int(ssh, "error", &state->error) &&
+	       get_int(ssh, "request_error", &state->request_error) &&
+	       get_bool(ssh, "available", &state->available) &&
+	       get_bool(ssh, "wifi_available", &state->wifi_available) &&
+	       get_bool(ssh, "enabled", &state->enabled) &&
+	       get_bool(ssh, "listening", &state->listening) &&
+	       get_bool(ssh, "allow_root", &state->allow_root) &&
+	       get_bool(ssh, "has_password", &state->has_password) &&
+	       get_bool(ssh, "has_key", &state->has_key) &&
+	       get_bool(ssh, "root_has_password", &state->root_has_password) &&
+	       get_bool(ssh, "root_has_key", &state->root_has_key) &&
+	       get_string(ssh, "address", state->address,
+			  sizeof(state->address)) &&
+	       get_string(ssh, "fingerprint", state->fingerprint,
+			  sizeof(state->fingerprint));
 }
 
 static bool
@@ -2595,7 +2756,7 @@ bool fplinux_ui_session_send(int fd,
 	    !storage_result_valid(message) || !document_fields_valid(message) ||
 	    !volume_fields_valid(message) || !system_levels_valid(message) ||
 	    !light_fields_valid(message) || !wifi_fields_valid(message) ||
-	    !bluetooth_fields_valid(message) ||
+	    !ssh_fields_valid(message) || !bluetooth_fields_valid(message) ||
 	    !setting_fields_valid(message) ||
 	    (launcher &&
 	     (message->name[0] || message->value[0] ||
@@ -2668,6 +2829,7 @@ bool fplinux_ui_session_send(int fd,
 	}
 	add_string(object, "type", message_names[message->type]);
 	add_wifi_fields(object, message);
+	add_ssh_fields(object, message);
 	add_bluetooth_prompt(object, &message->bluetooth_prompt);
 	if (message->type == FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS)
 		add_bluetooth_power(object, message);
@@ -3139,6 +3301,9 @@ int fplinux_ui_session_receive(int fd,
 	if (valid)
 		valid = get_wifi_fields(object, message) &&
 			wifi_fields_valid(message);
+	if (valid)
+		valid = get_ssh_fields(object, message) &&
+			ssh_fields_valid(message);
 	if (valid)
 		valid = get_bluetooth_prompt(object, message) &&
 			get_bluetooth_power(object, message) &&

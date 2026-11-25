@@ -3164,6 +3164,77 @@ clear:
 	explicit_bzero(request.key, sizeof(request.key));
 }
 
+static void ssh_publish(struct fplinux_session *session,
+			struct process *process, uint32_t serial, int error)
+{
+	struct fplinux_ui_session_message message = {
+		.type = FPLINUX_UI_SESSION_SSH_STATE,
+		.serial = serial,
+	};
+
+	if (!process || process->control_fd < 0)
+		return;
+	fplinux_session_wireless_ssh_state(session->wireless,
+					   &message.ssh_state);
+	message.ssh_state.request_error = error;
+	fplinux_ui_session_send(process->control_fd, &message);
+}
+
+static void ssh_request(struct fplinux_session *session,
+			struct process *process,
+			const struct fplinux_ui_session_message *message)
+{
+	struct setting_request *pending = &session->ssh_request;
+	uint32_t ticket = session->ssh_ticket + 1;
+	int error;
+
+	if (message->ssh_request.action != FPLINUX_UI_SSH_STATUS &&
+	    (process != session->app || !app_in_foreground(session) ||
+	     launcher_on_top(session) || session->power.locked)) {
+		ssh_publish(session, process, message->serial, EACCES);
+		return;
+	}
+	if (pending->pending) {
+		ssh_publish(session, process, message->serial, EBUSY);
+		return;
+	}
+	if (!ticket)
+		++ticket;
+	error = fplinux_session_wireless_ssh_request(
+		session->wireless, &message->ssh_request, ticket);
+	if (error) {
+		ssh_publish(session, process, message->serial, error);
+		return;
+	}
+	session->ssh_ticket = ticket;
+	*pending = (struct setting_request){
+		.pid = process->policy.pid,
+		.token = process->policy.token,
+		.serial = message->serial,
+		.pending = true,
+	};
+}
+
+static void dispatch_ssh(struct fplinux_session *session,
+			 struct process *settings)
+{
+	struct setting_request *pending = &session->ssh_request;
+	uint32_t ticket;
+	int error;
+
+	if (fplinux_session_wireless_take_ssh_result(session->wireless, &ticket,
+						     &error) &&
+	    pending->pending && ticket == session->ssh_ticket) {
+		pending->pending = false;
+		if (settings && settings->policy.pid == pending->pid &&
+		    settings->policy.token == pending->token) {
+			ssh_publish(session, settings, pending->serial, error);
+			return;
+		}
+	}
+	ssh_publish(session, settings, 0, 0);
+}
+
 static void dispatch_wireless(struct fplinux_session *session)
 {
 	struct fplinux_ui_session_message message = {
@@ -3182,6 +3253,7 @@ static void dispatch_wireless(struct fplinux_session *session)
 	int error;
 
 	fplinux_session_wireless_dispatch(session->wireless);
+	dispatch_ssh(session, settings);
 	session->wireless_initialized = true;
 	state = fplinux_session_wireless_state(session->wireless);
 	has_wifi_result = fplinux_session_wireless_take_wifi_result(
@@ -4202,6 +4274,11 @@ static bool receive_message(struct fplinux_session *session, struct peer *peer,
 			return false;
 		wifi_request(session, process, message);
 		break;
+	case FPLINUX_UI_SESSION_SSH_REQUEST:
+		if (strcmp(process->policy.app_id, FPLINUX_SESSION_SETTINGS))
+			return false;
+		ssh_request(session, process, message);
+		break;
 	case FPLINUX_UI_SESSION_BLUETOOTH_POWER:
 		if (process != &session->launcher &&
 		    strcmp(process->policy.app_id, FPLINUX_SESSION_SETTINGS))
@@ -4257,6 +4334,8 @@ static bool receive_message(struct fplinux_session *session, struct peer *peer,
 			bluetooth_power_reply(
 				process, session->bluetooth_power_status, 0);
 		}
+		if (!strcmp(process->policy.app_id, FPLINUX_SESSION_SETTINGS))
+			ssh_publish(session, process, 0, 0);
 		break;
 	case FPLINUX_UI_SESSION_LAUNCH:
 		if (process != &session->launcher)
@@ -5372,6 +5451,11 @@ void fplinux_session_dispatch(struct fplinux_session *session)
 				explicit_bzero(
 					message.wifi_request.key,
 					sizeof(message.wifi_request.key));
+			if (result > 0 &&
+			    message.type == FPLINUX_UI_SESSION_SSH_REQUEST)
+				explicit_bzero(
+					message.ssh_request.value,
+					sizeof(message.ssh_request.value));
 			/* receive() owns ancillary fds until this borrowed callback ends. */
 			if (result > 0 && message.has_frame)
 				close(message.frame_fd);

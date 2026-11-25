@@ -305,6 +305,33 @@ bool fplinux_session_wireless_take_wifi_result(
 	return true;
 }
 
+void fplinux_session_wireless_ssh_state(
+	struct fplinux_session_wireless *wireless,
+	struct fplinux_ui_ssh_state *state)
+{
+	(void)wireless;
+	*state = (struct fplinux_ui_ssh_state){ 0 };
+}
+
+int fplinux_session_wireless_ssh_request(
+	struct fplinux_session_wireless *wireless,
+	const struct fplinux_ui_ssh_request *request, uint32_t ticket)
+{
+	(void)wireless;
+	(void)request;
+	(void)ticket;
+	return ENODEV;
+}
+
+bool fplinux_session_wireless_take_ssh_result(
+	struct fplinux_session_wireless *wireless, uint32_t *ticket, int *error)
+{
+	(void)wireless;
+	(void)ticket;
+	(void)error;
+	return false;
+}
+
 /* These wraps replace the privileged clock boundary, never the session code. */
 int __wrap_clock_settime(clockid_t clock, const struct timespec *value)
 {

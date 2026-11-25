@@ -378,6 +378,8 @@ struct fplinux_session {
 	struct setting_request wireless_request;
 	struct setting_request wifi_request;
 	uint32_t wifi_ticket;
+	struct setting_request ssh_request;
+	uint32_t ssh_ticket;
 	struct fplinux_ui_wifi_network wifi_notice;
 	uint64_t wifi_notice_deadline_ms;
 	struct fplinux_session_bluetooth_power *bluetooth_power;

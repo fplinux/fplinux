@@ -203,6 +203,8 @@ def test_installed_card_ssh_reuses_the_host_key_and_requires_the_installed_clien
         "/etc/fplinux/card-access/host-key",
         "-D",
         "/run/fplinux-ssh",
+        "-l",
+        "usb0",
         "-p",
         "172.19.45.6:22",
         "-s",

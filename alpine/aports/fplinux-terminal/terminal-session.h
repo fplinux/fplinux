@@ -25,6 +25,9 @@ short fplinux_terminal_session_events(
 	const struct fplinux_terminal_session *session);
 bool fplinux_terminal_session_can_input(
 	const struct fplinux_terminal_session *session);
+/* The pending character visible under the current PTY input mode. */
+uint32_t fplinux_terminal_session_preedit(
+	const struct fplinux_terminal_session *session);
 /* Bounded output draining preserves UI responsiveness and queued input. */
 bool fplinux_terminal_session_dispatch(struct fplinux_terminal_session *session,
 				       short events);

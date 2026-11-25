@@ -126,6 +126,8 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
             str(ROOT / "lib/fplinux/fplinux-utf8.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-desktop-entry.c"),
             str(settings / "settings-core.c"),
+            str(settings / "settings-ssh.c"),
+            str(ROOT / "lib/fplinux/fplinux-files-browse.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-system-info.c"),
             str(ROOT / "lib/fplinux/fplinux-multitap.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-cli.c"),

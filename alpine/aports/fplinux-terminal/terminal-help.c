@@ -35,8 +35,9 @@ static const struct help_section sections[] = {
 	},
 	{
 		N_("Exit"),
-		N_("Options > Exit closes the terminal and its shell and returns to the app list. Save files first.\n"
-		   "The red key returns to Home and keeps the shell running. Reopen it from Tasks. Quit in Tasks stops its programs.\n"
+		N_("Run doas -s to open a root shell. Type exit to return to your shell.\n"
+		   "Options > Exit closes Terminal and returns to the app list. Quit in Tasks also closes Terminal. Closing the PTY sends SIGHUP. A privileged job can keep running if it survives the signal. Save files first.\n"
+		   "The red key returns to Home and keeps the shell running. Reopen it from Tasks.\n"
 		   "A successful shell exit closes Terminal. After an unsuccessful exit, read the final output or Scrollback, then choose Close."),
 	},
 };

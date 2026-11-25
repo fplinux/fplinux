@@ -140,12 +140,14 @@ void __wrap_fplinux_terminal_pty_close(struct fplinux_terminal_pty *pty)
 void __real_fplinux_terminal_render(struct fplinux_terminal *terminal,
 				    const struct fplinux_terminal_grid *grid,
 				    lv_layer_t *layer, const lv_area_t *bounds,
-				    lv_color_t accent, lv_color_t accent_text);
+				    lv_color_t accent, lv_color_t accent_text,
+				    uint32_t preedit);
 
 void __wrap_fplinux_terminal_render(struct fplinux_terminal *terminal,
 				    const struct fplinux_terminal_grid *grid,
 				    lv_layer_t *layer, const lv_area_t *bounds,
-				    lv_color_t accent, lv_color_t accent_text)
+				    lv_color_t accent, lv_color_t accent_text,
+				    uint32_t preedit)
 {
 	const struct tsm_screen_cell *cells =
 		tsm_screen_draw2(terminal->screen);
@@ -170,8 +172,7 @@ void __wrap_fplinux_terminal_render(struct fplinux_terminal *terminal,
 		tsm_screen_get_cursor_y(terminal->screen);
 	terminal_observation.terminal_flags =
 		tsm_screen_get_flags(terminal->screen);
-	terminal_observation.terminal_preedit =
-		fplinux_terminal_preedit(terminal);
+	terminal_observation.terminal_preedit = preedit;
 	terminal_observation.terminal_first_character = cells[0].ch;
 	terminal_observation.terminal_first_background =
 		(uint32_t)cells[0].bg.r << 16 | (uint32_t)cells[0].bg.g << 8 |
@@ -179,7 +180,7 @@ void __wrap_fplinux_terminal_render(struct fplinux_terminal *terminal,
 	terminal_observation.terminal_edge_character = cells[count - 1].ch;
 	terminal_observation.terminal_cursor_visible = terminal->cursor_visible;
 	__real_fplinux_terminal_render(terminal, grid, layer, bounds, accent,
-				       accent_text);
+				       accent_text, preedit);
 }
 
 char *__real_libintl_bindtextdomain(const char *domain, const char *directory);

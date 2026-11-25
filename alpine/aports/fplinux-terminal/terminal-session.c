@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <poll.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 
 #define FPLINUX_TERMINAL_READ_BUDGET_BYTES 65536U
@@ -56,6 +57,23 @@ bool fplinux_terminal_session_can_input(
 	       !session->output_closed &&
 	       session->terminal->output_size <
 		       FPLINUX_TERMINAL_OUTPUT_BYTES / 2;
+}
+
+uint32_t
+fplinux_terminal_session_preedit(const struct fplinux_terminal_session *session)
+{
+	struct termios settings;
+	uint32_t candidate;
+
+	if (session->terminal->history)
+		return 0;
+	candidate = fplinux_terminal_preedit(session->terminal);
+	if (!candidate || tcgetattr(session->pty->fd, &settings) < 0)
+		return 0;
+	/* Readline handles echo itself in noncanonical mode. */
+	if ((settings.c_lflag & (ICANON | ECHO)) == ICANON)
+		return 0;
+	return candidate;
 }
 
 static bool flush_input(struct fplinux_terminal_session *session)

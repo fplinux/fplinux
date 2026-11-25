@@ -7,6 +7,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/capability.h>
 #include <linux/input-event-codes.h>
 #include <poll.h>
 #include <signal.h>
@@ -26,6 +27,7 @@ struct job_set {
 	pid_t shell;
 	pid_t supervisor;
 	pid_t pids[3];
+	pid_t foreign_pid;
 };
 
 static struct {
@@ -191,9 +193,11 @@ static pid_t read_pid(const char *path)
 	return (pid_t)value;
 }
 
-static void start_jobs(struct fplinux_terminal_session *session);
+static void start_jobs(struct fplinux_terminal_session *session,
+		       bool foreign_job);
 
-static struct job_set wait_for_jobs(struct fplinux_terminal_session *session)
+static struct job_set wait_for_jobs(struct fplinux_terminal_session *session,
+				    bool foreign_job)
 {
 	const char *const paths[] = {
 		"foreground.pid",
@@ -210,7 +214,7 @@ static struct job_set wait_for_jobs(struct fplinux_terminal_session *session)
 	size_t index;
 	size_t other;
 
-	start_jobs(session);
+	start_jobs(session, foreign_job);
 	deadline = now_ms() + 5000;
 	for (;;) {
 		for (index = 0; index < 3; ++index) {
@@ -218,7 +222,10 @@ static struct job_set wait_for_jobs(struct fplinux_terminal_session *session)
 			if (jobs.pids[index] <= 0)
 				break;
 		}
-		if (index == 3 && tcgetpgrp(pty->fd) == getpgid(jobs.pids[0]))
+		if (foreign_job)
+			jobs.foreign_pid = read_pid("foreign.pid");
+		if (index == 3 && tcgetpgrp(pty->fd) == getpgid(jobs.pids[0]) &&
+		    (!foreign_job || jobs.foreign_pid > 0))
 			break;
 		assert(now_ms() < deadline);
 		dispatch(session);
@@ -232,6 +239,8 @@ static struct job_set wait_for_jobs(struct fplinux_terminal_session *session)
 			assert(getpgid(jobs.pids[index]) !=
 			       getpgid(jobs.pids[other]));
 	}
+	if (foreign_job)
+		assert(getsid(jobs.foreign_pid) == jobs.shell);
 	capture.fd = -1;
 	return jobs;
 }
@@ -248,9 +257,21 @@ static void assert_jobs_absent(const struct job_set *jobs)
 	assert(kill(jobs->shell, 0) < 0 && errno == ESRCH);
 }
 
-static void jobs(struct fplinux_terminal_session *session)
+static void reap_foreign_job(const struct job_set *jobs)
 {
-	struct job_set children = wait_for_jobs(session);
+	int status;
+
+	if (jobs->foreign_pid <= 0)
+		return;
+	assert(getsid(jobs->foreign_pid) == jobs->shell);
+	assert(!kill(jobs->foreign_pid, SIGKILL));
+	assert(waitpid(jobs->foreign_pid, &status, 0) == jobs->foreign_pid);
+	assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+}
+
+static void jobs(struct fplinux_terminal_session *session, bool foreign_job)
+{
+	struct job_set children = wait_for_jobs(session, foreign_job);
 	int status;
 
 	fplinux_terminal_pty_close(session->pty);
@@ -258,9 +279,11 @@ static void jobs(struct fplinux_terminal_session *session)
 	errno = 0;
 	assert(waitpid(children.supervisor, &status, WNOHANG) < 0 &&
 	       errno == ECHILD);
+	reap_foreign_job(&children);
 }
 
-static void run_owner(int report_fd, const char *startup, pid_t observer)
+static void run_owner(int report_fd, const char *startup, pid_t observer,
+		      bool foreign_job)
 {
 	struct fplinux_terminal terminal;
 	struct fplinux_terminal_pty pty;
@@ -276,7 +299,7 @@ static void run_owner(int report_fd, const char *startup, pid_t observer)
 					 "/bin/bash", startup));
 	save_pids(&pty);
 	fplinux_terminal_session_init(&session, &terminal, &pty);
-	children = wait_for_jobs(&session);
+	children = wait_for_jobs(&session, foreign_job);
 	assert(write(report_fd, &children, sizeof(children)) ==
 	       sizeof(children));
 	assert(!close(report_fd));
@@ -284,7 +307,7 @@ static void run_owner(int report_fd, const char *startup, pid_t observer)
 		pause();
 }
 
-static void owner_death(const char *startup)
+static void owner_death(const char *startup, bool foreign_job)
 {
 	const struct timespec retry = { .tv_nsec = 10000000L };
 	struct job_set children;
@@ -305,7 +328,7 @@ static void owner_death(const char *startup)
 	assert(owner >= 0);
 	if (!owner) {
 		close(report[0]);
-		run_owner(report[1], startup, observer);
+		run_owner(report[1], startup, observer, foreign_job);
 		_exit(99);
 	}
 	assert(!close(report[1]));
@@ -338,6 +361,7 @@ static void owner_death(const char *startup)
 	assert_jobs_absent(&children);
 	errno = 0;
 	assert(kill(children.supervisor, 0) < 0 && errno == ESRCH);
+	reap_foreign_job(&children);
 }
 
 static void wait_for_raw(struct fplinux_terminal_session *session,
@@ -388,13 +412,18 @@ static void enter(struct fplinux_terminal *terminal)
 	fplinux_terminal_run(terminal, FPLINUX_TERMINAL_COMMAND_ENTER);
 }
 
-static void start_jobs(struct fplinux_terminal_session *session)
+static void start_jobs(struct fplinux_terminal_session *session,
+		       bool foreign_job)
 {
 	capture.fd = session->pty->fd;
 	capture.used = 0;
 	capture.bytes[0] = '\0';
 	/* Startup-file commands run before Bash's interactive job control. */
 	wait_for_prompt(session);
+	if (foreign_job)
+		type_text(session->terminal,
+			  "\"$TERMINAL_TEST_CHILD\" foreign-job foreign.pid "
+			  "& disown; ");
 	type_text(session->terminal,
 		  "\"$TERMINAL_TEST_CHILD\" job disowned.pid & disown; "
 		  "\"$TERMINAL_TEST_CHILD\" job background.pid & "
@@ -406,6 +435,40 @@ static void press(struct fplinux_terminal *terminal, unsigned int code)
 {
 	fplinux_terminal_phone(terminal, code, true, 0);
 	fplinux_terminal_phone(terminal, code, false, 1);
+}
+
+static void password_preedit(struct fplinux_terminal_session *session)
+{
+	struct fplinux_terminal *terminal = session->terminal;
+	struct termios mode;
+
+	capture.fd = session->pty->fd;
+	wait_for_prompt(session);
+	assert(!tcgetattr(capture.fd, &mode));
+	assert(!(mode.c_lflag & (ICANON | ECHO)));
+	press(terminal, KEY_NUMERIC_2);
+	assert(fplinux_terminal_session_preedit(session) == 'a');
+	assert(fplinux_terminal_run(terminal, FPLINUX_TERMINAL_COMMAND_CLEAR));
+
+	type_text(terminal, "IFS= read -rs -p 'PASS''WORD:' secret; "
+			    "[[ $secret == a ]] && printf '\\nPASS-OK\\n'");
+	enter(terminal);
+	wait_for_raw(session, "PASSWORD:");
+	assert(!tcgetattr(capture.fd, &mode));
+	assert((mode.c_lflag & (ICANON | ECHO)) == ICANON);
+	press(terminal, KEY_NUMERIC_2);
+	assert(fplinux_terminal_session_preedit(session) == 0);
+	enter(terminal);
+	wait_for_raw(session, "\r\nPASS-OK\r\n");
+	assert(strstr(transcript, "PASSWORD:\r\nPASS-OK\r\n"));
+	wait_for_prompt(session);
+	press(terminal, KEY_NUMERIC_2);
+	assert(fplinux_terminal_session_preedit(session) == 'a');
+	assert(fplinux_terminal_run(terminal, FPLINUX_TERMINAL_COMMAND_CLEAR));
+	type_text(terminal, "exit");
+	enter(terminal);
+	finish(session);
+	assert(fplinux_terminal_session_result(session) == 0);
 }
 
 static void bash_readline(struct fplinux_terminal_session *session)
@@ -521,13 +584,19 @@ int main(int argc, char **argv)
 	struct fplinux_terminal_session session;
 	char startup[4096];
 	const char *shell;
+	bool foreign_job;
+	bool owner_died;
 	bool is_jobs;
 	bool is_bash;
 	int result;
 
 	assert(argc == 5);
-	is_jobs = !strcmp(argv[1], "jobs") || !strcmp(argv[1], "owner-death");
+	foreign_job = !strncmp(argv[1], "foreign-job-", 12);
+	owner_died = !strcmp(argv[1], "owner-death") ||
+		     !strcmp(argv[1], "foreign-job-owner-death");
+	is_jobs = !strcmp(argv[1], "jobs") || owner_died || foreign_job;
 	is_bash = !strcmp(argv[1], "bash-readline") ||
+		  !strcmp(argv[1], "password-preedit") ||
 		  !strcmp(argv[1], "bash-history-failure");
 	shell = is_jobs || is_bash ? "/bin/bash" : argv[2];
 	if (is_jobs) {
@@ -541,8 +610,14 @@ int main(int argc, char **argv)
 		assert(strlen(argv[1]) < sizeof(startup));
 		strcpy(startup, argv[1]);
 	}
-	if (!strcmp(argv[1], "owner-death")) {
-		owner_death(startup);
+	if (foreign_job) {
+		/* The guardian loses CAP_KILL on exec. The harness can reap its survivor. */
+		assert(!prctl(PR_CAPBSET_DROP, CAP_KILL, 0, 0, 0));
+		if (!owner_died)
+			assert(!prctl(PR_SET_CHILD_SUBREAPER, 1));
+	}
+	if (owner_died) {
+		owner_death(startup, foreign_job);
 		return 0;
 	}
 	assert(fplinux_terminal_init(&terminal, is_bash ? 21 : SCREEN_COLUMNS,
@@ -555,11 +630,14 @@ int main(int argc, char **argv)
 	if (!strcmp(argv[1], "bash-history-failure")) {
 		bash_history_failure(&session);
 		result = 0;
+	} else if (!strcmp(argv[1], "password-preedit")) {
+		password_preedit(&session);
+		result = 0;
 	} else if (is_bash) {
 		bash_readline(&session);
 		result = 0;
 	} else if (is_jobs) {
-		jobs(&session);
+		jobs(&session, foreign_job);
 		result = 0;
 	} else if (!strcmp(argv[1], "backpressure")) {
 		backpressure(&session);

@@ -13,6 +13,28 @@ ensure_group() {
 	fi
 }
 
+share_card_shadow() (
+	shadow_store=/var/lib/fplinux/shadow
+	if [ -L /etc/shadow ] && [ "$(readlink /etc/shadow)" = "$shadow_store" ]; then
+		return
+	fi
+	umask 077
+	shadow_file=$(mktemp "$shadow_store.XXXXXXXX")
+	shadow_link=
+	trap 'rm -f -- "${shadow_file:?}"; [ -z "$shadow_link" ] || rm -f -- "${shadow_link:?}"' EXIT
+	if [ -f "$shadow_store" ]; then
+		# Preserve the shared records and add new accounts from the selected slot.
+		awk -F: '!seen[$1]++' "$shadow_store" /etc/shadow
+	else
+		cat /etc/shadow
+	fi >"$shadow_file"
+	chown 0:0 "$shadow_file"
+	mv -T "$shadow_file" "$shadow_store"
+	shadow_link=$(mktemp /etc/.shadow.XXXXXXXX)
+	ln -sfT "$shadow_store" "$shadow_link"
+	mv -T "$shadow_link" /etc/shadow
+)
+
 # Both system-card slots use the same numeric ownership for the shared home.
 ensure_group render 101
 ensure_group fplinux 102
@@ -42,4 +64,12 @@ if [ -x /usr/bin/dbus-daemon ]; then
 		printf 'fplinux-accounts: messagebus needs a non-root system account\n' >&2
 		exit 1
 	fi
+fi
+
+# Build and package installation can create the slot's accounts before it boots.
+if [ -r /proc/self/mountinfo ] && awk '
+	$4 == "/data/var/lib/fplinux" && $5 == "/var/lib/fplinux" { shared = 1 }
+	END { exit !shared }
+' /proc/self/mountinfo; then
+	share_card_shadow
 fi

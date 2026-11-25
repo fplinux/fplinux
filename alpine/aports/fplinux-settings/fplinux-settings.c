@@ -5,6 +5,7 @@
 #include "fplinux-system-info.h"
 #include "settings-core.h"
 #include "settings-bluetooth.h"
+#include "settings-ssh.h"
 #include "settings-wifi.h"
 #include "fplinux-cli.h"
 
@@ -23,6 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/prctl.h>
 #include <sys/utsname.h>
 #include <time.h>
 
@@ -56,6 +58,7 @@ enum root_row {
 	ROOT_TIME_LANGUAGE,
 	ROOT_INPUT,
 	ROOT_ABOUT,
+	ROOT_SSH,
 	ROOT_COUNT,
 };
 
@@ -252,6 +255,7 @@ struct settings_app {
 	bool bluetooth_row;
 	struct fplinux_settings_wifi *wifi;
 	bool wifi_row;
+	struct fplinux_settings_ssh *ssh;
 
 	/* Date and time: an item follows the clock until the user edits it. */
 	size_t date_item;
@@ -1619,6 +1623,8 @@ static bool root_has_row(const struct settings_app *app, enum root_row row)
 		return app->bluetooth_row;
 	if (row == ROOT_WIFI)
 		return app->wifi_row;
+	if (row == ROOT_SSH)
+		return app->ssh != NULL;
 	return true;
 }
 
@@ -1844,6 +1850,9 @@ static void root_command(struct fplinux_ui *ui, struct fplinux_ui_screen *list,
 	case ROOT_WIFI:
 		fplinux_settings_wifi_show(app->wifi);
 		break;
+	case ROOT_SSH:
+		fplinux_settings_ssh_show(app->ssh);
+		break;
 	case ROOT_DISPLAY:
 		open_display(app, DISPLAY_BRIGHTNESS);
 		break;
@@ -1921,6 +1930,8 @@ static struct fplinux_ui_screen *create_root(struct settings_app *app)
 						 sizeof(value)) ?
 			value :
 			NULL);
+	if (app->ssh)
+		fplinux_ui_list_append(list, _("Access"), NULL);
 	set_glyph(app, list, root_index(app, ROOT_DISPLAY), "display");
 	set_glyph(app, list, root_index(app, ROOT_SOUND), "volume");
 	if (app->bluetooth_row)
@@ -1931,6 +1942,8 @@ static struct fplinux_ui_screen *create_root(struct settings_app *app)
 	set_glyph(app, list, root_index(app, ROOT_TIME_LANGUAGE), "date-time");
 	set_glyph(app, list, root_index(app, ROOT_INPUT), "keyboard");
 	set_glyph(app, list, root_index(app, ROOT_ABOUT), "about");
+	if (app->ssh)
+		set_glyph(app, list, root_index(app, ROOT_SSH), "lock");
 	return list;
 }
 
@@ -1946,6 +1959,7 @@ static void return_root(struct settings_app *app)
 	fplinux_settings_wifi_reset(app->wifi);
 	if (app->bluetooth_view)
 		fplinux_settings_bluetooth_reset(app->bluetooth_view);
+	fplinux_settings_ssh_reset(app->ssh);
 	end_preview(app);
 	end_volume_preview(app);
 	for (size_t index = 0; index < ARRAY_SIZE(children); ++index)
@@ -1986,6 +2000,7 @@ static void rebuild(struct settings_app *app)
 	bool bluetooth = app->bluetooth_view &&
 			 fplinux_settings_bluetooth_shown(app->bluetooth_view);
 	bool wifi = fplinux_settings_wifi_shown(app->wifi);
+	bool ssh = fplinux_settings_ssh_shown(app->ssh);
 	bool notice = app->notice_open;
 	bool root_requested = app->root_requested;
 	enum root_row focus =
@@ -2018,6 +2033,8 @@ static void rebuild(struct settings_app *app)
 		open_bluetooth(app);
 	else if (!root_requested && wifi)
 		fplinux_settings_wifi_show(app->wifi);
+	else if (!root_requested && ssh)
+		fplinux_settings_ssh_show(app->ssh);
 	if (notice)
 		show_notice(app);
 }
@@ -2353,6 +2370,8 @@ static void handle_event(struct fplinux_ui *ui,
 			receive_wifi(app, message);
 			break;
 		}
+		if (message->type == FPLINUX_UI_SESSION_SSH_STATE)
+			break;
 		if (kind == FPLINUX_UI_SETTING_NONE)
 			break;
 		if (kind == FPLINUX_UI_SETTING_BLUETOOTH_RECEIVE) {
@@ -2480,6 +2499,7 @@ static void handle_event(struct fplinux_ui *ui,
 	}
 	if (app->bluetooth_view)
 		fplinux_settings_bluetooth_event(app->bluetooth_view, event);
+	fplinux_settings_ssh_event(app->ssh, event);
 }
 
 static void close_bluetooth(struct settings_app *app)
@@ -2506,11 +2526,14 @@ int main(int argc, char **argv)
 		.auto_lock = FPLINUX_SETTINGS_AUTO_LOCK_COUNT,
 	};
 	struct fplinux_ui_screen *root;
+	bool password_protected;
 	int result;
 
 	result = fplinux_cli_parse(&cli, argc, argv);
 	if (result != FPLINUX_CLI_READY)
 		return result;
+	/* Applications sharing our UID must not be able to inspect passwords. */
+	password_protected = prctl(PR_SET_DUMPABLE, 0L, 0L, 0L, 0L) == 0;
 	app.ui = fplinux_ui_open(APP_ID, handle_event, &app);
 	if (!app.ui) {
 		perror("fplinux-settings: open UI");
@@ -2542,10 +2565,12 @@ int main(int argc, char **argv)
 		}
 		fplinux_bluez_adapter_connect(app.bluetooth);
 	}
+	app.ssh = fplinux_settings_ssh_new(app.ui, password_protected);
 	root = create_root(&app);
 	if (!root) {
 		lv_timer_delete(app.clock_timer);
 		close_bluetooth(&app);
+		fplinux_settings_ssh_free(app.ssh);
 		fplinux_ui_close(app.ui);
 		return 1;
 	}
@@ -2560,6 +2585,7 @@ int main(int argc, char **argv)
 	lv_timer_delete(app.clock_timer);
 	close_bluetooth(&app);
 	fplinux_settings_wifi_free(app.wifi);
+	fplinux_settings_ssh_free(app.ssh);
 	fplinux_ui_close(app.ui);
 	return result < 0;
 }
