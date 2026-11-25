@@ -71,10 +71,13 @@ static void draw_notice_line(const struct fplinux_status_canvas *canvas,
 	size_t length = strlen(text);
 
 	if (width > available) {
-		memcpy(line, text, length);
+		while (length > sizeof(line) - sizeof("…"))
+			length = fplinux_status_text_previous_break(font, text,
+								    length);
 		do {
 			length = fplinux_status_text_previous_break(font, text,
 								    length);
+			memcpy(line, text, length);
 			memcpy(line + length, "…", sizeof("…"));
 			width = fplinux_status_text_width(font, line);
 		} while (length && width > available);
