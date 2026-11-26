@@ -76,13 +76,21 @@
 /* REG_PMU_APB_CP_SOFT_RST (0x00b0). The boot ROM leaves the whole WTLCP
  * subsystem and the DSP subsystem in soft reset: cold state is 0x107
  * (bit0 WTLCP_SOFT_RST, bit2 WTLCP_DSP_SYS_SRST, bit8 SP_SYS_SOFT_RST).
- * CP FUN_80C25928 releases them with a single clear-bank write of 5 before
- * the LDSP core reset is deasserted. Without it the DSP never fetches an
- * instruction, even though PMU reports the LDSP power domain as ON.
+ * CP FUN_80C25928 releases bits 0 and 2 with a single clear-bank write of 5
+ * before the LDSP core reset is deasserted. Without it the DSP never fetches
+ * an instruction, even though PMU reports the LDSP power domain as ON.
+ *
+ * Differential capture (2026-11-25): a working stock modem runs with
+ * 0x00b0 = 0x00000002, while FPLinux after the same release sequence reads
+ * 0x00000102 - bit8 (SP_SYS_SOFT_RST) is still asserted.  dsp_hold sets the
+ * whole 0x107, so bit8 is part of the DSP hold; leaving it set while the
+ * boot ROM runs is exactly the "marker written, firmware stalls" signature.
+ * Clear it with bits 0 and 2.
  */
 #define PMU_CP_SOFT_RST 0x00b0
 #define PMU_WTLCP_SOFT_RST BIT(0)
 #define PMU_WTLCP_DSP_SYS_SRST BIT(2)
+#define PMU_SP_SYS_SOFT_RST BIT(8)
 
 /* WTLCP sub-domains with the same FORCE/AUTO_SHUTDOWN pair (pmu_apb.h).
  * pmu_dsp_cfg(1) only clears LDSP (0x34) and WTLCP_SYS (0x44); the LTE
@@ -740,11 +748,14 @@ static int dsp_power_on(struct ums9117_modem *modem)
 			   PMU_PD_FORCE_SHUTDOWN);
 	if (ret)
 		return ret;
-	/* CP FUN_80C25928: release WTLCP_SOFT_RST and WTLCP_DSP_SYS_SRST.
-	 * Boot leaves 0x107 here, which keeps the DSP core in reset.
+	/* CP FUN_80C25928 releases WTLCP_SOFT_RST and WTLCP_DSP_SYS_SRST;
+	 * stock additionally runs with SP_SYS_SOFT_RST (bit8) clear, while
+	 * FDL1 leaves it set.  dsp_hold asserts all three, so release all
+	 * three here (stock 0x00b0 = 0x02, not 0x102).
 	 */
 	ret = regmap_write(modem->pmu_apb, PMU_CLEAR_BANK + PMU_CP_SOFT_RST,
-			   PMU_WTLCP_SOFT_RST | PMU_WTLCP_DSP_SYS_SRST);
+			   PMU_WTLCP_SOFT_RST | PMU_WTLCP_DSP_SYS_SRST |
+			   PMU_SP_SYS_SOFT_RST);
 	if (ret)
 		return ret;
 	ret = regmap_write(modem->pmu_apb,
