@@ -115,10 +115,10 @@ class WindowsTransport:
             fail(f"Multiple USB devices match this {name}")
         return bool(matching)
 
-    def require_ram_usb_port(self, session: dict[str, Any]) -> str:
-        """Resolve the authenticated RAM gadget's present root to its physical port."""
-        if session["status"] != "ready" or session.get("card_access"):
-            fail("A ready RAM session is required to identify the physical USB port")
+    def require_usb_port(self, session: dict[str, Any]) -> str:
+        """Resolve the authenticated gadget's present root to its physical port."""
+        if session["status"] != "ready":
+            fail("A ready phone session is required to identify the physical USB port")
         vendor, product = session["vendor_id"], session["product_id"]
         snapshot = self.host.usb_locations(vendor, product)
         return require_usb_root_location(snapshot, vendor, product, session["usb_serial"])

@@ -44,17 +44,17 @@ TREE_FIXTURES = ROOT / "tests/host_tool/build/fixtures/linux-device-tree"
 
 
 @pytest.mark.parametrize(
-    ("target_name", "profile", "bootrom_restart"),
+    ("target_name", "profile"),
     [
-        pytest.param("itel-neo-r60-plus", None, True, id="ums9117-ram"),
-        pytest.param("itel-neo-r60-plus", "microsd-uboot", False, id="ums9117-card"),
-        pytest.param("xiaomi-qin-1s-plus", None, False, id="sc9820e-ram"),
+        pytest.param("itel-neo-r60-plus", None, id="ums9117-ram"),
+        pytest.param("itel-neo-r60-plus", "microsd-uboot", id="ums9117-card"),
+        pytest.param("xiaomi-qin-1s-plus", None, id="sc9820e-ram"),
     ],
 )
-def test_profile_boot_dtb_preserves_board_arguments_and_marks_only_ums9117_ram(
-    tmp_path: Path, target_name: str, profile: str | None, *, bootrom_restart: bool
+def test_profile_boot_dtb_preserves_board_arguments(
+    tmp_path: Path, target_name: str, profile: str | None
 ) -> None:
-    """Profile specialization preserves board arguments and advertises eligible RAM boots."""
+    """Set the profile's root arguments while preserving the board arguments."""
     board_dtb = tmp_path / "base" / "itel.dtb"
     board_dtb.parent.mkdir()
     board_args = b"clk_ignore_unused regulator_ignore_unused\0"
@@ -66,7 +66,6 @@ def test_profile_boot_dtb_preserves_board_arguments_and_marks_only_ums9117_ram(
     verify_root_bootargs(dtb, target["linux"]["root"])
 
     chosen = exact_path_properties(dtb, "/chosen")["/chosen"]
-    assert chosen.get("fplinux,bootrom-restart") == (b"" if bootrom_restart else None)
     bootargs = parse_nul_string(chosen["bootargs"], "bootargs").split()
     if profile is None:
         assert bootargs.count("rdinit=/init") == 1

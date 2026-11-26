@@ -89,7 +89,7 @@ remount_card_readonly() {
 
 check_card_storage() {
 	# Compare device numbers so a mounted partition cannot be hidden by a /dev alias.
-	shared_mounts=$(awk -v disk="$disk" -v root_device="$device" -v mode="$1" '
+	shared_mounts=$(awk -v disk="$disk" -v root_device="$device" -v mode="$1" -v action="$action" '
 		FNR == NR {
 			if ($4 == disk || $4 ~ ("^" disk "p[0-9]+$")) parts[$1 ":" $2] = $4
 			next
@@ -97,7 +97,7 @@ check_card_storage() {
 		FNR == 1 { mountinfo = 1 }
 		$5 == "/mnt/card" { bind_paths++ }
 		$5 == "/run/fplinux-shared-card/fat" { fat_paths++ }
-		($3 in parts) && $3 != root_device {
+		$3 != root_device && (($3 in parts) || (action == "restart" && $3 ~ /^179:/)) {
 			if (mode == "shared" && parts[$3] == disk "p1") {
 				options = "," $6 ","
 				for (i = 7; i <= NF - 3; i++) {
@@ -116,7 +116,10 @@ check_card_storage() {
 				}
 				if (fat_id == $1 || bind_id == $1) next
 			}
-			print "Unmount the system card filesystem at " $5 " before shutdown" > "/dev/stderr"
+			if (action == "restart")
+				print "Unmount the MMC filesystem at " $5 " before restart" > "/dev/stderr"
+			else
+				print "Unmount the system card filesystem at " $5 " before shutdown" > "/dev/stderr"
 			busy = 1
 		}
 		END {
@@ -138,10 +141,10 @@ check_card_storage() {
 		$shared_mounts
 	EOF
 	# The standard zram swap has no backing filesystem. A swapfile can use any card alias.
-	awk '
+	awk -v action="$action" '
 		NR == 1 && $1 == "Filename" { header = 1; next }
 		$1 == "/dev/zram0" && $2 == "partition" { next }
-		{ print "Disable disk-backed swap " $1 " before shutdown"; busy = 1 }
+		{ print "Disable disk-backed swap " $1 " before " action; busy = 1 }
 		END {
 			if (!header) {
 				print "Cannot verify active swap"
@@ -162,13 +165,18 @@ unmount_shared_storage() {
 	check_card_storage inactive
 }
 
+action=shutdown
 case "$#:${1-}" in
 0: | 1:shutdown | 1:prepare-poweroff | 1:poweroff) ;;
-*) fail "Usage: microsd-grow [shutdown|prepare-poweroff|poweroff]" ;;
+1:check-restart | 1:prepare-restart | 1:verify-restart) action=restart ;;
+*) fail "Usage: microsd-grow [shutdown|prepare-poweroff|poweroff|check-restart|prepare-restart|verify-restart]" ;;
 esac
 
 find_card_mount
 resolve_partition
+if [ "$action" = restart ] && [ "$card_profile" != FPLINUX_SYSTEM_CARD_PROFILE=microsd-uboot ]; then
+	fail "BootROM restart requires the microsd-uboot profile"
+fi
 case "${1-}" in
 shutdown)
 	check_card_storage shared
@@ -184,7 +192,11 @@ shutdown)
 	remount_card_readonly
 	exit $?
 	;;
-prepare-poweroff)
+check-restart)
+	check_card_storage shared
+	exit 0
+	;;
+prepare-poweroff | prepare-restart)
 	check_card_storage shared
 	rc-service fplinux-session stop >&2 || fail "Cannot stop the graphical session"
 	check_card_storage shared
@@ -195,13 +207,18 @@ prepare-poweroff)
 	else
 		remount_card_readonly || fail "Cannot remount the system card read-only"
 	fi
-	printf 'readonly %s\n' "$mountpoint"
+	if [ "$action" = shutdown ]; then
+		printf 'readonly %s\n' "$mountpoint"
+	fi
 	exit 0
 	;;
-poweroff)
+poweroff | verify-restart)
 	check_card_storage inactive
 	confirm_card_readonly
-	exec poweroff
+	if [ "$action" = shutdown ]; then
+		exec poweroff
+	fi
+	exit 0
 	;;
 esac
 

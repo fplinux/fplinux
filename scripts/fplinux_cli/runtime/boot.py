@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -27,7 +28,7 @@ from .connection import SessionResumedError
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
     from types import FrameType
-    from typing import TextIO
+    from typing import Literal, TextIO
 
     from .bundle import ValidatedBundle
     from .events import RunLog
@@ -39,15 +40,20 @@ BOOT_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 @dataclass(frozen=True)
 class RestartSource:
-    """Bind a warm reboot to its authenticated RAM session and guest mode."""
+    """Bind a warm reboot to its authenticated session and guest mode."""
 
     connection: tuple[Any, dict[str, Any]]
-    reader: bool = False
+    mode: Literal["ram", "reader", "system-card"] = "ram"
 
     @property
     def command(self) -> str:
-        """Use the helper mode matching the original RAM session."""
-        return f"{BOOTROM_RESTART} --reader" if self.reader else BOOTROM_RESTART
+        """Use the helper mode matching the running system."""
+        return BOOTROM_RESTART if self.mode == "ram" else f"{BOOTROM_RESTART} --{self.mode}"
+
+    @property
+    def description(self) -> str:
+        """Name the source in preflight and restart errors."""
+        return "running system card" if self.mode == "system-card" else "RAM session"
 
 
 def prepare_usb_access(bundle: Path) -> None:
@@ -157,43 +163,58 @@ def run_bundle(  # noqa: PLR0913 -- boot inputs and their resource destinations 
 
 
 def _read_boot_id(
-    connection: tuple[Any, dict[str, Any]], *, restart_command: str | None = None
+    connection: tuple[Any, dict[str, Any]], *, restart_from: RestartSource | None = None
 ) -> str:
     transport, session = connection
     command = "cat /proc/sys/kernel/random/boot_id"
-    if restart_command is not None:
-        command = f"{restart_command} --check && {command}"
+    if restart_from is not None:
+        command = f"{restart_from.command} --check && {command}"
     result = transport.run_remote(session, command, capture_output=True, shared=True, timeout=10)
     boot_id = result.stdout.strip()
     if result.returncode or BOOT_ID.fullmatch(boot_id) is None:
         detail = result.stderr.strip() or "the phone did not report a valid boot ID"
-        fail(f"Cannot verify the RAM session: {detail}")
+        subject = restart_from.description if restart_from is not None else "RAM session"
+        fail(f"Cannot verify the {subject}: {detail}")
     return boot_id
 
 
 def request_bootrom_restart(
-    source: RestartSource, usb_port: Path | str, emit: Callable[[str], None]
+    source: RestartSource, usb_port: Path | str, previous_boot_id: str, emit: Callable[[str], None]
 ) -> None:
     """Wait for the detached restart helper's acknowledgement on the current phone."""
     transport, session = source.connection
-    if transport.require_ram_usb_port(session) != usb_port:
+    if transport.require_usb_port(session) != usb_port:
         fail("The running phone moved to another USB port before the restart")
     # Receive the helper's acknowledgement without holding its SSH session open.
+    expected_boot_id = shlex.quote(previous_boot_id)
     command = (
         "set -eu\n"
+        "boot_id=$(cat /proc/sys/kernel/random/boot_id)\n"
+        f'if [ "$boot_id" != {expected_boot_id} ]; then\n'
+        "    echo 'The phone boot changed before the restart' >&2\n"
+        "    exit 1\n"
+        "fi\n"
         "restart_dir=$(mktemp -d /run/fplinux-bootrom.XXXXXX)\n"
         'reply_pipe="$restart_dir/reply"\n'
-        """trap 'rm -f -- "${reply_pipe:?}"; rmdir -- "${restart_dir:?}"' EXIT\n"""
+        'errors="$restart_dir/errors"\n'
+        """trap 'rm -f -- "${reply_pipe:?}" "${errors:?}"; rmdir -- "${restart_dir:?}"' EXIT\n"""
         'mkfifo "$reply_pipe"\n'
-        f'nohup {source.command} </dev/null >"$reply_pipe" 2>&1 &\n'
-        'IFS= read -r reply <"$reply_pipe"\n'
-        """if [ "$reply" = restart-requested ]; then printf '%s\\n' "$reply"; """
-        """else printf '%s\\n' "$reply" >&2; exit 1; fi"""
+        f'nohup {source.command} </dev/null >"$reply_pipe" 2>"$errors" &\n'
+        'if IFS= read -r reply <"$reply_pipe" && [ "$reply" = restart-requested ]; then\n'
+        "    printf '%s\\n' \"$reply\"\n"
+        "else\n"
+        '    cat "$errors" >&2\n'
+        '    [ -z "$reply" ] || printf \'%s\\n\' "$reply" >&2\n'
+        "    exit 1\n"
+        "fi"
     )
-    result = transport.run_remote(session, command, capture_output=True, shared=True, timeout=15)
+    timeout = 60 if source.mode == "system-card" else 15
+    result = transport.run_remote(
+        session, command, capture_output=True, shared=True, timeout=timeout
+    )
     if result.returncode or result.stdout.strip() != "restart-requested":
         detail = result.stderr.strip() or "the phone did not acknowledge the request"
-        fail(f"Cannot restart the RAM session: {detail}")
+        fail(f"Cannot restart the {source.description}: {detail}")
     emit("restart-requested")
 
 
@@ -231,11 +252,9 @@ def _run_new_bundle(  # noqa: PLR0913 -- the waiting observer preserves the admi
     previous_boot_id = None
     if restart_from is not None:
         transport, session = restart_from.connection
-        usb_port = transport.require_ram_usb_port(session)
-        previous_boot_id = _read_boot_id(
-            restart_from.connection, restart_command=restart_from.command
-        )
-        on_wait = partial(request_bootrom_restart, restart_from, usb_port, emit)
+        usb_port = transport.require_usb_port(session)
+        previous_boot_id = _read_boot_id(restart_from.connection, restart_from=restart_from)
+        on_wait = partial(request_bootrom_restart, restart_from, usb_port, previous_boot_id, emit)
     if os.name == "nt":
         from fplinux_cli.runtime.windows.boot import boot_archive  # noqa: PLC0415
 

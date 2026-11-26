@@ -524,7 +524,7 @@ def test_first_nand_launch_reboots_the_reader_after_preparation(
         assert isinstance(source, boot.RestartSource)
         requested.append(source)
         assert source.connection == reader
-        assert source.reader
+        assert source.mode == "reader"
         assert session_root == data / "session"
         assert (reader_session / "key").is_file()
         capsule_path = options["capsule"]

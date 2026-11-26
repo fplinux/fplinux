@@ -19,13 +19,14 @@ if TYPE_CHECKING:
 
 GROW = ROOT / "alpine/aports/fplinux-microsd-root/fplinux-microsd-grow"
 FIXTURES = ROOT / "tests/host_process/rootfs/fixtures"
-SLOTTED_MOUNTS = (
+CARD_ONLY_MOUNTS = (
     "39 1 179:10 /system/b/root / rw,relatime - ext4 /dev/mmcblk1p2 rw\n"
     "40 39 0:26 / /run rw,nosuid,nodev - tmpfs tmpfs rw\n"
     "41 40 179:10 / /run/fplinux-card rw,nosuid,nodev - ext4 /dev/mmcblk1p2 rw\n"
     "42 39 179:10 /data/home/fplinux /home/fplinux rw - ext4 /dev/mmcblk1p2 rw\n"
-    "43 39 179:2 / /media/other rw - ext4 /dev/mmcblk0p2 rw\n"
 )
+FOREIGN_MMC_MOUNT = "43 39 179:2 / /media/other ro - ext4 /dev/other-card ro\n"
+SLOTTED_MOUNTS = CARD_ONLY_MOUNTS + FOREIGN_MMC_MOUNT
 DIRECT_MOUNTS = (
     "39 1 179:10 / / rw - ext4 /dev/root rw\n40 39 0:26 / /run rw,nosuid,nodev - tmpfs tmpfs rw\n"
 )
@@ -433,3 +434,86 @@ def test_usb_shutdown_reports_busy_shared_files_without_unmounting_backing(
         "sync:",
         "umount:/mnt/card",
     ]
+
+
+def test_bootrom_restart_quiesces_the_slotted_card_after_read_only_preflight(
+    card: CardContext,
+) -> None:
+    card.mountinfo.write_text(CARD_ONLY_MOUNTS + SHARED_MOUNTS, encoding="utf-8")
+
+    checked = card.run("check-restart")
+    assert checked.returncode == 0, checked.stderr
+    assert checked.stdout == checked.stderr == ""
+    assert card.recorded_calls() == []
+
+    prepared = card.run("prepare-restart")
+    assert prepared.returncode == 0, prepared.stderr
+    assert prepared.stdout == ""
+    assert card.recorded_calls() == [
+        "rc-service:fplinux-session stop",
+        "sync:",
+        "umount:/mnt/card",
+        "umount:/run/fplinux-shared-card/fat",
+        "mount:-o remount,ro /dev/mmcblk1p2 /run/fplinux-card",
+    ]
+
+    verified = card.run("verify-restart")
+    assert verified.returncode == 0, verified.stderr
+    assert verified.stdout == verified.stderr == ""
+
+
+def test_bootrom_restart_refuses_foreign_read_only_mmc_before_stopping_gui(
+    card: CardContext,
+) -> None:
+    for operation in ("check-restart", "prepare-restart"):
+        result = card.run(operation)
+        assert result.returncode == 1
+        assert "Unmount the MMC filesystem at /media/other" in result.stderr
+        assert card.recorded_calls() == []
+
+
+def test_bootrom_restart_refuses_disk_backed_swap_before_stopping_gui(card: CardContext) -> None:
+    card.mountinfo.write_text(CARD_ONLY_MOUNTS, encoding="utf-8")
+    (card.directory / "swaps").write_text(
+        SWAPS + "/var/lib/fplinux/swapfile file 8192 0 -3\n", encoding="utf-8"
+    )
+
+    for operation in ("check-restart", "prepare-restart"):
+        result = card.run(operation)
+        assert result.returncode == 1
+        assert "Disable disk-backed swap /var/lib/fplinux/swapfile" in result.stderr
+        assert card.recorded_calls() == []
+
+
+@pytest.mark.parametrize(
+    ("mounts", "profiles"),
+    [
+        (DIRECT_MOUNTS, ("microsd-root",)),
+        (CARD_ONLY_MOUNTS, ()),
+    ],
+    ids=["direct-root", "unmarked-slot"],
+)
+def test_bootrom_restart_requires_a_declared_uboot_slot(
+    card: CardContext, mounts: str, profiles: tuple[str, ...]
+) -> None:
+    card.mountinfo.write_text(mounts, encoding="utf-8")
+    card.set_profile(*profiles)
+
+    for operation in ("check-restart", "prepare-restart", "verify-restart"):
+        result = card.run(operation)
+        assert result.returncode == 1
+        assert "requires the microsd-uboot profile" in result.stderr
+        assert card.recorded_calls() == []
+
+
+def test_bootrom_restart_refuses_a_writable_superblock_after_prepare(card: CardContext) -> None:
+    readonly_mount_only = CARD_ONLY_MOUNTS.replace(
+        "/run/fplinux-card rw,nosuid,nodev", "/run/fplinux-card ro,nosuid,nodev"
+    )
+    card.mountinfo.write_text(readonly_mount_only, encoding="utf-8")
+
+    result = card.run("verify-restart")
+
+    assert result.returncode == 1
+    assert "The backing system-card filesystem is still writable" in result.stderr
+    assert card.recorded_calls() == []

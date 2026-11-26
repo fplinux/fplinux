@@ -102,7 +102,7 @@ class SelectedCard:
 def _select_card(
     target: str,
     cid: str,
-    session_root: Path,
+    session_root: Path | None,
     bundle: Path | None,
     runtime: dict[str, Any] | None,
 ) -> SelectedCard:
@@ -132,6 +132,8 @@ def _select_card(
             CardBootEntry.SD,
             {endpoint["usb_serial"]: endpoint["host_key"]},
         )
+    if session_root is None:
+        fail(f"No connected direct microSD boot for enrolled card {cid}")
 
     # USB-assisted startup uses the transient launcher binding, not the card keys.
     if not session_root.is_dir():
@@ -168,6 +170,13 @@ def _checked_card_build(
         if observed.build.build_id != admitted.runtime["release_id"]:
             fail("The running microSD root has a different build identity")
     return observed.build
+
+
+def system_card_restart(admitted: ValidatedBundle, cid: str) -> boot.RestartSource:
+    """Authenticate a direct SD boot without requiring the selected update's build ID."""
+    card = _select_card(admitted.runtime["target"], cid, None, admitted.root, admitted.runtime)
+    _checked_card_build(card, card.connection, admitted=None)
+    return boot.RestartSource(card.connection, mode="system-card")
 
 
 def _prepared_identity(admitted: ValidatedBundle, phone_data: Path | None) -> str | None:

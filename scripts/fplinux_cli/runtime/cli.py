@@ -223,8 +223,17 @@ def add_card_commands(
     install.add_argument(
         "--erase-card", metavar="CID", help="allow erasing the card with this identifier"
     )
+    inspect.add_argument(
+        "--card", metavar="CID", help="select the enrolled card to use with --warm-restart"
+    )
     for command in (update, rollback):
         command.add_argument("--card", metavar="CID", help="select the exact SD card to change")
+    for command in (inspect, update):
+        command.add_argument(
+            "--warm-restart",
+            action="store_true",
+            help="restart the system booted from the enrolled --card into the RAM reader",
+        )
     rollback.add_argument(
         "--build-id", required=True, metavar="ID", help="previous confirmed build"
     )
@@ -247,6 +256,7 @@ def card_request(options: argparse.Namespace) -> CardRequest:
         erase_card=getattr(options, "erase_card", None),
         card_cid=getattr(options, "card", None),
         build_id=getattr(options, "build_id", None),
+        warm_restart=getattr(options, "warm_restart", False),
     )
 
 

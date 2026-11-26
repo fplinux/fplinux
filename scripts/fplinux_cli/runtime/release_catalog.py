@@ -609,6 +609,7 @@ def main(*, archive_root: Path) -> None:
                     request.card_cid,
                     request.build_id,
                     may_confirm=may_confirm,
+                    warm_restart=request.warm_restart,
                 )
                 if error is not None:
                     if not interactive:

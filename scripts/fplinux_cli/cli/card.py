@@ -40,6 +40,7 @@ def run_target_card(
         request.card_cid,
         request.build_id,
         may_confirm=confirm is not None,
+        warm_restart=request.warm_restart,
     )
     if error is not None:
         fail(error)

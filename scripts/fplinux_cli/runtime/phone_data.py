@@ -132,20 +132,24 @@ def _reader_connection(
     emit: Callable[[str], None],
     *,
     loader_trace: bool,
+    restart_from: boot.RestartSource | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     reader = private_directory(data / "reader")
     contents = capsule_bytes({}, preparation=True)
     identity = content_identity(contents)
-    with log.capture():
-        connection = boot.reconnect_live_bundle(
-            admitted, session_root=reader / "session", prepared_data_sha256=identity
-        )
-    if connection is not None:
-        log.message("Continuing the saved read-only preparation session...")
-        return connection
+    if restart_from is None:
+        with log.capture():
+            connection = boot.reconnect_live_bundle(
+                admitted, session_root=reader / "session", prepared_data_sha256=identity
+            )
+        if connection is not None:
+            log.message("Continuing the saved read-only preparation session...")
+            return connection
+        log.message("First run: keep the phone powered off and disconnected.")
+    else:
+        log.message("Restarting the system card into the RAM reader. Keep USB connected.")
     capsule = reader / "device-data.cpio"
     replace_file_atomically(capsule, contents, 0o600)
-    log.message("First run: keep the phone powered off and disconnected.")
     return boot.boot_connection(
         admitted,
         reader / "session",
@@ -154,6 +158,7 @@ def _reader_connection(
         capsule=capsule,
         prepared_data_sha256=identity,
         loader_trace=loader_trace,
+        restart_from=restart_from,
     )
 
 
@@ -411,6 +416,7 @@ def prepare_phone_data(  # noqa: PLR0913 -- preparation inputs and their state o
     loader_trace: bool,
     retain_reader: bool = False,
     defer_reader_finish: bool = False,
+    restart_from: boot.RestartSource | None = None,
 ) -> bool:
     """Refresh shared data and keep any reader needed for the next RAM boot."""
     from fplinux_cli.device_data.cache import prepared_data_current  # noqa: PLC0415
@@ -451,7 +457,9 @@ def prepare_phone_data(  # noqa: PLR0913 -- preparation inputs and their state o
     if record is None:
         log.message("No compatible NAND backup is available; a new backup is required.")
     if record is None or retain_reader:
-        connection = _reader_connection(admitted, data, log, emit, loader_trace=loader_trace)
+        connection = _reader_connection(
+            admitted, data, log, emit, loader_trace=loader_trace, restart_from=restart_from
+        )
     elif (data / "reader").is_dir():
         with log.capture():
             connection = boot.reconnect_live_bundle(

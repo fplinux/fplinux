@@ -93,6 +93,7 @@ class CardRequest(_PhoneInputs):
     erase_card: str | None = None
     card_cid: str | None = None
     build_id: str | None = None
+    warm_restart: bool = False
 
 
 type CardAction = Literal["inspect", "install", "update", "rollback"]
@@ -180,15 +181,25 @@ def card_selection_error(
     build_id: str | None,
     *,
     may_confirm: bool,
+    warm_restart: bool = False,
 ) -> str | None:
     """Require the same explicit card identity or terminal confirmation at each entry."""
+    if warm_restart:
+        if action not in {"inspect", "update"} or card_cid is None:
+            return "--warm-restart requires card inspect or update with an explicit --card CID"
+        if sys.platform not in {"linux", "win32"}:
+            return "--warm-restart requires a Linux or Windows host"
     if action == "rollback":
         if build_id is None or re.fullmatch(r"[a-f0-9]{12}", build_id) is None:
             return "card rollback requires --build-id with 12 lowercase hexadecimal digits"
     elif build_id is not None:
         return "--build-id is only valid for card rollback"
     if action == "inspect":
-        return None if erase_card is None and card_cid is None else "card inspect takes no CID"
+        if erase_card is not None or (card_cid is not None and not warm_restart):
+            return "card inspect takes a --card CID only with --warm-restart"
+        if card_cid is not None and CARD_CID.fullmatch(card_cid) is None:
+            return "--card must be a 32-digit lowercase SD card CID"
+        return None
     install = action == "install"
     option = "--erase-card" if install else "--card"
     if (card_cid if install else erase_card) is not None:
@@ -269,6 +280,7 @@ def execute_operation(
             from_dump=_absolute(request.from_dump),
             events=request.events,
             loader_trace=request.loader_trace,
+            warm_restart=request.warm_restart,
         )
     from .workflow import run_phone  # noqa: PLC0415 -- selected runtime action.
 

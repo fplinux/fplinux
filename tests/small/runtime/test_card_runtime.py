@@ -19,8 +19,8 @@ import pytest
 from fplinux_cli.cli import card as checkout_card
 from fplinux_cli.cli.dispatch import command_action
 from fplinux_cli.cli.parser import create_parser
-from fplinux_cli.device_data import inputs
-from fplinux_cli.runtime import boot, card, card_access, phone_data, workflow
+from fplinux_cli.device_data import cache, inputs, nand_backup
+from fplinux_cli.runtime import boot, card, card_access, live, phone_data, workflow
 from fplinux_cli.runtime.bundle import ValidatedBundle
 from fplinux_cli.runtime.ssh import commands
 
@@ -110,8 +110,9 @@ def test_card_kit_damage_fails_before_opening_reader(
     assert str(captured.value).endswith(asset)
 
 
+@pytest.mark.parametrize("warm_restart", [False, True], ids=["cold", "warm"])
 def test_checkout_card_inspect_builds_and_resolves_only_the_ram_profile(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, warm_restart: bool
 ) -> None:
     parser, check_parser = create_parser((TARGET,))
     args = parser.parse_args(
@@ -127,6 +128,7 @@ def test_checkout_card_inspect_builds_and_resolves_only_the_ram_profile(
             str(tmp_path / "nand.bin"),
             "--phone-data",
             str(tmp_path / "phone"),
+            *(["--card", CID, "--warm-restart"] if warm_restart else []),
         ]
     )
     ram = tmp_path / "ram"
@@ -150,6 +152,8 @@ def test_checkout_card_inspect_builds_and_resolves_only_the_ram_profile(
         assert data.is_relative_to(tmp_path)
         assert logs == tmp_path / "logs/run" / TARGET
         assert options["action"] == "inspect"
+        assert options["warm_restart"] is warm_restart
+        assert options["card_cid"] == (CID if warm_restart else None)
         assert options.get("card_bundle") is None
         assert options["from_dump"] == tmp_path / "nand.bin"
         assert options["phone_data"] == tmp_path / "phone"
@@ -163,6 +167,135 @@ def test_checkout_card_inspect_builds_and_resolves_only_the_ram_profile(
     command_action(args, check_parser)()
 
     assert calls == ["build", "resolve", "inspect"]
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        pytest.param(("sd", CID, None), id="old-system-build"),
+        pytest.param(("sd", "e" * 32, "CID does not match"), id="different-mounted-card"),
+        pytest.param(("usb", CID, "different boot entry"), id="usb-assisted-boot"),
+    ],
+)
+def test_card_inspect_warm_restarts_only_the_authenticated_direct_sd_boot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    scenario: tuple[str, str, str | None],
+) -> None:
+    """Require the live mounted CID before opening a fresh RAM loader for the reader."""
+    boot_entry, mounted_cid, error = scenario
+    data = tmp_path / "runtime"
+    runtime = {
+        "target": TARGET,
+        "identity": {"target": {"display_name": "Fixture"}, "platform": {"name": "ums9117"}},
+        "adapter": {"boot_instructions": "Cold boot invitation"},
+        "assets": {"warm-fdl1": "assets/warm.bin"},
+        "build_type": "release",
+        "profile": None,
+        "nand": {},
+    }
+    admitted = ValidatedBundle(tmp_path, runtime, "a" * 64, "b" * 64, None)
+    enrolled = {"target": TARGET, "usb_serial": "b" * 32, "host_key": HOST_KEY}
+    reader = {"target": TARGET}
+    steps: list[str] = []
+
+    def enrolled_endpoint(target: str, cid: str, _windows: object) -> list[dict[str, str]]:
+        assert (target, cid) == (TARGET, CID)
+        return [enrolled]
+
+    def card_remote(session: object, command: str, **_options: object) -> SimpleNamespace:
+        assert session is enrolled
+        assert "/usr/libexec/fplinux/card-boot inspect" in command
+        steps.append("authenticate card")
+        stdout = (
+            f"6.12-fplinux-1212121212121212\n{'1' * 64}\n{boot_entry}\n0123456789ab\nslot=a\n"
+            f"{TARGET}\n{mounted_cid}\n{'b' * 32}\n{HOST_KEY}\n"
+        )
+        return SimpleNamespace(returncode=0, stdout=stdout)
+
+    def reader_remote(session: object, command: str, **_options: object) -> SimpleNamespace:
+        assert session is reader
+        if "/usr/libexec/fplinux/preparation" in command:
+            return SimpleNamespace(returncode=0)
+        assert "/sys/block/mmcblk" in command
+        steps.append("list cards")
+        return SimpleNamespace(returncode=0, stdout=f"/dev/mmcblk0 {CID} 8192\n")
+
+    transport = SimpleNamespace(
+        usb_present=lambda session: session is enrolled, run_remote=card_remote
+    )
+    reader_connection = SimpleNamespace(run_remote=reader_remote), reader
+
+    def start(
+        actual: ValidatedBundle,
+        session_root: Path,
+        _log: object,
+        emit: Callable[[str], None],
+        **options: object,
+    ) -> tuple[SimpleNamespace, dict[str, str]]:
+        assert actual is admitted
+        assert session_root == data / "reader/session"
+        source = options["restart_from"]
+        assert isinstance(source, boot.RestartSource)
+        assert source.connection == (transport, enrolled)
+        assert source.mode == "system-card"
+        steps.append("boot RAM reader")
+        emit("waiting-for-device")
+        return reader_connection
+
+    def reconnect(
+        _admitted: ValidatedBundle, **options: object
+    ) -> tuple[SimpleNamespace, dict[str, str]]:
+        assert options["required"] is True
+        assert options["session_root"] == data / "reader/session"
+        steps.append("authenticate RAM reader")
+        return reader_connection
+
+    monkeypatch.setattr(workflow, "host_preflight", lambda: None)
+    monkeypatch.setattr(workflow, "admit_bundle", lambda _path: admitted)
+    monkeypatch.setattr(live, "enrolled_endpoints", enrolled_endpoint)
+    monkeypatch.setattr(live, "ssh_transport", transport)
+    monkeypatch.setattr(
+        phone_data,
+        "device_data_spec",
+        lambda *_args: SimpleNamespace(emmc=None, nand={}, required_declarations=()),
+    )
+    monkeypatch.setattr(phone_data, "_phone_data_tools", lambda _admitted: None)
+    monkeypatch.setattr(
+        nand_backup, "current_backup", lambda *_args, **_kwargs: SimpleNamespace(geometry=None)
+    )
+    monkeypatch.setattr(cache, "prepared_data_current", lambda *_args: True)
+    monkeypatch.setattr(phone_data, "_verify_reader_backup", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(boot, "boot_connection", start)
+    monkeypatch.setattr(boot, "reconnect_live_bundle", reconnect)
+
+    status = card.run_card(
+        tmp_path,
+        data,
+        tmp_path / "logs",
+        phone_data=tmp_path / "phone-data",
+        action="inspect",
+        card_cid=CID,
+        warm_restart=True,
+    )
+
+    output = capsys.readouterr()
+    if error is not None:
+        assert status == 1
+        assert error in output.err
+        assert steps == ["authenticate card"]
+    else:
+        assert status == 0
+        assert steps == [
+            "authenticate card",
+            "boot RAM reader",
+            "authenticate RAM reader",
+            "list cards",
+        ]
+        assert "Waiting for the running phone to restart into BootROM" in output.out
+        assert "Cold boot invitation" not in output.out
+        assert f"SD card {CID}" in output.out
 
 
 @pytest.mark.parametrize("inspect_only", [True, False])

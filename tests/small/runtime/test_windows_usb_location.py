@@ -42,8 +42,14 @@ class UsbLocationHost(StubWindowsHost):
         return self.snapshot
 
 
-def test_ram_session_resolves_the_full_path_of_its_present_root(tmp_path: Path) -> None:
+@pytest.mark.parametrize("card_access", [False, True], ids=["ram", "enrolled-card"])
+def test_phone_session_resolves_the_full_path_of_its_present_root(
+    tmp_path: Path, *, card_access: bool
+) -> None:
     session = endpoint_session(tmp_path / "session")
+    if card_access:
+        session["card_access"] = True
+        del session["host_mac"]
     snapshot = {
         "devices": [
             {"id": "USB\\VID_0525&PID_A4A6\\another-phone", "location_paths": [_OTHER_PORT]},
@@ -56,7 +62,7 @@ def test_ram_session_resolves_the_full_path_of_its_present_root(tmp_path: Path) 
     }
     transport = windows_transport.WindowsTransport(UsbLocationHost(snapshot), {}, wait_seconds=3)
 
-    assert transport.require_ram_usb_port(session) == _PORT
+    assert transport.require_usb_port(session) == _PORT
 
 
 @pytest.mark.parametrize(
@@ -79,7 +85,7 @@ def test_ram_session_rejects_a_root_without_a_unique_physical_port(
     transport = windows_transport.WindowsTransport(UsbLocationHost(snapshot), {}, wait_seconds=3)
 
     with pytest.raises(SystemExit, match="Cannot identify a unique physical USB port"):
-        transport.require_ram_usb_port(session)
+        transport.require_usb_port(session)
 
 
 def test_bootrom_presence_and_driver_probe_stay_on_the_selected_full_path() -> None:

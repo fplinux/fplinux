@@ -456,11 +456,12 @@ def test_update_and_rollback_select_the_same_kit_from_command_and_menu(archive: 
     cid = "a" * 32
     previous = "123456789abc"
     update = _launch(archive, "card", "update", "jade", "--card", cid)
+    warm = _launch(archive, "card", "update", "jade", "--card", cid, "--warm-restart")
     rollback = _launch(archive, "card", "rollback", "jade", "--card", cid, "--build-id", previous)
     menu = _launch(archive, terminal=f"1\n5\n{previous}\n")
 
-    assert update.returncode == rollback.returncode == menu.returncode == 23
-    for result in (update, rollback, menu):
+    assert update.returncode == warm.returncode == rollback.returncode == menu.returncode == 23
+    for result in (update, warm, rollback, menu):
         operation = _record(result)
         assert operation["target"] == "jade"
         bundle = Path(operation["bundle"])
@@ -468,6 +469,8 @@ def test_update_and_rollback_select_the_same_kit_from_command_and_menu(archive: 
         assert (bundle / "card/apk-state.tar").read_bytes() == b"Selected APK state"
     assert _record(update)["action"] == "update"
     assert _record(update)["card_cid"] == cid
+    assert _record(update)["warm_restart"] is False
+    assert _record(warm) == {**_record(update), "warm_restart": True}
     assert _record(rollback)["action"] == _record(menu)["action"] == "rollback"
     assert _record(rollback)["build_id"] == _record(menu)["build_id"] == previous
 
@@ -477,10 +480,12 @@ def test_card_change_requires_explicit_consent_before_materializing(archive: Pat
     malformed = _launch(
         archive, "card", "rollback", "jade", "--card", "a" * 32, "--build-id", "old"
     )
+    warm_without_cid = _launch(archive, "card", "update", "jade", "--warm-restart")
 
-    assert missing.returncode == malformed.returncode == 2
+    assert missing.returncode == malformed.returncode == warm_without_cid.returncode == 2
     assert "card update requires --card CID" in missing.stderr
     assert "12 lowercase hexadecimal digits" in malformed.stderr
+    assert "with an explicit --card CID" in warm_without_cid.stderr
     assert not (archive / "runtime data").exists()
 
 

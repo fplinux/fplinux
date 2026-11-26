@@ -121,6 +121,7 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
     warm_restart: bool = False,
     inspect_card: CardInspector | None = None,
     install_card: CardInstaller | None = None,
+    restart_card_cid: str | None = None,
 ) -> None:
     bundle, runtime = admitted.root, admitted.runtime
     log.message(f"FPLinux — {runtime['identity']['target']['display_name']}")
@@ -137,6 +138,12 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
         not restart_supported or from_dump is not None or prepare_only or card_action
     ):
         fail("--warm-restart requires a supported RAM build on a Linux or Windows host")
+    if restart_card_cid is not None and (
+        not restart_supported
+        or not card_action
+        or runtime["identity"]["platform"]["name"] != "ums9117"
+    ):
+        fail("Warm system-card restart requires a supported UMS9117 RAM reader build")
     auto_restart_reader = (
         restart_supported
         and spec is not None
@@ -156,6 +163,12 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
             if not warm_restart and (
                 spec.required_declarations or prepare_only or from_dump is not None or card_action
             ):
+                reader_restart = None
+                if restart_card_cid is not None:
+                    from .live import system_card_restart  # noqa: PLC0415 -- card action only.
+
+                    with log.capture():
+                        reader_restart = system_card_restart(admitted, restart_card_cid)
                 reader_used = phone_data_runtime.prepare_phone_data(
                     admitted,
                     data,
@@ -167,6 +180,7 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
                     loader_trace=loader_trace,
                     retain_reader=card_action,
                     defer_reader_finish=auto_restart_reader,
+                    restart_from=reader_restart,
                 )
                 if not card_action and (prepare_only or (reader_used and not auto_restart_reader)):
                     return
@@ -219,7 +233,7 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
                     )
                     return
                 phone_data_runtime.require_reader_storage_released(reader_connection, data, log)
-            restart_from = boot.RestartSource(reader_connection, reader=True)
+            restart_from = boot.RestartSource(reader_connection, mode="reader")
         else:
             shutil.rmtree(data / "reader")
     contents = None if system_card else phone_data_runtime.selected_capsule(selected)
@@ -237,7 +251,7 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
         if warm_restart and connection is not None:
             restart_from = boot.RestartSource(connection)
     if restart_from is not None or connection is None:
-        from_reader = restart_from is not None and restart_from.reader
+        from_reader = restart_from is not None and restart_from.mode == "reader"
         if from_reader:
             log.message("Phone data is ready. Keep USB connected while FPLinux restarts.")
         elif warm_restart:
@@ -298,6 +312,7 @@ def run_phone(  # noqa: PLR0913 -- explicit CLI policies keep preparation and re
     nand_output: Path | None = None,
     inspect_card: CardInspector | None = None,
     install_card: CardInstaller | None = None,
+    restart_card_cid: str | None = None,
 ) -> int:
     """Run the shared workflow with diagnostics and one state lock through SSH exit."""
     log = None
@@ -335,7 +350,7 @@ def run_phone(  # noqa: PLR0913 -- explicit CLI policies keep preparation and re
                 def emit(stage: str) -> None:
                     invitation = (
                         "Waiting for the running phone to restart into BootROM..."
-                        if warm_restart
+                        if warm_restart or restart_card_cid is not None
                         else runtime["adapter"]["boot_instructions"]
                     )
                     current_log.event(stage, invitation=invitation)
@@ -364,6 +379,7 @@ def run_phone(  # noqa: PLR0913 -- explicit CLI policies keep preparation and re
                         warm_restart=warm_restart,
                         inspect_card=inspect_card,
                         install_card=install_card,
+                        restart_card_cid=restart_card_cid,
                     )
             status = "success"
             return 0

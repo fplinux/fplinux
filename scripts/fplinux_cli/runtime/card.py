@@ -282,8 +282,12 @@ def _list_cards(connection: tuple[Any, dict[str, Any]], log: RunLog) -> list[SdC
     return _read_cards(listing.stdout, log)
 
 
-def _inspect_card(connection: tuple[Any, dict[str, Any]], log: RunLog) -> None:
-    _list_cards(connection, log)
+def _inspect_card(
+    connection: tuple[Any, dict[str, Any]], log: RunLog, *, cid: str | None = None
+) -> None:
+    cards = _list_cards(connection, log)
+    if cid is not None:
+        _select_card(cards, cid, None, action="inspect")
 
 
 def _install_card(  # noqa: PLR0913 -- the kit and consent inputs stay explicit.
@@ -373,10 +377,16 @@ def run_card(  # noqa: PLR0913 -- input selection, session and consent are indep
     from_dump: Path | None = None,
     events: Path | None = None,
     loader_trace: bool = False,
+    warm_restart: bool = False,
 ) -> int:
     """Start or reuse one RAM reader for card discovery, preparation and writing."""
     error = card_selection_error(
-        action, erase_card, card_cid, build_id, may_confirm=confirm is not None
+        action,
+        erase_card,
+        card_cid,
+        build_id,
+        may_confirm=confirm is not None,
+        warm_restart=warm_restart,
     )
     if error is not None:
         fail(error)
@@ -389,7 +399,8 @@ def run_card(  # noqa: PLR0913 -- input selection, session and consent are indep
             from_dump=from_dump,
             events=events,
             loader_trace=loader_trace,
-            inspect_card=_inspect_card,
+            inspect_card=partial(_inspect_card, cid=card_cid) if warm_restart else _inspect_card,
+            restart_card_cid=card_cid if warm_restart else None,
         )
     assets = bundle if card_bundle is None else card_bundle
     try:
@@ -423,4 +434,5 @@ def run_card(  # noqa: PLR0913 -- input selection, session and consent are indep
         events=events,
         loader_trace=loader_trace,
         install_card=write,
+        restart_card_cid=card_cid if warm_restart else None,
     )

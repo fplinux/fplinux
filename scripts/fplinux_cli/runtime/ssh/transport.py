@@ -342,14 +342,16 @@ def usb_present(session: dict[str, Any], *, cancelled: Callable[[], bool] | None
     return bool(devices)
 
 
-def require_ram_usb_port(session: dict[str, Any]) -> Path:
+def require_usb_port(session: dict[str, Any]) -> Path:
     """Return the physical port of the authenticated USB-NCM phone."""
+    card_access = session.get("card_access")
+    name = "system card" if card_access else "RAM session"
     devices = _usb_devices(session, require_absence_proof=True)
-    if (
-        len(devices) != 1
-        or _ncm_interface(devices[0], session["host_mac"]) != session["interface"]
-    ):
-        fail("Cannot identify the USB port of the running RAM session")
+    if len(devices) != 1:
+        fail(f"Cannot identify the USB port of the running {name}")
+    interface = _ncm_interface(devices[0], None if card_access else session["host_mac"])
+    if interface is None or (not card_access and interface != session["interface"]):
+        fail(f"Cannot identify the USB port of the running {name}")
     return Path("/sys/bus/usb/devices") / devices[0].name
 
 

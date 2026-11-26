@@ -1,10 +1,10 @@
-Request USB download mode through the SC2720 watchdog for RAM boots.
+Request USB download mode through the SC2720 watchdog.
 
 diff --git a/drivers/spi/spi-sprd-adi.c b/drivers/spi/spi-sprd-adi.c
 index 3caa38c..263c484 100644
 --- a/drivers/spi/spi-sprd-adi.c
 +++ b/drivers/spi/spi-sprd-adi.c
-@@ -578,6 +578,150 @@ static int sprd_adi_restart_sc9860(struct sys_off_data *data)
+@@ -578,6 +578,149 @@ static int sprd_adi_restart_sc9860(struct sys_off_data *data)
  	return sprd_adi_restart(data->cb_data, data->mode, data->cmd, &wdg);
  }
 
@@ -131,8 +131,7 @@ index 3caa38c..263c484 100644
 +	unsigned long flags;
 +	int ret, unlock_ret;
 +
-+	if (!data->cmd || strcmp(data->cmd, "bootrom") || sadi->hwlock ||
-+	    !of_property_read_bool(of_chosen, "fplinux,bootrom-restart"))
++	if (!data->cmd || strcmp(data->cmd, "bootrom") || sadi->hwlock)
 +		return NOTIFY_DONE;
 +
 +	ret = sprd_adi_user_lock(sadi, &flags);
@@ -155,7 +154,7 @@ index 3caa38c..263c484 100644
  static void sprd_adi_hw_init(struct sprd_adi *sadi)
  {
  	struct device_node *np = sadi->dev->of_node;
-@@ -774,6 +918,7 @@ static const struct sprd_adi_data ums9117_data = {
+@@ -774,6 +917,7 @@ static const struct sprd_adi_data ums9117_data = {
  	.slave_offset = ADI_10BIT_SLAVE_OFFSET,
  	.slave_addr_size = ADI_10BIT_SLAVE_ADDR_SIZE,
  	.read_check = sprd_adi_read_check_r3,

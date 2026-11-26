@@ -176,10 +176,10 @@ def require_usb_root_location(
     pattern = _usb_root_pattern(vendor, product, serial)
     roots = [item for item in snapshot["devices"] if pattern.fullmatch(item["id"])]
     if len(roots) != 1:
-        fail("Cannot identify the live USB device for the authenticated RAM session")
+        fail("Cannot identify the live USB device for the authenticated phone")
     paths = _usb_location_paths(roots[0])
     if len(paths) != 1:
-        fail("Cannot identify a unique physical USB port for the authenticated RAM session")
+        fail("Cannot identify a unique physical USB port for the authenticated phone")
     return paths.pop()
 
 

@@ -258,16 +258,6 @@ def write_boot_dtb(
     run(["fdtput", "-t", "s", str(target), "/chosen", "bootargs", bootargs])
     if boot_recipe is not None:
         run(["fdtput", "-t", "s", str(target), "/chosen", "fplinux,boot-recipe", boot_recipe])
-    restart_property = "fplinux,bootrom-restart"
-    if (
-        target_config["platform"] == "ums9117"
-        and target_config["profile"] is None
-        and root["kind"] == "initramfs"
-        and target_config["runtime"]["runnable"]
-    ):
-        run(["fdtput", str(target), "/chosen", restart_property])
-    elif restart_property in chosen:
-        run(["fdtput", "-d", str(target), "/chosen", restart_property])
     if root["kind"] == "external" and target_config["platform"] == "ums9117":
         for name in ("linux,initrd-start", "linux,initrd-end"):
             if name in chosen:
