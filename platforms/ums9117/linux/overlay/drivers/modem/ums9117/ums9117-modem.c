@@ -90,6 +90,18 @@
 #define PMU_SET_BANK 0x1000
 #define PMU_CLEAR_BANK 0x2000
 
+/*
+ * REG_PMU_APB_WTLCP_LDSP_CORE_INT_DISABLE (0x01b4), bit0. Live stock (LTE
+ * registered) runs with it clear; a FPLinux release leaves it set. It masks
+ * the interrupt input of the LTE DSP core, so the core can still execute its
+ * polled boot ROM and cold entry (it writes e14 = 0x55555555) but never takes
+ * the service interrupt that starts ADX. The CP image never writes this
+ * register, so the boot chain is expected to clear it once after the release;
+ * the driver re-clears it in a short loop right after the vector release.
+ */
+#define PMU_LDSP_CORE_INT_DISABLE 0x01b4
+#define PMU_LDSP_CORE_INT_MASK BIT(0)
+
 /* REG_PMU_APB_CP_SOFT_RST (0x00b0). The boot ROM leaves the whole WTLCP
  * subsystem and the DSP subsystem in soft reset: cold state is 0x107
  * (bit0 WTLCP_SOFT_RST, bit2 WTLCP_DSP_SYS_SRST, bit8 SP_SYS_SOFT_RST).
@@ -325,6 +337,9 @@ struct ums9117_modem {
 	bool gsm_loaded;
 	bool lte_loaded;
 	bool lte_nv_staged;
+	bool block_is_pmu;
+	u32 block_base;
+	bool ldsp_int_unmask;
 	unsigned int mbox_rx_count;
 	u32 mbox_rx_last[2];
 	/* Optional LTE calibration container (LTEC) used for P0 NV staging. */
@@ -846,7 +861,35 @@ static int dsp_power_on(struct ums9117_modem *modem)
 	if (ret)
 		return ret;
 
-	/* Stock cold-start sets DSP-active flags after releasing the vector. */
+	/*
+	 * Unmask the LDSP core interrupt right after the release. Stock runs
+	 * with PMU 0x1b4 = 0; the power-up sequence leaves bit0 set, which
+	 * blocks the DSP's service interrupt (the cold entry itself is polled,
+	 * so the core still reaches e14 = 0x55555555). Keep re-clearing for a
+	 * few ms because the domain controller may assert it again while the
+	 * core is starting.
+	 */
+	if (modem->ldsp_int_unmask) {
+		u32 v = 0;
+		int i, cleared = 0;
+
+		for (i = 0; i < 50; i++) {
+			regmap_read(modem->pmu_apb, PMU_LDSP_CORE_INT_DISABLE,
+				    &v);
+			if (v & PMU_LDSP_CORE_INT_MASK) {
+				regmap_write(modem->pmu_apb,
+					     PMU_LDSP_CORE_INT_DISABLE,
+					     v & ~PMU_LDSP_CORE_INT_MASK);
+				cleared++;
+			}
+			udelay(100);
+		}
+		regmap_read(modem->pmu_apb, PMU_LDSP_CORE_INT_DISABLE, &v);
+		dev_info(modem->dev,
+			 "LDSP core int unmask: %d clears, pmu[1b4]=0x%08x\n",
+			 cleared, v);
+	}
+
 	if (modem->dsp_chan)
 		dev_info(modem->dev, "DSP mailbox channel bound (target 3)\n");
 
@@ -1032,6 +1075,228 @@ static ssize_t shared_word_store(struct device *dev, u32 offset,
 		return shared_word_store(dev, offset, buf, count);            \
 	}                                                                     \
 	static DEVICE_ATTR_RW(name)
+
+/*
+ * Direct AON word access for bring-up experiments. The live stock values are
+ * the reference: 0x130=0 (both DSP core resets released), 0x134=0x3e300 (RF
+ * test-interface clocks plus timer/32k enables), 0x240=0x10 and
+ * 0x244=0x00010100 (WTLCP clock enable + WCDMA auto-gate). Reading these
+ * after a release shows which words FPLinux never sets; the RW attributes
+ * then let one cold boot bisect the remaining differences without a rebuild.
+ */
+static ssize_t aon_word_show(struct device *dev, u32 reg, char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 value = 0;
+
+	if (!modem->aon_apb)
+		return -ENODEV;
+	regmap_read(modem->aon_apb, reg, &value);
+	return sysfs_emit(buf, "0x%08x\n", value);
+}
+
+static ssize_t aon_word_store(struct device *dev, u32 reg, const char *buf,
+			      size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 value = 0, before = 0, after = 0;
+	int ret;
+
+	if (!modem->aon_apb)
+		return -ENODEV;
+	ret = kstrtou32(buf, 0, &value);
+	if (ret)
+		return ret;
+	regmap_read(modem->aon_apb, reg, &before);
+	ret = regmap_write(modem->aon_apb, reg, value);
+	if (ret)
+		return ret;
+	regmap_read(modem->aon_apb, reg, &after);
+	dev_info(modem->dev, "aon[%03x]: 0x%08x -> 0x%08x (wrote 0x%08x)\n",
+		 reg, before, after, value);
+	return count;
+}
+
+#define AON_ATTR(name, reg)                                                  \
+	static ssize_t name##_show(struct device *dev,                       \
+				   struct device_attribute *attr, char *buf)  \
+	{                                                                     \
+		return aon_word_show(dev, reg, buf);                          \
+	}                                                                     \
+	static ssize_t name##_store(struct device *dev,                      \
+				    struct device_attribute *attr,            \
+				    const char *buf, size_t count)            \
+	{                                                                     \
+		return aon_word_store(dev, reg, buf, count);                  \
+	}                                                                     \
+	static DEVICE_ATTR_RW(name)
+
+AON_ATTR(aon130, 0x130);
+AON_ATTR(aon134, 0x134);
+AON_ATTR(aon240, 0x240);
+AON_ATTR(aon244, 0x244);
+
+/*
+ * AON APB clock-enable gates (0x000 = APB_EB0, 0x004 = APB_EB1). Live stock
+ * runs with 0x000=0xf459d708 and 0x004=0x16be0181. The FPLinux gate driver
+ * only models a handful of AON gates; the SPL/SML normally enables the rest,
+ * and an FDL1 RAM boot skips them. Bit 25 of 0x004 is WTLCP_LDSP_INTC_EB, the
+ * LTE DSP interrupt-controller clock: with it gated the DSP can run its cold
+ * entry, write e14 and never take an interrupt.
+ *
+ * The base registers are read-only status; enabling is a write of the bit
+ * mask to base+0x1000 (set alias) and disabling to base+0x2000 (clear alias).
+ */
+#define AON_GATE_SET_OFFSET 0x1000
+#define AON_GATE_CLR_OFFSET 0x2000
+
+static ssize_t aon000_show(struct device *dev, struct device_attribute *attr,
+			   char *buf)
+{
+	return aon_word_show(dev, 0x0, buf);
+}
+static DEVICE_ATTR_RO(aon000);
+
+static ssize_t aon004_show(struct device *dev, struct device_attribute *attr,
+			   char *buf)
+{
+	return aon_word_show(dev, 0x4, buf);
+}
+static DEVICE_ATTR_RO(aon004);
+
+static ssize_t aon_gate_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 reg = 0, value = 0, after = 0;
+	int ret;
+
+	if (!modem->aon_apb)
+		return -ENODEV;
+	ret = sscanf(buf, "%x %x", &reg, &value);
+	if (ret != 2 || reg > 0x1fff)
+		return -EINVAL;
+	ret = regmap_write(modem->aon_apb, reg + AON_GATE_SET_OFFSET, value);
+	if (ret)
+		return ret;
+	regmap_read(modem->aon_apb, reg, &after);
+	dev_info(modem->dev, "aon gate[%03x] |= 0x%08x -> 0x%08x\n", reg, value,
+		 after);
+	return count;
+}
+static DEVICE_ATTR_WO(aon_gate);
+
+static ssize_t aon_gate_clr_store(struct device *dev,
+				  struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 reg = 0, value = 0, after = 0;
+	int ret;
+
+	if (!modem->aon_apb)
+		return -ENODEV;
+	ret = sscanf(buf, "%x %x", &reg, &value);
+	if (ret != 2 || reg > 0x1fff)
+		return -EINVAL;
+	ret = regmap_write(modem->aon_apb, reg + AON_GATE_CLR_OFFSET, value);
+	if (ret)
+		return ret;
+	regmap_read(modem->aon_apb, reg, &after);
+	dev_info(modem->dev, "aon gate[%03x] &= ~0x%08x -> 0x%08x\n", reg,
+		 value, after);
+	return count;
+}
+static DEVICE_ATTR_WO(aon_gate_clr);
+
+AON_ATTR(aon248, 0x248);
+AON_ATTR(aon250, 0x250);
+AON_ATTR(aon254, 0x254);
+
+/*
+ * Windowed AON/PMU block dump. Everything else has been compared word by word
+ * against the live stock capture; these two blocks are the last state domain
+ * that FDL1 RAM-boot may leave different from the stock SPL. A sysfs show is
+ * limited to one page, so the caller selects a 0x100-byte window:
+ *
+ *     echo "a 0x400" > reg_block ; cat reg_block
+ *     echo "p 0x0"   > reg_block ; cat reg_block
+ *
+ * "a" is the AON APB block (0x402e0000, upper half is the write-1 alias bank),
+ * "p" is the PMU APB block (0x402b0000).
+ */
+static ssize_t reg_block_show(struct device *dev, struct device_attribute *attr,
+			      char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	struct regmap *map = modem->block_is_pmu ? modem->pmu_apb : modem->aon_apb;
+	const char *tag = modem->block_is_pmu ? "pmu" : "aon";
+	u32 base = modem->block_base;
+	int off = 0;
+	u32 reg;
+
+	if (!map)
+		return -ENODEV;
+	for (reg = base; reg < base + 0x100; reg += 4) {
+		u32 value = 0;
+
+		regmap_read(map, reg, &value);
+		if ((reg & 0xf) == 0)
+			off += sysfs_emit_at(buf, off, "%s+%03x:", tag, reg);
+		off += sysfs_emit_at(buf, off, " %08x", value);
+		if ((reg & 0xf) == 0xc)
+			off += sysfs_emit_at(buf, off, "\n");
+	}
+	return off;
+}
+
+static ssize_t reg_block_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	unsigned int base = 0;
+	char which = 0;
+	int ret;
+
+	ret = sscanf(buf, "%c %x", &which, &base);
+	if (ret != 2 || base > 0x1fff || (which != 'a' && which != 'p'))
+		return -EINVAL;
+	modem->block_is_pmu = which == 'p';
+	modem->block_base = base & ~0xf;
+	return count;
+}
+static DEVICE_ATTR_RW(reg_block);
+
+/*
+ * Plain read-modify-write access to the PMU normal bank, for the remaining
+ * stock-vs-Linux differences (0x034/0x044 AUTO_SHUTDOWN_EN bit24 and
+ * 0x0cc SP_SYS_FORCE_DEEP_SLEEP bit21). The set/clear alias banks are at
+ * +0x1000/+0x2000 and are reachable through the same attribute (e.g.
+ * "1034 1000000" sets bit24, "20cc 200000" clears bit21), which is the safe
+ * way to touch SLEEP_CTRL because its low bits are sleep-state status.
+ */
+static ssize_t pmu_rw_store(struct device *dev, struct device_attribute *attr,
+			    const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 reg = 0, value = 0, before = 0, after = 0;
+	int ret;
+
+	if (!modem->pmu_apb)
+		return -ENODEV;
+	ret = sscanf(buf, "%x %x", &reg, &value);
+	if (ret != 2 || reg > 0x2fff)
+		return -EINVAL;
+	regmap_read(modem->pmu_apb, reg, &before);
+	ret = regmap_write(modem->pmu_apb, reg, value);
+	if (ret)
+		return ret;
+	regmap_read(modem->pmu_apb, reg, &after);
+	dev_info(modem->dev, "pmu[%03x]: 0x%08x -> 0x%08x (wrote 0x%08x)\n",
+		 reg, before, after, value);
+	return count;
+}
+static DEVICE_ATTR_WO(pmu_rw);
 
 SHARED_ATTR(shared_e04, 0xe04);
 SHARED_ATTR(shared_e08, 0xe08);
@@ -1650,6 +1915,27 @@ static ssize_t nv_e00_hi_store(struct device *dev, struct device_attribute *attr
 }
 static DEVICE_ATTR_RW(nv_e00_hi);
 
+/* Opt-out for the release-time LDSP core interrupt unmask (PMU 0x1b4 bit0). */
+static ssize_t ldsp_int_unmask_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	return sysfs_emit(buf, "%u\n", modem->ldsp_int_unmask ? 1 : 0);
+}
+static ssize_t ldsp_int_unmask_store(struct device *dev,
+				     struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 v;
+	int ret = kstrtou32(buf, 0, &v);
+	if (ret)
+		return ret;
+	modem->ldsp_int_unmask = !!v;
+	return count;
+}
+static DEVICE_ATTR_RW(ldsp_int_unmask);
+
 static ssize_t nv_e04_mask_show(struct device *dev, struct device_attribute *attr,
 				char *buf)
 {
@@ -1815,7 +2101,15 @@ static ssize_t reg_dump_show(struct device *dev, struct device_attribute *attr,
 	off += sysfs_emit_at(buf, off,
 			     "aon: 124=%08x 134=%08x 138=%08x 13c=%08x 240=%08x 244=%08x\n",
 			     a124, a134, a138, a13c, a240, a244);
-	off += sysfs_emit_at(buf, off, "pmu: c4=%08x d4=%08x\n", p_c4, p_d4);
+	{
+		u32 p_1b4 = 0, p_204 = 0;
+
+		regmap_read(modem->pmu_apb, 0x1b4, &p_1b4);
+		regmap_read(modem->pmu_apb, 0x204, &p_204);
+		off += sysfs_emit_at(buf, off,
+				     "pmu: c4=%08x d4=%08x 1b4=%08x 204=%08x\n",
+				     p_c4, p_d4, p_1b4, p_204);
+	}
 	off += sysfs_emit_at(buf, off, "pmu:");
 	for (i = 0; i < ARRAY_SIZE(pmu_regs); i++) {
 		u32 v = 0;
@@ -1833,6 +2127,48 @@ static ssize_t reg_dump_show(struct device *dev, struct device_attribute *attr,
 	return off;
 }
 static DEVICE_ATTR_RO(reg_dump);
+
+/*
+ * Raw AP mailbox registers. The Linux sprd-mailbox driver owns these blocks,
+ * but its status is not visible from user space. Stock runs with an empty
+ * outbox FIFO whose last message came from core 3 (the DSP): a non-empty
+ * outbox after a cold release means the DSP did send and the IRQ path is the
+ * problem, while an empty outbox means the DSP never reached its send.
+ */
+#define MBOX_INBOX_PHYS 0x400a0000
+#define MBOX_OUTBOX_PHYS 0x400a8000
+
+static ssize_t mbox_dump_show(struct device *dev, struct device_attribute *attr,
+			      char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	void __iomem *in, *out;
+	int off = 0;
+
+	in = ioremap(MBOX_INBOX_PHYS, 0x1000);
+	out = ioremap(MBOX_OUTBOX_PHYS, 0x1000);
+	if (!in || !out) {
+		if (in)
+			iounmap(in);
+		if (out)
+			iounmap(out);
+		return sysfs_emit(buf, "unmapped\n");
+	}
+	off += sysfs_emit_at(buf, off,
+			     "inbox %08x: id=%u low=%08x high=%08x fifo=%08x sts=%08x msk=%08x depth=%08x ver=%08x\n",
+			     MBOX_INBOX_PHYS, readl(in + 0x0), readl(in + 0x4),
+			     readl(in + 0x8), readl(in + 0x14), readl(in + 0x18),
+			     readl(in + 0x1c), readl(in + 0x24), readl(in + 0x28));
+	off += sysfs_emit_at(buf, off,
+			     "outbox %08x: id=%u low=%08x high=%08x fifo=%08x sts=%08x msk=%08x depth=%08x ver=%08x\n",
+			     MBOX_OUTBOX_PHYS, readl(out + 0x0), readl(out + 0x4),
+			     readl(out + 0x8), readl(out + 0x14), readl(out + 0x18),
+			     readl(out + 0x1c), readl(out + 0x24), readl(out + 0x28));
+	iounmap(in);
+	iounmap(out);
+	return off;
+}
+static DEVICE_ATTR_RO(mbox_dump);
 
 /*
  * Apply the SPL power-up writes FDL1 skips, before a single cold release:
@@ -2053,6 +2389,20 @@ static struct attribute *status_attrs[] = {
 	&dev_attr_shared_e24.attr,
 	&dev_attr_shared_e28.attr,
 	&dev_attr_shared_dump.attr,
+	&dev_attr_aon130.attr,
+	&dev_attr_aon134.attr,
+	&dev_attr_aon240.attr,
+	&dev_attr_aon244.attr,
+	&dev_attr_aon248.attr,
+	&dev_attr_aon250.attr,
+	&dev_attr_aon254.attr,
+	&dev_attr_reg_block.attr,
+	&dev_attr_pmu_rw.attr,
+	&dev_attr_ldsp_int_unmask.attr,
+	&dev_attr_aon000.attr,
+	&dev_attr_aon004.attr,
+	&dev_attr_aon_gate.attr,
+	&dev_attr_aon_gate_clr.attr,
 	&dev_attr_apcdac_word.attr,
 	&dev_attr_sram_probe.attr,
 	&dev_attr_dsp_version.attr,
@@ -2065,6 +2415,7 @@ static struct attribute *status_attrs[] = {
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
+	&dev_attr_mbox_dump.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(status);
@@ -2101,6 +2452,20 @@ static struct attribute *modem_attrs[] = {
 	&dev_attr_shared_e24.attr,
 	&dev_attr_shared_e28.attr,
 	&dev_attr_shared_dump.attr,
+	&dev_attr_aon130.attr,
+	&dev_attr_aon134.attr,
+	&dev_attr_aon240.attr,
+	&dev_attr_aon244.attr,
+	&dev_attr_aon248.attr,
+	&dev_attr_aon250.attr,
+	&dev_attr_aon254.attr,
+	&dev_attr_reg_block.attr,
+	&dev_attr_pmu_rw.attr,
+	&dev_attr_ldsp_int_unmask.attr,
+	&dev_attr_aon000.attr,
+	&dev_attr_aon004.attr,
+	&dev_attr_aon_gate.attr,
+	&dev_attr_aon_gate_clr.attr,
 	&dev_attr_dsp_mode.attr,
 	&dev_attr_apcdac_word.attr,
 	&dev_attr_sram_probe.attr,
@@ -2114,6 +2479,7 @@ static struct attribute *modem_attrs[] = {
 	&dev_attr_chip_id.attr,
 	&dev_attr_mbox_rx_count.attr,
 	&dev_attr_mbox_rx_last.attr,
+	&dev_attr_mbox_dump.attr,
 	&dev_attr_load.attr,
 	&dev_attr_load_gsm.attr,
 	&dev_attr_load_lte.attr,
@@ -2138,6 +2504,7 @@ static int ums9117_modem_probe(struct platform_device *pdev)
 		return -ENOMEM;
 	modem->dev = dev;
 	modem->signal_level = -1;
+	modem->ldsp_int_unmask = true;
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "dsp-gsm");
 	if (!res)
