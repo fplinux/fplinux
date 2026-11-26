@@ -19,7 +19,7 @@ index 8782514..ae3a9ab 100644
  	help
  	  ADI driver based on SPI for Spreadtrum SoCs.
 diff --git a/drivers/spi/spi-sprd-adi.c b/drivers/spi/spi-sprd-adi.c
-index a6baaf0..3caa38c 100644
+index a6baaf0..199d7a4 100644
 --- a/drivers/spi/spi-sprd-adi.c
 +++ b/drivers/spi/spi-sprd-adi.c
 @@ -5,15 +5,18 @@
@@ -208,7 +208,7 @@ index a6baaf0..3caa38c 100644
  	} else if (t->tx_buf) {
  		u32 *p = (u32 *)t->tx_buf;
  		reg = *p++;
-@@ -352,9 +435,48 @@ static int sprd_adi_transfer_one(struct spi_controller *ctlr,
+@@ -352,9 +435,44 @@ static int sprd_adi_transfer_one(struct spi_controller *ctlr,
  		ret = -EINVAL;
  	}
 
@@ -242,10 +242,6 @@ index a6baaf0..3caa38c 100644
 +	if (!ret && value != 0x2720)
 +		ret = -ENODEV;
 +	if (!ret)
-+		ret = sprd_adi_read(sadi, 0xe14, &value);
-+	if (!ret && (value & BIT(3)))
-+		ret = -EBUSY;
-+	if (!ret)
 +		ret = sprd_adi_read(sadi, 0xc20, &value);
 +	if (!ret)
 +		ret = sprd_adi_write(sadi, 0xc20, value | BIT(0));
@@ -257,7 +253,7 @@ index a6baaf0..3caa38c 100644
  static void sprd_adi_set_wdt_rst_mode(void *p)
  {
  #if IS_ENABLED(CONFIG_SPRD_WATCHDOG)
-@@ -463,6 +585,9 @@ static void sprd_adi_hw_init(struct sprd_adi *sadi)
+@@ -463,6 +581,9 @@ static void sprd_adi_hw_init(struct sprd_adi *sadi)
  	const __be32 *list;
  	u32 tmp;
 
@@ -267,7 +263,7 @@ index a6baaf0..3caa38c 100644
  	/* Set all channels as default priority */
  	writel_relaxed(0, sadi->base + REG_ADI_CHN_PRIL);
  	writel_relaxed(0, sadi->base + REG_ADI_CHN_PRIH);
-@@ -539,19 +664,56 @@ static int sprd_adi_probe(struct platform_device *pdev)
+@@ -539,19 +660,56 @@ static int sprd_adi_probe(struct platform_device *pdev)
  	if (IS_ERR(sadi->base))
  		return PTR_ERR(sadi->base);
 
@@ -324,7 +320,7 @@ index a6baaf0..3caa38c 100644
  		switch (ret) {
  		case 0:
  			/*
-@@ -593,6 +755,13 @@ static int sprd_adi_probe(struct platform_device *pdev)
+@@ -593,6 +751,13 @@ static int sprd_adi_probe(struct platform_device *pdev)
  	return 0;
  }
 
@@ -338,7 +334,7 @@ index a6baaf0..3caa38c 100644
  static struct sprd_adi_data sc9860_data = {
  	.slave_offset = ADI_10BIT_SLAVE_OFFSET,
  	.slave_addr_size = ADI_10BIT_SLAVE_ADDR_SIZE,
-@@ -601,6 +770,13 @@ static struct sprd_adi_data sc9860_data = {
+@@ -601,6 +766,13 @@ static struct sprd_adi_data sc9860_data = {
  	.wdg_rst = sprd_adi_set_wdt_rst_mode,
  };
 
@@ -352,7 +348,7 @@ index a6baaf0..3caa38c 100644
  static struct sprd_adi_data sc9863_data = {
  	.slave_offset = ADI_12BIT_SLAVE_OFFSET,
  	.slave_addr_size = ADI_12BIT_SLAVE_ADDR_SIZE,
-@@ -614,6 +790,14 @@ static struct sprd_adi_data ums512_data = {
+@@ -614,6 +786,14 @@ static struct sprd_adi_data ums512_data = {
  };
 
  static const struct of_device_id sprd_adi_of_match[] = {
@@ -367,7 +363,7 @@ index a6baaf0..3caa38c 100644
  	{
  		.compatible = "sprd,sc9860-adi",
  		.data = &sc9860_data,
-@@ -626,7 +810,7 @@ static const struct of_device_id sprd_adi_of_match[] = {
+@@ -626,7 +806,7 @@ static const struct of_device_id sprd_adi_of_match[] = {
  		.compatible = "sprd,ums512-adi",
  		.data = &ums512_data,
  	},

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <assert.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -8,12 +9,16 @@
 
 extern struct platform_driver *test_driver_sprd_adi_driver;
 
+struct clk {};
+
 /* Only MMIO and the hardware semaphore carry behavior in this host peer. */
 static struct {
 	u32 mmio[0x10000 / 4];
 	u32 pmic[0x1000 / 4];
 	u32 read_command;
 	struct hwspinlock lock;
+	bool ums9117;
+	bool user_lock_held;
 	bool local_irqs_disabled;
 	bool no_unlock_ack;
 	bool bad_unlock_readback;
@@ -108,7 +113,7 @@ resource_size_t resource_size(const struct resource *resource)
 int of_hwspin_lock_get_id(struct device_node *node, unsigned int index)
 {
 	assert(index == 0);
-	return 0;
+	return hardware.ums9117 ? -ENOENT : 0;
 }
 
 struct hwspinlock *devm_hwspin_lock_request_specific(struct device *dev, int id)
@@ -127,8 +132,11 @@ int devm_spi_register_controller(struct device *dev,
 
 struct clk *devm_clk_get_enabled(struct device *dev, const char *name)
 {
-	assert(!"r3p0 probe must not request the other transport's clock");
-	return ERR_PTR(-EIO);
+	static struct clk clock;
+
+	assert(hardware.ums9117);
+	assert(!strcmp(name, "enable"));
+	return &clock;
 }
 
 int devm_register_restart_handler(struct device *dev,
@@ -189,6 +197,11 @@ u32 readl_relaxed(const void *address)
 	u32 reg, value, tag;
 
 	assert(offset < sizeof(hardware.mmio) && !(offset & 3));
+	if (hardware.ums9117 && offset == 0x224) {
+		assert(!hardware.user_lock_held);
+		hardware.user_lock_held = true;
+		return 0;
+	}
 	if (offset == 0x30) {
 		if (hardware.power_writes) {
 			hardware.final_fifo_reads++;
@@ -200,19 +213,25 @@ u32 readl_relaxed(const void *address)
 	if (offset != 0x2c)
 		return hardware.mmio[offset / 4];
 
-	assert(hardware.lock.held);
-	assert(hardware.read_command >= 0x40388000 &&
-	       hardware.read_command < 0x40389000);
-	reg = hardware.read_command - 0x40388000;
-	assert(!(reg & 3));
+	if (hardware.ums9117) {
+		assert(hardware.user_lock_held);
+		reg = hardware.read_command;
+		tag = (reg >> 2) << 16;
+	} else {
+		assert(hardware.lock.held);
+		assert(hardware.read_command >= 0x40388000 &&
+		       hardware.read_command < 0x40389000);
+		reg = hardware.read_command - 0x40388000;
+		/* The fake endpoint returns the r3p0 physical-address echo. */
+		tag = ((hardware.read_command & 0xffff) >> 2) << 16;
+	}
+	assert(reg < sizeof(hardware.pmic) && !(reg & 3));
 	if (reg == 0xefc && hardware.unlock_writes && !hardware.no_unlock_ack &&
 	    hardware.unlock_reads++ >= hardware.ack_after) {
 		hardware.pmic[0xefc / 4] |= 0x8000;
 		hardware.protection_acked = true;
 	}
 	value = hardware.pmic[reg / 4] & 0xffff;
-	/* The fake endpoint returns the r3p0 physical-address echo. */
-	tag = ((hardware.read_command & 0xffff) >> 2) << 16;
 	if (hardware.bad_readback ||
 	    (reg == 0xefc && hardware.bad_unlock_readback))
 		tag ^= 0x10000;
@@ -222,11 +241,18 @@ u32 readl_relaxed(const void *address)
 void writel_relaxed(u32 value, void *address)
 {
 	uintptr_t offset = (uintptr_t)address - (uintptr_t)hardware.mmio;
+	bool locked = hardware.ums9117 ? hardware.user_lock_held :
+					 hardware.lock.held;
 	u32 reg;
 
 	assert(offset < sizeof(hardware.mmio) && !(offset & 3));
+	if (hardware.ums9117 && offset == 0x224) {
+		assert(hardware.user_lock_held && value == 0x5348554c);
+		hardware.user_lock_held = false;
+		return;
+	}
 	if (offset == 0x28) {
-		assert(hardware.lock.held);
+		assert(locked);
 		hardware.read_command = value;
 		return;
 	}
@@ -234,7 +260,7 @@ void writel_relaxed(u32 value, void *address)
 		hardware.mmio[offset / 4] = value;
 		return;
 	}
-	assert(hardware.lock.held);
+	assert(locked);
 	reg = offset - 0x8000;
 	hardware.pmic[reg / 4] = value;
 	hardware.writes++;
@@ -245,7 +271,7 @@ void writel_relaxed(u32 value, void *address)
 	}
 	if (reg == 0xc20) {
 		hardware.power_writes++;
-		if (!hardware.protection_acked)
+		if (!hardware.ums9117 && !hardware.protection_acked)
 			hardware.unprotected_power_writes++;
 	}
 }
@@ -264,22 +290,17 @@ void cpu_relax(void)
 {
 }
 
-static struct spi_device prepare(struct platform_device *pdev)
+static struct spi_device probe(struct platform_device *pdev,
+			       struct device_node *adi_node,
+			       struct device_node *pmic_node)
 {
-	static struct device_node adi_node = { .compatible = "sprd,r3p0-adi" };
-	static struct device_node pmic_node = { .compatible = "sprd,sc2721" };
 	const struct of_device_id *match =
 		test_driver_sprd_adi_driver->driver.of_match_table;
 
-	memset(&hardware, 0, sizeof(hardware));
 	memset(pdev, 0, sizeof(*pdev));
-	hardware.pmic[0xc00 / 4] = 0xa005;
-	hardware.pmic[0xc04 / 4] = 0x2721;
-	hardware.pmic[0xc20 / 4] = 0x2468;
-	hardware.pmic[0xd00 / 4] = 0x1357;
-	pdev->dev.of_node = &adi_node;
+	pdev->dev.of_node = adi_node;
 	for (; match->compatible; match++) {
-		if (!strcmp(match->compatible, "sprd,r3p0-adi")) {
+		if (!strcmp(match->compatible, adi_node->compatible)) {
 			pdev->dev.match_data = match->data;
 			break;
 		}
@@ -290,14 +311,27 @@ static struct spi_device prepare(struct platform_device *pdev)
 	hardware.local_irqs_disabled = true;
 	return (struct spi_device){
 		.dev = { .parent = &registered_controller->dev,
-			 .of_node = &pmic_node },
+			 .of_node = pmic_node },
 		.controller = registered_controller,
 	};
 }
 
+static struct spi_device prepare(struct platform_device *pdev)
+{
+	static struct device_node adi_node = { .compatible = "sprd,r3p0-adi" };
+	static struct device_node pmic_node = { .compatible = "sprd,sc2721" };
+
+	memset(&hardware, 0, sizeof(hardware));
+	hardware.pmic[0xc00 / 4] = 0xa005;
+	hardware.pmic[0xc04 / 4] = 0x2721;
+	hardware.pmic[0xc20 / 4] = 0x2468;
+	hardware.pmic[0xd00 / 4] = 0x1357;
+	return probe(pdev, &adi_node, &pmic_node);
+}
+
 static void release(void)
 {
-	assert(!hardware.lock.held);
+	assert(!hardware.lock.held && !hardware.user_lock_held);
 	free(registered_controller);
 	registered_controller = NULL;
 }
@@ -403,6 +437,35 @@ static void check_spi(void)
 	release();
 }
 
+static void check_sc2720_external_power(void)
+{
+	struct device_node adi_node = { .compatible = "sprd,ums9117-adi" };
+	struct device_node pmic_node = { .compatible = "sprd,sc2720" };
+	struct platform_device pdev;
+	struct spi_device spi;
+	int ret;
+
+	hardware.ums9117 = true;
+	hardware.mmio[0] = 0x400;
+	adi_resource =
+		(struct resource){ .start = 0x40600000, .end = 0x40608fff };
+	hardware.pmic[0xc00 / 4] = 0xa003;
+	hardware.pmic[0xc04 / 4] = 0x2720;
+	hardware.pmic[0xc20 / 4] = 0x2468;
+	hardware.pmic[0xe14 / 4] = 0x0008;
+	spi = probe(&pdev, &adi_node, &pmic_node);
+
+	ret = sprd_adi_sc2720_power_off(&spi);
+	if (ret)
+		fprintf(stderr,
+			"SC2720 power-off returned %d, PMIC writes: %u\n", ret,
+			hardware.writes);
+	assert(ret == 0);
+	assert(hardware.writes == 1 && hardware.power_writes == 1);
+	assert(hardware.pmic[0xc20 / 4] == 0x2469);
+	release();
+}
+
 int main(int argc, char **argv)
 {
 	assert(argc == 2);
@@ -420,6 +483,8 @@ int main(int argc, char **argv)
 		check_final_fifo();
 	else if (!strcmp(argv[1], "spi"))
 		check_spi();
+	else if (!strcmp(argv[1], "sc2720-external-power"))
+		check_sc2720_external_power();
 	else
 		assert(!"unknown poweroff scenario");
 	return 0;

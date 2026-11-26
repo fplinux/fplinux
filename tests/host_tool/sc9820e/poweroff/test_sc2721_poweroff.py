@@ -23,7 +23,7 @@ FIXTURES = ROOT / "tests/host_tool/sc9820e/poweroff"
 @pytest.fixture(scope="module")
 def atomic_poweroff(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     """Apply both real ADI patches and link the complete driver separately."""
-    with c_build_directory(tmp_path_factory, "sc2721-poweroff") as directory:
+    with c_build_directory(tmp_path_factory, "atomic-poweroff") as directory:
         spi = directory / "drivers/spi"
         spi.mkdir(parents=True)
         shutil.copyfile(FIXTURES / "spi-sprd-adi.c.fixture", spi / "spi-sprd-adi.c")
@@ -44,7 +44,7 @@ def atomic_poweroff(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 timeout=15,
                 check=True,
             )
-        executable = directory / "sc2721-poweroff"
+        executable = directory / "atomic-poweroff"
         compile_c(
             executable,
             [
@@ -83,6 +83,17 @@ def test_sc2721_atomic_poweroff(atomic_poweroff: Path, scenario: str) -> None:
     run_process(
         [str(atomic_poweroff), scenario],
         name=f"exercise the real SC2721 atomic transaction: {scenario}",
+        timeout=5,
+        check=True,
+    )
+
+
+def test_sc2720_atomic_poweroff_requests_powerdown_with_external_power(
+    atomic_poweroff: Path,
+) -> None:
+    run_process(
+        [str(atomic_poweroff), "sc2720-external-power"],
+        name="exercise the real SC2720 atomic transaction with external power",
         timeout=5,
         check=True,
     )
