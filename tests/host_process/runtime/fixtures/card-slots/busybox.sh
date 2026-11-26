@@ -2,14 +2,22 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -eu
 real_busybox=${CARD_TEST_BUSYBOX:?}
-sync_log=${CARD_TEST_SYNC_LOG:?}
-failed_sync=${CARD_TEST_FAIL_SYNC:?}
 
-if [ "$1" = sync ]; then
-	printf '%s\n' sync >>"$sync_log"
-	calls=$("$real_busybox" wc -l <"$sync_log")
-	if [ "$calls" -eq "$failed_sync" ]; then
+case "${CARD_TEST_FAILURE-}:$1" in
+sync:sync) exit 1 ;;
+torn-record:dd)
+	case "$2" in
+	if=*/fplinux-boot-record.*)
+		sector=${5#seek=}
+		"$real_busybox" dd "$2" "$3" bs=1 seek="$((sector * 512))" count=64 conv=notrunc,fsync status=none
 		exit 1
-	fi
-fi
+		;;
+	esac
+	;;
+readback:dd)
+	case "$2" in
+	if=*/FPLINUX.ITB) exit 0 ;;
+	esac
+	;;
+esac
 exec "$real_busybox" "$@"

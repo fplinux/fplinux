@@ -22,6 +22,9 @@ _BUSYBOX = ROOT / "tests/host_process/runtime/fixtures/card-slots/busybox.sh"
 _TARGET = "nokia-ta1618"
 _A = "134567abcdef"
 _B = "389abac7246e"
+_RECORD = {"a": 1024 * 1024, "b": 2 * 1024 * 1024}
+_SECOND_RECORD = {"a": 1536 * 1024, "b": 2560 * 1024}
+_FIT = {"a": 4 * 1024 * 1024, "b": 16 * 1024 * 1024}
 
 
 def _write_pair(card: Path, slot: str, build: str) -> None:
@@ -32,21 +35,73 @@ def _write_pair(card: Path, slot: str, build: str) -> None:
     (directory / "FPLINUX.ITB").write_bytes(f"FIT for {build}".encode())
 
 
-def _run(card: Path, action: str, build: str, *, target: str = _TARGET) -> CompletedProcess[str]:
+def _run(
+    card: Path, action: str, build: str, *extra: str, target: str = _TARGET
+) -> CompletedProcess[str]:
     return run_process(
-        ["sh", str(_WRITER), str(card), target, action, build],
+        ["sh", str(_WRITER), str(card), str(card / "disk.img"), target, action, build, *extra],
         name=f"{action} a system card slot",
         timeout=10,
     )
 
 
+def _raw_bytes(card: Path, offset: int, size: int) -> bytes:
+    with (card / "disk.img").open("rb") as disk:
+        disk.seek(offset)
+        return disk.read(size)
+
+
+def _write_raw(card: Path, offset: int, content: bytes) -> None:
+    with (card / "disk.img").open("r+b") as disk:
+        disk.seek(offset)
+        disk.write(content)
+
+
+def _boot_record(generation: int, fit: bytes) -> bytes:
+    digest = hashlib.sha256(fit).hexdigest()
+    header = f"FPLBOOT1 {generation:010d} {len(fit):08d} {digest}\n".encode("ascii")
+    return header + hashlib.sha256(header).hexdigest().encode("ascii") + b"\n" + bytes(353)
+
+
+def _record_at(card: Path, slot: str, *, secondary: bool = False) -> bytes:
+    offsets = _SECOND_RECORD if secondary else _RECORD
+    return _raw_bytes(card, offsets[slot], 512)
+
+
+def _verify_slot(
+    card: Path, slot: str, build: str, generation: int, *, secondary: bool = False
+) -> None:
+    fit = f"FIT for {build}".encode()
+    assert _record_at(card, slot, secondary=secondary) == _boot_record(generation, fit)
+    assert _raw_bytes(card, _FIT[slot], len(fit)) == fit
+
+
 @pytest.fixture
 def installed_card(tmp_path: Path) -> Path:
+    with (tmp_path / "disk.img").open("wb") as disk:
+        disk.truncate(32 * 1024 * 1024)
     _write_pair(tmp_path, "a", _A)
-    assert _run(tmp_path, "initialize", _A).returncode == 0
+    result = _run(tmp_path, "initialize", _A)
+    assert result.returncode == 0, result.stderr
     assert (tmp_path / "system/target").read_bytes() == b"nokia-ta1618\n"
-    assert (tmp_path / "system/active").read_bytes() == b"a\n"
+    assert not (tmp_path / "system/active").exists()
+    _verify_slot(tmp_path, "a", _A, 1)
+    assert _record_at(tmp_path, "a", secondary=True) == bytes(512)
+    assert _record_at(tmp_path, "b") == bytes(512)
+    assert _record_at(tmp_path, "b", secondary=True) == bytes(512)
     return tmp_path
+
+
+@pytest.fixture
+def card_faults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    wrapper = binaries / "busybox"
+    shutil.copyfile(_BUSYBOX, wrapper)
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("CARD_TEST_BUSYBOX", "/bin/busybox")
+    monkeypatch.setenv("PATH", str(binaries), prepend=":")
+    return monkeypatch
 
 
 def test_ready_pair_survives_update_and_rollback(installed_card: Path) -> None:
@@ -58,80 +113,193 @@ def test_ready_pair_survives_update_and_rollback(installed_card: Path) -> None:
     old_fit = card / "system/a/FPLINUX.ITB"
     old_bytes = old_fit.read_bytes()
     _write_pair(card, "b", _B)
-    active = card / "system/active"
-
     assert _run(card, "activate", _B).returncode == 1
-    assert active.read_bytes() == b"a\n"
-    assert _run(card, "confirm", _A).returncode == 0
+    assert _record_at(card, "b") == bytes(512)
+    assert _run(card, "confirm", _A, "a").returncode == 0
     assert _run(card, "activate", _B).returncode == 0
-    assert active.read_bytes() == b"b\n"
-    selected_inode = active.stat().st_ino
+    _verify_slot(card, "a", _A, 1)
+    _verify_slot(card, "b", _B, 2)
     assert _run(card, "activate", _B).returncode == 0
-    assert active.stat().st_ino == selected_inode
+    _verify_slot(card, "b", _B, 2)
     assert _run(card, "activate", _A).returncode == 1
-    assert _run(card, "confirm", _A).returncode == 1
+    assert _run(card, "confirm", _A, "a").returncode == 1
+    assert _run(card, "confirm", _B, "a").returncode == 1
     assert _run(card, "rollback", _B).returncode == 1
-    assert active.read_bytes() == b"b\n"
+    _verify_slot(card, "b", _B, 2)
     assert _run(card, "rollback", _A).returncode == 0
     assert _run(card, "rollback", _A).returncode == 0
-    assert active.read_bytes() == b"a\n"
+    _verify_slot(card, "a", _A, 1)
+    _verify_slot(card, "a", _A, 3, secondary=True)
+    _verify_slot(card, "b", _B, 2)
     assert _run(card, "rollback", _B).returncode == 1
     assert _run(card, "activate", _B).returncode == 0
-    assert _run(card, "confirm", _B).returncode == 0
+    assert _run(card, "confirm", _B, "b").returncode == 0
     assert _run(card, "rollback", _A).returncode == 0
-    assert active.read_bytes() == b"a\n"
+    _verify_slot(card, "a", _A, 5)
+    _verify_slot(card, "a", _A, 3, secondary=True)
+    _verify_slot(card, "b", _B, 4)
     assert saved.read_bytes() == b"same note across system changes\n"
     assert old_fit.read_bytes() == old_bytes
 
 
-@pytest.mark.parametrize("invalid", [b"a", b"a\n\n", b"c\n"])
-def test_invalid_selection_does_not_change_the_card(installed_card: Path, invalid: bytes) -> None:
-    active = installed_card / "system/active"
-    active.write_bytes(invalid)
-    result = _run(installed_card, "confirm", _A)
+@pytest.mark.parametrize(
+    ("offset", "corruption"),
+    [(0, b"?"), (94, b"g"), (511, b"z")],
+    ids=["header", "checksum", "padding"],
+)
+def test_invalid_record_does_not_change_the_card(
+    installed_card: Path, offset: int, corruption: bytes
+) -> None:
+    card = installed_card
+    original = _record_at(card, "a")
+    _write_raw(card, _RECORD["a"] + offset, corruption)
+    result = _run(card, "confirm", _A, "a")
     assert result.returncode == 1
-    assert "active slot is invalid" in result.stderr
-    assert active.read_bytes() == invalid
-    assert not (installed_card / "system/a/ready").exists()
+    assert "no intact boot record and FIT" in result.stderr
+    assert _record_at(card, "a") == original[:offset] + corruption + original[offset + 1 :]
+    assert not (card / "system/a/ready").exists()
+
+
+def test_equal_valid_generations_are_ambiguous(installed_card: Path) -> None:
+    card = installed_card
+    _write_pair(card, "b", _B)
+    fit = f"FIT for {_B}".encode()
+    _write_raw(card, _FIT["b"], fit)
+    _write_raw(card, _RECORD["b"], _boot_record(1, fit))
+    result = _run(card, "confirm", _A, "a")
+    assert result.returncode == 1
+    assert "boot record generations are ambiguous" in result.stderr
+    assert not (card / "system/a/ready").exists()
+    _verify_slot(card, "a", _A, 1)
+    _verify_slot(card, "b", _B, 1)
+
+
+@pytest.mark.parametrize("identical", [True, False], ids=["identical", "conflicting"])
+def test_equal_generations_for_one_slot_require_matching_copies(
+    installed_card: Path, *, identical: bool
+) -> None:
+    card = installed_card
+    fit = f"FIT for {_A}".encode() if identical else b"a different FIT"
+    second_record = _boot_record(1, fit)
+    _write_raw(card, _SECOND_RECORD["a"], second_record)
+
+    result = _run(card, "confirm", _A, "a")
+
+    assert _record_at(card, "a", secondary=True) == second_record
+    ready = card / "system/a/ready"
+    if identical:
+        assert result.returncode == 0, result.stderr
+        assert ready.is_file()
+    else:
+        assert result.returncode == 1
+        assert "boot record copies disagree for slot a" in result.stderr
+        assert not ready.exists()
+
+
+def test_exhausted_generation_does_not_replace_the_inactive_slot(installed_card: Path) -> None:
+    card = installed_card
+    _write_raw(card, _RECORD["a"], _boot_record(4294967295, f"FIT for {_A}".encode()))
+    assert _run(card, "confirm", _A, "a").returncode == 0
+    _write_pair(card, "b", _B)
+    result = _run(card, "activate", _B)
+    assert result.returncode == 1
+    assert "boot record generation is exhausted" in result.stderr
+    _verify_slot(card, "a", _A, 4294967295)
+    assert _record_at(card, "b") == bytes(512)
+    assert _raw_bytes(card, _FIT["b"], 20) == bytes(20)
 
 
 def test_wrong_target_and_incomplete_pair_fail_before_publication(installed_card: Path) -> None:
     card = installed_card
-    assert _run(card, "confirm", _A, target="nokia-110-4g").returncode == 1
+    assert _run(card, "confirm", _A, "a", target="nokia-110-4g").returncode == 1
     assert not (card / "system/a/ready").exists()
-    assert _run(card, "confirm", _A).returncode == 0
+    assert _run(card, "confirm", _A, "a").returncode == 0
     _write_pair(card, "b", _B)
     other_fit = card / "system/b/FPLINUX.ITB"
     other_fit.unlink()
     other_fit.symlink_to("../a/FPLINUX.ITB")
     assert _run(card, "activate", _B).returncode == 1
     assert other_fit.is_symlink()
-    assert (card / "system/active").read_bytes() == b"a\n"
+    _verify_slot(card, "a", _A, 1)
+    assert _record_at(card, "b") == bytes(512)
 
 
-def test_rollback_recovers_when_the_active_fit_is_missing(installed_card: Path) -> None:
+def test_rollback_recovers_when_the_active_pair_fit_is_missing(installed_card: Path) -> None:
     card = installed_card
-    assert _run(card, "confirm", _A).returncode == 0
+    assert _run(card, "confirm", _A, "a").returncode == 0
     _write_pair(card, "b", _B)
     assert _run(card, "activate", _B).returncode == 0
     (card / "system/b/FPLINUX.ITB").unlink()
     assert _run(card, "rollback", _A).returncode == 0
-    assert (card / "system/active").read_bytes() == b"a\n"
+    _verify_slot(card, "a", _A, 3, secondary=True)
+    _verify_slot(card, "b", _B, 2)
 
 
-def test_rollback_rejects_a_confirmed_fit_whose_bytes_changed(installed_card: Path) -> None:
+def test_corrupted_newest_fit_falls_back_to_older_confirmed_slot(installed_card: Path) -> None:
     card = installed_card
-    assert _run(card, "confirm", _A).returncode == 0
+    assert _run(card, "confirm", _A, "a").returncode == 0
     _write_pair(card, "b", _B)
     assert _run(card, "activate", _B).returncode == 0
-    (card / "system/a/FPLINUX.ITB").write_bytes(b"different FIT")
+    _write_raw(card, _FIT["b"] + 7, b"!")
+    assert _run(card, "confirm", _B, "b").returncode == 1
+    assert _run(card, "rollback", _A).returncode == 0
+    _verify_slot(card, "a", _A, 1)
+    assert _record_at(card, "b") == _boot_record(2, f"FIT for {_B}".encode())
+    assert _run(card, "activate", _B).returncode == 0
+    _verify_slot(card, "b", _B, 3)
+
+
+@pytest.mark.parametrize("location", ["ext4", "raw"])
+def test_rollback_rejects_a_confirmed_fit_whose_bytes_changed(
+    installed_card: Path, location: str
+) -> None:
+    card = installed_card
+    assert _run(card, "confirm", _A, "a").returncode == 0
+    _write_pair(card, "b", _B)
+    assert _run(card, "activate", _B).returncode == 0
+    if location == "ext4":
+        (card / "system/a/FPLINUX.ITB").write_bytes(b"different FIT")
+    else:
+        _write_raw(card, _FIT["a"], b"different FIT")
     result = _run(card, "rollback", _A)
     assert result.returncode == 1
-    assert (card / "system/active").read_bytes() == b"b\n"
+    assert _record_at(card, "a") == _boot_record(1, f"FIT for {_A}".encode())
+    _verify_slot(card, "b", _B, 2)
 
 
+def test_torn_rollback_preserves_the_target_record_and_can_be_retried(
+    installed_card: Path, card_faults: pytest.MonkeyPatch
+) -> None:
+    card = installed_card
+    assert _run(card, "confirm", _A, "a").returncode == 0
+    _write_pair(card, "b", _B)
+    assert _run(card, "activate", _B).returncode == 0
+    assert _run(card, "confirm", _B, "b").returncode == 0
+    assert _run(card, "rollback", _A).returncode == 0
+    assert _run(card, "rollback", _B).returncode == 0
+    card_faults.setenv("CARD_TEST_FAILURE", "torn-record")
+
+    result = _run(card, "rollback", _A)
+
+    assert result.returncode == 1
+    assert "Cannot write the system card boot record" in result.stderr
+    assert _record_at(card, "a") != _boot_record(1, f"FIT for {_A}".encode())
+    _verify_slot(card, "a", _A, 3, secondary=True)
+    _verify_slot(card, "b", _B, 2)
+    _verify_slot(card, "b", _B, 4, secondary=True)
+    assert _run(card, "confirm", _B, "b").returncode == 0
+
+    card_faults.delenv("CARD_TEST_FAILURE")
+    assert _run(card, "rollback", _A).returncode == 0
+    _verify_slot(card, "a", _A, 5)
+    _verify_slot(card, "a", _A, 3, secondary=True)
+
+
+@pytest.mark.parametrize("valid_stale_copy", [True, False], ids=["valid-copy", "malformed-copy"])
 def test_update_replaces_only_the_inactive_slot_after_checking_candidate_identity(
     installed_card: Path,
+    *,
+    valid_stale_copy: bool,
 ) -> None:
     card = installed_card
     previous = "0123456789ab"
@@ -148,16 +316,31 @@ def test_update_replaces_only_the_inactive_slot_after_checking_candidate_identit
     (staging / "board.sha256").write_bytes(b"")
     fit_sha = hashlib.sha256(f"FIT for {_B}".encode()).hexdigest()
     board_sha = hashlib.sha256(b"").hexdigest()
-    publish = ["sh", str(_UPDATE), "publish", str(card), _TARGET, _B, fit_sha, board_sha]
-    active = card / "system/active"
+    publish = [
+        "sh",
+        str(_UPDATE),
+        "publish",
+        str(card),
+        str(card / "disk.img"),
+        _TARGET,
+        _B,
+        fit_sha,
+        board_sha,
+    ]
     saved_fit = card / "system/b/FPLINUX.ITB"
 
     result = run_process(publish, name="refuse to reclaim a slot before confirmation", timeout=10)
     assert result.returncode == 1
     assert "Confirm that the active system boots" in result.stderr
     assert saved_fit.read_bytes() == b"FIT for 0123456789ab"
-    assert active.read_bytes() == b"a\n"
-    assert _run(card, "confirm", _A).returncode == 0
+    assert _record_at(card, "b") == bytes(512)
+    assert _run(card, "confirm", _A, "a").returncode == 0
+    assert _run(card, "activate", previous).returncode == 0
+    assert _run(card, "rollback", _A).returncode == 0
+    stale = _boot_record(1, f"FIT for {previous}".encode())
+    if not valid_stale_copy:
+        stale = stale[:-1] + b"!"
+    _write_raw(card, _SECOND_RECORD["b"], stale)
 
     release = candidate / "root/etc/os-release"
     release.write_bytes(b"BUILD_ID=0123456789ab\n")
@@ -165,13 +348,17 @@ def test_update_replaces_only_the_inactive_slot_after_checking_candidate_identit
     assert result.returncode == 1
     assert "prepared pair belongs to another build" in result.stderr
     assert saved_fit.read_bytes() == b"FIT for 0123456789ab"
-    assert active.read_bytes() == b"a\n"
+    _verify_slot(card, "a", _A, 3, secondary=True)
+    _verify_slot(card, "b", previous, 2)
+    assert _record_at(card, "b", secondary=True) == stale
 
     new_release = f"BUILD_ID={_B}\nFPLINUX_SYSTEM_CARD_PROFILE=microsd-uboot\n"
     release.write_text(new_release, encoding="ascii")
     result = run_process(publish, name="publish the prepared pair", timeout=10)
     assert result.returncode == 0, result.stderr
-    assert active.read_bytes() == b"b\n"
+    _verify_slot(card, "a", _A, 3, secondary=True)
+    _verify_slot(card, "b", _B, 4)
+    assert _record_at(card, "b", secondary=True) == bytes(512)
     assert (card / "system/a/FPLINUX.ITB").read_bytes() == f"FIT for {_A}".encode()
     assert (card / "system/b/base-world").read_bytes() == b"alpine-base\n"
     assert (card / "system/b/root/etc/os-release").read_bytes() == new_release.encode("ascii")
@@ -179,51 +366,44 @@ def test_update_replaces_only_the_inactive_slot_after_checking_candidate_identit
     assert not candidate.exists()
 
     shutil.rmtree(staging)
-    selector_inode = active.stat().st_ino
     result = run_process(publish, name="retry the already selected update", timeout=10)
     assert result.returncode == 0, result.stderr
-    assert active.stat().st_ino == selector_inode
+    _verify_slot(card, "b", _B, 4)
     publish[-2] = "0" * 64
     result = run_process(publish, name="reject a different FIT for the selected build", timeout=10)
     assert result.returncode == 1
     assert "active build has a different personalized FIT" in result.stderr
-    assert active.stat().st_ino == selector_inode
+    _verify_slot(card, "b", _B, 4)
 
 
-@pytest.mark.parametrize(("failed_flush", "selected"), [("1", b"a\n"), ("2", b"b\n")])
-def test_failed_flush_leaves_a_complete_pair_and_can_be_retried(
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [("sync", "Cannot flush the system card"), ("readback", "FIT failed readback verification")],
+)
+def test_failed_prepublication_step_preserves_the_active_pair_and_can_be_retried(
     installed_card: Path,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    failed_flush: str,
-    selected: bytes,
+    card_faults: pytest.MonkeyPatch,
+    failure: str,
+    error: str,
 ) -> None:
     card = installed_card
-    assert _run(card, "confirm", _A).returncode == 0
+    assert _run(card, "confirm", _A, "a").returncode == 0
     _write_pair(card, "b", _B)
-    binaries = tmp_path / "bin"
-    binaries.mkdir()
-    wrapper = binaries / "busybox"
-    shutil.copyfile(_BUSYBOX, wrapper)
-    wrapper.chmod(0o755)
-    monkeypatch.setenv("CARD_TEST_BUSYBOX", "/bin/busybox")
-    monkeypatch.setenv("CARD_TEST_SYNC_LOG", str(tmp_path / "syncs"))
-    monkeypatch.setenv("CARD_TEST_FAIL_SYNC", failed_flush)
-    monkeypatch.setenv("PATH", str(binaries), prepend=":")
+    card_faults.setenv("CARD_TEST_FAILURE", failure)
 
     result = _run(card, "activate", _B)
     assert result.returncode == 1
-    assert "Cannot flush the system card" in result.stderr
-    active = card / "system/active"
-    assert active.read_bytes() == selected
+    assert error in result.stderr
+    _verify_slot(card, "a", _A, 1)
+    assert _record_at(card, "b") == bytes(512)
     digest = hashlib.sha256(f"FIT for {_A}".encode()).hexdigest()
     assert (card / "system/a/ready").read_text() == f"{_A} {digest}\n"
     assert (card / "system/b/FPLINUX.ITB").read_bytes() == f"FIT for {_B}".encode()
     assert sorted(path.name for path in (card / "system").iterdir()) == [
         "a",
-        "active",
         "b",
         "target",
     ]
+    card_faults.delenv("CARD_TEST_FAILURE")
     assert _run(card, "activate", _B).returncode == 0
-    assert active.read_bytes() == b"b\n"
+    _verify_slot(card, "b", _B, 2)

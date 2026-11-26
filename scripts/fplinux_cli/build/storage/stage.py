@@ -199,6 +199,7 @@ def build_profile_sd_image(
     ext4: Path | None,
     *,
     cold_boot: ColdSdBootstrap | None,
+    fit: Path | None,
 ) -> Path | None:
     """Assemble the selected whole-card image from verified profile artifacts."""
     image_config = target_config["image"]
@@ -219,6 +220,7 @@ def build_profile_sd_image(
                 destination,
                 storage=storage,
                 cold_boot=cold_boot,
+                fit=fit,
             )
         )
     except (OSError, subprocess.SubprocessError, sd_image.SdImageError) as error:

@@ -27,6 +27,11 @@ if TYPE_CHECKING:
 _COMMAND_TIMEOUT_SECONDS = 120
 _COPY_CHUNK_BYTES = 1024 * 1024
 _SECTOR_BYTES = 512
+_ROM_READER_LIMIT = 1 * 1024**2
+_SYSTEM_FAT_OFFSET = 32 * 1024**2
+_SLOT_A_RECORD_OFFSET = 1 * 1024**2
+_SLOT_A_FIT_OFFSET = 4 * 1024**2
+_SLOT_FIT_LIMIT = 12 * 1024**2
 
 
 class SdImageError(RuntimeError):
@@ -87,6 +92,7 @@ def build(
     *,
     storage: Mapping[str, object],
     cold_boot: ColdSdBootstrap | None = None,
+    fit: Path | None = None,
 ) -> Path:
     """Publish one ``FPLINUX.img.xz`` from ext4 and its optional autonomous entry."""
     compressed_name = compressed_image_name(storage)
@@ -94,6 +100,12 @@ def build(
         raise SdImageError(f"microSD image must be named {compressed_name}")
     if destination.is_symlink() or (destination.exists() and not destination.is_file()):
         raise SdImageError(f"microSD output is invalid: {destination}")
+    if (cold_boot is None) != (fit is None):
+        message = "autonomous microSD image requires both its bootstrap and its FIT"
+        raise SdImageError(message)
+    if cold_boot is not None and storage["boot_offset"] != _SYSTEM_FAT_OFFSET:
+        message = "autonomous microSD image requires the system card layout"
+        raise SdImageError(message)
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
@@ -101,6 +113,8 @@ def build(
     ) as temporary_name:
         temporary = Path(temporary_name)
         raw, _ = _assemble(temporary, rootfs, storage=storage, cold_boot=cold_boot)
+        if fit is not None:
+            _install_factory_fit(raw, fit)
         staging = temporary / compressed_name
         with staging.open("wb") as stream:
             _run(["xz", "--threads=1", "--check=crc64", "--stdout", str(raw)], stdout=stream)
@@ -119,6 +133,9 @@ def write_boot_prefix(
     cold_boot: ColdSdBootstrap,
 ) -> BootPrefix:
     """Pack the MBR, ROM reader, FAT metadata and all allocated FAT clusters."""
+    if storage["boot_offset"] != _SYSTEM_FAT_OFFSET:
+        message = "microSD boot prefix requires the system card layout"
+        raise SdImageError(message)
     with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".card-boot.") as name:
         raw, prefix_size = _assemble(Path(name), rootfs, storage=storage, cold_boot=cold_boot)
         return BootPrefix(prefix_size, compress_card_region(raw, destination, prefix_size))
@@ -298,7 +315,7 @@ def _install_card_reader(image: Path, cold_boot: ColdSdBootstrap, boot_offset: i
     """Place the ROM's reader ahead of partition 1 while retaining the MBR table."""
     _require_input(cold_boot.reader, "autonomous microSD reader")
     reader = cold_boot.reader.read_bytes()
-    if not 512 < len(reader) <= boot_offset:
+    if not _SECTOR_BYTES < len(reader) <= min(boot_offset, _ROM_READER_LIMIT):
         message = "autonomous reader must fit between the MBR and the first partition"
         raise SdImageError(message)
     with image.open("r+b") as stream:
@@ -306,3 +323,24 @@ def _install_card_reader(image: Path, cold_boot: ColdSdBootstrap, boot_offset: i
         partition_table = stream.read(72)
         stream.seek(0)
         stream.write(reader[:440] + partition_table + reader[512:])
+
+
+def _install_factory_fit(image: Path, fit: Path) -> None:
+    """Place the initial generation and its FIT in the space preceding FAT32."""
+    _require_input(fit, "system card FIT")
+    if fit.stat().st_size > _SLOT_FIT_LIMIT:
+        message = "system card FIT exceeds its boot slot"
+        raise SdImageError(message)
+    payload = fit.read_bytes()
+    header = (
+        f"FPLBOOT1 0000000001 {len(payload):08d} {hashlib.sha256(payload).hexdigest()}\n".encode(
+            "ascii"
+        )
+    )
+    checksum = hashlib.sha256(header).hexdigest().encode("ascii")
+    record = (header + checksum + b"\n").ljust(_SECTOR_BYTES, b"\0")
+    with image.open("r+b") as stream:
+        stream.seek(_SLOT_A_FIT_OFFSET)
+        stream.write(payload)
+        stream.seek(_SLOT_A_RECORD_OFFSET)
+        stream.write(record)

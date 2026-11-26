@@ -29,7 +29,7 @@ flush_card() {
 slots() {
 	slot_action=$1
 	shift
-	sh "${0%/*}/card-slots.sh" "$card" "$target" "$slot_action" "$build_id" "$@"
+	sh "${0%/*}/card-slots.sh" "$card" "$device" "$target" "$slot_action" "$build_id" "$@"
 }
 
 verify_board() {
@@ -82,24 +82,25 @@ copy_stock_root() {
 	busybox rm -f "${stock_image:?}" "${stock_checksums:?}"
 }
 
-[ "$#" -ge 5 ] || fail "Invalid system card update arguments"
+[ "$#" -ge 6 ] || fail "Invalid system card update arguments"
 action=$1
 card=$2
-target=$3
-build_id=$4
-fit_sha=$5
+device=$3
+target=$4
+build_id=$5
+fit_sha=$6
 valid_sha256 "$fit_sha" || fail "Invalid personalized FIT digest"
 case "$action:$#" in
-inspect:5) ;;
-prepare:8)
-	root_sha=$6
-	board_sha=$7
-	board_checksums_sha=$8
+inspect:6) ;;
+prepare:9)
+	root_sha=$7
+	board_sha=$8
+	board_checksums_sha=$9
 	valid_sha256 "$root_sha" && valid_sha256 "$board_sha" && valid_sha256 "$board_checksums_sha" ||
 		fail "Invalid stock image or board digest"
 	;;
-publish:6)
-	board_checksums_sha=$6
+publish:7)
+	board_checksums_sha=$7
 	valid_sha256 "$board_checksums_sha" || fail "Invalid board checksums digest"
 	;;
 *) fail "Invalid system card update arguments" ;;

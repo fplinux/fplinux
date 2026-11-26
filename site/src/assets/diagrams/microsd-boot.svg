@@ -21,15 +21,15 @@
 <path d="M300,170 a10,10 0 0 1 10,-10 H684 L708,184 V290 a10,10 0 0 1 -10,10 H310 a10,10 0 0 1 -10,-10 Z" class="dg-box-2" fill="#EDEEEE" stroke="#6E797D" stroke-width="1.5"/>
 <text x="504" y="184" class="dg-text-muted" fill="#6E797D" font-size="12" text-anchor="middle">microSD card</text>
 <rect x="316" y="196" width="144" height="88" rx="10" class="dg-box" fill="#FFFFFF" stroke="#6E797D" stroke-width="1.5"/>
-<text x="388" y="220" class="dg-text-strong dg-mono" fill="#202D35" font-size="14" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">FPLBOOT</text>
-<text x="388" y="240" class="dg-text-small" fill="#202D35" font-size="12" text-anchor="middle">FAT32</text>
-<text x="388" y="260" class="dg-text-small dg-mono" fill="#202D35" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">FPLINUX.ITB</text>
+<text x="388" y="220" class="dg-text-strong" fill="#202D35" font-size="14" font-weight="700" text-anchor="middle">Boot area</text>
+<text x="388" y="240" class="dg-text-small" fill="#202D35" font-size="12" text-anchor="middle">slot records</text>
+<text x="388" y="260" class="dg-text-small" fill="#202D35" font-size="12" text-anchor="middle">Linux boot images</text>
 <rect x="548" y="196" width="144" height="88" rx="10" class="dg-box" fill="#FFFFFF" stroke="#6E797D" stroke-width="1.5"/>
 <text x="620" y="220" class="dg-text-strong dg-mono" fill="#202D35" font-size="14" font-weight="700" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">FPLROOT</text>
 <text x="620" y="240" class="dg-text-small" fill="#202D35" font-size="12" text-anchor="middle">ext4</text>
 <text x="620" y="260" class="dg-text-small" fill="#202D35" font-size="12" text-anchor="middle">the system</text>
 <path d="M388,196 L388,112" class="dg-arrow" fill="none" stroke="#396475" stroke-width="2" marker-end="url(#microsd-boot-arrow)"/>
-<text x="396" y="140" class="dg-text-small" fill="#202D35" font-size="12">reads FPLINUX.ITB</text>
+<text x="396" y="140" class="dg-text-small" fill="#202D35" font-size="12">reads selected image</text>
 <path d="M620,196 L620,112" class="dg-arrow" fill="none" stroke="#396475" stroke-width="2" marker-end="url(#microsd-boot-arrow)"/>
 <text x="628" y="140" class="dg-text-small" fill="#202D35" font-size="12">mounted as /</text>
 </svg>

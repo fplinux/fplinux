@@ -42,11 +42,13 @@ find_card_partition() {
 	[ -n "$card_partition" ]
 }
 
-verify_card_root() {
-	printf '%s\n' "$card_slot" | busybox cmp -s "$card_backing/system/active" - ||
-		card_fail "card selector differs from the slot chosen by U-Boot"
+verify_card_target() {
 	busybox cmp -s "$card_backing/system/target" "$card_identity/target" ||
 		card_fail "system card belongs to a different phone model"
+}
+
+verify_card_root() {
+	verify_card_target
 	card_root=$card_backing/system/$card_slot/root
 	card_build_line=$(busybox grep '^BUILD_ID=' "$card_root/etc/os-release") ||
 		card_fail "selected root has no build identity"
@@ -101,15 +103,17 @@ until find_card_partition; do
 	card_wait=$((card_wait - 1))
 done
 
-# Admit the selected root before permitting ext4 journal replay or other writes.
+# Identify the card before writes. A normal read-only mount replays the journal.
 busybox mount -t ext4 -o ro,noload "$card_partition" "$card_backing" ||
 	card_fail "cannot inspect the SD system partition"
-verify_card_root
+verify_card_target
 busybox umount "$card_backing" || card_fail "cannot release the read-only SD mount"
-busybox mount -t ext4 -o rw "$card_partition" "$card_backing" ||
+busybox mount -t ext4 -o ro "$card_partition" "$card_backing" ||
+	card_fail "cannot recover the SD system partition"
+verify_card_root
+busybox mount -t ext4 -o remount,rw "$card_partition" "$card_backing" ||
 	card_fail "cannot mount the writable SD system partition"
 card_writable=1
-verify_card_root
 
 busybox mount --bind "$card_root" /newroot || card_fail "cannot mount the selected system root"
 while read -r card_path _card_mode; do

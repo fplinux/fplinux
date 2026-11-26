@@ -128,7 +128,7 @@ def test_factory_pair_and_shared_tree_are_on_ext4(packaged_root: Path, tmp_path:
     fit.write_bytes(first_fit)
     image = build_partition(_TARGET, spec, packaged_root, _RECIPE, output, fit=fit)
     assert image.stat().st_size == 64 * 1024 * 1024
-    assert _debugfs(image, "cat /system/active") == "a\n"
+    assert not _debugfs(image, "stat /system/active")
     assert _debugfs(image, "cat /system/target") == _TARGET + "\n"
     assert _debugfs(image, "cat /system/a/FPLINUX.ITB").encode() == first_fit
     assert _debugfs(image, "cat /system/a/root/etc/os-release").encode() == _OS_RELEASE

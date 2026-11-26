@@ -136,7 +136,6 @@ def build_partition(  # noqa: PLR0913 -- keep the fit and normalized root as sep
     expected_files: tuple[str, ...] = (str(_SLOT_ROOT / "etc/os-release"),)
     if fit is not None:
         expected_files += (
-            "system/active",
             "system/target",
             "system/a/FPLINUX.ITB",
             "system/a/base-world",
@@ -162,10 +161,9 @@ def build_partition(  # noqa: PLR0913 -- keep the fit and normalized root as sep
             world = system / "a/base-world"
             shutil.copyfile(partition / _SLOT_ROOT / "etc/fplinux/base-world", world)
             world.chmod(0o644)
-            for filename, value in (("active", "a"), ("target", target)):
-                record = system / filename
-                record.write_text(f"{value}\n", encoding="ascii")
-                record.chmod(0o600)
+            record = system / "target"
+            record.write_text(f"{target}\n", encoding="ascii")
+            record.chmod(0o600)
         _normalize_rootfs(partition)
         return ext4.build(partition, output, plan)
 

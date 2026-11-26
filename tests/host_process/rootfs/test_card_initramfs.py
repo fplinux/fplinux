@@ -72,7 +72,7 @@ def test_card_initramfs_contains_only_the_fit_bootstrap_and_audio_slot(tmp_path:
         "target": b"inoi-240-modern-4g\n",
         "build-id": b"0123456789ab\n",
         "disk-id": b"XLPF",
-        "root-start": b"4196352\n",
+        "root-start": b"4259840\n",
         "root-uuid": b"042681b5-d000-5b78-9c16-8e8b2944594e\n",
         "wait-seconds": b"10\n",
     }

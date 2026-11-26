@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Host sdboot consumer: real libfdt; fake MMC, filesystem and bootm runtime. */
+/* Host sdboot consumer: real libfdt and SHA-256; fake MMC and bootm runtime. */
+#include <blk.h>
 #include <bootm.h>
 #include <command.h>
-#include <ext4fs.h>
+#include <errno.h>
 #include <image.h>
 #include <mmc.h>
-#include <part.h>
+#include <openssl/sha.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <u-boot/sha256.h>
 
 #include "stage0-handoff.h"
 
@@ -18,24 +20,29 @@
 #define FIT_ADDRESS 0x10000000U
 #define KERNEL_ADDRESS 0x10010000U
 #define DTB_ADDRESS 0x10020000U
+#define CARD_SECTOR_BYTES 512U
+#define FIT_GUARD_BYTE 0x5a
 
 extern struct cmd_tbl test_command;
 static struct bootm_headers selected;
-static struct mmc fake_mmc;
-static struct blk_desc fake_block;
+static struct mmc fake_mmc = { .version = SD_VERSION_SD,
+			       .cid = { 1, 2, 3, 4 } };
+static struct blk_desc fake_block = { .blksz = CARD_SECTOR_BYTES };
+static FILE *card;
 static jmp_buf finished;
 static uint32_t failure;
 static size_t fit_bytes;
+static int expected_alignment;
 static int released;
 static int padded_fdt;
 static int autonomous;
 static const char *expected_usb_status;
-static const char *selector_path;
-static const char *fit_path;
-static const char *expected_fit;
-static FILE *open_file;
-static int mounted;
-static unsigned int fit_opens;
+static char expected_slot;
+static lbaint_t bad_lba;
+static int replace_card;
+static unsigned int init_count;
+static unsigned int reserved_reads;
+static char fit_attempts[3];
 
 static void fail(uint32_t code, uint32_t detail) __attribute__((noreturn));
 static void finalize(uint32_t kernel, uint32_t kernel_size, uint32_t dtb,
@@ -54,14 +61,27 @@ static struct fplinux_uboot_handoff handoff = {
 
 static int checkpoint(uint32_t code, uint32_t value)
 {
-	(void)code;
-	(void)value;
+	const unsigned char *fit = (const void *)(uintptr_t)FIT_ADDRESS;
+	const void *dtb;
+	size_t size;
+
+	if (code != FPLINUX_STAGE0_CHECKPOINT_FIT_LOADED)
+		return 0;
+	fit_bytes = value;
+	if (fit[handoff.fit_limit] != FIT_GUARD_BYTE)
+		failure = UINT32_MAX;
+	if (expected_alignment >= 0 &&
+	    (fit_image_get_data(fit, fdt_path_offset(fit, "/images/fdt"), &dtb,
+				&size) ||
+	     (uintptr_t)dtb % 8 != expected_alignment))
+		failure = UINT32_MAX;
 	return 0;
 }
 
 static void fail(uint32_t code, uint32_t detail)
 {
-	failure = code == 2 ? detail : UINT32_MAX;
+	if (!failure)
+		failure = code == 2 ? detail : UINT32_MAX;
 	longjmp(finished, 1);
 }
 
@@ -107,8 +127,7 @@ static void finalize(uint32_t kernel, uint32_t kernel_size, uint32_t dtb,
 	if (kernel != KERNEL_ADDRESS || kernel_size != 64 ||
 	    dtb != DTB_ADDRESS || !dtb_size)
 		failure = UINT32_MAX;
-	if (!slot || slot_length != 2 || slot[1] ||
-	    slot[0] != expected_fit[sizeof("/system/") - 1U])
+	if (!slot || slot_length != 2 || slot[1] || slot[0] != expected_slot)
 		failure = UINT32_MAX;
 	if (padded_fdt && !padded_tree_handoff_valid(dtb_size)) {
 		fputs("DTB handoff includes padding or changed the RNG property\n",
@@ -157,7 +176,8 @@ const struct fplinux_stage0_ops *ums9117_stage0_ops(void)
 
 void ums9117_mmc_release(void)
 {
-	released = !mounted && !open_file;
+	fake_mmc.initialized = 0;
+	released = 1;
 }
 
 struct mmc *find_mmc_device(int device)
@@ -167,77 +187,56 @@ struct mmc *find_mmc_device(int device)
 
 int mmc_init(struct mmc *mmc)
 {
+	if (mmc->initialized < 0)
+		return -EIO;
+	if (++init_count > 1 && replace_card)
+		mmc->cid[0] = 5;
 	mmc->initialized = 1;
+	released = 0;
 	return 0;
 }
 
-int blk_get_device_part_str(const char *interface, const char *device,
-			    struct blk_desc **desc,
-			    struct disk_partition *partition, int whole_device)
+struct blk_desc *mmc_get_blk_desc(struct mmc *mmc)
 {
-	if (strcmp(interface, "mmc") || strcmp(device, "0:2") || whole_device)
-		return -1;
-	*desc = &fake_block;
-	partition->number = 2;
-	return 2;
+	return mmc->initialized == 1 ? &fake_block : NULL;
 }
 
-void ext4fs_set_blk_dev(struct blk_desc *device,
-			struct disk_partition *partition)
+unsigned long blk_dread(struct blk_desc *desc, lbaint_t start, lbaint_t count,
+			void *buffer)
 {
-	mounted = device == &fake_block && partition->number == 2;
-}
+	char slot = start == 8192 ? 'a' : start == 32768 ? 'b' : '\0';
+	size_t attempts = strlen(fit_attempts);
 
-int ext4fs_mount_clean(void)
-{
-	return mounted;
-}
-
-int ext4fs_open_nofollow(const char *path, loff_t *size)
-{
-	const char *fixture;
-	long length;
-
-	if (!mounted)
-		return -EIO;
-	if (open_file) {
-		fclose(open_file);
-		open_file = NULL;
+	if (start)
+		++reserved_reads;
+	if (slot) {
+		if (attempts >= sizeof(fit_attempts) - 1)
+			failure = UINT32_MAX;
+		else
+			fit_attempts[attempts] = slot;
 	}
-	if (!strcmp(path, "/system/active")) {
-		fixture = selector_path;
-	} else {
-		++fit_opens;
-		fixture = strcmp(path, expected_fit) ? NULL : fit_path;
+	if (desc != &fake_block || fake_mmc.initialized != 1 || !count ||
+	    ((uintptr_t)buffer & 3U) || start >= desc->lba ||
+	    count > desc->lba - start) {
+		failure = UINT32_MAX;
+		return 0;
 	}
-	if (!fixture)
-		return -ENOENT;
-	open_file = fopen(fixture, "rb");
-	if (!open_file)
-		return -ENOENT;
-	if (fseek(open_file, 0, SEEK_END))
-		return -EIO;
-	length = ftell(open_file);
-	if (length < 0 || fseek(open_file, 0, SEEK_SET))
-		return -EIO;
-	*size = length;
-	return 0;
+	if (bad_lba >= start && bad_lba - start < count) {
+		/* The platform restores the slot after a failed MMC command. */
+		fake_mmc.initialized = -1;
+		return 0;
+	}
+	if (fseek(card, start * CARD_SECTOR_BYTES, SEEK_SET))
+		return 0;
+	return fread(buffer, CARD_SECTOR_BYTES, count, card);
 }
 
-int ext4fs_read(char *buffer, loff_t offset, loff_t size, loff_t *actual)
+void sha256_csum_wd(const unsigned char *input, unsigned int bytes,
+		    unsigned char *digest, unsigned int chunk_bytes)
 {
-	if (!open_file || offset || size <= 0)
-		return -EIO;
-	*actual = fread(buffer, 1, size, open_file);
-	return ferror(open_file) ? -EIO : 0;
-}
-
-void ext4fs_close(void)
-{
-	if (open_file)
-		fclose(open_file);
-	open_file = NULL;
-	mounted = 0;
+	(void)chunk_bytes;
+	if (!SHA256(input, bytes, digest))
+		abort();
 }
 
 int env_set(const char *name, const char *value)
@@ -417,53 +416,57 @@ int bootm_run_states(struct bootm_info *bmi, int states)
 
 int main(int argc, char **argv)
 {
-	void *fit;
-	const void *dtb;
-	FILE *input;
-	size_t size;
-	int expected, alignment;
+	unsigned char *fit;
+	const char *setting;
+	long size;
+	int expected;
 
-	if (argc < 4 || argc > 6)
+	if (argc < 5 || argc > 7)
 		return 2;
-	if (argc == 6)
-		expected_usb_status = argv[5];
-	if (argc >= 5) {
-		if (!strcmp(argv[4], "padded-fdt")) {
+	if (argc == 7)
+		expected_usb_status = argv[6];
+	if (argc >= 6) {
+		if (!strcmp(argv[5], "padded-fdt")) {
 			padded_fdt = 1;
-		} else if (!strcmp(argv[4], "autonomous")) {
+		} else if (!strcmp(argv[5], "autonomous")) {
 			autonomous = 1;
 			handoff.entry = FPLINUX_UBOOT_ENTRY_SD;
 		} else {
 			return 2;
 		}
 	}
-	alignment = atoi(argv[2]);
+	expected_alignment = atoi(argv[2]);
 	expected = atoi(argv[3]);
-	fit_path = argv[1];
-	selector_path = getenv("FPLINUX_TEST_SDBOOT_SELECTOR");
-	expected_fit = getenv("FPLINUX_TEST_SDBOOT_FIT");
-	if (!expected_fit)
-		expected_fit = "/system/a/FPLINUX.ITB";
+	expected_slot = argv[4][0];
+	setting = getenv("FPLINUX_TEST_SDBOOT_BAD_LBA");
+	bad_lba = setting ? strtoul(setting, NULL, 10) : ~0UL;
+	setting = getenv("FPLINUX_TEST_SDBOOT_SECTOR_BYTES");
+	if (setting)
+		fake_block.blksz = strtoul(setting, NULL, 10);
+	setting = getenv("FPLINUX_TEST_SDBOOT_FIT_LIMIT");
+	if (setting)
+		handoff.fit_limit = strtoul(setting, NULL, 10);
+	replace_card = getenv("FPLINUX_TEST_SDBOOT_REPLACE_CARD") != NULL;
 	fit = mmap((void *)(uintptr_t)FIT_ADDRESS, 3 * ARENA_BYTES,
 		   PROT_READ | PROT_WRITE,
 		   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
-	if (fit == MAP_FAILED)
+	if (fit == MAP_FAILED || handoff.fit_limit > ARENA_BYTES)
 		return 2;
-	input = fopen(argv[1], "rb");
-	if (!input)
+	card = fopen(argv[1], "rb");
+	if (!card || fseek(card, 0, SEEK_END))
 		return 2;
-	fit_bytes = fread(fit, 1, ARENA_BYTES, input);
-	fclose(input);
-	fit_image_get_data(fit, fdt_path_offset(fit, "/images/fdt"), &dtb,
-			   &size);
-	if ((uintptr_t)dtb % 8 != (unsigned int)alignment)
+	size = ftell(card);
+	if (size < 0 || size % CARD_SECTOR_BYTES)
 		return 2;
+	fake_block.lba = size / CARD_SECTOR_BYTES;
+	fit[handoff.fit_limit] = FIT_GUARD_BYTE;
 	if (!setjmp(finished)) {
 		test_command.command(&test_command, 0, 0, NULL);
 		return 2;
 	}
-	printf("embedded_alignment=%d failure=%u released=%d fit_opens=%u\n",
-	       alignment, failure, released, fit_opens);
+	printf("failure=%u released=%d reserved_reads=%u fit_attempts=%s\n",
+	       failure, released, reserved_reads, fit_attempts);
+	fclose(card);
 	munmap(fit, 3 * ARENA_BYTES);
 	return failure != (unsigned int)expected || !released;
 }

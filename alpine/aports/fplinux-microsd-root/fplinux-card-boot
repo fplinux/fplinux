@@ -23,7 +23,7 @@ else
 	fail "The running system has no valid microSD slot"
 fi
 
-busybox awk -v backing="$backing" -v root="/system/$slot/root" '
+partition=$(busybox awk -v backing="$backing" -v root="/system/$slot/root" '
 	$5 == "/" || $5 == backing {
 		for (i = 7; i < NF && $i != "-"; i++)
 			continue
@@ -33,15 +33,18 @@ busybox awk -v backing="$backing" -v root="/system/$slot/root" '
 				roots++
 			} else if ($5 == backing && $4 == "/") {
 				device = $3
+				partition = $(i + 2)
 				cards++
 			}
 		}
 	}
-	END { exit !(roots == 1 && cards == 1 && active == device) }
-' /proc/self/mountinfo || fail "The mounted root does not match the microSD slot"
-
-printf '%s\n' "$slot" | busybox cmp -s "$backing/system/active" - ||
-	fail "The active microSD slot differs from the running root"
+	END {
+		if (roots != 1 || cards != 1 || active != device ||
+		    partition !~ /^\/dev\/mmcblk[0-9]+p2$/)
+			exit 1
+		print partition
+	}
+' /proc/self/mountinfo) || fail "The mounted root does not match the microSD slot"
 
 if [ "$1" = inspect ]; then
 	printf 'slot=%s\n' "$slot"
@@ -52,4 +55,4 @@ printf 'ready\n' | busybox cmp -s /run/fplinux-gui/ready - ||
 	fail "The graphical phone session has not become ready"
 target=$(busybox cat "$backing/system/target")
 build_id=$(busybox sed -n 's/^BUILD_ID=//p' /etc/os-release)
-exec sh /usr/libexec/fplinux/card-slots.sh "$backing" "$target" confirm "$build_id"
+exec sh /usr/libexec/fplinux/card-slots.sh "$backing" "${partition%p2}" "$target" confirm "$build_id" "$slot"

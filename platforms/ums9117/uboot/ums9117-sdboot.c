@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #define LOG_CATEGORY LOGC_BOARD
 #include <asm/unaligned.h>
+#include <blk.h>
 #include <bootm.h>
 #include <command.h>
 #include <env.h>
-#include <ext4fs.h>
 #include <image.h>
+#include <linux/errno.h>
 #include <linux/libfdt.h>
 #include <linux/types.h>
 #include <log.h>
+#include <memalign.h>
 #include <mmc.h>
-#include <part.h>
+#include <part_dos.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -21,13 +23,39 @@
 
 #include <fplinux-uboot-target.h>
 
-#define UMS9117_SDBOOT_ROOT_PARTITION "0:2"
-#define UMS9117_SDBOOT_ACTIVE_PATH "/system/active"
+#define UMS9117_SDBOOT_SECTOR_BYTES 512U
+#define UMS9117_SDBOOT_FAT_START_LBA 65536U
+#define UMS9117_SDBOOT_SLOT_BYTES (12U * 1024U * 1024U)
+#define UMS9117_SDBOOT_RECORD_PREFIX "FPLBOOT1 "
+#define UMS9117_SDBOOT_GENERATION_DIGITS 10U
+#define UMS9117_SDBOOT_SIZE_DIGITS 8U
+#define UMS9117_SDBOOT_DIGEST_DIGITS (2U * SHA256_SUM_LEN)
+#define UMS9117_SDBOOT_RECORD_BODY_BYTES 94U
 #define UMS9117_SDBOOT_CONFIG FPLINUX_UBOOT_TARGET
 #define UMS9117_SDBOOT_KERNEL "kernel"
 #define UMS9117_SDBOOT_FDT "fdt"
 #define UMS9117_SDBOOT_RAMDISK "ramdisk"
 #define UMS9117_SDBOOT_VERIFY_VALUE "yes"
+
+struct ums9117_sdboot_card {
+	struct mmc *mmc;
+	struct blk_desc *block;
+	uint32_t cid[4];
+	bool needs_reinit;
+};
+
+struct ums9117_sdboot_record {
+	uint32_t generation;
+	uint32_t fit_bytes;
+	uint8_t fit_digest[SHA256_SUM_LEN];
+};
+
+struct ums9117_sdboot_slot {
+	lbaint_t record_lbas[2];
+	lbaint_t fit_lba;
+	char name;
+	struct ums9117_sdboot_record record;
+};
 
 static int range_contains(uint32_t base, uint32_t limit, uint32_t address,
 			  ulong bytes)
@@ -36,63 +64,222 @@ static int range_contains(uint32_t base, uint32_t limit, uint32_t address,
 	       bytes <= limit - (address - base);
 }
 
-static int load_selected_fit(const struct fplinux_uboot_handoff *handoff,
+static int read_card_blocks(struct ums9117_sdboot_card *card, lbaint_t start,
+			    lbaint_t count, void *buffer)
+{
+	if (card->needs_reinit) {
+		/* An MMC command error releases the controller and card power. */
+		ums9117_mmc_release();
+		if (mmc_init(card->mmc) || !IS_SD(card->mmc) ||
+		    memcmp(card->cid, card->mmc->cid, sizeof(card->cid)) ||
+		    card->block->blksz != UMS9117_SDBOOT_SECTOR_BYTES)
+			return -EIO;
+		card->needs_reinit = false;
+	}
+	if (blk_dread(card->block, start, count, buffer) == count)
+		return 0;
+	card->needs_reinit = true;
+	return -EIO;
+}
+
+static bool card_layout_valid(struct ums9117_sdboot_card *card)
+{
+	ALLOC_CACHE_ALIGN_BUFFER(uint8_t, mbr, UMS9117_SDBOOT_SECTOR_BYTES);
+	const dos_partition_t *partitions =
+		(const void *)(mbr + DOS_PART_TBL_OFFSET);
+	const dos_partition_t empty[2] = { 0 };
+	uint32_t boot_start, boot_size, root_start, root_size;
+
+	if (!IS_SD(card->mmc) || !card->block ||
+	    card->block->blksz != UMS9117_SDBOOT_SECTOR_BYTES ||
+	    card->block->lba <= UMS9117_SDBOOT_FAT_START_LBA ||
+	    read_card_blocks(card, 0, 1, mbr))
+		return false;
+	if (mbr[DOS_PART_MAGIC_OFFSET] != 0x55 ||
+	    mbr[DOS_PART_MAGIC_OFFSET + 1] != 0xaa || partitions[0].boot_ind ||
+	    partitions[0].sys_ind != 0x0c || partitions[1].boot_ind ||
+	    partitions[1].sys_ind != 0x83 ||
+	    memcmp(&partitions[2], empty, sizeof(empty)))
+		return false;
+	boot_start = get_unaligned_le32(&partitions[0].start_sect);
+	boot_size = get_unaligned_le32(&partitions[0].nr_sects);
+	root_start = get_unaligned_le32(&partitions[1].start_sect);
+	root_size = get_unaligned_le32(&partitions[1].nr_sects);
+	return boot_start == UMS9117_SDBOOT_FAT_START_LBA && boot_size &&
+	       root_start >= boot_start &&
+	       root_start - boot_start == boot_size &&
+	       root_start < card->block->lba && root_size &&
+	       root_size <= card->block->lba - root_start;
+}
+
+static bool parse_decimal(const uint8_t *text, size_t digits, uint32_t *value)
+{
+	uint32_t parsed = 0;
+	size_t i;
+
+	for (i = 0; i < digits; ++i) {
+		unsigned int digit = text[i] - '0';
+
+		if (digit > 9 || parsed > (UINT32_MAX - digit) / 10)
+			return false;
+		parsed = parsed * 10 + digit;
+	}
+	*value = parsed;
+	return true;
+}
+
+static int lowercase_hex_digit(uint8_t digit)
+{
+	if (digit >= '0' && digit <= '9')
+		return digit - '0';
+	if (digit >= 'a' && digit <= 'f')
+		return digit - 'a' + 10;
+	return -1;
+}
+
+static bool parse_digest(const uint8_t *hex, uint8_t digest[SHA256_SUM_LEN])
+{
+	size_t i;
+
+	for (i = 0; i < SHA256_SUM_LEN; ++i) {
+		int high = lowercase_hex_digit(hex[2 * i]);
+		int low = lowercase_hex_digit(hex[2 * i + 1]);
+
+		if (high < 0 || low < 0)
+			return false;
+		digest[i] = (high << 4) | low;
+	}
+	return true;
+}
+
+static bool digest_matches(const uint8_t *data, uint32_t bytes,
+			   const uint8_t expected[SHA256_SUM_LEN])
+{
+	uint8_t digest[SHA256_SUM_LEN];
+
+	sha256_csum_wd(data, bytes, digest, CHUNKSZ_SHA256);
+	return !memcmp(digest, expected, sizeof(digest));
+}
+
+static void read_boot_record(struct ums9117_sdboot_card *card, lbaint_t lba,
+			     struct ums9117_sdboot_record *record)
+{
+	ALLOC_CACHE_ALIGN_BUFFER(uint8_t, sector, UMS9117_SDBOOT_SECTOR_BYTES);
+	const uint8_t *generation_text =
+		sector + sizeof(UMS9117_SDBOOT_RECORD_PREFIX) - 1;
+	const uint8_t *size_text =
+		generation_text + UMS9117_SDBOOT_GENERATION_DIGITS + 1;
+	const uint8_t *fit_digest_text =
+		size_text + UMS9117_SDBOOT_SIZE_DIGITS + 1;
+	const uint8_t *record_digest_text =
+		sector + UMS9117_SDBOOT_RECORD_BODY_BYTES;
+	uint8_t digest[SHA256_SUM_LEN];
+	uint32_t generation, fit_bytes;
+	size_t i;
+
+	if (read_card_blocks(card, lba, 1, sector) ||
+	    memcmp(sector, UMS9117_SDBOOT_RECORD_PREFIX,
+		   generation_text - sector) ||
+	    size_text[-1] != ' ' || fit_digest_text[-1] != ' ' ||
+	    record_digest_text[-1] != '\n' ||
+	    record_digest_text[UMS9117_SDBOOT_DIGEST_DIGITS] != '\n' ||
+	    !parse_decimal(generation_text, UMS9117_SDBOOT_GENERATION_DIGITS,
+			   &generation) ||
+	    !generation ||
+	    !parse_decimal(size_text, UMS9117_SDBOOT_SIZE_DIGITS, &fit_bytes) ||
+	    !fit_bytes || fit_bytes > UMS9117_SDBOOT_SLOT_BYTES ||
+	    !parse_digest(fit_digest_text, record->fit_digest) ||
+	    !parse_digest(record_digest_text, digest) ||
+	    !digest_matches(sector, UMS9117_SDBOOT_RECORD_BODY_BYTES, digest))
+		return;
+	for (i = UMS9117_SDBOOT_RECORD_BODY_BYTES +
+		 UMS9117_SDBOOT_DIGEST_DIGITS + 1;
+	     i < UMS9117_SDBOOT_SECTOR_BYTES; ++i) {
+		if (sector[i])
+			return;
+	}
+	record->generation = generation;
+	record->fit_bytes = fit_bytes;
+}
+
+static bool read_slot_record(struct ums9117_sdboot_card *card,
+			     struct ums9117_sdboot_slot *slot)
+{
+	struct ums9117_sdboot_record duplicate = { 0 };
+	struct ums9117_sdboot_record *record = &slot->record;
+
+	read_boot_record(card, slot->record_lbas[0], record);
+	read_boot_record(card, slot->record_lbas[1], &duplicate);
+	if (duplicate.generation > record->generation) {
+		*record = duplicate;
+	} else if (duplicate.generation &&
+		   duplicate.generation == record->generation &&
+		   (duplicate.fit_bytes != record->fit_bytes ||
+		    memcmp(duplicate.fit_digest, record->fit_digest,
+			   sizeof(record->fit_digest)))) {
+		return false;
+	}
+	return true;
+}
+
+static int load_slot_fit(struct ums9117_sdboot_card *card,
+			 const struct fplinux_uboot_handoff *handoff,
+			 const struct ums9117_sdboot_slot *slot)
+{
+	ALLOC_CACHE_ALIGN_BUFFER(uint8_t, tail, UMS9117_SDBOOT_SECTOR_BYTES);
+	const struct ums9117_sdboot_record *record = &slot->record;
+	uint8_t *fit = (void *)(uintptr_t)handoff->fit_phys;
+	lbaint_t blocks = record->fit_bytes / UMS9117_SDBOOT_SECTOR_BYTES;
+	size_t remaining = record->fit_bytes % UMS9117_SDBOOT_SECTOR_BYTES;
+
+	if (record->fit_bytes > handoff->fit_limit)
+		return -EFBIG;
+	if (blocks && read_card_blocks(card, slot->fit_lba, blocks, fit))
+		return -EIO;
+	if (remaining) {
+		if (read_card_blocks(card, slot->fit_lba + blocks, 1, tail))
+			return -EIO;
+		/* Do not write the sector's padding beyond the FIT arena. */
+		memcpy(fit + blocks * UMS9117_SDBOOT_SECTOR_BYTES, tail,
+		       remaining);
+	}
+	return digest_matches(fit, record->fit_bytes, record->fit_digest) ?
+		       0 :
+		       -EIO;
+}
+
+static int load_selected_fit(struct mmc *mmc,
+			     const struct fplinux_uboot_handoff *handoff,
 			     uint32_t *fit_bytes, char *slot)
 {
-	struct disk_partition partition;
-	struct blk_desc *device;
-	const char *path;
-	char active[2];
-	loff_t actual;
-	loff_t size;
+	struct ums9117_sdboot_card card = { .mmc = mmc,
+					    .block = mmc_get_blk_desc(mmc) };
+	struct ums9117_sdboot_slot slots[] = {
+		{ .record_lbas = { 2048, 3072 }, .fit_lba = 8192, .name = 'a' },
+		{ .record_lbas = { 4096, 5120 }, .fit_lba = 32768, .name = 'b' },
+	};
+	unsigned int first, second;
 	int ret;
 
-	if (blk_get_device_part_str("mmc", UMS9117_SDBOOT_ROOT_PARTITION,
-				    &device, &partition, 0) < 0)
+	if (!card_layout_valid(&card))
 		return -EINVAL;
-	ext4fs_set_blk_dev(device, &partition);
-	if (!ext4fs_mount_clean()) {
-		ret = -EIO;
-		goto close;
+	memcpy(card.cid, mmc->cid, sizeof(card.cid));
+	if (!read_slot_record(&card, &slots[0]) ||
+	    !read_slot_record(&card, &slots[1]) ||
+	    slots[0].record.generation == slots[1].record.generation)
+		return -EINVAL;
+	first = slots[0].record.generation > slots[1].record.generation ? 0 : 1;
+	second = 1 - first;
+	ret = load_slot_fit(&card, handoff, &slots[first]);
+	if (ret && slots[second].record.generation) {
+		first = second;
+		ret = load_slot_fit(&card, handoff, &slots[first]);
 	}
-
-	ret = -EINVAL;
-	if (ext4fs_open_nofollow(UMS9117_SDBOOT_ACTIVE_PATH, &size) ||
-	    size != sizeof(active) ||
-	    ext4fs_read(active, 0, sizeof(active), &actual) ||
-	    actual != sizeof(active) || active[1] != '\n')
-		goto close;
-	switch (active[0]) {
-	case 'a':
-		path = "/system/a/FPLINUX.ITB";
-		break;
-	case 'b':
-		path = "/system/b/FPLINUX.ITB";
-		break;
-	default:
-		goto close;
-	}
-
-	ret = ext4fs_open_nofollow(path, &size);
 	if (ret)
-		goto close;
-	if (size <= 0 || size > handoff->fit_limit) {
-		ret = size > handoff->fit_limit ? -EFBIG : -EINVAL;
-		goto close;
-	}
-
-	ret = -EIO;
-	if (ext4fs_read((void *)(uintptr_t)handoff->fit_phys, 0, size,
-			&actual) ||
-	    actual != size)
-		goto close;
-	*fit_bytes = size;
-	*slot = active[0];
-	ret = 0;
-
-close:
-	ext4fs_close();
-	return ret;
+		return ret;
+	*fit_bytes = slots[first].record.fit_bytes;
+	*slot = slots[first].name;
+	return 0;
 }
 
 static int has_sha256_hash(const void *fit, int image)
@@ -416,7 +603,7 @@ static int do_ums9117_sdboot(struct cmd_tbl *cmdtp, int flag, int argc,
 	if (mmc_init(mmc))
 		goto fail_release;
 	stage = FPLINUX_SDBOOT_FAILURE_LOAD;
-	ret = load_selected_fit(handoff, &fit_bytes, &slot);
+	ret = load_selected_fit(mmc, handoff, &fit_bytes, &slot);
 	if (ret) {
 		if (ret == -EFBIG)
 			stage = FPLINUX_SDBOOT_FAILURE_BOOTM;

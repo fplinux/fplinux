@@ -126,12 +126,15 @@ check_system() {
 	real_directory "$system" && real_file "$system/target" &&
 		printf '%s\n' "$target" | busybox cmp -s "$system/target" - ||
 		fail "The SD card is not a stable FPLinux system card for this target"
-	real_file "$system/active" && [ "$(busybox wc -c <"$system/active")" -eq 2 ] &&
-		IFS= read -r active <"$system/active" || fail "The system card active slot is invalid"
-	case "$active" in
-	a | b) ;;
-	*) fail "The system card active slot is invalid" ;;
-	esac
+}
+
+mount_writable_card() {
+	unmount_card
+	check_card
+	# APK lifecycle hooks run inside the verified candidate root.
+	writable=1
+	mount_card rw
+	check_system
 }
 
 free_bytes() {
@@ -148,14 +151,12 @@ check_staging() {
 	fi
 }
 
-check_update_journal() {
+journal_needs_recovery() {
 	# The low byte of s_feature_incompat at 1024 + 96 contains INCOMPAT_RECOVER.
-	# A journal replay could expose different APK state from the read-only check.
 	features=$(busybox od -An -j 1120 -N 1 -tu1 "$root_partition") ||
 		fail "Cannot check the system card ext4 journal"
 	[ -n "$features" ] || fail "Cannot check the system card ext4 journal"
-	[ "$((features & 4))" -eq 0 ] ||
-		fail "The system card journal needs recovery; roll back from the RAM reader before updating"
+	[ "$((features & 4))" -ne 0 ]
 }
 
 check_package_selection() {
@@ -223,7 +224,7 @@ esac
 for number in "$disk_signature" "$boot_start" "$boot_size" "$root_start" "$minimum_root_size"; do
 	decimal "$number" || fail "Invalid system card layout"
 done
-[ "$disk_signature" -le 4294967295 ] && [ "$boot_start" -gt 0 ] && [ "$boot_size" -gt 0 ] &&
+[ "$disk_signature" -le 4294967295 ] && [ "$boot_start" -eq 65536 ] && [ "$boot_size" -gt 0 ] &&
 	[ "$((boot_start + boot_size))" -eq "$root_start" ] && [ "$minimum_root_size" -gt 0 ] ||
 	fail "Invalid system card layout"
 case "$action:$#" in
@@ -254,46 +255,42 @@ busybox mkdir "$mount_dir"
 mount_card ro,noload,noexec
 check_system
 
-if [ "$action" = update ]; then
-	check_update_journal
-	slot_state=$(sh "$work/update-card.sh" inspect "$mount_dir" "$target" "$build" "$fit_hash")
-	case "$slot_state" in
-	'active a' | 'active b')
-		outcome="active $build"
-		exit 0
-		;;
-	'inactive a' | 'inactive b') ;;
-	*) fail "Cannot identify an inactive system card slot" ;;
-	esac
-	check_staging
-	available=$(free_bytes)
-	if [ -d "$staging" ]; then
-		blocks=$(busybox du -sk "$staging") || fail "Cannot check existing update staging size"
-		blocks=${blocks%%[[:space:]]*}
-		decimal "$blocks" || fail "Cannot check existing update staging size"
-		available=$((available + blocks * 1024))
-	fi
-	[ "$available" -ge "$required" ] || fail "The system card does not have enough free space for the update"
-	check_package_selection
+if journal_needs_recovery; then
+	# Replay after matching the target, keeping the root read-only for admission.
+	unmount_card
+	check_card
+	mount_card ro,noexec
+	check_system
 fi
 
-unmount_card
-check_card
-# APK lifecycle hooks run inside the verified candidate root during preparation.
-writable=1
-mount_card rw
-check_system
-
 if [ "$action" = rollback ]; then
-	sh "$work/card-slots.sh" "$mount_dir" "$target" rollback "$build" >&2
+	sh "$work/card-slots.sh" "$mount_dir" "$device" "$target" rollback "$build" >&2
 	outcome="rolled-back $build"
 	exit 0
 fi
 
-if [ "$(sh "$work/update-card.sh" inspect "$mount_dir" "$target" "$build" "$fit_hash")" != "$slot_state" ]; then
-	fail "The system card selection changed during read-only admission; retry the update"
-fi
+slot_state=$(sh "$work/update-card.sh" inspect "$mount_dir" "$device" "$target" "$build" "$fit_hash")
+case "$slot_state" in
+'active a' | 'active b')
+	outcome="active $build"
+	exit 0
+	;;
+'inactive a') active=b ;;
+'inactive b') active=a ;;
+*) fail "Cannot identify an inactive system card slot" ;;
+esac
 check_staging
+available=$(free_bytes)
+if [ -d "$staging" ]; then
+	blocks=$(busybox du -sk "$staging") || fail "Cannot check existing update staging size"
+	blocks=${blocks%%[[:space:]]*}
+	decimal "$blocks" || fail "Cannot check existing update staging size"
+	available=$((available + blocks * 1024))
+fi
+[ "$available" -ge "$required" ] || fail "The system card does not have enough free space for the update"
+check_package_selection
+
+mount_writable_card
 busybox rm -rf -- "${staging:?}"
 [ "$(free_bytes)" -ge "$required" ] || fail "The system card does not have enough free space for the update"
 busybox mkdir -p "$staging/apks"
@@ -305,7 +302,7 @@ busybox sync -f "$staging" || fail "Cannot sync the transferred system card file
 	cd "$staging"
 	busybox sha256sum -cs "$work/transfer.sha256"
 ) || fail "The transferred system card files failed verification"
-sh "$work/update-card.sh" prepare "$mount_dir" "$target" "$build" "$fit_hash" "$root_hash" "$board_hash" "$checksums_hash" >&2
-sh "$work/update-card.sh" publish "$mount_dir" "$target" "$build" "$fit_hash" "$checksums_hash" >&2
+sh "$work/update-card.sh" prepare "$mount_dir" "$device" "$target" "$build" "$fit_hash" "$root_hash" "$board_hash" "$checksums_hash" >&2
+sh "$work/update-card.sh" publish "$mount_dir" "$device" "$target" "$build" "$fit_hash" "$checksums_hash" >&2
 busybox rm -rf -- "${staging:?}"
 outcome="updated $build"

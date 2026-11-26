@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -34,7 +35,8 @@ def card_root(tmp_path: Path) -> Path:
     """Use a real shell and slot writer with kernel state represented by files."""
     root = tmp_path / "root"
     install_shell(root)
-    for applet in ("busybox", "sed", "uname"):
+    (root / "tmp").mkdir()
+    for applet in ("busybox", "rm", "sed", "uname"):
         (root / "bin" / applet).symlink_to("../libexec/busybox")
     _write(root, "sys/firmware/devicetree/base/chosen/fplinux,slot", b"b\x00")
     _write(root, "etc/os-release", f"BUILD_ID={_BUILD}\n".encode())
@@ -45,10 +47,19 @@ def card_root(tmp_path: Path) -> Path:
         b"40 39 0:26 / /run rw - tmpfs tmpfs rw\n"
         b"41 40 179:10 / /run/fplinux-card rw - ext4 /dev/mmcblk1p2 rw\n",
     )
-    _write(root, f"{_CARD}/active", b"b\n")
     _write(root, f"{_CARD}/target", b"nokia-ta1618\n")
     _write(root, f"{_CARD}/b/root/etc/os-release", (root / "etc/os-release").read_bytes())
-    _write(root, f"{_CARD}/b/FPLINUX.ITB", b"verified test payload")
+    fit = b"verified test payload"
+    _write(root, f"{_CARD}/b/FPLINUX.ITB", fit)
+    header = f"FPLBOOT1 0000000002 00000021 {hashlib.sha256(fit).hexdigest()}\n".encode()
+    record = header + hashlib.sha256(header).hexdigest().encode() + b"\n"
+    _write(root, "dev/zero", bytes(512))
+    _write(root, "dev/mmcblk1", b"")
+    with (root / "dev/mmcblk1").open("r+b") as disk:
+        disk.seek(2 * 1024**2)
+        disk.write(record.ljust(512, b"\0"))
+        disk.seek(16 * 1024**2)
+        disk.write(fit.ljust(512, b"\0"))
     libexec = root / "usr/libexec/fplinux"
     libexec.mkdir(parents=True)
     shutil.copyfile(
@@ -89,7 +100,6 @@ def test_boot_confirms_only_after_the_graphical_session_is_ready(card_root: Path
     assert ready.returncode == 0, ready.stderr
     marker = card_root / _CARD / "b/ready"
     assert marker.read_text().split()[0] == _BUILD
-    assert (card_root / _CARD / "active").read_bytes() == b"b\n"
 
 
 def test_boot_rejects_backing_from_a_different_device(card_root: Path) -> None:

@@ -397,10 +397,12 @@ def test_publish_verifies_the_board_before_restoring_the_selected_apk(
     for pair, build in ((active, old_build), (staged.parent, new_build)):
         (pair / "root/etc/os-release").write_text(f"BUILD_ID={build}\n", encoding="ascii")
         (pair / "FPLINUX.ITB").write_bytes(f"FIT for {build}\n".encode())
-    (tmp_path / "system/target").write_text(f"{target}\n", encoding="ascii")
-    selector = tmp_path / "system/active"
-    selector.write_bytes(b"a\n")
-    _run("sh", RESTORE.with_name("card-slots.sh"), tmp_path, target, "confirm", old_build)
+    device = tmp_path / "disk.img"
+    with device.open("wb") as disk:
+        disk.truncate(32 * 1024 * 1024)
+    slots = RESTORE.with_name("card-slots.sh")
+    _run("sh", slots, tmp_path, device, target, "initialize", old_build)
+    _run("sh", slots, tmp_path, device, target, "confirm", old_build, "a")
     _apk(
         active / "root",
         "--repository",
@@ -427,6 +429,7 @@ def test_publish_verifies_the_board_before_restoring_the_selected_apk(
         RESTORE.with_name("update-card.sh"),
         "publish",
         tmp_path,
+        device,
         target,
         new_build,
         hashlib.sha256(b"FIT for 222222222222\n").hexdigest(),
@@ -437,16 +440,19 @@ def test_publish_verifies_the_board_before_restoring_the_selected_apk(
     assert _world(active / "root").read_bytes() == original_world
     assert _installed(active / "root").read_bytes() == original_database
     selected = tmp_path / "system/b"
+    with device.open("rb") as disk:
+        disk.seek(2 * 1024 * 1024)
+        new_record = disk.read(512)
     if not board_intact:
         assert published.returncode == 1
         assert "prepared board files failed verification" in published.stderr
-        assert selector.read_bytes() == b"a\n"
+        assert new_record == bytes(512)
         assert not selected.exists()
         assert _world(staged).read_bytes() == staged_world
         assert _installed(staged).read_bytes() == staged_database
         return
     assert published.returncode == 0, published.stderr
-    assert selector.read_bytes() == b"b\n"
+    assert new_record.startswith(b"FPLBOOT1 0000000002 ")
     assert (selected / "root/etc/board.conf").read_bytes() == b"brightness=8\n"
     assert (selected / "base-world").read_bytes() == staged_world
     assert b"fixture-app\n" in _world(selected / "root").read_bytes()

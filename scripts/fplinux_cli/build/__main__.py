@@ -278,6 +278,7 @@ def main() -> None:
                 work,
                 ext4_artifact,
                 cold_boot=bootstrap.cold_sd,
+                fit=fit_artifact if slotted_card else None,
             )
     boot_files, boot_artifacts = storage_build.profile_boot_artifact_set(
         target_config,

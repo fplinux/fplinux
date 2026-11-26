@@ -59,7 +59,7 @@ for mib in "$boot_start" "$boot_mib" "$root_start" "$root_mib" "$boot_prefix_mib
 	esac
 	[ "${#mib}" -le 4 ] || fail "Invalid release card layout"
 done
-[ "$((boot_start + boot_mib))" -eq "$root_start" ] &&
+[ "$boot_start" -eq 32 ] && [ "$((boot_start + boot_mib))" -eq "$root_start" ] &&
 	[ "$boot_prefix_mib" -gt "$boot_start" ] && [ "$boot_prefix_mib" -le "$root_start" ] &&
 	[ "$((root_start + root_mib))" -le 4096 ] || fail "Invalid release card layout"
 case "$target" in
@@ -261,6 +261,8 @@ check_digest "$staging/board.tar" "$board_hash" || fail "The board archive faile
 check_digest "$staging/personal.tar" "$personal_hash" || fail "The personal archive failed verification"
 check_digest "$staging/installed.sha256" "$checksums_hash" || fail "The installed file checksums failed verification"
 check_digest "$staging/fit.itb" "$fit_hash" || fail "The personalized FIT failed verification"
+fit_size=$(busybox stat -c %s "$staging/fit.itb")
+[ "$fit_size" -gt 0 ] && [ "$fit_size" -le 12582912 ] || fail "The personalized FIT exceeds its slot or is empty"
 check_digest "$staging/default-apps" "$defaults_hash" || fail "The default APK selections failed verification"
 check_digest "$staging/apks.sha256" "$apk_checksums_hash" || fail "The release APK checksums failed verification"
 [ "$(wc -c <"$staging/device-id")" -eq 32 ] &&
@@ -306,7 +308,7 @@ slot_fit=$mounted/system/a/FPLINUX.ITB
 access_dir=$mounted/data/etc/fplinux/card-access
 [ -d "$slot_root" ] && [ -d "$access_dir" ] && [ ! -L "$access_dir" ] ||
 	fail "The release ext4 image lacks the initial system and data directories"
-for path in "$mounted/system/active" "$mounted/system/target" "$slot_fit"; do
+for path in "$mounted/system/target" "$slot_fit"; do
 	[ ! -e "$path" ] && [ ! -L "$path" ] ||
 		fail "The release ext4 image already contains a system card record or FIT"
 done
@@ -340,7 +342,7 @@ check_partitions
 # APK lifecycle hooks run inside the verified root before the slot is selected.
 mount_root rw
 install_default_apps
-sh "$staging/card-slots.sh" "$mounted" "$target" initialize "$build_id"
+sh "$staging/card-slots.sh" "$mounted" "$device" "$target" initialize "$build_id"
 unmount_partition
 check_card
 card_writing=0

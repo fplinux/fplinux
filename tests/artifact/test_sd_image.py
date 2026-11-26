@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import struct
 import subprocess
@@ -54,13 +55,12 @@ class SdInputs:
     rootfs: Path
     output: Path
 
-    def build(self, cold_boot: ColdSdBootstrap | None = None) -> Path:
+    def build(self) -> Path:
         """Build from the current exact fixture inputs."""
         return sd_image.build(
             self.rootfs,
             self.output,
             storage=STORAGE,
-            cold_boot=cold_boot,
         )
 
     def extract_raw(self) -> Path:
@@ -119,8 +119,12 @@ class SdImageTests:
 
     @pytest.mark.parametrize("autonomous", [False, True], ids=["pc-only", "with-card-entry"])
     def test_builds_one_complete_mbr_image(self, sd_inputs: SdInputs, *, autonomous: bool) -> None:
-        """Both startup options retain the same partition layout and system bytes."""
+        """Both profiles retain the exact ext4 bytes and the shared FAT32 directory."""
         cold_boot = None
+        fit = None
+        fit_bytes = b"independently supplied FIT bytes"
+        boot_offset = 32 * 1024**2 if autonomous else BOOT_OFFSET
+        root_offset = boot_offset + BOOT_SIZE
         reader_bytes = bytes(range(256)) * 3
         stage0_bytes = b"independent resident-stage fixture\n"
         if autonomous:
@@ -129,10 +133,21 @@ class SdImageTests:
             reader.write_bytes(reader_bytes)
             stage0.write_bytes(stage0_bytes)
             cold_boot = ColdSdBootstrap(reader, stage0)
-        assert sd_inputs.build(cold_boot) == sd_inputs.output
+            fit = sd_inputs.root / "FPLINUX.ITB"
+            fit.write_bytes(fit_bytes)
+        assert (
+            sd_image.build(
+                sd_inputs.rootfs,
+                sd_inputs.output,
+                storage={**STORAGE, "boot_offset": boot_offset, "root_offset": root_offset},
+                cold_boot=cold_boot,
+                fit=fit,
+            )
+            == sd_inputs.output
+        )
         assert not ((sd_inputs.output.parent / "FPLINUX.img").exists())
         raw = sd_inputs.extract_raw()
-        assert (raw.stat().st_size) == (ROOT_OFFSET + ROOT_SIZE)
+        assert raw.stat().st_size == root_offset + ROOT_SIZE
         with raw.open("rb") as stream:
             mbr = stream.read(512)
             assert (mbr[510:512]) == (b"\x55\xaa")
@@ -140,19 +155,32 @@ class SdImageTests:
             if autonomous:
                 assert mbr[:440] == reader_bytes[:440]
                 assert stream.read(len(reader_bytes) - 512) == reader_bytes[512:]
+                stream.seek(1048576)
+                header = (
+                    b"FPLBOOT1 0000000001 00000032 "
+                    + hashlib.sha256(fit_bytes).hexdigest().encode()
+                    + b"\n"
+                )
+                assert stream.read(512) == (
+                    header + hashlib.sha256(header).hexdigest().encode() + b"\n"
+                ).ljust(512, b"\0")
+                stream.seek(2097152)
+                assert stream.read(512) == bytes(512)
+                stream.seek(4194304)
+                assert stream.read(len(fit_bytes)) == fit_bytes
             boot = struct.unpack_from("<B3sB3sII", mbr, 446)
             root = struct.unpack_from("<B3sB3sII", mbr, 462)
-            assert ((boot[0], boot[2], boot[4], boot[5])) == ((0, 0x0C, 2048, 131072))
-            assert ((root[0], root[2], root[4], root[5])) == ((0, 0x83, 133120, 131072))
-            stream.seek(BOOT_OFFSET)
+            assert (boot[0], boot[2], boot[4], boot[5]) == (0, 0x0C, boot_offset // 512, 131072)
+            assert (root[0], root[2], root[4], root[5]) == (0, 0x83, root_offset // 512, 131072)
+            stream.seek(boot_offset)
             boot_sector = stream.read(512)
             assert (boot_sector[71:82].rstrip()) == (b"FPLBOOT")
             assert (boot_sector[82:90]) == (b"FAT32   ")
             assert struct.unpack_from("<I", boot_sector, 32)[0] == 131072
-            stream.seek(ROOT_OFFSET)
+            stream.seek(root_offset)
             assert (stream.read(ROOT_SIZE)) == (sd_inputs.rootfs.read_bytes())
         directory = subprocess.run(
-            ["mdir", "-b", "-i", f"{raw}@@{BOOT_OFFSET}", "::"],
+            ["mdir", "-b", "-i", f"{raw}@@{boot_offset}", "::"],
             capture_output=True,
             check=True,
             timeout=120,
@@ -165,7 +193,7 @@ class SdImageTests:
                 [
                     "mcopy",
                     "-i",
-                    f"{raw}@@{BOOT_OFFSET}",
+                    f"{raw}@@{boot_offset}",
                     "::fpbin_t117/fpmain.bin",
                     str(extracted_stage0),
                 ],
@@ -210,33 +238,43 @@ class SdImageTests:
         reader.write_bytes(reader_payload)
         stage0.write_bytes(stage0_payload)
         prefix = sd_inputs.root / "boot.xz"
-        root_start = 2048 + boot_sectors
+        boot_start = 65536
+        root_start = boot_start + boot_sectors
         boot = sd_image.write_boot_prefix(
             sd_inputs.rootfs,
             prefix,
-            storage={**STORAGE, "boot_size": boot_sectors * 512, "root_offset": root_start * 512},
+            storage={
+                **STORAGE,
+                "boot_offset": boot_start * 512,
+                "boot_size": boot_sectors * 512,
+                "root_offset": root_start * 512,
+            },
             cold_boot=ColdSdBootstrap(reader, stage0),
         )
         raw = sd_inputs.root / "boot.raw"
         with raw.open("wb") as stream:
             subprocess.run(["xz", "-dc", str(prefix)], stdout=stream, check=True, timeout=120)
         assert boot.size == raw.stat().st_size
-        assert boot.size <= 8 * 1024**2
+        assert boot.size <= 40 * 1024**2
         assert boot.sha256 == sha256_file(raw)
         with raw.open("r+b") as stream:
             mbr = stream.read(512)
             assert mbr[:440] == reader_payload[:440]
             assert mbr[510:512] == b"\x55\xaa"
             assert struct.unpack_from("<I", mbr, 440)[0] == 0x46504C58
-            assert struct.unpack_from("<II", mbr, 454) == (2048, boot_sectors)
+            assert struct.unpack_from("<II", mbr, 454) == (65536, boot_sectors)
             assert struct.unpack_from("<II", mbr, 470) == (root_start, 131072)
             assert stream.read(256) == reader_payload[512:]
             stream.seek(1048576)
+            assert stream.read(512) == bytes(512)
+            stream.seek(2097152)
+            assert stream.read(512) == bytes(512)
+            stream.seek(33554432)
             assert struct.unpack_from("<I", stream.read(512), 32)[0] == boot_sectors
             stream.seek(boot.size)
             stream.write(b"\xa5" * (2 * 1024**2))
             stream.truncate(root_start * 512 + 64 * 1024**2)
-        fat = f"{raw}@@{BOOT_OFFSET}"
+        fat = f"{raw}@@{boot_start * 512}"
         directory = subprocess.run(
             ["mdir", "-b", "-i", fat, "::"], capture_output=True, check=True, timeout=120
         )
