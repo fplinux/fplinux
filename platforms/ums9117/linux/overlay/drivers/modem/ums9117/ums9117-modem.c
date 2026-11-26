@@ -55,6 +55,23 @@
 #define AON_DSP_VEC 0x248 /* WTLCP_LDSP_BOOT_VECTOR */
 #define AON_MISC_CFG 0x6c /* AON_REG_PROT; 0x9620 unlocks the LDSP registers */
 
+/* AON clock/reset words the stock SPL sets up before Linux ever runs.  FDL1
+ * RAM-boot skips that stage, so read them next to 0x130 and compare with the
+ * live stock capture: 0x124=1, 0x134=0x3e300, 0x138=2, 0x13c=0x306.
+ */
+#define AON_CLK_124 0x124
+#define AON_CLK_134 0x134
+#define AON_CLK_138 0x138
+#define AON_CLK_13C 0x13c
+#define AON_DSP_VEC_LO 0x240
+#define AON_DSP_VEC_HI 0x244
+
+/* PMU power/sleep state words used by the sibling GSM DSP driver:
+ * 0xc4 bits 4:0 (0 = on, 7 = off) and 0xd4 bits 7:4 (6 = awake).
+ */
+#define PMU_POWER_STATE 0x0c4
+#define PMU_SLEEP_STATE 0x0d4
+
 /* PMU_APB (0x402b0000) offsets written by pmu_dsp_cfg_80c25904(1).
  *
  * SPRD PMU exposes each register in three banks: the read/write register at
@@ -1767,6 +1784,8 @@ static ssize_t reg_dump_show(struct device *dev, struct device_attribute *attr,
 	int off = 0, i;
 	u32 aon_misc = 0, aon_clk = 0, aon_vec = 0, aon_ctrl = 0;
 	u32 vec_gsm = 0, vec_gsm_sts = 0, ana = 0;
+	u32 a124 = 0, a134 = 0, a138 = 0, a13c = 0, a240 = 0, a244 = 0;
+	u32 p_c4 = 0, p_d4 = 0;
 
 	if (!modem->aon_apb || !modem->pmu_apb)
 		return -ENODEV;
@@ -1778,6 +1797,14 @@ static ssize_t reg_dump_show(struct device *dev, struct device_attribute *attr,
 	regmap_read(modem->aon_apb, AON_DSP_VEC_GSM, &vec_gsm);
 	regmap_read(modem->aon_apb, AON_DSP_VEC_GSM_STS, &vec_gsm_sts);
 	regmap_read(modem->aon_apb, AON_ANA_CFG, &ana);
+	regmap_read(modem->aon_apb, AON_CLK_124, &a124);
+	regmap_read(modem->aon_apb, AON_CLK_134, &a134);
+	regmap_read(modem->aon_apb, AON_CLK_138, &a138);
+	regmap_read(modem->aon_apb, AON_CLK_13C, &a13c);
+	regmap_read(modem->aon_apb, AON_DSP_VEC_LO, &a240);
+	regmap_read(modem->aon_apb, AON_DSP_VEC_HI, &a244);
+	regmap_read(modem->pmu_apb, PMU_POWER_STATE, &p_c4);
+	regmap_read(modem->pmu_apb, PMU_SLEEP_STATE, &p_d4);
 
 	off += sysfs_emit_at(buf, off,
 			     "aon: 06c=%08x 130=%08x 248=%08x 24c=%08x\n",
@@ -1785,6 +1812,10 @@ static ssize_t reg_dump_show(struct device *dev, struct device_attribute *attr,
 	off += sysfs_emit_at(buf, off,
 			     "aon: 250=%08x 254=%08x 1144=%08x\n",
 			     vec_gsm, vec_gsm_sts, ana);
+	off += sysfs_emit_at(buf, off,
+			     "aon: 124=%08x 134=%08x 138=%08x 13c=%08x 240=%08x 244=%08x\n",
+			     a124, a134, a138, a13c, a240, a244);
+	off += sysfs_emit_at(buf, off, "pmu: c4=%08x d4=%08x\n", p_c4, p_d4);
 	off += sysfs_emit_at(buf, off, "pmu:");
 	for (i = 0; i < ARRAY_SIZE(pmu_regs); i++) {
 		u32 v = 0;
