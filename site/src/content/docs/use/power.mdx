@@ -11,16 +11,13 @@ import Key from '../../../components/Key.astro';
 
 ## End the session safely
 
-How you end a session depends on where your files are, how the phone is powered and its [power-off support](/fplinux/phones/#support-status). In every case, files in RAM, such as `/tmp`, are lost: copy anything you need to your computer or a card first.
+Keep the phone's battery installed while using FPLinux. How you end a session depends on the boot profile and the phone's [power-off support](/fplinux/phones/#support-status). Copy any files you need from RAM to your computer or a card before turning the phone off.
 
 | Situation | What to do |
 | --- | --- |
-| RAM boot, no battery | [Unmount data cards](#unmount-data-cards), then unplug USB. |
-| RAM boot, battery installed | Unmount data cards, then use the shutdown or battery-removal sequence on your [phone page](/fplinux/phones/). |
+| RAM boot | [Unmount data cards](#unmount-data-cards), then follow the shutdown or battery-removal sequence for your [phone](/fplinux/phones/). |
 | microSD system card, supported battery-only power-off | [Power off with the red key](#power-off-with-the-red-key). |
-| microSD system card, any other supported power setup | [Shut down while on USB power](#shut-down-a-system-card-on-usb-power). |
-
-Without a battery, unplugging USB cuts power immediately. Do not assume that `poweroff` can turn off a phone running on battery: use only the termination sequence documented for that phone and profile.
+| microSD system card, other supported shutdowns | [Shut down over USB](#shut-down-a-system-card-on-usb-power). |
 
 <Figure caption="Which way to end the session"><EndSession /></Figure>
 
@@ -50,7 +47,7 @@ With a system card, Linux stops its services, writes pending data and makes the 
 
 ### Shut down a system card on USB power
 
-Use this procedure with a supported microSD system-card profile when the phone cannot use the battery-only sequence above. Unplugging USB alone, or a plain `poweroff`, does not make the system card safe.
+Use this procedure to shut down a supported microSD system-card session from your computer. The system card must be read-only before power is removed.
 
 Keep USB connected. Save your work, copy out any files you need from RAM and close any open FPLinux console. Stop other programs that write to the card, disable disk-backed swap and unmount any data partitions you mounted.
 
@@ -94,11 +91,13 @@ For a phone reached through direct SSH, continue in the root shell:
 
    If the remount failed, stop the remaining programs that write to the card and repeat step 2. Keep the phone powered until it succeeds.
 
-4. Shut down and unplug the cable:
+4. Request shutdown:
 
    ```sh title="Phone"
    poweroff
    ```
+
+   Make sure the phone has shut down before removing power. See its [phone page](/fplinux/phones/) for any further steps.
 
 </Steps>
 

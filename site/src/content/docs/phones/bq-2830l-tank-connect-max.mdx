@@ -27,15 +27,9 @@ The RAM launcher prepares [device data](/fplinux/guides/device-data/) from this 
 
 To start the [installed microSD system card](/fplinux/guides/microsd-system-card/) on battery power, disconnect USB, hold the green call key, `1` and D-pad Down, then press the red power key. Release the keys when startup begins. After the home screen appears, you can connect USB to the PC that installed the card and use the SSH command printed during installation.
 
-## Power
-
-Stop active radio connections before sleeping. Use the shared [Power](/fplinux/use/power/) interfaces only within the checklist conditions.
-
-Hardware standby switches off the Cortex-A7 domain while AP and DDR retain the session. From a root shell, set an [RTC alarm](/fplinux/use/power/#clock-and-alarms) and write `standby` to `/sys/power/state`. RTC wake from hardware standby has been verified in RAM and with a writable system microSD, with Wi-Fi and idle Bluetooth enabled together. Wi-Fi reconnects after waking. Idle Bluetooth stays enabled and can scan after wake. An active Bluetooth connection is disconnected at sleep entry.
-
 ## End the RAM session
 
-[Unmount data cards](/fplinux/use/power/#unmount-data-cards) before disconnecting USB. If a battery is fitted, remove and reinsert it before booting normally.
+[Unmount data cards](/fplinux/use/power/#unmount-data-cards) before disconnecting USB. Remove and reinsert the battery before booting normally.
 
 ## Hardware controls and limits
 

@@ -155,7 +155,7 @@
   "battery-telemetry": {
     "hardware": "present",
     "status": "partial",
-    "note": "Voltage, current and charge counter respond; measurements with a battery have not been tested."
+    "note": "The fuel gauge exposes voltage, current and a charge counter. Measurement accuracy is unverified."
   },
   "soc-temperature": {
     "hardware": "present",
@@ -196,7 +196,7 @@
   },
   "suspend": {
     "status": "verified",
-    "note": "s2idle with RTC/red-handset wake and Bluetooth. RTC wake in s2idle is verified with the system microSD mounted read-write. Cortex-A7 hardware standby with RTC wake is verified in RAM."
+    "note": "With a writable system microSD, RTC wakes s2idle, and Red or a Clocks alarm wakes hardware standby from Quick settings. Idle Bluetooth stays powered in standby. Active Bluetooth connections block entry."
   },
   "reboot": {
     "status": "untested",

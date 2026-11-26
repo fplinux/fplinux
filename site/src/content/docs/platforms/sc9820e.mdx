@@ -5,7 +5,7 @@ description: SC9820E display, GPU, audio and storage implementations and their c
 
 import FeatureCatalog from '../../../components/FeatureCatalog.astro';
 
-The SC9820E platform currently has one target: [Xiaomi Qin 1s+](/fplinux/phones/xiaomi-qin-1s-plus/). Its checklist records the supported functions and remaining limits. Use USB power; operation with a connected battery and charging are not verified.
+The SC9820E platform has one target, [Xiaomi Qin 1s+](/fplinux/phones/xiaomi-qin-1s-plus/). Its checklist records the current verification status.
 
 ## Display and images
 
@@ -21,7 +21,7 @@ The Mali-T820 MC1 supports [GPU rendering in ARMADA](/fplinux/apps/#choose-a-ren
 
 The [audio guide](/fplinux/use/audio/) provides the Qin speaker volume and built-in microphone commands. Playback and capture are mutually exclusive. Wired-headset routing is unsupported, and audio quality remains uncalibrated.
 
-Manual CPU frequency selection, RTC alarms, suspend-to-idle, vibration and board-sensor readings have supported paths with limits recorded on the phone page. The board thermistor does not measure CPU temperature; automatic frequency scaling and CPU thermal protection are unavailable. Use the shared [power instructions](/fplinux/use/power/) for storage preparation before sleep or shutdown.
+The platform implements manual CPU frequency selection, RTC alarms, suspend-to-idle, vibration and board-sensor readings. The thermistor measures board temperature. Automatic frequency scaling and CPU thermal protection are unavailable. See the shared [power instructions](/fplinux/use/power/).
 
 ## Loading and storage
 

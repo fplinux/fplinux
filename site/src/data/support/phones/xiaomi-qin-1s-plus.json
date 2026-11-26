@@ -1,57 +1,57 @@
 {
   "ram-boot": {
-    "status": "verified",
-    "note": "The default RAM profile reaches an authenticated Linux session from a Linux PC. Builds and standalone archives include the loaders. The first launch reads and prepares selected sound files; the next launch reuses them and starts Linux. No pre-existing full backup is needed. USB loading and SSH from Windows have not been verified with this phone. Use USB power; operation with a connected battery is not verified."
+    "status": "untested",
+    "note": "Builds include the RAM loaders. The preparation workflow reads the phone's sound settings from eMMC."
   },
   "persistent-boot": {
     "status": "unsupported",
     "note": "Every start requires the PC's USB loader."
   },
   "local-console": {
-    "status": "partial",
-    "note": "The direct-display terminal works at 240×320, including after blanking and unblanking. Tear-free output across all applications and complete physical keypad input are not verified."
+    "status": "untested",
+    "note": "The direct-display terminal uses RGB565 at 240×320."
   },
   "lcd-backlight": {
     "stock": "available",
     "hardware": "present",
-    "status": "partial",
-    "note": "The native sprd_backlight device and logical brightness get/set work. Level 1 visibly dims the display relative to the boot default 7, and restoring 7 works. Other levels and brightness calibration are not verified."
+    "status": "untested",
+    "note": "The native device is sprd_backlight. The graphical session exposes levels 0–10."
   },
   "keypad-backlight": {
     "stock": "unknown",
     "hardware": "present",
-    "status": "partial",
-    "note": "The :kbd_backlight LED supports manual levels 0–255 and the default input-events trigger with a five-second timeout, including grabbed input devices. The upper key row lights visibly; complete physical keypad input remains untested."
+    "status": "untested",
+    "note": "The LED interface exposes levels 0–255 with an input-events trigger."
   },
   "usb-networking": {
-    "status": "verified",
-    "note": "USB-NCM works in the default RAM profile."
+    "status": "untested",
+    "note": "The default RAM profile configures USB-NCM."
   },
   "ssh-access": {
-    "status": "verified",
-    "note": "Authenticated SSH works over the local USB connection in the default RAM profile."
+    "status": "untested",
+    "note": ""
   },
   "file-transfer": {
-    "status": "verified",
-    "note": "SSH upload and pull verify transferred file contents in the default RAM profile."
+    "status": "untested",
+    "note": ""
   },
   "cpu-clock-reporting": {
-    "status": "verified",
-    "note": "Native cpufreq reports the shared CPU clock setting in kHz through cpuinfo_cur_freq. The default is 1300000 kHz."
+    "status": "untested",
+    "note": "The CPU frequency is exposed through cpuinfo_cur_freq in kHz."
   },
   "manual-cpu-frequency-selection": {
-    "status": "verified",
-    "note": "Both cores share manual 1300/768 MHz selection without voltage changes. Load, microphone capture and CPU1 offline/online work at 768 MHz; restoration to 1300 MHz works. Automatic scaling and CPU thermal protection are unavailable."
+    "status": "untested",
+    "note": "The two cores share 1300 and 768 MHz settings. Automatic scaling and CPU thermal protection are unavailable."
   },
   "ap-dmaengine": {
     "hardware": "present",
-    "status": "partial",
-    "note": "Memory-copy DMA supports unaligned and multi-fragment transfers. Display-output DMA works after s2idle. RX DMA is not verified."
+    "status": "untested",
+    "note": "Memory-copy and display-output paths are implemented."
   },
   "native-image-output": {
     "hardware": "present",
-    "status": "partial",
-    "note": "CPU-converted RGB565 grayscale frames display at 240×320. Native NV16 conversion in display hardware is not verified."
+    "status": "untested",
+    "note": "The display path uses RGB565."
   },
   "image-rotation": {
     "status": "unsupported",
@@ -62,8 +62,8 @@
     "note": ""
   },
   "native-image-presentation": {
-    "status": "partial",
-    "note": "Use --mode cpu-rgb565: a 240×320 grayscale frame displays and normal exit restores the terminal. Native NV16 output is not verified."
+    "status": "untested",
+    "note": "Image presentation provides the CPU RGB565 mode."
   },
   "usb-host-mode": {
     "hardware": "unknown",
@@ -73,17 +73,17 @@
   "removable-storage": {
     "stock": "available",
     "hardware": "present",
-    "status": "partial",
-    "note": "A 16 GB ext4 data card supports reads, writes and persistence across a power cycle after sync and unmount. FAT32 data-file use is not verified. Hot insertion/removal is unverified; insert before boot and keep installed during the supported session."
+    "status": "untested",
+    "note": "Insert the data card before boot and keep it installed through shutdown."
   },
   "removable-system-root": {
-    "status": "verified",
-    "note": "microsd-root loads Linux over USB and mounts ext4 on the card as /. The root grows to fill a 16 GB card; installed packages and files persist after a cold start. Each start requires the PC loader. Keep the card installed and remount the root read-only before removing power."
+    "status": "untested",
+    "note": "The microsd-root profile uses an ext4 root. Each cold start uses the PC loader."
   },
   "internal-phone-storage": {
     "hardware": "present",
-    "status": "partial",
-    "note": "The eMMC user area and its partitions can be read. Sound preparation reads selected files with the storage protected against writes. Writing, restoring, boot-partition access, RPMB and a full-storage backup command are unsupported."
+    "status": "untested",
+    "note": "The eMMC user area is read-only. Sound preparation reads selected files. Boot partitions and RPMB are unavailable."
   },
   "headphone-audio": {
     "stock": "unknown",
@@ -94,14 +94,14 @@
   "speaker-audio": {
     "stock": "available",
     "hardware": "present",
-    "status": "partial",
-    "note": "Stereo S16_LE playback mixes both channels into the rear speaker. Default playback uses the phone's prepared equalizer and level-control settings at 44.1 kHz; direct 48 kHz playback bypasses that processing. Sample-rate conversion, audible output at the default Master level 1, mute at 0, stop/restart and switching between playback and recording work. Playback and capture are mutually exclusive. Loudness and playback quality are uncalibrated; stability under combined application and speaker load is not fully verified."
+    "status": "untested",
+    "note": "The speaker path uses the prepared sound profile at 44.1 kHz. Playback and capture are mutually exclusive."
   },
   "phone-microphone": {
     "stock": "available",
     "hardware": "present",
-    "status": "partial",
-    "note": "Built-in microphone capture records acoustic input as mono S16_LE at 48 kHz, including during display updates. Preparation takes about one second. Stop, restart and buffer-overrun recovery work. Playback and capture are mutually exclusive; speech quality and sensitivity are uncalibrated."
+    "status": "untested",
+    "note": "Mono S16_LE capture at 48 kHz. Playback and capture are mutually exclusive."
   },
   "fm-radio": {
     "stock": "unknown",
@@ -150,13 +150,13 @@
   },
   "auxiliary-adc": {
     "hardware": "present",
-    "status": "partial",
-    "note": "Calibrated board-thermistor and supply-voltage readings are available; board temperature is exposed through the thermal interface. Absolute accuracy and battery telemetry are not verified."
+    "status": "untested",
+    "note": "The interfaces expose board temperature and supply voltage."
   },
   "real-time-clock": {
     "hardware": "present",
-    "status": "partial",
-    "note": "Time read/set, one-shot alarms while running and RTC wake from s2idle work. Long-term retention without power and alarm wake from power-off are not verified. The host tries to set system time at session startup; reconnecting does not reset it."
+    "status": "untested",
+    "note": "The RTC interface exposes time, one-shot alarms and a wake timer."
   },
   "other-battery-functions": {
     "hardware": "unknown",
@@ -166,8 +166,8 @@
   "vibration": {
     "stock": "available",
     "hardware": "present",
-    "status": "verified",
-    "note": "Binary FF_RUMBLE effects with a five-second automatic cutoff."
+    "status": "untested",
+    "note": "The driver implements binary FF_RUMBLE with a five-second cutoff."
   },
   "indicator-leds": {
     "stock": "unknown",
@@ -176,26 +176,26 @@
     "note": ""
   },
   "power-off": {
-    "status": "partial",
-    "note": "Software poweroff stops Linux and turns the display off; USB can still supply power afterwards. Power-off with a connected battery and physical power-key behavior are not verified."
+    "status": "untested",
+    "note": ""
   },
   "suspend": {
-    "status": "partial",
-    "note": "s2idle and RTC alarm wake work on USB power in default and microsd-root. Close audio streams first. Unmount data-card filesystems in the RAM profile; the ext4 system root may remain read-write in microsd-root. Direct-display output returns in both profiles; graphical-session resume is not verified. Deep suspend is unsupported; physical-key wake, battery-powered sleep and other mounted-card filesystems are not verified."
+    "status": "untested",
+    "note": "The kernel provides s2idle. Deep suspend is unsupported."
   },
   "reboot": {
     "status": "unsupported",
     "note": ""
   },
   "fplinux-armada": {
-    "status": "partial",
-    "note": "Software and GPU rendering are available. GPU output in the graphical window and operation with physical soft keys are unverified on this phone."
+    "status": "untested",
+    "note": "ARMADA provides software and GPU rendering modes."
   },
   "built-in-microphone": {
     "stock": "available",
     "hardware": "present",
-    "status": "partial",
-    "note": "Mono S16_LE at 48 kHz records acoustic input, including during display updates. Preparation takes about one second. Stop, restart and buffer-overrun recovery work; speech quality and sensitivity are uncalibrated."
+    "status": "untested",
+    "note": "Mono S16_LE capture at 48 kHz."
   },
   "headset-microphone": {
     "stock": "unknown",
@@ -248,12 +248,12 @@
   },
   "gpu-rendering": {
     "hardware": "present",
-    "status": "partial",
-    "note": "ARMADA supports GPU rendering on the Mali-T820 MC1 through Panfrost and Mesa. Offscreen rendering resumes after s2idle in the RAM profile. Intermittent resets to BootROM under application load remain unresolved."
+    "status": "untested",
+    "note": "The Mali-T820 MC1 path uses Panfrost and Mesa."
   },
   "ffmpeg": {
-    "status": "partial",
-    "note": "CPU decoding works for tested 240×320 H.264 Constrained Baseline and MPEG-4 Simple clips and 176×144 H.263 clips. The package has no video playback window or hardware video acceleration."
+    "status": "untested",
+    "note": "Software decoding only."
   },
   "microsd-hot-swap": {
     "stock": "unknown",

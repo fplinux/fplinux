@@ -190,12 +190,12 @@
     "note": "Battery-only power-off and powerbank output are unverified."
   },
   "suspend": {
-    "status": "verified",
-    "note": "USB-powered s2idle with RTC and red-call-key wake, mounted ext4 storage and idle Bluetooth. Cortex-A7 hardware standby with RTC wake is verified in RAM and with a writable system microSD. Wi-Fi reconnects and idle Bluetooth resumes after standby. Active Bluetooth links disconnect at sleep entry."
+    "status": "untested",
+    "note": "The kernel provides s2idle and hardware standby."
   },
   "reboot": {
     "status": "verified",
-    "note": "RAM restart through BootROM over the same USB cable from a Linux host, with and without the battery installed."
+    "note": "RAM restart through BootROM over the same USB cable from a Linux host."
   },
   "fplinux-armada": {
     "status": "untested",

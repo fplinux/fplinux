@@ -166,7 +166,7 @@
   "real-time-clock": {
     "hardware": "present",
     "status": "partial",
-    "note": "Clock initialization and RTC-alarm wake work under USB power. In RAM, alarms wake s2idle and hardware standby. A five-second alarm wakes s2idle with a read-only microSD system root. Accuracy and battery-backed retention are unverified."
+    "note": "The launcher sets the clock at startup. Accuracy and long-term retention are unverified."
   },
   "other-battery-functions": {
     "hardware": "unknown",
@@ -190,8 +190,8 @@
     "note": "Battery-only power-off and the physical power-key action are unverified."
   },
   "suspend": {
-    "status": "verified",
-    "note": "USB-powered RAM with RTC wake from s2idle, hardware standby and shallow mem. Idle Bluetooth stays on and can scan after standby. RTC wake from s2idle also works with a read-only microSD system root."
+    "status": "untested",
+    "note": "The kernel provides s2idle and hardware standby."
   },
   "reboot": {
     "status": "verified",

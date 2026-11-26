@@ -120,7 +120,7 @@
     "stock": "available",
     "hardware": "present",
     "status": "partial",
-    "note": "Seeking, tuning and headphone reception in the RAM profile, with or without the battery installed; speaker, stereo output and sensitivity are unverified."
+    "note": "Seeking, tuning and headphone reception in the RAM profile. Speaker output, stereo reception and sensitivity are unverified."
   },
   "modem-and-mobile-service": {
     "stock": "available",
@@ -170,7 +170,7 @@
   "real-time-clock": {
     "hardware": "present",
     "status": "partial",
-    "note": "Read/write and alarm wake from s2idle; battery retention is unverified."
+    "note": "Time can be read and set. Long-term retention is unverified."
   },
   "other-battery-functions": {
     "hardware": "unknown",
@@ -195,8 +195,8 @@
     "note": ""
   },
   "suspend": {
-    "status": "verified",
-    "note": "USB-powered s2idle with RTC or red-handset wake restores the display and USB session. Mounted ext4 storage remains usable after RTC wake. Hardware standby and the shallow mem mode wake by RTC in RAM. Idle Bluetooth stays on and can scan after standby."
+    "status": "untested",
+    "note": "The kernel provides s2idle and hardware standby."
   },
   "reboot": {
     "status": "verified",

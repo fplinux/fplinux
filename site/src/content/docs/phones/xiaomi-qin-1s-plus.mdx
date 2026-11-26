@@ -19,13 +19,13 @@ Each status applies to this phone and the conditions in its note. See [Support s
 
 Use a Linux PC and the shared [build](/fplinux/start/build/), [run](/fplinux/start/run/) and [connection](/fplinux/use/connect/) instructions, or a [standalone archive](/fplinux/guides/standalone-archive/) for Linux or Windows. The build supplies the three RAM-loading stages. No separate loader files are needed. The first launch reads the phone's sound settings from eMMC and saves them on your PC; follow [phone-data preparation](/fplinux/guides/device-data/#prepare-data-from-the-phone), then run the same launcher again. USB loading and SSH from Windows have not been verified with this phone.
 
-Use USB power. Intermittent resets to BootROM under application load are unresolved. Operation with a connected battery, charging and wired headsets are not verified. Every cold start requires the PC loader; internal eMMC is available only for reading.
+This target is experimental. Every cold start requires the PC loader. Internal eMMC is read-only.
 
 Sound preparation needs the original `audio_para`, `audio_hw.xml`, `tiny_hw.xml` and `codec_pga.xml` settings, plus the `vbc_eq` profile created by the phone's original system. The launcher selects these files automatically. It stops with an error if a required file is missing or cannot be used; it does not replace it with guessed settings. A full eMMC backup is not required or created by this procedure.
 
 ## Radio data
 
-Wi-Fi and Bluetooth are unsupported and stay off by default. Radio data is optional and is not needed for the supported screen, audio, application, storage or sleep functions. To prepare it from five original files saved from this same phone, use [Prepare data from original files](/fplinux/guides/device-data/#prepare-data-from-original-files) with these exact names:
+Wi-Fi and Bluetooth are unsupported and stay off by default. Radio data is optional. To prepare it from five original files saved from this same phone, use [Prepare data from original files](/fplinux/guides/device-data/#prepare-data-from-original-files) with these exact names:
 
 | Original | Contents |
 | --- | --- |
@@ -43,23 +43,23 @@ FPLinux does not supply or automatically extract these radio files. A whole stor
 
 ## Controls and display
 
-The RGB565 display works at its native 240×320 size, including after blanking and unblanking. Tear-free output across all applications is not verified. Complete physical keypad input has not been tested. Use SSH to run remote commands.
+The display configuration uses RGB565 at 240×320. Use SSH to run remote commands.
 
-The standard image starts the Weston/Wayland [phone interface](/fplinux/use/session/). Native output from Home, the application catalog, Notes and Settings works with the Pixman renderer and with the Panfrost GL renderer. These display results do not establish complete physical keypad support.
+The standard image starts the Weston/Wayland [phone interface](/fplinux/use/session/) with Pixman or Panfrost GL rendering.
 
 The Mali-T820 MC1 GPU supports [GPU rendering in ARMADA](/fplinux/apps/#choose-a-renderer).
 
-Use [Screen brightness](/fplinux/use/display-and-lights/#screen-brightness) to read or change the logical level from `0` to `10`. The default is `7`; the graphical session can restore its saved selection. Level `1` visibly dims the display, and restoring `7` works; other levels are not verified. For diagnostics, the native backlight is `sprd_backlight` with a raw range of `0` to `255`.
+Use [Screen brightness](/fplinux/use/display-and-lights/#screen-brightness) to read or change the logical level from `0` to `10`. The default is `7`. For diagnostics, the native backlight is `sprd_backlight` with a raw range of `0` to `255`.
 
-The keypad light supports manual settings from `0` to `255` and automatic lighting after input; see [Keypad light](/fplinux/use/display-and-lights/#keypad-light). Visible illumination of the upper key row works; complete physical keypad input remains untested.
+The keypad-light interface has manual levels from `0` to `255` and an automatic input trigger. See [Keypad light](/fplinux/use/display-and-lights/#keypad-light).
 
 The vibration motor supports on/off force-feedback effects with a five-second automatic cutoff. Vibration strength is fixed.
 
 ## Audio
 
-The built-in microphone supports mono S16_LE recording at 48 kHz using the shared [recording command](/fplinux/use/audio/#record-from-the-microphone). Recording starts after about one second. Speech quality and sensitivity are uncalibrated.
+The built-in microphone interface uses mono S16_LE at 48 kHz. See [recording](/fplinux/use/audio/#record-from-the-microphone).
 
-The rear speaker plays both channels of a stereo file. Default playback uses the prepared sound profile at 44.1 kHz; direct 48 kHz playback bypasses its equalizer and level control. Use the Qin controls in [Volume](/fplinux/use/audio/#volume). Loudness and playback quality are uncalibrated, and stability under combined application and speaker load is not fully verified. Stop playback before recording, and stop recording before playback. Wired-headphone playback, wired-headset recording and automatic audio routing are unsupported.
+The rear-speaker path uses the prepared sound profile at 44.1 kHz. Direct 48 kHz playback bypasses its equalizer and level control. Stop playback before recording, and stop recording before playback. Wired-headphone playback, wired-headset recording and automatic audio routing are unsupported. See the Qin controls in [Volume](/fplinux/use/audio/#volume).
 
 ## Applications
 
@@ -67,13 +67,13 @@ The rear speaker plays both channels of a stereo file. Default playback uses the
 
 ## Storage and power
 
-Insert a microSD card before boot and keep it installed throughout the powered session; hot insertion and removal are unverified. A 16 GB ext4 card supports persistent files. FAT32 data-file use is not verified. The `microsd-root` profile uses ext4 on the card as `/` and preserves installed packages and files across cold starts. Follow the shared [system-card procedure](/fplinux/guides/microsd-system-card/). Files in RAM, including `/tmp`, disappear when power is removed.
+Insert a microSD card before boot and keep it installed throughout the powered session. The `microsd-root` profile uses ext4 on the card as `/`. Follow the shared [system-card procedure](/fplinux/guides/microsd-system-card/). Files in RAM, including `/tmp`, disappear when power is removed.
 
-Before removing power in the RAM profile, [unmount data cards](/fplinux/use/power/#unmount-data-cards). With a system card, follow [shutdown on USB power](/fplinux/use/power/#shut-down-a-system-card-on-usb-power), including the read-only root check. Software `poweroff` stops Linux and turns the display off; USB can still supply power afterwards. Power-off with a connected battery and the physical power-key action are not verified. Reboot is unsupported. Every new Linux session requires the PC loader.
+Before removing power in the RAM profile, [unmount data cards](/fplinux/use/power/#unmount-data-cards). With a system card, follow [shutdown over USB](/fplinux/use/power/#shut-down-a-system-card-on-usb-power), including the read-only root check. Reboot is unsupported. Every cold start requires the PC loader.
 
-Suspend-to-idle (`s2idle`) and RTC alarm wake work on USB power in both profiles. Close playback and recording first. In the RAM profile, unmount data-card filesystems; in `microsd-root`, the ext4 system root can remain mounted read-write. Keep the card installed and use the shared [sleep](/fplinux/use/power/#sleep) and [clock alarm](/fplinux/use/power/#clock-and-alarms) commands. Graphical-session resume is not verified. Deep suspend is unsupported. Wake through physical keys, battery-powered sleep and resume with other mounted card filesystems are not verified.
+The kernel provides suspend-to-idle (`s2idle`). Close playback and recording before [sleep](/fplinux/use/power/#sleep). Deep suspend is unsupported.
 
-The RTC supports reading and setting time, one-shot alarms while Linux is running and wake from `s2idle`. Long-term clock retention without power and alarm wake from power-off are not verified. Follow the shared [clock instructions](/fplinux/use/power/#clock-and-alarms); automatic system-time initialization from the RTC is disabled.
+The RTC interface exposes time, one-shot alarms and a wake timer. Automatic system-time initialization from the RTC is disabled. See [Clock and alarms](/fplinux/use/power/#clock-and-alarms).
 
 The temperature reading comes from a board thermistor rather than the CPU. Board-sensor and supply-voltage readings are available through the [sensor interfaces](/fplinux/develop/device-interfaces/#sc9820e-readings). Absolute measurement accuracy, battery telemetry and charging are not verified.
 

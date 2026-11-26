@@ -15,7 +15,7 @@
     "stock": "available",
     "hardware": "present",
     "status": "partial",
-    "note": "Logical levels 0, 5 and 10 control raw backlight levels 0, 17 and 34 in RAM. Idle RTC sleep darkens the display and restores it with a read-only microSD root. Brightness calibration, physical keypad control and other panel variants are unverified."
+    "note": "Logical levels 0, 5 and 10 control raw backlight levels 0, 17 and 34 in RAM. Brightness calibration, physical keypad control and other panel variants are unverified."
   },
   "keypad-backlight": {
     "stock": "available",
@@ -166,7 +166,7 @@
   "real-time-clock": {
     "hardware": "present",
     "status": "partial",
-    "note": "RTC reads and five-second alarm wake work in an idle microSD session with a read-only system root. Accuracy and retention without USB power are unverified."
+    "note": "The RTC exposes time and a wake alarm. Accuracy and long-term retention are unverified."
   },
   "other-battery-functions": {
     "hardware": "unknown",
@@ -176,8 +176,8 @@
   "vibration": {
     "stock": "unknown",
     "hardware": "present",
-    "status": "partial",
-    "note": "The motor responds to bounded FF_RUMBLE pulses in the microSD profile. Haptic strength and operation with a battery are unverified."
+    "status": "untested",
+    "note": "The driver provides bounded FF_RUMBLE pulses."
   },
   "indicator-leds": {
     "stock": "available",
@@ -191,8 +191,8 @@
     "note": ""
   },
   "suspend": {
-    "status": "partial",
-    "note": "Five-second idle s2idle with RTC wake returns to the same SSH session in the microSD profile with the system root read-only. Writable-root sleep, active peripherals, keypad wake and battery operation are unverified."
+    "status": "untested",
+    "note": "The kernel provides s2idle."
   },
   "reboot": {
     "status": "untested",

@@ -85,9 +85,7 @@ Turning off access closes the Wi-Fi listener and its connections. If the phone l
 
 ## Reconnect after unplugging
 
-Linux keeps running after you unplug the cable only while the phone has another power source, such as a battery. Plug the cable back in and run the same command as above. FPLinux checks that the phone still runs the same session and image before it opens the shell. Do not load the phone again just to restore the link.
-
-Without a battery, unplugging the cable cuts the phone's power. Before you unplug, follow [End the session safely](/fplinux/use/power/).
+If the phone is still running, plug the USB cable back in and run the same command as above. FPLinux checks that the phone still runs the same session and image before it opens the shell. To turn the phone off, follow [End the session safely](/fplinux/use/power/).
 
 A power-off or a new load starts a new session, and the connection details of the old one no longer apply. Commands and file copies that were interrupted are not repeated automatically.
 

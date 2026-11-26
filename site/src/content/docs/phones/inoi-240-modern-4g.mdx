@@ -41,13 +41,13 @@ See the shared keypad bindings and application keys in [Terminal](/fplinux/use/t
 
 ## Power
 
-Battery-only power-off has not been tested. Use the session-ending procedure below. A short press of <Key>Red</Key> or an RTC alarm wakes the phone from s2idle. RTC wake in s2idle has been verified with a mounted ext4 system card. See [Power](/fplinux/use/power/) for the shared controls.
+Battery-only power-off has not been tested. Use the session-ending procedure below. An RTC alarm wakes the phone from s2idle with the system card mounted read-write. See [Power](/fplinux/use/power/) for the shared controls.
 
-Hardware standby switches off the Cortex-A7 domain while AP and DDR retain the running session. From a root shell, set an [RTC alarm](/fplinux/use/power/#clock-and-alarms) and write `standby` to `/sys/power/state`. RTC wake from hardware standby has been verified in RAM.
+**Sleep** in [Quick settings](/fplinux/use/session/#quick-settings) enters hardware standby. With the system card mounted read-write, a short press of <Key>Red</Key> or a Clocks alarm wakes the phone. Bluetooth stays powered while idle. Active Bluetooth connections prevent sleep.
 
 ## End the session
 
-In the default RAM profile, [unmount data cards](/fplinux/use/power/#unmount-data-cards) before disconnecting USB. If a battery is installed, remove it and put it back before booting the phone normally.
+In the default RAM profile, [unmount data cards](/fplinux/use/power/#unmount-data-cards) before disconnecting USB. Remove and reinsert the battery before booting the phone normally.
 
 :::caution
 

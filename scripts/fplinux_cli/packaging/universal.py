@@ -45,7 +45,8 @@ def _readme(host: str, source_stem: str, *, has_documents: bool) -> bytes:
     text = dedent("""\
         FPLinux
 
-        Extract the whole ZIP. Keep the phone powered off and disconnected.
+        Extract the whole ZIP. Install the phone's battery and keep the phone
+        powered off and disconnected.
         Run {launcher}, choose the model, then follow its USB instructions.
 
         {platform}
