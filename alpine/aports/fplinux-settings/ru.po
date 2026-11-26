@@ -34,6 +34,15 @@ msgstr "5 с"
 msgid "Auto-lock"
 msgstr "Автоблокировка"
 
+msgid "Automatic sleep"
+msgstr "Автосон"
+
+msgid "Normal"
+msgstr "Обычный"
+
+msgid "Deep (experimental)"
+msgstr "Глубокий (экспериментально)"
+
 msgid "About"
 msgstr "О системе"
 

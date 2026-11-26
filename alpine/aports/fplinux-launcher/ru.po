@@ -194,6 +194,24 @@ msgstr "Не удалось выполнить действие. Попробу�
 msgid "Quick settings"
 msgstr "Быстрые настройки"
 
+msgid "Sleep"
+msgstr "Сон"
+
+msgid "Close active connections or stop playback, then try again."
+msgstr "Завершите активные подключения или остановите воспроизведение и повторите."
+
+msgid "Stop recording, then try again."
+msgstr "Остановите запись и повторите."
+
+msgid "Wait for the file operation to finish, then try again."
+msgstr "Дождитесь завершения операции с файлами и повторите."
+
+msgid "An alarm needs the phone to stay awake."
+msgstr "Телефон не может уснуть из-за будильника."
+
+msgid "Could not enter sleep. Try again."
+msgstr "Не удалось перейти в спящий режим. Повторите."
+
 msgid "Brightness"
 msgstr "Яркость"
 

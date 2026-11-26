@@ -1808,6 +1808,14 @@ static void transfer_refresh(struct fplinux_settings_bluetooth *bluetooth)
 	root_refresh(bluetooth);
 }
 
+static void release_transfer_hold(struct fplinux_settings_bluetooth *bluetooth)
+{
+	if (fplinux_ui_file_job_active(bluetooth->ui, false))
+		return;
+	perror("fplinux-settings: report completed file transfer");
+	fplinux_ui_quit(bluetooth->ui);
+}
+
 static void transfer_event(struct fplinux_ui *ui, int fd, short events,
 			   void *context)
 {
@@ -1831,6 +1839,7 @@ static void transfer_event(struct fplinux_ui *ui, int fd, short events,
 
 		pthread_join(bluetooth->thread, NULL);
 		bluetooth->transfer_running = false;
+		release_transfer_hold(bluetooth);
 		if (bluetooth->record_count == HISTORY_COUNT)
 			--bluetooth->record_count;
 		memmove(&bluetooth->records[1], &bluetooth->records[0],
@@ -1931,9 +1940,14 @@ static void start_transfer(struct fplinux_settings_bluetooth *bluetooth,
 		 "%s", filename + 1);
 	pthread_mutex_unlock(&bluetooth->mutex);
 	atomic_store(&bluetooth->cancelled, false);
+	if (!fplinux_ui_file_job_active(bluetooth->ui, true)) {
+		show_error(bluetooth, errno);
+		return;
+	}
 	error = pthread_create(&bluetooth->thread, NULL, transfer_worker,
 			       bluetooth);
 	if (error) {
+		release_transfer_hold(bluetooth);
 		show_error(bluetooth, error);
 		return;
 	}
@@ -2471,8 +2485,10 @@ void fplinux_settings_bluetooth_free(
 	if (!bluetooth)
 		return;
 	cancel_transfer(bluetooth);
-	if (bluetooth->transfer_running)
+	if (bluetooth->transfer_running) {
 		pthread_join(bluetooth->thread, NULL);
+		release_transfer_hold(bluetooth);
+	}
 	fplinux_settings_bluetooth_reset(bluetooth);
 	fplinux_ui_unwatch_fd(bluetooth->ui, bluetooth->event_fd);
 	close(bluetooth->event_fd);

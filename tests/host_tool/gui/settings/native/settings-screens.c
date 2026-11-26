@@ -36,6 +36,8 @@ struct capture {
 	uint32_t close_serial;
 	unsigned int close_replies;
 	bool keep_screen_on;
+	bool file_job_active;
+	unsigned int file_job_updates;
 	bool has_request;
 	uint32_t wifi_serial;
 	struct fplinux_ui_wifi_request wifi_request;
@@ -135,6 +137,12 @@ static void answer_query(struct capture *capture,
 	case FPLINUX_UI_SETTING_AUTO_LOCK:
 		reply.setting.value.seconds = 0;
 		break;
+	case FPLINUX_UI_SETTING_AUTOSLEEP:
+		reply.setting.value.autosleep = FPLINUX_UI_AUTOSLEEP_OFF;
+		break;
+	case FPLINUX_UI_SETTING_AUTOSLEEP_MODES:
+		reply.setting.value.autosleep_modes = 0;
+		break;
 	case FPLINUX_UI_SETTING_AUDIO_OUTPUT:
 		reply.setting.value.route = capture->audio_output;
 		break;
@@ -191,11 +199,18 @@ static void read_messages(struct capture *capture)
 		} else if (message.type == FPLINUX_UI_SESSION_REDRAW_ACK) {
 			capture->redraw_ack = message.serial;
 		} else if (message.type == FPLINUX_UI_SESSION_CLOSE_REPLY) {
+			if (message.close_response ==
+			    FPLINUX_UI_SESSION_CLOSE_READY)
+				assert(!capture->file_job_active);
 			capture->close_response = message.close_response;
 			capture->close_serial = message.serial;
 			++capture->close_replies;
 		} else if (message.type == FPLINUX_UI_SESSION_KEEP_SCREEN_ON) {
 			capture->keep_screen_on = message.enabled;
+		} else if (message.type == FPLINUX_UI_SESSION_FILE_JOB) {
+			assert(message.enabled != capture->file_job_active);
+			capture->file_job_active = message.enabled;
+			++capture->file_job_updates;
 		} else if (message.type == FPLINUX_UI_SESSION_STORAGE_REQUEST) {
 			struct fplinux_ui_session_message reply = {
 				.type = FPLINUX_UI_SESSION_STORAGE_RESULT,
@@ -1685,6 +1700,7 @@ static void wait_for_cancelled_send(struct capture *capture)
 		pump(capture);
 	assert(access(cancel_requested, F_OK) == 0);
 	assert(access(cancelled, F_OK) < 0 && errno == ENOENT);
+	assert(capture->file_job_active && capture->file_job_updates == 3);
 
 	/* Replaying the same serial observes the close decision with Cancel held. */
 	send_prepare_close(capture, capture->serial);
@@ -1698,6 +1714,7 @@ static void wait_for_cancelled_send(struct capture *capture)
 	assert(capture->close_response == FPLINUX_UI_SESSION_CLOSE_READY);
 	assert(capture->close_serial == capture->serial);
 	assert(access(cancelled, F_OK) == 0);
+	assert(!capture->file_job_active && capture->file_job_updates == 4);
 }
 
 static void choose_recipient(struct capture *capture, const char *path)
@@ -1744,6 +1761,7 @@ static void bluetooth_transfers(struct capture *capture)
 	capture->stage = "send: await completion";
 	wait_label(capture, "Complete");
 	wait_label(capture, "17 / 17 bytes");
+	assert(!capture->file_job_active && capture->file_job_updates == 2);
 	reap_obex(capture, obex);
 	press(capture, KEY_F14);
 	press(capture, KEY_F13);
@@ -1757,6 +1775,7 @@ static void bluetooth_transfers(struct capture *capture)
 	choose_recipient(capture, path);
 	capture->stage = "cancel send: await partial bytes";
 	wait_label(capture, "3 / 17 bytes");
+	assert(capture->file_job_active && capture->file_job_updates == 3);
 	wait_legends(capture, "Options", "", "Stop");
 	save_frame(capture, "settings-bluetooth-transfer");
 	capture->stage = "cancel send: stay after close";

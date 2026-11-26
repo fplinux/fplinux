@@ -61,7 +61,7 @@ ui_host_compile -pthread -I"$common" -I"$screens_dir" -I"$session" \
 	"$session/session-storage.c" "$session/session-audio.c" "$session/session-volume.c" \
 	"$ui_host_shared/fplinux-audio-control.c" "$ui_host_shared/fplinux-audio-status.c" \
 	"$session/session-vibration.c" "$session/session-vibrator.c" \
-	"$session/session-power.c" "$session/session-settings.c" \
+	"$session/session-power.c" "$session/session-wakeup.c" "$session/session-settings.c" \
 	"$session/session-battery.c" "$session/session-clock.c" \
 	"$session/session-wireless.c" \
 	"$session/session-ssh.c" \

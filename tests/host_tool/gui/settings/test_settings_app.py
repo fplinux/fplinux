@@ -273,6 +273,7 @@ def test_settings_russian_catalogue_translates_about_labels(tmp_path: Path) -> N
         "cancel",
         "save",
         "input",
+        "automatic-sleep",
         "theme-save-failed",
         "locale-save-failed",
         "theme-applied",

@@ -135,6 +135,9 @@ static const char *const message_names[] = {
 	[FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS] = "BLUETOOTH_POWER_STATUS",
 	[FPLINUX_UI_SESSION_SSH_REQUEST] = "SSH_REQUEST",
 	[FPLINUX_UI_SESSION_SSH_STATE] = "SSH_STATE",
+	[FPLINUX_UI_SESSION_STANDBY] = "STANDBY",
+	[FPLINUX_UI_SESSION_FILE_JOB] = "FILE_JOB",
+	[FPLINUX_UI_SESSION_STANDBY_PREPARE] = "STANDBY_PREPARE",
 };
 
 static const char *const level_names[] = {
@@ -212,6 +215,12 @@ static const char *const route_names[] = {
 	[FPLINUX_AUDIO_ROUTE_BLUETOOTH] = "BLUETOOTH",
 };
 
+static const char *const autosleep_names[FPLINUX_UI_AUTOSLEEP_COUNT] = {
+	[FPLINUX_UI_AUTOSLEEP_OFF] = "off",
+	[FPLINUX_UI_AUTOSLEEP_NORMAL] = "normal",
+	[FPLINUX_UI_AUTOSLEEP_DEEP] = "deep",
+};
+
 static const char *const setting_names[] = {
 	[FPLINUX_UI_SETTING_BRIGHTNESS] = "brightness",
 	[FPLINUX_UI_SETTING_BRIGHTNESS_PREVIEW] = "brightness_preview",
@@ -228,6 +237,8 @@ static const char *const setting_names[] = {
 	[FPLINUX_UI_SETTING_AUDIO_OUTPUT_ACTIVE] = "audio_output_active",
 	[FPLINUX_UI_SETTING_SCREEN_OFF] = "screen_off_seconds",
 	[FPLINUX_UI_SETTING_AUTO_LOCK] = "auto_lock_seconds",
+	[FPLINUX_UI_SETTING_AUTOSLEEP] = "autosleep",
+	[FPLINUX_UI_SETTING_AUTOSLEEP_MODES] = "autosleep_modes",
 	[FPLINUX_UI_SETTING_LOCALE] = "locale",
 	[FPLINUX_UI_SETTING_INPUT_LOCALE] = "input_locale",
 	[FPLINUX_UI_SETTING_TIME] = "time",
@@ -308,6 +319,7 @@ static const char *const field_names[] = {
 	"audio",
 	"background_audio",
 	"vibration",
+	"standby",
 	"pattern",
 	"repeat",
 	"applied",
@@ -1529,6 +1541,8 @@ enum setting_payload {
 	SETTING_SECONDS,
 	SETTING_ROUTE,
 	SETTING_ROUTES,
+	SETTING_AUTOSLEEP,
+	SETTING_AUTOSLEEP_MODES,
 	SETTING_LOCALE,
 	SETTING_TIME,
 	SETTING_THEME,
@@ -1557,6 +1571,10 @@ setting_payload(const struct fplinux_ui_setting *setting)
 		return SETTING_ROUTE;
 	case FPLINUX_UI_SETTING_AUDIO_OUTPUTS:
 		return SETTING_ROUTES;
+	case FPLINUX_UI_SETTING_AUTOSLEEP:
+		return SETTING_AUTOSLEEP;
+	case FPLINUX_UI_SETTING_AUTOSLEEP_MODES:
+		return SETTING_AUTOSLEEP_MODES;
 	case FPLINUX_UI_SETTING_BLUETOOTH_AUDIO:
 		return SETTING_BLUETOOTH_ADDRESS;
 	case FPLINUX_UI_SETTING_SCREEN_OFF:
@@ -1600,6 +1618,7 @@ static bool setting_operation_valid(const struct fplinux_ui_setting *setting)
 		return setting->operation == FPLINUX_UI_SETTING_COMMIT;
 	case FPLINUX_UI_SETTING_AUDIO_OUTPUTS:
 	case FPLINUX_UI_SETTING_AUDIO_OUTPUT_ACTIVE:
+	case FPLINUX_UI_SETTING_AUTOSLEEP_MODES:
 		return setting->operation == FPLINUX_UI_SETTING_GET;
 	default:
 		return setting->operation == FPLINUX_UI_SETTING_GET ||
@@ -1633,6 +1652,13 @@ static bool setting_value_valid(const struct fplinux_ui_setting *setting)
 		return (value->routes &
 			FPLINUX_UI_AUDIO_OUTPUT(FPLINUX_AUDIO_ROUTE_AUTO)) &&
 		       !(value->routes & ~valid_routes);
+	case SETTING_AUTOSLEEP:
+		return (unsigned int)value->autosleep <
+		       FPLINUX_UI_AUTOSLEEP_COUNT;
+	case SETTING_AUTOSLEEP_MODES:
+		return !(value->autosleep_modes &
+			 ~((1U << FPLINUX_UI_AUTOSLEEP_NORMAL) |
+			   (1U << FPLINUX_UI_AUTOSLEEP_DEEP)));
 	case SETTING_LOCALE:
 		return value->locale[0] &&
 		       memchr(value->locale, '\0', sizeof(value->locale));
@@ -1732,6 +1758,14 @@ static void add_setting(struct json_object *object,
 		break;
 	case SETTING_ROUTE:
 		add_string(entry, "route", route_names[value->route]);
+		break;
+	case SETTING_AUTOSLEEP:
+		add_string(entry, "mode", autosleep_names[value->autosleep]);
+		break;
+	case SETTING_AUTOSLEEP_MODES:
+		json_object_object_add(
+			entry, "modes",
+			json_object_new_int(value->autosleep_modes));
 		break;
 	case SETTING_ROUTES:
 		field = json_object_new_array();
@@ -1882,6 +1916,7 @@ static bool get_setting_payload(struct json_object *entry,
 	union fplinux_ui_setting_value *value = &setting->value;
 	struct json_object *field;
 	unsigned int choice;
+	int modes;
 
 	switch (setting_payload(setting)) {
 	case SETTING_NO_PAYLOAD:
@@ -1901,6 +1936,18 @@ static bool get_setting_payload(struct json_object *entry,
 		return true;
 	case SETTING_ROUTES:
 		return get_setting_routes(entry, &value->routes);
+	case SETTING_AUTOSLEEP:
+		if (!get_choice(entry, "mode", autosleep_names,
+				ARRAY_SIZE(autosleep_names),
+				ARRAY_SIZE(autosleep_names), &choice))
+			return false;
+		value->autosleep = choice;
+		return true;
+	case SETTING_AUTOSLEEP_MODES:
+		if (!required_int(entry, "modes", &modes) || modes < 0)
+			return false;
+		value->autosleep_modes = modes;
+		return true;
 	case SETTING_LOCALE:
 		return get_string(entry, "locale", value->locale,
 				  sizeof(value->locale));
@@ -2769,7 +2816,7 @@ bool fplinux_ui_session_send(int fd,
 	    (message->tasks_view &&
 	     message->type != FPLINUX_UI_SESSION_ACTIVE) ||
 	    ((message->audio || message->background_audio ||
-	      message->vibration) &&
+	      message->vibration || message->standby) &&
 	     message->type != FPLINUX_UI_SESSION_CONFIG) ||
 	    (message->background_audio && !message->audio) ||
 	    ((message->pattern_count || message->repeat) &&
@@ -2805,7 +2852,9 @@ bool fplinux_ui_session_send(int fd,
 	      message->type == FPLINUX_UI_SESSION_REDRAW_ACK ||
 	      message->type == FPLINUX_UI_SESSION_CLOSE_ACK ||
 	      message->type == FPLINUX_UI_SESSION_PREPARE_CLOSE ||
-	      message->type == FPLINUX_UI_SESSION_CLOSE_REPLY) &&
+	      message->type == FPLINUX_UI_SESSION_CLOSE_REPLY ||
+	      message->type == FPLINUX_UI_SESSION_STANDBY ||
+	      message->type == FPLINUX_UI_SESSION_STANDBY_PREPARE) &&
 	     !message->serial) ||
 	    (message->type == FPLINUX_UI_SESSION_CLOSE_REPLY &&
 	     (message->value[0] || !close_response ||
@@ -2816,6 +2865,20 @@ bool fplinux_ui_session_send(int fd,
 	object = json_object_new_object();
 	if (!object)
 		return false;
+	if (message->type == FPLINUX_UI_SESSION_STANDBY ||
+	    message->type == FPLINUX_UI_SESSION_STANDBY_PREPARE) {
+		add_string(object, "type", message_names[message->type]);
+		json_object_object_add(object, "serial",
+				       json_object_new_int64(message->serial));
+		goto send_packet;
+	}
+	if (message->type == FPLINUX_UI_SESSION_FILE_JOB) {
+		add_string(object, "type", message_names[message->type]);
+		json_object_object_add(
+			object, "enabled",
+			json_object_new_boolean(message->enabled));
+		goto send_packet;
+	}
 	if (!add_clock(object, message->clock_data)) {
 		json_object_put(object);
 		return false;
@@ -2907,6 +2970,9 @@ bool fplinux_ui_session_send(int fd,
 		json_object_object_add(
 			object, "vibration",
 			json_object_new_boolean(message->vibration));
+		if (message->standby)
+			json_object_object_add(object, "standby",
+					       json_object_new_boolean(true));
 		json_object_object_add(
 			object, "light_effects",
 			json_object_new_int(message->light_effects));
@@ -3044,6 +3110,7 @@ bool fplinux_ui_session_send(int fd,
 		json_object_object_add(
 			object, "tasks_view",
 			json_object_new_boolean(message->tasks_view));
+send_packet:
 	packet = json_object_to_json_string_ext(object, JSON_C_TO_STRING_PLAIN);
 	length = strlen(packet);
 	/* The receiver rejects a packet that fills its buffer; fail here instead. */
@@ -3252,6 +3319,9 @@ int fplinux_ui_session_receive(int fd,
 			type == FPLINUX_UI_SESSION_ACTIVE;
 	if (valid && json_object_object_get_ex(object, "tasks_view", &field))
 		valid = type == FPLINUX_UI_SESSION_ACTIVE;
+	if (valid && json_object_object_get_ex(object, "standby", &field))
+		valid = type == FPLINUX_UI_SESSION_CONFIG &&
+			get_bool(object, "standby", &message->standby);
 	if (valid)
 		valid = get_task_fields(object, type, message);
 	if (valid)
@@ -3308,6 +3378,13 @@ int fplinux_ui_session_receive(int fd,
 		valid = get_bluetooth_prompt(object, message) &&
 			get_bluetooth_power(object, message) &&
 			bluetooth_fields_valid(message);
+	if (valid && (type == FPLINUX_UI_SESSION_STANDBY ||
+		      type == FPLINUX_UI_SESSION_STANDBY_PREPARE))
+		valid = message->serial &&
+			json_object_object_length(object) == 2;
+	if (valid && type == FPLINUX_UI_SESSION_FILE_JOB)
+		valid = json_object_object_get_ex(object, "enabled", &field) &&
+			json_object_object_length(object) == 2;
 	json_object_put(object);
 	if (valid && (type == FPLINUX_UI_SESSION_ACTIVE_ACK ||
 		      type == FPLINUX_UI_SESSION_ACTIVATION ||

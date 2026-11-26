@@ -19,6 +19,8 @@ static unsigned int fail_directory_sync;
 static bool fail_source_unlink;
 static bool fail_data_write;
 static bool reject_directory_read;
+static bool fail_worker_start;
+static const bool *worker_activity_at_sync;
 
 static struct directory_replacement {
 	const char *path;
@@ -28,6 +30,8 @@ static struct directory_replacement {
 
 int __real_fclose(FILE *stream);
 int __real_fsync(int descriptor);
+int __real_pthread_create(pthread_t *thread, const pthread_attr_t *attributes,
+			  void *(*run)(void *), void *context);
 struct dirent *__real_readdir(DIR *stream);
 int __real_unlinkat(int descriptor, const char *name, int flags);
 ssize_t __real_write(int descriptor, const void *buffer, size_t count);
@@ -71,6 +75,8 @@ int __wrap_fsync(int descriptor)
 {
 	struct stat metadata;
 
+	if (worker_activity_at_sync)
+		assert(*worker_activity_at_sync);
 	assert(fstat(descriptor, &metadata) == 0);
 	if (S_ISDIR(metadata.st_mode) && fail_directory_sync &&
 	    !--fail_directory_sync) {
@@ -78,6 +84,14 @@ int __wrap_fsync(int descriptor)
 		return -1;
 	}
 	return __real_fsync(descriptor);
+}
+
+int __wrap_pthread_create(pthread_t *thread, const pthread_attr_t *attributes,
+			  void *(*run)(void *), void *context)
+{
+	if (fail_worker_start)
+		return EAGAIN;
+	return __real_pthread_create(thread, attributes, run, context);
 }
 
 int __wrap_unlinkat(int descriptor, const char *name, int flags)
@@ -326,12 +340,38 @@ wait_for_job(struct fplinux_files_job *job)
 	return status;
 }
 
+struct worker_activity {
+	bool active;
+	bool reject;
+	unsigned int started;
+	unsigned int stopped;
+};
+
+static bool report_activity(bool active, void *context)
+{
+	struct worker_activity *activity = context;
+
+	assert(active != activity->active);
+	if (activity->reject) {
+		assert(active);
+		errno = EPIPE;
+		return false;
+	}
+	activity->active = active;
+	if (active)
+		++activity->started;
+	else
+		++activity->stopped;
+	return true;
+}
+
 static void worker(const char *path)
 {
+	struct worker_activity activity = { 0 };
 	struct fplinux_files_job job;
 	struct fplinux_files_job_status status;
 
-	assert(fplinux_files_job_init(&job) == 0);
+	assert(fplinux_files_job_init(&job, report_activity, &activity) == 0);
 	assert(fplinux_files_job_read(&job, path, false, 0) == 0);
 	assert(fplinux_files_job_read(&job, path, false, 0) < 0 &&
 	       errno == EBUSY);
@@ -342,6 +382,67 @@ static void worker(const char *path)
 	fplinux_files_job_reset(&job);
 	assert(!job.directory.count && job.directory_fd == -1);
 	fplinux_files_job_close(&job);
+	assert(!activity.started && !activity.stopped);
+}
+
+static void writing_worker(const char *source, const char *destination)
+{
+	struct worker_activity activity = { .reject = true };
+	struct fplinux_files_job job;
+	struct fplinux_files_job_status status;
+
+	assert(fplinux_files_job_init(&job, report_activity, &activity) == 0);
+	assert(fplinux_files_job_mutate(&job, FPLINUX_FILES_COPY, source,
+					destination) < 0 &&
+	       errno == EPIPE);
+	assert(!job.active && !activity.active);
+	assert(access(destination, F_OK) < 0 && errno == ENOENT);
+
+	activity.reject = false;
+	fail_worker_start = true;
+	assert(fplinux_files_job_mutate(&job, FPLINUX_FILES_COPY, source,
+					destination) < 0 &&
+	       errno == EAGAIN);
+	assert(!job.active && !activity.active);
+	assert(activity.started == 1 && activity.stopped == 1);
+	fail_worker_start = false;
+
+	worker_activity_at_sync = &activity.active;
+	fail_directory_sync = 1;
+	assert(fplinux_files_job_mutate(&job, FPLINUX_FILES_COPY, source,
+					destination) == 0);
+	assert(activity.active);
+	status = wait_for_job(&job);
+	assert(status.error == EIO && !activity.active);
+	assert(fplinux_files_job_retry(&job) == 0 && activity.active);
+	status = wait_for_job(&job);
+	assert(!status.error && !activity.active);
+	assert(activity.started == 3 && activity.stopped == 3);
+	fplinux_files_job_close(&job);
+	worker_activity_at_sync = NULL;
+}
+
+static void creating_worker(const char *path)
+{
+	struct worker_activity activity = { 0 };
+	struct fplinux_files_job job;
+	struct fplinux_files_job_status status;
+
+	assert(fplinux_files_job_init(&job, report_activity, &activity) == 0);
+	worker_activity_at_sync = &activity.active;
+	assert(fplinux_files_job_read(&job, path, true, 0) == 0);
+	assert(activity.active);
+	status = wait_for_job(&job);
+	assert(!status.error && !activity.active);
+
+	assert(fplinux_files_job_mutate(&job, FPLINUX_FILES_MKDIR, NULL,
+					path) == 0);
+	fplinux_files_job_cancel(&job);
+	assert(activity.active);
+	fplinux_files_job_close(&job);
+	assert(!activity.active && activity.started == 2 &&
+	       activity.stopped == 2);
+	worker_activity_at_sync = NULL;
 }
 
 static void mount_identity(const char *path, uint32_t mount_id)
@@ -355,7 +456,7 @@ static void mount_identity(const char *path, uint32_t mount_id)
 	close(descriptor);
 	assert(fplinux_files_directory_open(path, stale_mount_id) < 0 &&
 	       errno == ENODEV);
-	assert(fplinux_files_job_init(&job) == 0);
+	assert(fplinux_files_job_init(&job, NULL, NULL) == 0);
 	reject_directory_read = true;
 	assert(fplinux_files_job_read(&job, path, false, stale_mount_id) == 0);
 	status = wait_for_job(&job);
@@ -379,7 +480,7 @@ static void replace_checked_directory(const char *path, uint32_t mount_id,
 	struct fplinux_files_job job;
 	struct fplinux_files_job_status status;
 
-	assert(fplinux_files_job_init(&job) == 0);
+	assert(fplinux_files_job_init(&job, NULL, NULL) == 0);
 	directory_replacement = (struct directory_replacement){
 		.path = path,
 		.previous = previous,
@@ -408,7 +509,12 @@ int main(int argc, char **argv)
 		search();
 	else if (!strcmp(argv[1], "worker"))
 		worker(argv[2]);
-	else if (!strcmp(argv[1], "identity")) {
+	else if (!strcmp(argv[1], "creating_worker"))
+		creating_worker(argv[2]);
+	else if (!strcmp(argv[1], "writing_worker")) {
+		assert(argc == 4);
+		writing_worker(argv[2], argv[3]);
+	} else if (!strcmp(argv[1], "identity")) {
 		assert(argc == 4);
 		mount_identity(argv[2], (uint32_t)strtoul(argv[3], NULL, 10));
 	} else if (!strcmp(argv[1], "replace_checked_directory")) {

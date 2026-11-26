@@ -196,6 +196,24 @@ msgstr "কাজটি করা যায়নি। আবার চেষ�
 msgid "Quick settings"
 msgstr "দ্রুত সেটিংস"
 
+msgid "Sleep"
+msgstr "স্লিপ"
+
+msgid "Close active connections or stop playback, then try again."
+msgstr "সক্রিয় সংযোগ বন্ধ করুন বা প্লেব্যাক থামিয়ে আবার চেষ্টা করুন।"
+
+msgid "Stop recording, then try again."
+msgstr "রেকর্ডিং থামিয়ে আবার চেষ্টা করুন।"
+
+msgid "Wait for the file operation to finish, then try again."
+msgstr "ফাইলের কাজ শেষ হওয়া পর্যন্ত অপেক্ষা করে আবার চেষ্টা করুন।"
+
+msgid "An alarm needs the phone to stay awake."
+msgstr "একটি অ্যালার্মের জন্য ফোনটি জেগে থাকতে হবে।"
+
+msgid "Could not enter sleep. Try again."
+msgstr "স্লিপ মোডে যাওয়া যায়নি। আবার চেষ্টা করুন।"
+
 msgid "Brightness"
 msgstr "উজ্জ্বলতা"
 

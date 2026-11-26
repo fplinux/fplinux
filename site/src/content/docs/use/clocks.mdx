@@ -41,7 +41,7 @@ Confirmed alarms, saved UTC offsets, clock-face style, Snooze interval and the l
 
 During a RAM boot, saved configuration lasts until the entire Linux session is powered off. A [persistent system root](/fplinux/guides/microsd-system-card/) preserves it across reboot. A separate microSD data card does not store Clock's configuration.
 
-The normal [screen timeout](/fplinux/use/session/#lock-and-screen-timeout) leaves Linux and the session running, so reminders still appear. System suspend is different: Clocks does not program an RTC wake alarm. Set a separate [RTC alarm](/fplinux/use/power/#clock-and-alarms) before suspending. Neither kind of alarm switches on a powered-off phone. Check the phone's time before relying on an alarm.
+The normal [screen timeout](/fplinux/use/session/#lock-and-screen-timeout) leaves Linux and the session running, so reminders still appear. On phones that provide **Sleep** in Quick settings and an RTC wake timer, a scheduled Clock alarm can wake the running Linux session. A countdown or snooze uses time spent awake. For other sleep modes, see [RTC alarms](/fplinux/use/power/#clock-and-alarms). Alarms cannot switch on a powered-off phone. Check the phone's time before relying on an alarm.
 
 A storage error does not stop timekeeping, active reminders or timer controls. Save failures keep forms available. A change already accepted by the session can remain active while its saving is unconfirmed; Retry saves the accepted configuration without adding a second alarm. See the [shared storage-error guidance](/fplinux/use/session/#saving-and-storage-errors).
 

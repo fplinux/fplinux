@@ -243,6 +243,53 @@ static void test_time_values(void)
 		      "malformed or out-of-range time is rejected");
 }
 
+static void test_autosleep_values(void)
+{
+	static const struct {
+		const char *name;
+		enum fplinux_ui_autosleep_mode mode;
+	} modes[] = {
+		{ "off", FPLINUX_UI_AUTOSLEEP_OFF },
+		{ "normal", FPLINUX_UI_AUTOSLEEP_NORMAL },
+		{ "deep", FPLINUX_UI_AUTOSLEEP_DEEP },
+	};
+	struct fplinux_session_settings settings;
+	struct fplinux_ui_setting request = {
+		.kind = FPLINUX_UI_SETTING_AUTOSLEEP,
+		.operation = FPLINUX_UI_SETTING_SET,
+	};
+	char value[16];
+
+	fplinux_session_settings_defaults(&settings, languages);
+	for (size_t i = 0; i < sizeof(modes) / sizeof(*modes); ++i) {
+		check(fplinux_session_settings_parse(
+			      &settings, languages,
+			      FPLINUX_SESSION_SETTING_AUTOSLEEP,
+			      modes[i].name) &&
+			      settings.autosleep == modes[i].mode,
+		      "session.conf spelling selects the matching autosleep mode");
+		settings.autosleep = modes[i].mode == FPLINUX_UI_AUTOSLEEP_OFF ?
+					     FPLINUX_UI_AUTOSLEEP_DEEP :
+					     FPLINUX_UI_AUTOSLEEP_OFF;
+		request.value.autosleep = modes[i].mode;
+		check(fplinux_session_settings_apply(&settings, languages,
+						     &request) &&
+			      fplinux_session_settings_value(&settings,
+							     request.kind)
+					      .autosleep == modes[i].mode &&
+			      fplinux_session_settings_format(
+				      &settings,
+				      FPLINUX_SESSION_SETTING_AUTOSLEEP, value,
+				      sizeof(value)) &&
+			      !strcmp(value, modes[i].name),
+		      "the typed setting round-trips with its canonical spelling");
+	}
+	request.value.autosleep = FPLINUX_UI_AUTOSLEEP_COUNT;
+	check(!fplinux_session_settings_apply(&settings, languages, &request) &&
+		      settings.autosleep == FPLINUX_UI_AUTOSLEEP_DEEP,
+	      "a rejected mode keeps the stored preference");
+}
+
 static bool file_is(const char *path, const char *expected)
 {
 	char text[512];
@@ -437,6 +484,8 @@ static void test_settings_file(void)
 		      settings.theme == FPLINUX_UI_SESSION_THEME_DARK &&
 		      !settings.wifi_enabled && !settings.bluetooth_enabled,
 	      "settings without radio keys keep both radios off");
+	check(settings.autosleep == FPLINUX_UI_AUTOSLEEP_OFF,
+	      "settings saved without an autosleep key keep automatic sleep off");
 	write_file(path, "theme=blue\n");
 	check(fplinux_session_settings_load(&settings, languages, path) &&
 		      settings.theme == FPLINUX_UI_SESSION_THEME_LIGHT,
@@ -450,6 +499,7 @@ static void test_settings_file(void)
 	long_line[sizeof(long_line) - 1] = '\0';
 	write_file(path, "screen_off_seconds=60\n"
 			 "auto_lock_seconds=7\n"
+			 "autosleep=standby\n"
 			 "unknown=1\n"
 			 "locale=en\n"
 			 "brightness=0\n");
@@ -466,6 +516,7 @@ static void test_settings_file(void)
 	      "a file with invalid lines is readable");
 	check(settings.screen_off_seconds == 60 &&
 		      settings.auto_lock_seconds == 5 &&
+		      settings.autosleep == FPLINUX_UI_AUTOSLEEP_OFF &&
 		      !settings.has_brightness,
 	      "invalid values fall back to their defaults");
 	check(!strcmp(settings.locale, "ru"),
@@ -476,6 +527,7 @@ static void test_settings_file(void)
 	settings.brightness = 4;
 	settings.screen_off_seconds = 120;
 	settings.auto_lock_seconds = FPLINUX_SESSION_AUTO_LOCK_OFF;
+	settings.autosleep = FPLINUX_UI_AUTOSLEEP_DEEP;
 	strcpy(settings.locale, "en");
 	strcpy(settings.input_locale, "kk");
 	settings.theme = FPLINUX_UI_SESSION_THEME_DARK;
@@ -488,6 +540,7 @@ static void test_settings_file(void)
 	      "settings are saved");
 	check(file_is(path, "screen_off_seconds=120\n"
 			    "auto_lock_seconds=off\n"
+			    "autosleep=deep\n"
 			    "locale=en\n"
 			    "input_locale=kk\n"
 			    "theme=dark\n"
@@ -504,6 +557,7 @@ static void test_settings_file(void)
 		      loaded.screen_off_seconds == 120 &&
 		      loaded.auto_lock_seconds ==
 			      FPLINUX_SESSION_AUTO_LOCK_OFF &&
+		      loaded.autosleep == FPLINUX_UI_AUTOSLEEP_DEEP &&
 		      !strcmp(loaded.locale, "en") &&
 		      !strcmp(loaded.input_locale, "kk") &&
 		      !strcmp(loaded.lang, "en_US.UTF-8") &&
@@ -525,6 +579,7 @@ int main(void)
 {
 	make_languages();
 	test_setting_values();
+	test_autosleep_values();
 	test_time_values();
 	test_default_language();
 	test_settings_file();

@@ -3,6 +3,7 @@
 #define FPLINUX_SESSION_STORAGE_H
 
 #include <fplinux-volumes.h>
+#include <stdbool.h>
 #include <sys/types.h>
 
 struct fplinux_session_storage_probe {
@@ -44,6 +45,7 @@ struct fplinux_session_storage *fplinux_session_storage_create(
 /* Remove the fd watch first. Waits for any accepted operation to finish. */
 void fplinux_session_storage_destroy(struct fplinux_session_storage *storage);
 int fplinux_session_storage_fd(const struct fplinux_session_storage *storage);
+bool fplinux_session_storage_busy(struct fplinux_session_storage *storage);
 /* One request/result at a time. Never performs filesystem IO on the caller. */
 int fplinux_session_storage_request(struct fplinux_session_storage *storage,
 				    enum fplinux_volume_operation operation,

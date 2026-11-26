@@ -319,6 +319,8 @@ static void read_messages(struct capture *capture)
 			/* fall through */
 		case FPLINUX_UI_SESSION_ACTIVATE:
 		case FPLINUX_UI_SESSION_LAUNCH:
+		case FPLINUX_UI_SESSION_STANDBY:
+		case FPLINUX_UI_SESSION_STANDBY_PREPARE:
 			assert(!capture->has_request);
 			capture->request = message;
 			capture->has_request = true;
@@ -869,6 +871,7 @@ static void start(struct capture *capture, char **arguments)
 		.mode = FPLINUX_UI_SESSION_LAUNCHER,
 		.screen_width = number(arguments[1]),
 		.screen_height = number(arguments[2]),
+		.standby = !strcmp(capture->scenario, "quick-standby"),
 	};
 	struct fplinux_ui_session_message active = {
 		.type = FPLINUX_UI_SESSION_ACTIVE,
@@ -896,7 +899,7 @@ static void start(struct capture *capture, char **arguments)
 	strcpy(active.input_locale, capture->locale);
 	if (!strcmp(capture->scenario, "home") ||
 	    !strcmp(capture->scenario, "notice-home") ||
-	    !strcmp(capture->scenario, "quick-settings"))
+	    !strcmp(capture->scenario, "quick-settings") || config.standby)
 		active.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_HOME;
 	else if (!strcmp(capture->scenario, "grid") ||
 		 !strcmp(capture->scenario, "notice-grid") ||
@@ -1758,6 +1761,7 @@ static void quick_settings(struct capture *capture)
 	wait_quick_settings(capture, true);
 	wait_label(capture, "Quick settings");
 	wait_label(capture, "← 7 →");
+	assert(!find_label(capture, "Sleep"));
 	wait_legends(capture, "", "", "Back");
 	save_frame(capture, "quick-list");
 	press_frame(capture, KEY_DOWN);
@@ -2098,6 +2102,146 @@ static void quick_settings(struct capture *capture)
 	puts("launcher-quick-settings: inline levels and radio power follow Session");
 }
 
+static void open_sleep(struct capture *capture)
+{
+	press(capture, KEY_PICKUP_PHONE);
+	wait_quick_settings(capture, true);
+	press_frame(capture, KEY_DOWN);
+	press_frame(capture, KEY_DOWN);
+	wait_label(capture, "Sleep");
+	wait_legends(capture, "", "Sleep", "Back");
+}
+
+static uint32_t request_sleep(struct capture *capture)
+{
+	press(capture, KEY_OK);
+	wait_request(capture, FPLINUX_UI_SESSION_STANDBY, "", 0);
+	assert(capture->request.serial && capture->quick_open);
+	return capture->request.serial;
+}
+
+static void prepare_sleep(struct capture *capture, uint32_t serial)
+{
+	const struct fplinux_ui_session_message prepare = {
+		.type = FPLINUX_UI_SESSION_STANDBY_PREPARE,
+		.serial = serial,
+	};
+
+	assert(fplinux_ui_session_send(capture->session, &prepare));
+	wait_request(capture, FPLINUX_UI_SESSION_STANDBY_PREPARE, "", 0);
+	assert(capture->request.serial == serial);
+	wait_quick_settings(capture, false);
+	wait_label(capture, "Menu");
+	wait_no_label(capture, "Quick settings");
+}
+
+static void sleep_error(struct capture *capture, uint32_t serial,
+			const char *reason)
+{
+	struct fplinux_ui_session_message error = {
+		.type = FPLINUX_UI_SESSION_ERROR,
+		.serial = serial,
+	};
+
+	strcpy(error.reason, reason);
+	assert(fplinux_ui_session_send(capture->session, &error));
+}
+
+static void quick_standby(struct capture *capture)
+{
+	static const char failed[] = "Could not enter sleep. Try again.";
+	struct fplinux_ui_session_message active = {
+		.type = FPLINUX_UI_SESSION_ACTIVE,
+		.status_bar.battery = -1,
+		.visible = true,
+		.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_HOME,
+	};
+	struct fplinux_ui_session_message done = {
+		.type = FPLINUX_UI_SESSION_STANDBY,
+	};
+	struct fplinux_ui_session_message explicit_home = {
+		.type = FPLINUX_UI_SESSION_HOME,
+	};
+	uint32_t serial, old_serial;
+
+	wait_label(capture, "07:00");
+	open_sleep(capture);
+	save_observation(capture, "quick-sleep");
+	serial = request_sleep(capture);
+	sleep_error(capture, serial, "standby-busy");
+	wait_label(
+		capture,
+		"Close active connections or stop playback, then try again.");
+	wait_legends(capture, "", "", "Close");
+	press(capture, KEY_F14);
+	wait_legends(capture, "", "Sleep", "Back");
+	assert(capture->quick_open);
+
+	old_serial = request_sleep(capture);
+	press(capture, KEY_F14);
+	wait_quick_settings(capture, false);
+	open_sleep(capture);
+	serial = request_sleep(capture);
+	assert(serial != old_serial);
+	done.type = FPLINUX_UI_SESSION_STANDBY_PREPARE;
+	done.serial = old_serial;
+	assert(fplinux_ui_session_send(capture->session, &done));
+	sleep_error(capture, old_serial, "standby-failed");
+	redraw(capture);
+	assert(!capture->has_request && capture->quick_open);
+	assert(!find_label(capture, failed));
+	prepare_sleep(capture, serial);
+	active.locked = true;
+	active.display = FPLINUX_UI_SESSION_DISPLAY_OFF;
+	active_frame(capture, &active);
+	active.locked = false;
+	active.display = FPLINUX_UI_SESSION_DISPLAY_ON;
+	active_frame(capture, &active);
+	sleep_error(capture, serial, "standby-failed");
+	wait_label(capture, failed);
+	wait_legends(capture, "", "", "Close");
+	assert(!capture->quick_open);
+	press(capture, KEY_F14);
+	wait_label(capture, "Menu");
+	wait_no_label(capture, failed);
+
+	open_sleep(capture);
+	done.type = FPLINUX_UI_SESSION_STANDBY;
+	done.serial = request_sleep(capture);
+	prepare_sleep(capture, done.serial);
+	assert(fplinux_ui_session_send(capture->session, &done));
+	sleep_error(capture, done.serial, "standby-failed");
+	redraw(capture);
+	assert(!find_label(capture, failed));
+	wait_label(capture, "Menu");
+
+	open_sleep(capture);
+	serial = request_sleep(capture);
+	assert(fplinux_ui_session_send(capture->session, &explicit_home));
+	active_frame(capture, &active);
+	wait_quick_settings(capture, false);
+	active.locked = true;
+	active_frame(capture, &active);
+	wait_label(capture, "Unlock");
+	active.locked = false;
+	active_frame(capture, &active);
+	wait_label(capture, "Menu");
+	sleep_error(capture, serial, "standby-failed");
+	redraw(capture);
+	assert(!find_label(capture, failed));
+
+	open_sleep(capture);
+	serial = request_sleep(capture);
+	prepare_sleep(capture, serial);
+	ring_data(active.clock_data, sizeof(active.clock_data), 1);
+	active_frame(capture, &active);
+	wait_legends(capture, "Snooze", "", "Stop");
+	sleep_error(capture, serial, "standby-failed");
+	redraw(capture);
+	assert(!find_label(capture, failed));
+	wait_legends(capture, "Snooze", "", "Stop");
+}
+
 /*
  * Over an application the launcher draws the system bars with the legends
  * the manager forwards, around the application's surface. Each argument is
@@ -2169,6 +2313,8 @@ int main(int argc, char **argv)
 	start(&capture, argv);
 	if (!strcmp(capture.scenario, "quick-settings")) {
 		quick_settings(&capture);
+	} else if (!strcmp(capture.scenario, "quick-standby")) {
+		quick_standby(&capture);
 	} else if (!strcmp(capture.scenario, "application")) {
 		application_bars(&capture, argc - 13, argv + 13);
 	} else if (!strcmp(capture.scenario, "home")) {

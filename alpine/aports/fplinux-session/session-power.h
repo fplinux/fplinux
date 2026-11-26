@@ -45,6 +45,8 @@ struct fplinux_session_power {
 	uint64_t notice_until_ms;
 	bool unlock_armed;
 	bool red_pressed;
+	bool red_waking;
+	bool standby_blank;
 	uint64_t red_pressed_ms;
 	/* Per key: whether its press was delivered or consumed. */
 	unsigned char keys[KEY_CNT];
@@ -62,6 +64,17 @@ void fplinux_session_power_advance(struct fplinux_session_power *power,
 /* Next time at which advance changes the state, or 0 when none is pending. */
 uint64_t
 fplinux_session_power_deadline(const struct fplinux_session_power *power);
+/* Suppress automatic locking while manual sleep waits for the panel to close. */
+void fplinux_session_power_blank_for_standby(
+	struct fplinux_session_power *power, uint64_t now_ms);
+/* Manual sleep was accepted on the unlocked Home. */
+void fplinux_session_power_lock_for_standby(struct fplinux_session_power *power);
+void fplinux_session_power_cancel_standby(struct fplinux_session_power *power,
+					  uint64_t now_ms);
+bool fplinux_session_power_key_is_down(
+	const struct fplinux_session_power *power, unsigned int code);
+void fplinux_session_power_consume_key(struct fplinux_session_power *power,
+				       unsigned int code, bool pressed);
 /*
  * A key other than the red key. Returns true when the event reaches the
  * application: a gesture started while the display is off only wakes it, and

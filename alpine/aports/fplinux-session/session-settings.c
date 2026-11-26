@@ -23,6 +23,7 @@ static const char *const setting_names[] = {
 	[FPLINUX_SESSION_SETTING_AUDIO_OUTPUT] = "audio_output",
 	[FPLINUX_SESSION_SETTING_SCREEN_OFF] = "screen_off_seconds",
 	[FPLINUX_SESSION_SETTING_AUTO_LOCK] = "auto_lock_seconds",
+	[FPLINUX_SESSION_SETTING_AUTOSLEEP] = "autosleep",
 	[FPLINUX_SESSION_SETTING_LOCALE] = "locale",
 	[FPLINUX_SESSION_SETTING_INPUT_LOCALE] = "input_locale",
 	[FPLINUX_SESSION_SETTING_TIME] = "time",
@@ -36,6 +37,12 @@ static const char *const setting_names[] = {
 static const char *const theme_names[] = {
 	[FPLINUX_UI_SESSION_THEME_LIGHT] = "light",
 	[FPLINUX_UI_SESSION_THEME_DARK] = "dark",
+};
+
+static const char *const autosleep_names[] = {
+	[FPLINUX_UI_AUTOSLEEP_OFF] = "off",
+	[FPLINUX_UI_AUTOSLEEP_NORMAL] = "normal",
+	[FPLINUX_UI_AUTOSLEEP_DEEP] = "deep",
 };
 
 _Static_assert(FPLINUX_UI_SESSION_LOCALE_BYTES >= FPLINUX_LANGUAGE_CODE_BYTES,
@@ -86,6 +93,7 @@ void fplinux_session_settings_defaults(
 	strcpy(settings->audio_output, "AUTO");
 	settings->screen_off_seconds = 30;
 	settings->auto_lock_seconds = 5;
+	settings->autosleep = FPLINUX_UI_AUTOSLEEP_OFF;
 	settings->theme = FPLINUX_UI_SESSION_THEME_LIGHT;
 	strcpy(settings->midi_soundfont, FPLINUX_SESSION_SOUNDFONT_DEFAULT);
 	fplinux_language_english(&english);
@@ -256,6 +264,14 @@ bool fplinux_session_settings_parse(struct fplinux_session_settings *settings,
 				return true;
 			}
 		return false;
+	case FPLINUX_SESSION_SETTING_AUTOSLEEP:
+		for (i = 0; i < ARRAY_SIZE(autosleep_names); ++i)
+			if (!strcmp(value, autosleep_names[i])) {
+				settings->has_autosleep = true;
+				settings->autosleep = i;
+				return true;
+			}
+		return false;
 	case FPLINUX_SESSION_SETTING_LOCALE:
 		return select_language(settings, languages, value);
 	case FPLINUX_SESSION_SETTING_INPUT_LOCALE:
@@ -297,6 +313,13 @@ bool fplinux_session_settings_apply(struct fplinux_session_settings *settings,
 				return true;
 			}
 		return false;
+	case FPLINUX_UI_SETTING_AUTOSLEEP:
+		if ((unsigned int)value->autosleep >=
+		    ARRAY_SIZE(autosleep_names))
+			return false;
+		settings->has_autosleep = true;
+		settings->autosleep = value->autosleep;
+		return true;
 	case FPLINUX_UI_SETTING_LOCALE:
 		return select_language(settings, languages, value->locale);
 	case FPLINUX_UI_SETTING_INPUT_LOCALE:
@@ -324,6 +347,9 @@ fplinux_session_settings_value(const struct fplinux_session_settings *settings,
 		break;
 	case FPLINUX_UI_SETTING_AUTO_LOCK:
 		value.seconds = settings->auto_lock_seconds;
+		break;
+	case FPLINUX_UI_SETTING_AUTOSLEEP:
+		value.autosleep = settings->autosleep;
 		break;
 	case FPLINUX_UI_SETTING_LOCALE:
 		strcpy(value.locale, settings->locale);
@@ -378,6 +404,10 @@ bool fplinux_session_settings_format(
 		else
 			length = snprintf(value, capacity, "%d",
 					  settings->auto_lock_seconds);
+		break;
+	case FPLINUX_SESSION_SETTING_AUTOSLEEP:
+		length = snprintf(value, capacity, "%s",
+				  autosleep_names[settings->autosleep]);
 		break;
 	case FPLINUX_SESSION_SETTING_LOCALE:
 		length = snprintf(value, capacity, "%s", settings->locale);
@@ -514,6 +544,7 @@ fplinux_session_settings_save(const struct fplinux_session_settings *settings,
 	char text[256 + sizeof(settings->midi_soundfont)];
 	char screen_off[16];
 	char auto_lock[16];
+	char autosleep[16];
 	char theme[16];
 	int length;
 	int error;
@@ -526,6 +557,9 @@ fplinux_session_settings_save(const struct fplinux_session_settings *settings,
 					     FPLINUX_SESSION_SETTING_AUTO_LOCK,
 					     auto_lock, sizeof(auto_lock)) ||
 	    !fplinux_session_settings_format(settings,
+					     FPLINUX_SESSION_SETTING_AUTOSLEEP,
+					     autosleep, sizeof(autosleep)) ||
+	    !fplinux_session_settings_format(settings,
 					     FPLINUX_SESSION_SETTING_THEME,
 					     theme, sizeof(theme))) {
 		errno = EINVAL;
@@ -533,10 +567,11 @@ fplinux_session_settings_save(const struct fplinux_session_settings *settings,
 	}
 	length = snprintf(
 		text, sizeof(text),
-		"screen_off_seconds=%s\nauto_lock_seconds=%s\nlocale=%s\n"
-		"input_locale=%s\ntheme=%s\n%s%s%s",
-		screen_off, auto_lock, settings->locale, settings->input_locale,
-		theme, settings->wifi_enabled ? "wifi_enabled=1\n" : "",
+		"screen_off_seconds=%s\nauto_lock_seconds=%s\nautosleep=%s\n"
+		"locale=%s\ninput_locale=%s\ntheme=%s\n%s%s%s",
+		screen_off, auto_lock, autosleep, settings->locale,
+		settings->input_locale, theme,
+		settings->wifi_enabled ? "wifi_enabled=1\n" : "",
 		settings->bluetooth_enabled ? "bluetooth_enabled=1\n" : "",
 		settings->bluetooth_receive_disabled ? "bluetooth_receive=0\n" :
 						       "");

@@ -97,12 +97,16 @@ finished:
 	return NULL;
 }
 
-int fplinux_files_job_init(struct fplinux_files_job *job)
+int fplinux_files_job_init(struct fplinux_files_job *job,
+			   fplinux_files_job_activity_cb report_activity,
+			   void *context)
 {
 	int error;
 
 	*job = (struct fplinux_files_job){ .directory_fd = -1,
-					   .pipe = { -1, -1 } };
+					   .pipe = { -1, -1 },
+					   .report_activity = report_activity,
+					   .activity_context = context };
 	atomic_init(&job->cancelled, false);
 	error = pthread_mutex_init(&job->lock, NULL);
 	if (error) {
@@ -131,7 +135,15 @@ void fplinux_files_job_reset(struct fplinux_files_job *job)
 	job->directory_fd = -1;
 }
 
-static int start(struct fplinux_files_job *job)
+static void clear_activity(struct fplinux_files_job *job)
+{
+	if (!job->activity_reported)
+		return;
+	job->activity_reported = false;
+	job->report_activity(false, job->activity_context);
+}
+
+static int start(struct fplinux_files_job *job, bool can_write)
 {
 	int error;
 
@@ -142,8 +154,14 @@ static int start(struct fplinux_files_job *job)
 	job->status = (struct fplinux_files_job_status){ 0 };
 	job->last_progress_ms = 0;
 	atomic_store(&job->cancelled, false);
+	if (can_write && job->report_activity) {
+		if (!job->report_activity(true, job->activity_context))
+			return -1;
+		job->activity_reported = true;
+	}
 	error = pthread_create(&job->thread, NULL, run, job);
 	if (error) {
+		clear_activity(job);
 		errno = error;
 		return -1;
 	}
@@ -175,7 +193,7 @@ int fplinux_files_job_read(struct fplinux_files_job *job, const char *path,
 	job->create_directory = create_directory;
 	job->mount_id = mount_id;
 	job->retry = false;
-	return start(job);
+	return start(job, create_directory);
 }
 
 int fplinux_files_job_mutate(struct fplinux_files_job *job,
@@ -193,7 +211,7 @@ int fplinux_files_job_mutate(struct fplinux_files_job *job,
 	job->action = action;
 	job->reading = false;
 	job->retry = false;
-	return start(job);
+	return start(job, true);
 }
 
 int fplinux_files_job_retry(struct fplinux_files_job *job)
@@ -205,12 +223,19 @@ int fplinux_files_job_retry(struct fplinux_files_job *job)
 	}
 	job->reading = false;
 	job->retry = true;
-	return start(job);
+	return start(job, true);
 }
 
 void fplinux_files_job_cancel(struct fplinux_files_job *job)
 {
 	atomic_store(&job->cancelled, true);
+}
+
+static void join_worker(struct fplinux_files_job *job)
+{
+	pthread_join(job->thread, NULL);
+	job->active = false;
+	clear_activity(job);
 }
 
 struct fplinux_files_job_status
@@ -226,10 +251,8 @@ fplinux_files_job_collect(struct fplinux_files_job *job)
 	pthread_mutex_lock(&job->lock);
 	status = job->status;
 	pthread_mutex_unlock(&job->lock);
-	if (status.done && job->active) {
-		pthread_join(job->thread, NULL);
-		job->active = false;
-	}
+	if (status.done)
+		join_worker(job);
 	return status;
 }
 
@@ -237,8 +260,7 @@ void fplinux_files_job_close(struct fplinux_files_job *job)
 {
 	if (job->active) {
 		fplinux_files_job_cancel(job);
-		pthread_join(job->thread, NULL);
-		job->active = false;
+		join_worker(job);
 	}
 	fplinux_files_job_reset(job);
 	close(job->pipe[0]);

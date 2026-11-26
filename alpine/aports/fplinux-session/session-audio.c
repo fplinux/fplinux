@@ -546,6 +546,21 @@ fplinux_session_audio_playback(const struct fplinux_session_audio *audio,
 	return FPLINUX_UI_SESSION_PLAYBACK_NONE;
 }
 
+bool fplinux_session_audio_playing(const struct fplinux_session_audio *audio)
+{
+	if (!audio->ready)
+		return false;
+	for (unsigned int i = 0; i < FPLINUX_SESSION_AUDIO_PROCESSES; ++i) {
+		const struct fplinux_session_audio_process *process =
+			&audio->processes[i];
+
+		if (process->pid && process->announced &&
+		    process->playback == FPLINUX_UI_SESSION_PLAYBACK_PLAYING)
+			return true;
+	}
+	return false;
+}
+
 static void receive_activity(struct fplinux_session_audio *audio,
 			     const struct fplinux_audio_control *message)
 {

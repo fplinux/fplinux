@@ -2316,6 +2316,19 @@ static void app_event(struct fplinux_ui *ui,
 	}
 }
 
+static bool report_job_activity(bool active, void *context)
+{
+	struct files_app *app = context;
+
+	if (fplinux_ui_file_job_active(app->ui, active))
+		return true;
+	if (!active) {
+		perror("fplinux-files: report idle worker");
+		fplinux_ui_quit(app->ui);
+	}
+	return false;
+}
+
 int main(int argc, char **argv)
 {
 	struct files_app app = { .home_detail = "" };
@@ -2336,7 +2349,7 @@ int main(int argc, char **argv)
 		      stderr);
 		return 1;
 	}
-	if (fplinux_files_job_init(&app.job) < 0) {
+	if (fplinux_files_job_init(&app.job, report_job_activity, &app) < 0) {
 		perror("fplinux-files: worker");
 		return 1;
 	}
@@ -2349,12 +2362,12 @@ int main(int argc, char **argv)
 	fplinux_ui_set_close_handler(app.ui, prepare_close, &app);
 	fplinux_ui_set_document_handler(app.ui, show_received_file, &app);
 	fplinux_ui_set_storage_handler(app.ui, storage_result, &app);
+	if (!report_job_activity(false, &app))
+		goto fail_after_open;
 	if (!fplinux_ui_watch_fd(app.ui, app.job.pipe[0], POLLIN, job_event,
 				 &app)) {
 		perror("fplinux-files: watch worker");
-		fplinux_ui_close(app.ui);
-		fplinux_files_job_close(&app.job);
-		return 1;
+		goto fail_after_open;
 	}
 	app.preview = files_preview_new();
 	if (app.preview)
@@ -2378,4 +2391,9 @@ int main(int argc, char **argv)
 	if (app.preview_catalog)
 		files_preview_catalog_close(app.preview_catalog);
 	return result < 0;
+
+fail_after_open:
+	fplinux_files_job_close(&app.job);
+	fplinux_ui_close(app.ui);
+	return 1;
 }

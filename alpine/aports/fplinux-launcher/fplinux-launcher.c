@@ -904,6 +904,9 @@ static void tasks_view_changed(void *context)
 		.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_TASKS,
 	};
 
+	if (open)
+		fplinux_launcher_quick_settings_clear_home_standby(
+			&launcher->quick_settings);
 	update_clock(launcher);
 	schedule_clock(launcher);
 	if (!launcher->session_known || open == launcher->reported_tasks)
@@ -1788,6 +1791,9 @@ static void render(struct launcher *launcher)
 		screen != SCREEN_HOME ||
 			notice != FPLINUX_LAUNCHER_NOTICE_NONE ||
 			fplinux_launcher_clock_is_ringing(&launcher->ringing));
+	if (launcher->bluetooth_prompt.id)
+		fplinux_launcher_quick_settings_clear_home_standby(
+			&launcher->quick_settings);
 	base_ready = hide_stale_notice(launcher);
 	if (base_ready)
 		sync_catalogue(launcher);
@@ -1979,6 +1985,8 @@ static void handle_key(struct launcher *launcher,
 	if (screen != SCREEN_HOME && screen != SCREEN_CATALOGUE) {
 		return;
 	} else if (screen == SCREEN_HOME) {
+		fplinux_launcher_quick_settings_clear_home_standby(
+			&launcher->quick_settings);
 		if (left || key->code == KEY_TAB) {
 			fplinux_launcher_tasks_open(&launcher->tasks);
 			return;
@@ -2201,6 +2209,15 @@ static void receive_home(struct launcher *launcher)
 	render(launcher);
 }
 
+static bool standby_home_available(const struct launcher *launcher)
+{
+	return current_screen(launcher) == SCREEN_HOME && !launcher->paused &&
+	       fplinux_ui_current(launcher->ui) == launcher->canvas &&
+	       !fplinux_launcher_clock_is_ringing(&launcher->ringing) &&
+	       !launcher->bluetooth_prompt.id &&
+	       shown_notice(launcher) == FPLINUX_LAUNCHER_NOTICE_NONE;
+}
+
 static void ui_event(struct fplinux_ui *ui,
 		     const struct fplinux_ui_event *event, void *context)
 {
@@ -2226,7 +2243,8 @@ static void ui_event(struct fplinux_ui *ui,
 						  message)) {
 		return;
 	} else if (fplinux_launcher_quick_settings_receive(
-			   &launcher->quick_settings, message)) {
+			   &launcher->quick_settings, message,
+			   standby_home_available(launcher))) {
 		return;
 	} else if (fplinux_launcher_tasks_receive(&launcher->tasks, message)) {
 		return;

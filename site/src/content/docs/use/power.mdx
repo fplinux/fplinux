@@ -134,7 +134,11 @@ echo freeze > /sys/power/state
 
 Wake it with a supported power-key action or a [clock alarm](#clock-and-alarms), as listed on the phone page. Ordinary keypad keys do not wake the phone, and keys pressed during sleep are lost. After waking, the screen turns on again if it was on before, and USB reconnects; open a new shell as described in [Connect from a computer](/fplinux/use/connect/).
 
-UMS9117 builds also provide hardware `standby`. It powers down the Cortex-A7 domain while the AP and DDR retain the session. Arm an RTC alarm first, then write `standby` to `/sys/power/state`. Writing `mem` after selecting `shallow` in `/sys/power/mem_sleep` uses the same mode. See each phone's checklist for the wake sources and active devices verified in this mode.
+When **Sleep** appears in [Quick settings](/fplinux/use/session/#quick-settings), select it to put the phone to sleep and lock the keypad. Press <Key>Red</Key> to wake it, then unlock from the lock screen. A clock alarm takes priority when it wakes the phone. If the session reports an active connection, recording, playback, or file operation, finish that activity before retrying. See the phone's checklist for its verified wake sources.
+
+**Settings → Display → Automatic sleep** is available in RAM and on a system card when the system can detect external power and has a supported sleep mode and wake sources. It can put the phone to sleep after the screen has gone dark and active work has finished. **Normal** uses `s2idle` and is the default where available unless you have saved a different choice. **Off** disables automatic sleep. **Deep (experimental)** uses hardware `standby`, which powers down the Cortex-A7 domain while the AP and DDR retain the session. An open Terminal, enabled Wi-Fi or an attached USB link can defer automatic sleep.
+
+From a root shell on a supported UMS9117 build, arm an RTC alarm first, then write `standby` to `/sys/power/state`. Writing `mem` after selecting `shallow` in `/sys/power/mem_sleep` uses the same mode.
 
 - Keep any microSD card installed during sleep. A mounted card, swap on a card and a system card can stay in use only in target, profile and filesystem combinations documented as supported on the phone page.
 - Sleep is not a way to remove a card or end the session.

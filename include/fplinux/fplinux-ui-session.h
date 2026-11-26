@@ -34,6 +34,11 @@
 #define FPLINUX_UI_SESSION_DOCUMENT_CHOICE_MAX 32
 #define FPLINUX_UI_SSH_VALUE_BYTES 256
 #define FPLINUX_UI_SSH_PASSWORD_BYTES 101
+#define FPLINUX_UI_STANDBY_BUSY "standby-busy"
+#define FPLINUX_UI_STANDBY_FAILED "standby-failed"
+#define FPLINUX_UI_STANDBY_STORAGE_BUSY "standby-storage-busy"
+#define FPLINUX_UI_STANDBY_CLOCK_BUSY "standby-clock-busy"
+#define FPLINUX_UI_STANDBY_CAPTURE_BUSY "standby-capture-busy"
 
 /* Each packet is one JSON object on a Unix SOCK_SEQPACKET connection. */
 enum fplinux_ui_session_message_type {
@@ -90,6 +95,9 @@ enum fplinux_ui_session_message_type {
 	FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS,
 	FPLINUX_UI_SESSION_SSH_REQUEST,
 	FPLINUX_UI_SESSION_SSH_STATE,
+	FPLINUX_UI_SESSION_STANDBY,
+	FPLINUX_UI_SESSION_FILE_JOB,
+	FPLINUX_UI_SESSION_STANDBY_PREPARE,
 };
 
 enum fplinux_ui_ssh_auth {
@@ -343,6 +351,8 @@ enum fplinux_ui_setting_kind {
 	FPLINUX_UI_SETTING_MIDI_SOUNDFONT,
 	FPLINUX_UI_SETTING_BLUETOOTH_AUDIO,
 	FPLINUX_UI_SETTING_BLUETOOTH_RECEIVE,
+	FPLINUX_UI_SETTING_AUTOSLEEP,
+	FPLINUX_UI_SETTING_AUTOSLEEP_MODES,
 	FPLINUX_UI_SETTING_UNKNOWN,
 };
 
@@ -371,12 +381,22 @@ struct fplinux_ui_setting_time {
 /* One bit per enum fplinux_audio_route. */
 #define FPLINUX_UI_AUDIO_OUTPUT(route) (1U << (route))
 
+enum fplinux_ui_autosleep_mode {
+	FPLINUX_UI_AUTOSLEEP_OFF,
+	FPLINUX_UI_AUTOSLEEP_NORMAL,
+	FPLINUX_UI_AUTOSLEEP_DEEP,
+	FPLINUX_UI_AUTOSLEEP_COUNT,
+};
+
 union fplinux_ui_setting_value {
 	int level;
 	int step;
 	int seconds; /* -1 means that auto-lock is off. */
 	enum fplinux_audio_route route;
 	unsigned int routes;
+	enum fplinux_ui_autosleep_mode autosleep;
+	/* One bit per selectable sleep mode. Off is always available. */
+	unsigned int autosleep_modes;
 	enum fplinux_ui_session_theme theme;
 	bool enabled;
 	char locale[FPLINUX_UI_SESSION_LOCALE_BYTES];
@@ -474,6 +494,14 @@ struct fplinux_ui_status_bar {
  * BUSY(enabled, title) extends launch progress through a blocking operation.
  * Ordinary input arrives through Wayland keyboard events.
  * KEEP_SCREEN_ON applies only while the requesting application is visible.
+ * FILE_JOB(enabled) reports Files' local write worker from before it starts
+ * through completion, regardless of visibility. Files sends its initial idle
+ * state after CONFIG.
+ * CONFIG.standby advertises Sleep to the launcher. STANDBY carries only a
+ * nonzero serial. The manager completes the request with the same STANDBY
+ * serial or returns ERROR with the request serial and reason on refusal.
+ * STANDBY_PREPARE carries the pending request serial after the display blanks.
+ * The current panel echoes it before leaving. A replaced panel ignores it.
  *
  * SETTING carries a typed setting with a request operation. Settings may read
  * and change system values while foreground. Quick settings owns brightness,
@@ -551,7 +579,7 @@ struct fplinux_ui_session_message {
 	enum fplinux_ui_session_close_response close_response;
 	struct fplinux_ui_status_bar status_bar;
 	char notice[FPLINUX_UI_SESSION_NAME_BYTES];
-	/* ACTIVE/ACK, ACTIVATION/ACK, CLOCK, settings/ACK or close preparation. */
+	/* Correlates requests, replies and frame acknowledgements. */
 	uint32_t serial;
 	/* LAUNCH: one tightly packed RGB565 SCM_RIGHTS fd. */
 	bool has_frame;
@@ -574,6 +602,7 @@ struct fplinux_ui_session_message {
 	bool audio;
 	bool background_audio;
 	bool vibration;
+	bool standby;
 	unsigned int light_effects;
 	/* LIGHT_EFFECT: transient resources; zero clears this connection's effect. */
 	struct fplinux_ui_light_effect light_effect;
@@ -622,6 +651,12 @@ struct fplinux_ui_session_message {
 };
 
 struct fplinux_ui;
+
+/* Whether the session manager granted the launcher a Sleep action. */
+bool fplinux_ui_standby_available(const struct fplinux_ui *ui);
+
+/* Report ownership of a local Files operation that can write. */
+bool fplinux_ui_file_job_active(struct fplinux_ui *ui, bool active);
 
 /* Raw system-app requests; ordinary applications use the typed UI APIs. */
 bool fplinux_ui_send(struct fplinux_ui *ui,

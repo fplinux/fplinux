@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <json-c/json.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1251,6 +1252,26 @@ static void check_setting_packets(int sender, int receiver)
 
 	check(receive_raw(
 		      sender, receiver,
+		      "{\"type\":\"SETTING\",\"setting\":{\"kind\":\"autosleep\",\"op\":\"set\",\"mode\":\"normal\"}}",
+		      &received) == 1 &&
+		      received.setting.kind == FPLINUX_UI_SETTING_AUTOSLEEP &&
+		      received.setting.operation == FPLINUX_UI_SETTING_SET &&
+		      received.setting.value.autosleep ==
+			      FPLINUX_UI_AUTOSLEEP_NORMAL,
+	      "The normal sleep mode is a typed preference");
+	check(receive_raw(
+		      sender, receiver,
+		      "{\"type\":\"SETTING\",\"applied\":true,\"setting\":{\"kind\":\"autosleep_modes\",\"op\":\"result\",\"modes\":6}}",
+		      &received) == 1 &&
+		      received.setting.kind ==
+			      FPLINUX_UI_SETTING_AUTOSLEEP_MODES &&
+		      received.setting.operation == FPLINUX_UI_SETTING_RESULT &&
+		      received.setting.value.autosleep_modes ==
+			      ((1U << FPLINUX_UI_AUTOSLEEP_NORMAL) |
+			       (1U << FPLINUX_UI_AUTOSLEEP_DEEP)),
+	      "An availability reply describes exactly the two offered modes");
+	check(receive_raw(
+		      sender, receiver,
 		      "{\"type\":\"SETTING\",\"setting\":{\"kind\":\"wifi\",\"op\":\"set\",\"enabled\":false}}",
 		      &received) == 1 &&
 		      received.setting.kind == FPLINUX_UI_SETTING_WIFI &&
@@ -1906,6 +1927,117 @@ static void check_ssh_access(int sender, int receiver)
 	      "SSH toggle cannot carry credential data");
 }
 
+static void check_standby(int sender, int receiver)
+{
+	static const char *const invalid[] = {
+		"{\"type\":\"CONFIG\",\"standby\":1}",
+		"{\"type\":\"HOME\",\"standby\":false}",
+		"{\"type\":\"STANDBY\"}",
+		"{\"type\":\"STANDBY\",\"serial\":0}",
+		"{\"type\":\"STANDBY\",\"serial\":17,\"enabled\":true}",
+		"{\"type\":\"STANDBY_PREPARE\"}",
+		"{\"type\":\"STANDBY_PREPARE\",\"serial\":17,\"enabled\":true}",
+	};
+	const struct fplinux_ui_session_message request = {
+		.type = FPLINUX_UI_SESSION_STANDBY,
+		.serial = 17,
+	};
+	struct fplinux_ui_session_message received;
+	const char *packet = "{\"type\":\"STANDBY\",\"serial\":17}";
+	struct json_object *object, *type, *serial;
+	char wire[128] = "";
+
+	check(receive_raw(sender, receiver, "{\"type\":\"CONFIG\"}",
+			  &received) == 1 &&
+		      !received.standby,
+	      "CONFIG without a standby grant leaves Sleep unavailable");
+	check(receive_raw(sender, receiver,
+			  "{\"type\":\"CONFIG\",\"standby\":true}",
+			  &received) == 1 &&
+		      received.standby,
+	      "CONFIG reads an explicit standby grant");
+	check(fplinux_ui_session_send(sender, &request),
+	      "standby request with a serial is sent");
+	object = recv(receiver, wire, sizeof(wire) - 1, MSG_DONTWAIT) > 0 ?
+			 json_tokener_parse(wire) :
+			 NULL;
+	check(object && json_object_object_length(object) == 2 &&
+		      json_object_object_get_ex(object, "type", &type) &&
+		      json_object_is_type(type, json_type_string) &&
+		      !strcmp(json_object_get_string(type), "STANDBY") &&
+		      json_object_object_get_ex(object, "serial", &serial) &&
+		      json_object_is_type(serial, json_type_int) &&
+		      json_object_get_int(serial) == 17,
+	      "standby request carries only its type and serial");
+	json_object_put(object);
+	check(receive_raw(sender, receiver, packet, &received) == 1 &&
+		      received.type == FPLINUX_UI_SESSION_STANDBY &&
+		      received.serial == 17,
+	      "standby request preserves its serial");
+	check(receive_raw(sender, receiver,
+			  "{\"type\":\"STANDBY_PREPARE\",\"serial\":17}",
+			  &received) == 1 &&
+		      received.type == FPLINUX_UI_SESSION_STANDBY_PREPARE &&
+		      received.serial == 17,
+	      "standby prepare and reply identify the original request");
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+		check(receive_raw(sender, receiver, invalid[i], &received) ==
+				      -1 &&
+			      errno == EPROTO,
+		      invalid[i]);
+}
+
+static void check_file_job(int sender, int receiver)
+{
+	static const char *const packets[] = {
+		"{\"type\":\"FILE_JOB\",\"enabled\":false}",
+		"{\"type\":\"FILE_JOB\",\"enabled\":true}",
+	};
+	static const char *const invalid[] = {
+		"{\"type\":\"FILE_JOB\"}",
+		"{\"type\":\"FILE_JOB\",\"enabled\":1}",
+		"{\"type\":\"FILE_JOB\",\"enabled\":true,\"serial\":1}",
+	};
+	struct fplinux_ui_session_message received;
+
+	for (size_t i = 0; i < sizeof(packets) / sizeof(packets[0]); ++i) {
+		struct fplinux_ui_session_message message = {
+			.type = FPLINUX_UI_SESSION_FILE_JOB,
+			.enabled = i != 0,
+		};
+		char wire[128] = "";
+		struct json_object *object, *type, *enabled;
+		ssize_t bytes;
+
+		check(fplinux_ui_session_send(sender, &message),
+		      "Files worker state is sent");
+		bytes = recv(receiver, wire, sizeof(wire) - 1, MSG_DONTWAIT);
+		object = bytes > 0 ? json_tokener_parse(wire) : NULL;
+		check(object && json_object_object_length(object) == 2 &&
+			      json_object_object_get_ex(object, "type",
+							&type) &&
+			      json_object_is_type(type, json_type_string) &&
+			      !strcmp(json_object_get_string(type),
+				      "FILE_JOB") &&
+			      json_object_object_get_ex(object, "enabled",
+							&enabled) &&
+			      json_object_is_type(enabled, json_type_boolean) &&
+			      json_object_get_boolean(enabled) == (i != 0),
+		      "Files worker packet contains its type and boolean state");
+		json_object_put(object);
+		check(receive_raw(sender, receiver, packets[i], &received) ==
+				      1 &&
+			      received.type == FPLINUX_UI_SESSION_FILE_JOB &&
+			      received.enabled == (i != 0),
+		      packets[i]);
+	}
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+		check(receive_raw(sender, receiver, invalid[i], &received) ==
+				      -1 &&
+			      errno == EPROTO,
+		      invalid[i]);
+}
+
 int main(void)
 {
 	static const char *const invalid[] = {
@@ -1982,6 +2114,8 @@ int main(void)
 	check_system_levels(pair[0], pair[1]);
 	check_wifi_status(pair[0], pair[1]);
 	check_ssh_access(pair[0], pair[1]);
+	check_standby(pair[0], pair[1]);
+	check_file_job(pair[0], pair[1]);
 	check_bluetooth_power(pair[0], pair[1]);
 	check_bluetooth_handoff(pair[0], pair[1]);
 	check_light_effects(pair[0], pair[1]);

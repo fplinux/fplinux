@@ -36,6 +36,15 @@ msgstr "5 সেকেন্ড"
 msgid "Auto-lock"
 msgstr "স্বয়ংক্রিয় লক"
 
+msgid "Automatic sleep"
+msgstr "স্বয়ংক্রিয় ঘুম"
+
+msgid "Normal"
+msgstr "স্বাভাবিক"
+
+msgid "Deep (experimental)"
+msgstr "গভীর (পরীক্ষামূলক)"
+
 msgid "About"
 msgstr "পরিচিতি"
 

@@ -53,10 +53,22 @@ struct fplinux_session_options {
 	const char *leds_dir;
 	const char *power_supply_dir;
 	const char *rtc_path;
+	/* NULL disables the graphical hardware standby action. */
+	const char *standby_path;
+	/* Qualified system-card target with a supply reporting physical USB power. */
+	const char *autosleep_supply;
+	const char *usb_carrier_path;
+	const char *usb_suspended_path;
+	const char *wakeup_count_path;
+	const char *power_key_wakeups_path;
+	const char *card_lock_path;
+	bool rtc_wakeup_enabled;
 	/* Playback capability uses the installed service and playback node. */
 	const char *audio_socket;
 	const char *audio_service;
 	const char *audio_device;
+	const char *audio_playback_status_path;
+	const char *audio_capture_status_path;
 	/* Directory of evdev devices; NULL disables application vibration. */
 	const char *input_dir;
 	/* NULL disables the bounded audio/vibration helper. */
@@ -195,6 +207,8 @@ void fplinux_session_frame(struct fplinux_session *session, pid_t pid);
  */
 void fplinux_session_surface_committed(struct fplinux_session *session,
 				       pid_t pid, int width, int height);
+void fplinux_session_surface_removed(struct fplinux_session *session,
+				     pid_t pid);
 /*
  * At the output's latch, snapshot the mapped client buffers in the scene.
  * serial identifies that submission until successful presentation or reset.
@@ -204,8 +218,8 @@ void fplinux_session_output_latched(struct fplinux_session *session,
 				    uint64_t serial, const pid_t *pids,
 				    size_t count);
 /*
- * Only successful presentation of the matching latched wake scene may light
- * the display. Renderer callbacks and elapsed time do not establish it.
+ * Only successful presentation of the matching latched scene may light the
+ * display after wake.
  */
 void fplinux_session_output_presented(struct fplinux_session *session,
 				      uint64_t serial);

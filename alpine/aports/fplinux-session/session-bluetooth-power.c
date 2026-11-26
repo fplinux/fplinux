@@ -420,6 +420,30 @@ struct fplinux_ui_bluetooth_power_status fplinux_session_bluetooth_power_state(
 	return state;
 }
 
+bool fplinux_session_bluetooth_power_discoverable(
+	const struct fplinux_session_bluetooth_power *power)
+{
+	return power && (fplinux_bluez_adapter_visibility(power->adapter) !=
+				 FPLINUX_BLUEZ_HIDDEN ||
+			 fplinux_bluez_adapter_discovering(power->adapter));
+}
+
+bool fplinux_session_bluetooth_power_link_active(
+	const struct fplinux_session_bluetooth_power *power)
+{
+	if (!power)
+		return false;
+	for (size_t i = 0;
+	     i < fplinux_bluez_adapter_device_count(power->adapter); ++i) {
+		const struct fplinux_bluez_device *device =
+			fplinux_bluez_adapter_device_at(power->adapter, i);
+
+		if (device && device->connected)
+			return true;
+	}
+	return false;
+}
+
 int fplinux_session_bluetooth_power_request(
 	struct fplinux_session_bluetooth_power *power, bool on, uint64_t now_ms)
 {

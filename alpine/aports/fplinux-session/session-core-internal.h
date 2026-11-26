@@ -11,6 +11,7 @@
 #include "session-clock.h"
 #include "session-settings.h"
 #include "session-storage.h"
+#include "session-wakeup.h"
 #include "session-vibration.h"
 #include "session-vibrator.h"
 
@@ -40,6 +41,8 @@ struct process {
 	/* The process identified itself at least once. */
 	bool connected;
 	bool keep_screen_on;
+	bool file_job_known;
+	bool file_job_active;
 	bool background_audio;
 	bool light_effects;
 	enum fplinux_ui_session_playback playback;
@@ -100,6 +103,16 @@ struct wake_submission {
 	pid_t app_pid;
 	uint32_t active_serial;
 	bool ready;
+};
+
+struct manual_standby {
+	uint32_t serial;
+	pid_t launcher_pid;
+	uint64_t deadline_ms;
+	struct fplinux_session_wakeup wakeup;
+	unsigned long power_key_wakeups;
+	bool power_key_count_known;
+	bool prepared;
 };
 
 struct document_request {
@@ -187,6 +200,18 @@ struct fplinux_session {
 	int timer_fd;
 	int alarm_fd;
 	int64_t alarm_due_utc;
+	bool standby_available;
+	unsigned int autosleep_modes;
+	struct fplinux_session_wakeup autosleep_wakeup;
+	uint64_t autosleep_deadline_ms;
+	uint64_t autosleep_retry_ms;
+	bool alarm_wakes_system;
+	struct manual_standby manual_standby;
+	uint64_t standby_resume_ms;
+	bool standby_resume_manual;
+	bool standby_wake_frame;
+	unsigned long standby_power_key_wakeups;
+	bool standby_ok_held;
 	struct process launcher;
 	/* Stable records preserve peer and pidfd ownership across activation. */
 	struct process tasks[FPLINUX_UI_SESSION_TASK_MAX];

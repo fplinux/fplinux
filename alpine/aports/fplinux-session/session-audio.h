@@ -143,6 +143,7 @@ bool fplinux_session_audio_set_bluetooth(struct fplinux_session_audio *audio,
 enum fplinux_ui_session_playback
 fplinux_session_audio_playback(const struct fplinux_session_audio *audio,
 			       pid_t pid, uid_t uid);
+bool fplinux_session_audio_playing(const struct fplinux_session_audio *audio);
 /* Reads what the service sent, notices a hang-up and connects when due. */
 void fplinux_session_audio_dispatch(struct fplinux_session_audio *audio,
 				    uint64_t now_ms);

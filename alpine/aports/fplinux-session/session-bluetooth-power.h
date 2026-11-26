@@ -17,6 +17,10 @@ int fplinux_session_bluetooth_power_fd(
 	const struct fplinux_session_bluetooth_power *power);
 struct fplinux_ui_bluetooth_power_status fplinux_session_bluetooth_power_state(
 	const struct fplinux_session_bluetooth_power *power);
+bool fplinux_session_bluetooth_power_discoverable(
+	const struct fplinux_session_bluetooth_power *power);
+bool fplinux_session_bluetooth_power_link_active(
+	const struct fplinux_session_bluetooth_power *power);
 /* Queues a request and returns zero, or a positive errno on rejection. */
 int fplinux_session_bluetooth_power_request(
 	struct fplinux_session_bluetooth_power *power, bool on,

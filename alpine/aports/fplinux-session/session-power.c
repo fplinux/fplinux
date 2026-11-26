@@ -39,6 +39,7 @@ static void turn_off(struct fplinux_session_power *power, uint64_t time_ms)
 
 static void wake(struct fplinux_session_power *power, uint64_t now_ms)
 {
+	power->standby_blank = false;
 	power->display = FPLINUX_UI_SESSION_DISPLAY_ON;
 	power->activity_ms = now_ms;
 }
@@ -60,8 +61,41 @@ static void lock(struct fplinux_session_power *power)
 
 static bool has_auto_lock(const struct fplinux_session_power *power)
 {
-	return !power->locked &&
+	return !power->locked && !power->standby_blank &&
 	       power->auto_lock_seconds != FPLINUX_SESSION_AUTO_LOCK_OFF;
+}
+
+void fplinux_session_power_blank_for_standby(
+	struct fplinux_session_power *power, uint64_t now_ms)
+{
+	turn_off(power, now_ms);
+	power->standby_blank = true;
+}
+
+void fplinux_session_power_lock_for_standby(struct fplinux_session_power *power)
+{
+	lock(power);
+}
+
+void fplinux_session_power_cancel_standby(struct fplinux_session_power *power,
+					  uint64_t now_ms)
+{
+	power->locked = false;
+	wake(power, now_ms);
+}
+
+bool fplinux_session_power_key_is_down(
+	const struct fplinux_session_power *power, unsigned int code)
+{
+	return code < KEY_CNT && power->keys[code] != KEY_STATE_RELEASED;
+}
+
+void fplinux_session_power_consume_key(struct fplinux_session_power *power,
+				       unsigned int code, bool pressed)
+{
+	if (code < KEY_CNT)
+		power->keys[code] = pressed ? KEY_STATE_CONSUMED :
+					      KEY_STATE_RELEASED;
 }
 
 static uint64_t auto_lock_ms(const struct fplinux_session_power *power)
@@ -209,16 +243,24 @@ fplinux_session_power_red_key(struct fplinux_session_power *power, bool pressed,
 			      uint64_t event_ms, bool home_view,
 			      uint64_t now_ms)
 {
+	bool waking;
+
 	fplinux_session_power_advance(power, now_ms);
 	if (pressed) {
+		if (power->red_pressed)
+			return FPLINUX_SESSION_RED_NONE;
 		power->red_pressed = true;
 		power->red_pressed_ms = event_ms;
+		power->red_waking = power->display ==
+				    FPLINUX_UI_SESSION_DISPLAY_OFF;
 		touch(power, now_ms);
 		return FPLINUX_SESSION_RED_NONE;
 	}
 	if (!power->red_pressed)
 		return FPLINUX_SESSION_RED_NONE;
 	power->red_pressed = false;
+	waking = power->red_waking;
+	power->red_waking = false;
 	if (event_ms < power->red_pressed_ms ||
 	    event_ms - power->red_pressed_ms >= FPLINUX_SESSION_RED_HOLD_MS)
 		return FPLINUX_SESSION_RED_NONE;
@@ -226,6 +268,9 @@ fplinux_session_power_red_key(struct fplinux_session_power *power, bool pressed,
 		wake(power, now_ms);
 		return FPLINUX_SESSION_RED_NONE;
 	}
+	/* An alarm may already have lit the display during the wake gesture. */
+	if (waking)
+		return FPLINUX_SESSION_RED_NONE;
 	touch(power, now_ms);
 	if (power->locked) {
 		turn_off(power, now_ms);
@@ -243,6 +288,7 @@ void fplinux_session_power_cancel_input(struct fplinux_session_power *power)
 {
 	memset(power->keys, KEY_STATE_RELEASED, sizeof(power->keys));
 	power->red_pressed = false;
+	power->red_waking = false;
 }
 
 void fplinux_session_power_activity(struct fplinux_session_power *power,

@@ -16,6 +16,7 @@ enum fplinux_launcher_quick_setting {
 	FPLINUX_LAUNCHER_QUICK_SETTING_VOLUME,
 	FPLINUX_LAUNCHER_QUICK_SETTING_WIFI,
 	FPLINUX_LAUNCHER_QUICK_SETTING_BLUETOOTH,
+	FPLINUX_LAUNCHER_QUICK_SETTING_STANDBY,
 	FPLINUX_LAUNCHER_QUICK_SETTING_COUNT,
 };
 
@@ -56,6 +57,7 @@ struct fplinux_launcher_quick_settings {
 	struct fplinux_ui_bluetooth_power_status bluetooth_power;
 	uint32_t bluetooth_pending;
 	bool bluetooth_turning_on;
+	uint32_t standby_serial;
 	bool blocked;
 };
 
@@ -68,11 +70,13 @@ void fplinux_launcher_quick_settings_open(
 	struct fplinux_launcher_quick_settings *quick);
 void fplinux_launcher_quick_settings_close(
 	struct fplinux_launcher_quick_settings *quick);
+void fplinux_launcher_quick_settings_clear_home_standby(
+	struct fplinux_launcher_quick_settings *quick);
 void fplinux_launcher_quick_settings_set_blocked(
 	struct fplinux_launcher_quick_settings *quick, bool blocked);
 bool fplinux_launcher_quick_settings_receive(
 	struct fplinux_launcher_quick_settings *quick,
-	const struct fplinux_ui_session_message *message);
+	const struct fplinux_ui_session_message *message, bool home_available);
 void fplinux_launcher_quick_settings_levels_changed(
 	struct fplinux_launcher_quick_settings *quick);
 

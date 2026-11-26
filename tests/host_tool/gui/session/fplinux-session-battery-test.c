@@ -123,6 +123,39 @@ static void test_supply_read_unknown_type_charger_online_is_charging(void)
 	supply_root_remove(&root);
 }
 
+static void test_external_power_requires_valid_selected_supply(void)
+{
+	static const char *const invalid[] = {
+		"",
+		"unknown",
+		"2",
+		"0                               x",
+	};
+	const char *supply = "sc2720-charger";
+	struct supply_root root;
+
+	supply_root_create(&root);
+	write_attribute(&root, "other", "type", "USB");
+	write_attribute(&root, "other", "online", "0");
+	write_attribute(&root, supply, "type", "Unknown");
+	CHECK(fplinux_session_external_power_read(root.path, supply) ==
+	      FPLINUX_SESSION_EXTERNAL_POWER_UNKNOWN);
+	write_attribute(&root, supply, "online", "0");
+	CHECK(fplinux_session_external_power_read(root.path, supply) ==
+	      FPLINUX_SESSION_EXTERNAL_POWER_OFFLINE);
+	write_attribute(&root, supply, "online", "1");
+	CHECK(fplinux_session_external_power_read(root.path, supply) ==
+	      FPLINUX_SESSION_EXTERNAL_POWER_ONLINE);
+	for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+		write_attribute(&root, supply, "online", invalid[i]);
+		CHECK(fplinux_session_external_power_read(root.path, supply) ==
+		      FPLINUX_SESSION_EXTERNAL_POWER_UNKNOWN);
+	}
+	supply_root_remove(&root);
+	CHECK(fplinux_session_external_power_read(root.path, supply) ==
+	      FPLINUX_SESSION_EXTERNAL_POWER_UNKNOWN);
+}
+
 static void test_supply_read_capacity_is_clamped(void)
 {
 	struct fplinux_session_supply_sample sample;
@@ -425,6 +458,7 @@ int main(void)
 {
 	test_supply_read_phone_battery_without_charger();
 	test_supply_read_unknown_type_charger_online_is_charging();
+	test_external_power_requires_valid_selected_supply();
 	test_supply_read_capacity_is_clamped();
 	test_supply_read_absent_or_missing_battery_shows_nothing();
 	test_supply_read_battery_online_does_not_mean_charging();

@@ -44,6 +44,7 @@ static bool read_attribute(int directory_fd, const char *supply,
 {
 	char path[NAME_MAX + 32];
 	size_t length = 0;
+	bool complete = false;
 	int fd;
 
 	if (snprintf(path, sizeof(path), "%s/%s", supply, attribute) >=
@@ -57,15 +58,43 @@ static bool read_attribute(int directory_fd, const char *supply,
 
 		if (count < 0 && errno == EINTR)
 			continue;
-		if (count <= 0)
+		if (count <= 0) {
+			complete = count == 0;
 			break;
+		}
 		length += (size_t)count;
 	}
 	close(fd);
+	if (!complete || memchr(text, '\0', length))
+		return false;
 	text[length] = '\0';
 	while (length && isspace((unsigned char)text[length - 1]))
 		text[--length] = '\0';
 	return length > 0;
+}
+
+enum fplinux_session_external_power
+fplinux_session_external_power_read(const char *directory, const char *supply)
+{
+	char online[32];
+	bool read_ok;
+	int directory_fd;
+
+	if (!directory || !supply)
+		return FPLINUX_SESSION_EXTERNAL_POWER_UNKNOWN;
+	directory_fd = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (directory_fd < 0)
+		return FPLINUX_SESSION_EXTERNAL_POWER_UNKNOWN;
+	read_ok = read_attribute(directory_fd, supply, "online", online,
+				 sizeof(online));
+	close(directory_fd);
+	if (!read_ok)
+		return FPLINUX_SESSION_EXTERNAL_POWER_UNKNOWN;
+	if (!strcmp(online, "0"))
+		return FPLINUX_SESSION_EXTERNAL_POWER_OFFLINE;
+	if (!strcmp(online, "1"))
+		return FPLINUX_SESSION_EXTERNAL_POWER_ONLINE;
+	return FPLINUX_SESSION_EXTERNAL_POWER_UNKNOWN;
 }
 
 static bool read_integer(int directory_fd, const char *supply,

@@ -51,6 +51,7 @@ global:
 	fplinux_ui_program_prefs_open;
 	fplinux_ui_open_file;
 	fplinux_ui_send_file_bluetooth;
+	fplinux_ui_file_job_active;
 	fplinux_ui_set_storage_handler;
 	fplinux_ui_storage_request;
 	fplinux_utf8_contains_casefold;
@@ -222,6 +223,7 @@ global:
 	fplinux_ui_softkey_bar_create;
 	fplinux_ui_softkey_bar_set;
 	fplinux_ui_set_title;
+	fplinux_ui_standby_available;
 	fplinux_ui_state_dir;
 	fplinux_ui_storage_error;
 	fplinux_ui_style_scrollbar;

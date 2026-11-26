@@ -13,6 +13,8 @@ void fplinux_session_bluetooth_destroy(
 	struct fplinux_session_bluetooth *bluetooth);
 int fplinux_session_bluetooth_fd(
 	const struct fplinux_session_bluetooth *bluetooth);
+bool fplinux_session_bluetooth_busy(
+	const struct fplinux_session_bluetooth *bluetooth);
 bool fplinux_session_bluetooth_receive(
 	struct fplinux_session_bluetooth *bluetooth,
 	struct fplinux_session_bluetooth_event *event);

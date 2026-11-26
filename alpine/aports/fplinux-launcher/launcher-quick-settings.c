@@ -46,6 +46,10 @@ static const struct row_descriptor descriptors[] = {
 		"Bluetooth", "bluetooth", FPLINUX_UI_SETTING_NONE,
 		FPLINUX_UI_SETTING_NONE, 0, 0,
 	},
+	[FPLINUX_LAUNCHER_QUICK_SETTING_STANDBY] = {
+		.title = "Sleep",
+		.glyph = "moon",
+	},
 };
 
 static void view_changed(struct fplinux_launcher_quick_settings *quick)
@@ -114,6 +118,8 @@ static void show_action(struct fplinux_launcher_quick_settings *quick)
 	    row == FPLINUX_LAUNCHER_QUICK_SETTING_BLUETOOTH &&
 	    can_toggle_bluetooth(quick))
 		action = bluetooth->powered ? _("Turn off") : _("Turn on");
+	if (!quick->editing && row == FPLINUX_LAUNCHER_QUICK_SETTING_STANDBY)
+		action = _("Sleep");
 	if (*action && row == FPLINUX_LAUNCHER_QUICK_SETTING_BLUETOOTH &&
 	    bluetooth->error && bluetooth->requested == bluetooth->powered)
 		fplinux_ui_screen_add_command(
@@ -203,6 +209,8 @@ static void show_rows(struct fplinux_launcher_quick_settings *quick)
 		rows[count++] = FPLINUX_LAUNCHER_QUICK_SETTING_WIFI;
 	if (quick->bluetooth_power.available)
 		rows[count++] = FPLINUX_LAUNCHER_QUICK_SETTING_BLUETOOTH;
+	if (fplinux_ui_standby_available(quick->ui))
+		rows[count++] = FPLINUX_LAUNCHER_QUICK_SETTING_STANDBY;
 	if (count != quick->row_count ||
 	    memcmp(rows, quick->rows, count * sizeof(*rows))) {
 		fplinux_ui_list_delete_all(quick->list);
@@ -263,7 +271,7 @@ static void show_rows(struct fplinux_launcher_quick_settings *quick)
 
 			fplinux_ui_list_set_trailing_value(quick->list, i,
 							   value);
-		} else {
+		} else if (row == FPLINUX_LAUNCHER_QUICK_SETTING_BLUETOOTH) {
 			const struct fplinux_ui_bluetooth_power_status *power =
 				&quick->bluetooth_power;
 			const char *value = power->powered ? _("On") : _("Off");
@@ -291,7 +299,7 @@ static void alert_closed(struct fplinux_ui *ui, struct fplinux_ui_screen *alert,
 		quick->alert = NULL;
 }
 
-static void show_alert(struct fplinux_launcher_quick_settings *quick,
+static void push_alert(struct fplinux_launcher_quick_settings *quick,
 		       const char *title, const char *text)
 {
 	const struct fplinux_ui_command close = {
@@ -300,7 +308,7 @@ static void show_alert(struct fplinux_launcher_quick_settings *quick,
 		.label = _("Close"),
 	};
 
-	if (!quick->list || quick->alert)
+	if (quick->alert)
 		return;
 	quick->alert = fplinux_ui_alert_new(quick->ui, FPLINUX_UI_ALERT_ERROR,
 					    title, text, 0);
@@ -310,6 +318,13 @@ static void show_alert(struct fplinux_launcher_quick_settings *quick,
 	fplinux_ui_screen_set_listener(quick->alert, alert_closed, NULL, quick);
 	fplinux_ui_screen_set_key_filter(quick->alert, key_filter, quick);
 	fplinux_ui_push(quick->ui, quick->alert);
+}
+
+static void show_alert(struct fplinux_launcher_quick_settings *quick,
+		       const char *title, const char *text)
+{
+	if (quick->list)
+		push_alert(quick, title, text);
 }
 
 static void editing_commands(struct fplinux_launcher_quick_settings *quick)
@@ -456,9 +471,57 @@ static void setting_error(struct fplinux_launcher_quick_settings *quick,
 	}
 }
 
+static bool receive_standby(struct fplinux_launcher_quick_settings *quick,
+			    const struct fplinux_ui_session_message *message,
+			    bool home_available)
+{
+	const char *text = NULL;
+
+	if (message->type == FPLINUX_UI_SESSION_STANDBY_PREPARE) {
+		if (quick->standby_serial == message->serial && quick->list &&
+		    fplinux_ui_current(quick->ui) == quick->list &&
+		    fplinux_ui_send(quick->ui, message)) {
+			/* Report the closing panel after acknowledging its request. */
+			fplinux_launcher_quick_settings_close(quick);
+			quick->standby_serial = message->serial;
+		}
+		return true;
+	}
+	if (message->type == FPLINUX_UI_SESSION_ERROR) {
+		if (!strcmp(message->reason, FPLINUX_UI_STANDBY_BUSY))
+			text = _(
+				"Close active connections or stop playback, then try again.");
+		else if (!strcmp(message->reason,
+				 FPLINUX_UI_STANDBY_CAPTURE_BUSY))
+			text = _("Stop recording, then try again.");
+		else if (!strcmp(message->reason,
+				 FPLINUX_UI_STANDBY_STORAGE_BUSY))
+			text = _(
+				"Wait for the file operation to finish, then try again.");
+		else if (!strcmp(message->reason,
+				 FPLINUX_UI_STANDBY_CLOCK_BUSY))
+			text = _("An alarm needs the phone to stay awake.");
+		else if (!strcmp(message->reason, FPLINUX_UI_STANDBY_FAILED))
+			text = _("Could not enter sleep. Try again.");
+		else
+			return false;
+	} else if (message->type != FPLINUX_UI_SESSION_STANDBY) {
+		return false;
+	}
+	if (!quick->standby_serial || message->serial != quick->standby_serial)
+		return true;
+	quick->standby_serial = 0;
+	bool panel_available = quick->list &&
+			       fplinux_ui_current(quick->ui) == quick->list;
+
+	if (text && (home_available || panel_available))
+		push_alert(quick, _("Sleep"), text);
+	return true;
+}
+
 bool fplinux_launcher_quick_settings_receive(
 	struct fplinux_launcher_quick_settings *quick,
-	const struct fplinux_ui_session_message *message)
+	const struct fplinux_ui_session_message *message, bool home_available)
 {
 	enum fplinux_launcher_quick_setting row;
 	const struct row_descriptor *descriptor;
@@ -468,6 +531,12 @@ bool fplinux_launcher_quick_settings_receive(
 	int value;
 	enum fplinux_ui_setting_kind kind = setting->kind;
 
+	if (message->type == FPLINUX_UI_SESSION_CONFIG) {
+		show_rows(quick);
+		return true;
+	}
+	if (receive_standby(quick, message, home_available))
+		return true;
 	if (message->type == FPLINUX_UI_SESSION_BLUETOOTH_POWER_STATUS) {
 		if (message->serial == quick->bluetooth_pending)
 			quick->bluetooth_pending = 0;
@@ -612,8 +681,26 @@ static void set_bluetooth_power(struct fplinux_launcher_quick_settings *quick,
 	show_rows(quick);
 }
 
-static void toggle(struct fplinux_launcher_quick_settings *quick,
-		   enum fplinux_launcher_quick_setting row)
+static void request_standby(struct fplinux_launcher_quick_settings *quick)
+{
+	struct fplinux_ui_session_message message = {
+		.type = FPLINUX_UI_SESSION_STANDBY,
+	};
+
+	if (quick->standby_serial)
+		return;
+	if (!++quick->setting_serial)
+		++quick->setting_serial;
+	message.serial = quick->setting_serial;
+	if (fplinux_ui_send(quick->ui, &message))
+		quick->standby_serial = message.serial;
+	else
+		show_alert(quick, _("Sleep"),
+			   _("Could not enter sleep. Try again."));
+}
+
+static void activate_row(struct fplinux_launcher_quick_settings *quick,
+			 enum fplinux_launcher_quick_setting row)
 {
 	if (row == FPLINUX_LAUNCHER_QUICK_SETTING_WIFI &&
 	    can_toggle_wifi(quick)) {
@@ -631,6 +718,8 @@ static void toggle(struct fplinux_launcher_quick_settings *quick,
 		show_rows(quick);
 	} else if (row == FPLINUX_LAUNCHER_QUICK_SETTING_BLUETOOTH) {
 		set_bluetooth_power(quick, !quick->bluetooth_power.powered);
+	} else if (row == FPLINUX_LAUNCHER_QUICK_SETTING_STANDBY) {
+		request_standby(quick);
 	}
 }
 
@@ -655,7 +744,7 @@ static void list_command(struct fplinux_ui *ui, struct fplinux_ui_screen *list,
 		   !quick->editing) {
 		set_bluetooth_power(quick, quick->bluetooth_power.requested);
 	} else if (command_id == FPLINUX_UI_SELECT_COMMAND && !quick->editing) {
-		toggle(quick, focused_row(quick));
+		activate_row(quick, focused_row(quick));
 	}
 }
 
@@ -740,6 +829,7 @@ void fplinux_launcher_quick_settings_open(
 {
 	if (quick->list || quick->blocked)
 		return;
+	quick->standby_serial = 0;
 	quick->list = fplinux_ui_list_new(quick->ui, _("Quick settings"),
 					  FPLINUX_UI_LIST_IMPLICIT);
 	if (!quick->list)
@@ -760,12 +850,14 @@ void fplinux_launcher_quick_settings_close(
 {
 	struct fplinux_ui_screen *list = quick->list;
 
-	if (!list)
-		return;
-	end_edit(quick, !quick->save_pending);
+	quick->standby_serial = 0;
+	if (list)
+		end_edit(quick, !quick->save_pending);
 	if (quick->alert && fplinux_ui_current(quick->ui) == quick->alert)
 		fplinux_ui_pop(quick->ui);
 	quick->alert = NULL;
+	if (!list)
+		return;
 	if (fplinux_ui_current(quick->ui) == list)
 		fplinux_ui_pop(quick->ui);
 	quick->list = NULL;
@@ -773,10 +865,17 @@ void fplinux_launcher_quick_settings_close(
 	view_changed(quick);
 }
 
+void fplinux_launcher_quick_settings_clear_home_standby(
+	struct fplinux_launcher_quick_settings *quick)
+{
+	if (!quick->list)
+		fplinux_launcher_quick_settings_close(quick);
+}
+
 void fplinux_launcher_quick_settings_set_blocked(
 	struct fplinux_launcher_quick_settings *quick, bool blocked)
 {
 	quick->blocked = blocked;
-	if (blocked)
+	if (blocked && (quick->list || quick->alert))
 		fplinux_launcher_quick_settings_close(quick);
 }

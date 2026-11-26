@@ -37,6 +37,19 @@ struct fplinux_session_supply_sample {
 bool fplinux_session_supply_read(const char *directory, bool include_battery,
 				 struct fplinux_session_supply_sample *sample);
 
+enum fplinux_session_external_power {
+	FPLINUX_SESSION_EXTERNAL_POWER_UNKNOWN,
+	FPLINUX_SESSION_EXTERNAL_POWER_OFFLINE,
+	FPLINUX_SESSION_EXTERNAL_POWER_ONLINE,
+};
+
+/*
+ * Reads online from the selected power supply. The caller selects a supply
+ * whose driver reports physical external power in this attribute.
+ */
+enum fplinux_session_external_power
+fplinux_session_external_power_read(const char *directory, const char *supply);
+
 /* Open-circuit voltage after removing the internal-resistance drop. */
 int64_t fplinux_session_battery_ocv_uv(int64_t voltage_uv, bool has_current,
 				       int64_t current_ua);

@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <glob.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <linux/input-event-codes.h>
@@ -67,6 +68,7 @@ struct launch_surface {
 };
 
 struct phone_shell {
+	char power_key_wakeups_path[PATH_MAX];
 	struct weston_compositor *compositor;
 	struct weston_desktop *desktop;
 	struct fplinux_session *manager;
@@ -980,6 +982,9 @@ static void surface_removed(struct weston_desktop_surface *desktop,
 	(void)context;
 	if (!surface)
 		return;
+	if (surface->shell->manager)
+		fplinux_session_surface_removed(surface->shell->manager,
+						surface->pid);
 	if (surface->shell->focused_pid == surface->pid)
 		surface->shell->focused_pid = 0;
 	weston_desktop_surface_set_user_data(desktop, NULL);
@@ -1347,6 +1352,7 @@ static void shell_destroy(struct wl_listener *listener, void *data)
 	fplinux_launch_frame_clear(&shell->launch_frame);
 	hide_startup_surface(shell);
 	fplinux_session_destroy(shell->manager);
+	shell->manager = NULL;
 	wl_list_for_each_safe(surface, next, &shell->surfaces, link)
 		surface_removed(surface->desktop, shell);
 	weston_desktop_destroy(shell->desktop);
@@ -1362,6 +1368,55 @@ static void shell_destroy(struct wl_listener *listener, void *data)
 	weston_layer_fini(&shell->hidden_layer);
 	unlink("/run/fplinux-gui/ready");
 	free(shell);
+}
+
+static bool wakeup_enabled(const char *path)
+{
+	char state[16];
+	FILE *file = fopen(path, "re");
+	bool enabled;
+
+	if (!file)
+		return false;
+	enabled = fscanf(file, "%15s", state) == 1 && !strcmp(state, "enabled");
+	fclose(file);
+	return enabled;
+}
+
+static bool standby_key_enabled(struct phone_shell *shell)
+{
+	glob_t keypads = { 0 };
+	bool enabled = false;
+
+	/* This driver's wakeup switch arms the PMIC power-key interrupt. */
+	if (glob("/sys/bus/platform/drivers/ums9117-keypad/*/power", 0, NULL,
+		 &keypads) == 0) {
+		for (size_t i = 0; i < keypads.gl_pathc && !enabled; ++i) {
+			const char *directory = keypads.gl_pathv[i];
+			char path[PATH_MAX];
+
+			if (snprintf(path, sizeof(path), "%s/wakeup",
+				     directory) >= (int)sizeof(path) ||
+			    !wakeup_enabled(path))
+				continue;
+			enabled = true;
+			if (snprintf(shell->power_key_wakeups_path,
+				     sizeof(shell->power_key_wakeups_path),
+				     "%s/wakeup_active_count", directory) >=
+			    (int)sizeof(shell->power_key_wakeups_path))
+				shell->power_key_wakeups_path[0] = '\0';
+		}
+	}
+	globfree(&keypads);
+	return enabled;
+}
+
+static const char *autosleep_supply(void)
+{
+	/* This charger's online attribute reports physical VBUS. */
+	if (access("/sys/class/power_supply/sc2720-charger/online", R_OK) < 0)
+		return NULL;
+	return "sc2720-charger";
 }
 
 WL_EXPORT int wet_shell_init(struct weston_compositor *compositor, int *argc,
@@ -1437,6 +1492,8 @@ WL_EXPORT int wet_shell_init(struct weston_compositor *compositor, int *argc,
 	output = get_output(shell);
 	if (!output)
 		return -1;
+	bool standby = standby_key_enabled(shell);
+
 	options = (struct fplinux_session_options){
 		.applications = "/usr/share/applications",
 		.socket_path = FPLINUX_UI_SESSION_SOCKET,
@@ -1454,9 +1511,25 @@ WL_EXPORT int wet_shell_init(struct weston_compositor *compositor, int *argc,
 		.leds_dir = "/sys/class/leds",
 		.power_supply_dir = "/sys/class/power_supply",
 		.rtc_path = "/dev/rtc0",
+		.standby_path = standby ? "/sys/power/state" : NULL,
+		.autosleep_supply = autosleep_supply(),
+		.usb_carrier_path = "/sys/class/net/usb0/carrier",
+		.usb_suspended_path = "/sys/class/net/usb0/device/suspended",
+		.wakeup_count_path = "/sys/power/wakeup_count",
+		.power_key_wakeups_path =
+			shell->power_key_wakeups_path[0] ?
+				shell->power_key_wakeups_path :
+				NULL,
+		.card_lock_path = "/run/fplinux-card-install.lock",
+		.rtc_wakeup_enabled = wakeup_enabled(
+			"/sys/class/rtc/rtc0/device/power/wakeup"),
 		.audio_socket = FPLINUX_AUDIO_CONTROL_SOCKET,
 		.audio_service = "/usr/libexec/fplinux/audiod",
 		.audio_device = "/dev/snd/pcmC0D0p",
+		.audio_playback_status_path =
+			"/proc/asound/card0/pcm0p/sub0/status",
+		.audio_capture_status_path =
+			"/proc/asound/card0/pcm0c/sub0/status",
 		.input_dir = "/dev/input",
 		.clock_signal_path = "/usr/libexec/fplinux/clock-signal",
 		.clock_preferences_directory = "/var/lib/fplinux/clocks",

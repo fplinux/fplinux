@@ -91,6 +91,7 @@ Press <Key>Dial</Key> on Home to open Quick settings. **Back**, <Key>Dial</Key> 
 - **Volume** controls application audio through the FPLinux audio service. Direct ALSA playback and FM radio use their own controls.
 - **Wi-Fi** turns the wireless interface on or off when available. Its row shows connection progress or the connected network name. Use [Settings](#wi-fi) to select a network.
 - **Bluetooth** turns Bluetooth on and off as in [Settings](/fplinux/use/bluetooth/#turn-bluetooth-on-and-off). The row is shown only while Bluetooth is available.
+- **Sleep** locks the keypad and starts [system sleep](/fplinux/use/power/#sleep) when the phone supports it. After waking with the red key, unlock at the lock screen.
 
 Where the phone's keymap provides dedicated volume keys, they change application volume while the keypad is unlocked. Hold a key to keep adjusting. During a Volume edit in Quick settings, they adjust the preview; **Save** keeps the level and **Cancel** restores it. A press that wakes a dark screen only wakes it, as with other keys.
 
@@ -116,7 +117,7 @@ By default the screen dims and turns off after 30 seconds without input, then lo
 
 The padlock sits at the centre of the status bar on the lock screen. The clock and date stay in place while the instruction below them changes.
 
-Locking prevents accidental keypad input; it is not a password lock. Screen timeout and locking do not suspend Linux: programs and USB remain active. [System sleep](/fplinux/use/power/#sleep) is a separate, phone-specific operation. The battery icon is an estimate where readings are available; it does not establish calibrated battery measurement or charging support.
+Locking prevents accidental keypad input. Screen timeout and locking leave programs and USB running. With [Automatic sleep](/fplinux/use/power/#sleep) enabled, the session can later suspend when the phone is idle. The battery icon provides an estimate where readings are available and does not establish calibrated battery measurement or charging support.
 
 ## Snake
 

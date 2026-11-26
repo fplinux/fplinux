@@ -17,6 +17,7 @@ enum fplinux_session_setting {
 	FPLINUX_SESSION_SETTING_AUDIO_OUTPUT,
 	FPLINUX_SESSION_SETTING_SCREEN_OFF,
 	FPLINUX_SESSION_SETTING_AUTO_LOCK,
+	FPLINUX_SESSION_SETTING_AUTOSLEEP,
 	FPLINUX_SESSION_SETTING_LOCALE,
 	FPLINUX_SESSION_SETTING_INPUT_LOCALE,
 	FPLINUX_SESSION_SETTING_TIME,
@@ -50,6 +51,8 @@ struct fplinux_session_settings {
 	bool bluetooth_receive_disabled;
 	unsigned int screen_off_seconds;
 	int auto_lock_seconds;
+	bool has_autosleep;
+	enum fplinux_ui_autosleep_mode autosleep;
 	char locale[FPLINUX_UI_SESSION_LOCALE_BYTES];
 	char input_locale[FPLINUX_UI_SESSION_LOCALE_BYTES];
 	char lang[FPLINUX_LANGUAGE_TEXT_BYTES];

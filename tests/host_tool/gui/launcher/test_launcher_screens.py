@@ -1380,6 +1380,50 @@ def test_actual_quick_settings_follow_session_with_whole_rows(  # noqa: PLR0913,
     assert no_address == connected == disconnected
 
 
+def test_quick_settings_sleep_uses_session_grant_and_reports_refusals(
+    launcher_native: Path,
+    launcher_catalogue: tuple[Path, Path],
+    ui_icon_resources: Path,
+    tmp_path: Path,
+) -> None:
+    """The native Sleep row draws a glyph and reports refusals in the request's view."""
+    applications, icons = launcher_catalogue
+    result = run_process(
+        [
+            str(launcher_native / "launcher-screens"),
+            "128",
+            "128",
+            str(launcher_native / "launcher"),
+            str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
+            str(tmp_path / "session.sock"),
+            str(tmp_path),
+            str(applications),
+            str(icons),
+            "light",
+            "1",
+            "quick-standby",
+            "en",
+        ],
+        name="Quick settings Sleep on the smallest launcher display",
+        env={"FPLINUX_NATIVE_GLYPHS": str(ui_icon_resources / "usr/share/fplinux/glyphs")},
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    labels = observed_frame(tmp_path, "quick-sleep")["labels"]
+    x, y, _, height = next(
+        label["bounds"]
+        for label in labels
+        if label["text"] == "Sleep" and 41 <= label["bounds"][1] < 112
+    )
+    frame = (tmp_path / "quick-sleep.rgb565").read_bytes()
+    assert x >= 20
+    assert any(
+        pixel(frame, 128, column, row) == 0xFFFF
+        for column in range(x - 20, x - 4)
+        for row in range(y, min(y + height + 8, 112))
+    )
+
+
 # The soft-key legends of the Settings Bluetooth screens, as left|centre|right.
 APPLICATION_LEGENDS = ("|Open|Back", "|Turn on|Back", "|Turn off|Back", "||", "||Close", "||Back")
 

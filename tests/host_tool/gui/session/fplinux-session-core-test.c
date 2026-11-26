@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/timerfd.h>
@@ -65,6 +66,7 @@ struct peer {
 	size_t message_count;
 	unsigned int sent;
 	bool disconnected;
+	bool standby;
 };
 
 struct fixture {
@@ -117,6 +119,12 @@ struct fixture {
 	char keypad_brightness[PATH_MAX];
 	char keypad_trigger[PATH_MAX];
 	char power_supply[PATH_MAX];
+	char wakeup_count[PATH_MAX];
+	char power_key_wakeups[PATH_MAX];
+	char audio_capture_status[PATH_MAX];
+	char card_lock[PATH_MAX];
+	char usb_carrier[PATH_MAX];
+	char usb_suspended[PATH_MAX];
 	char battery_capacity[PATH_MAX];
 	char charger_online[PATH_MAX];
 	struct fplinux_session_storage_config storage;
@@ -861,12 +869,14 @@ static bool test_vibrate(void *context, bool on)
 static struct fixture *create_fixture(const char *root, int width, int height,
 				      bool brightness, unsigned int keypad_max,
 				      const char *locale, int battery_percent,
-				      bool media)
+				      bool media, const char *standby_path)
 {
 	struct fixture *fixture = calloc(1, sizeof(*fixture));
 	struct passwd *account = getpwuid(getuid());
 	struct fplinux_session_options options;
 	char path[PATH_MAX], settings[256];
+	bool autosleep = getenv("FPLINUX_TEST_AUTOSLEEP") != NULL;
+	const char *saved_autosleep = getenv("FPLINUX_TEST_AUTOSLEEP_SETTING");
 
 	CHECK(fixture && account);
 	active_fixture = fixture;
@@ -917,8 +927,9 @@ static struct fixture *create_fixture(const char *root, int width, int height,
 	CHECK(snprintf(
 		      settings, sizeof(settings),
 		      "screen_off_seconds=30\nauto_lock_seconds=%s\n"
-		      "locale=%s\ninput_locale=en\ntheme=light\nbrightness=7\n%s%s",
-		      media ? "0" : "off", locale,
+		      "%slocale=%s\ninput_locale=en\ntheme=light\nbrightness=7\n%s%s",
+		      media || autosleep ? "0" : "off",
+		      saved_autosleep ? saved_autosleep : "", locale,
 		      getenv("FPLINUX_TEST_VOLUME_PRESET") ? "volume=4\n" : "",
 		      getenv("FPLINUX_TEST_WIFI_PRESET") ?
 			      "wifi_enabled=1\n" :
@@ -983,6 +994,23 @@ static struct fixture *create_fixture(const char *root, int width, int height,
 		write_file(fixture->charger_online, "0\n");
 	}
 	path_join(fixture->clock_preferences, root, "clocks");
+	if (standby_path) {
+		path_join(fixture->wakeup_count, root, "wakeup-count");
+		write_file(fixture->wakeup_count, "12\n");
+		path_join(fixture->power_key_wakeups, root,
+			  "power-key-wakeups");
+		write_file(fixture->power_key_wakeups, "5\n");
+		path_join(fixture->audio_capture_status, root,
+			  "capture-status");
+		write_file(fixture->audio_capture_status, "closed\n");
+		path_join(fixture->card_lock, root, "card-lock");
+	}
+	if (autosleep) {
+		path_join(fixture->usb_carrier, root, "usb-carrier");
+		write_file(fixture->usb_carrier, "0\n");
+		path_join(fixture->usb_suspended, root, "usb-suspended");
+		write_file(fixture->usb_suspended, "0\n");
+	}
 	if (getenv("FPLINUX_TEST_STORAGE")) {
 		path_join(fixture->storage_blocks, root, "storage-blocks");
 		path_join(fixture->storage_mountinfo, root,
@@ -1019,6 +1047,18 @@ static struct fixture *create_fixture(const char *root, int width, int height,
 		.width = width,
 		.height = height,
 		.settings_path = fixture->settings,
+		.standby_path = standby_path,
+		.autosleep_supply = autosleep ? "charger" : NULL,
+		.usb_carrier_path = autosleep ? fixture->usb_carrier : NULL,
+		.usb_suspended_path = autosleep ? fixture->usb_suspended : NULL,
+		.wakeup_count_path = standby_path ? fixture->wakeup_count :
+						    NULL,
+		.power_key_wakeups_path =
+			standby_path ? fixture->power_key_wakeups : NULL,
+		.audio_capture_status_path =
+			standby_path ? fixture->audio_capture_status : NULL,
+		.card_lock_path = standby_path ? fixture->card_lock : NULL,
+		.rtc_wakeup_enabled = autosleep,
 		.clock_preferences_directory = fixture->clock_preferences,
 		.languages_dir = fixture->languages,
 		.soundfonts_dir = fixture->soundfonts,
@@ -1229,11 +1269,14 @@ static struct fplinux_ui_session_message
 authenticate(struct fixture *fixture, struct peer *peer, const char *id)
 {
 	struct command command = { .type = COMMAND_CONNECT };
+	struct fplinux_ui_session_message config;
 
 	if (id)
 		strcpy(command.app_id, id);
 	send_command(peer->fd, &command);
-	return wait_message(fixture, peer, FPLINUX_UI_SESSION_CONFIG, NULL);
+	config = wait_message(fixture, peer, FPLINUX_UI_SESSION_CONFIG, NULL);
+	peer->standby = config.standby;
+	return config;
 }
 
 static struct fplinux_ui_session_message
@@ -1622,6 +1665,9 @@ task_record(const struct fplinux_ui_session_message *snapshot, const char *id);
 static void task_action(struct fixture *fixture, struct peer *launcher,
 			enum fplinux_ui_session_message_type type,
 			const char *id, uint32_t token);
+static struct fplinux_ui_session_message
+clock_request(struct fixture *fixture, struct peer *peer, const char *name,
+	      const char *json, uint32_t serial);
 
 static void test_close_cancel_and_stale_reply(struct fixture *fixture)
 {
@@ -3166,10 +3212,11 @@ static void test_midi_soundfont_changes(struct fixture *fixture)
 	      reply.setting.kind == FPLINUX_UI_SETTING_MIDI_SOUNDFONT &&
 	      reply.setting.operation == FPLINUX_UI_SETTING_RESULT &&
 	      !strcmp(reply.setting.value.soundfont, "fm1gm"));
-	expect_file(fixture->settings,
-		    "screen_off_seconds=30\nauto_lock_seconds=off\n"
-		    "locale=en\ninput_locale=en\ntheme=light\nbrightness=7\n"
-		    "midi_soundfont=fm1gm\n");
+	expect_file(
+		fixture->settings,
+		"screen_off_seconds=30\nauto_lock_seconds=off\nautosleep=off\n"
+		"locale=en\ninput_locale=en\ntheme=light\nbrightness=7\n"
+		"midi_soundfont=fm1gm\n");
 	for (size_t i = 0; i < 3; ++i) {
 		wait_message(fixture, peers[i], FPLINUX_UI_SESSION_CLOSE, NULL);
 		wait_reaped(fixture, peers[i]->pid);
@@ -3210,7 +3257,10 @@ static void test_midi_soundfont_changes(struct fixture *fixture)
 		wait_message(fixture, consumer, FPLINUX_UI_SESSION_CLOSE, NULL);
 		wait_reaped(fixture, consumer->pid);
 	}
-	expect_file(fixture->settings, default_settings);
+	expect_file(
+		fixture->settings,
+		"screen_off_seconds=30\nauto_lock_seconds=off\nautosleep=off\n"
+		"locale=en\ninput_locale=en\ntheme=light\nbrightness=7\n");
 	struct peer *mre = show_app(fixture, launcher, "org.fplinux.mre");
 
 	CHECK(!strcmp(mre->soundfont, alias));
@@ -3428,7 +3478,7 @@ static void test_input_language(struct fixture *fixture, bool save_fails)
 	else
 		expect_file(
 			fixture->settings,
-			"screen_off_seconds=30\nauto_lock_seconds=off\n"
+			"screen_off_seconds=30\nauto_lock_seconds=off\nautosleep=off\n"
 			"locale=en\ninput_locale=ru\ntheme=light\nbrightness=7\n");
 	add_entry(fixture, "org.fplinux.reader", "integrated");
 	struct peer *reader =
@@ -3490,9 +3540,10 @@ static void test_settings_retries_latest_value(struct fixture *fixture,
 	CHECK(reply.applied && reply.setting.value.seconds == 30);
 	CHECK(reply.storage_state == FPLINUX_STORAGE_DURABLE &&
 	      !reply.storage_error);
-	expect_file(fixture->settings,
-		    "screen_off_seconds=30\nauto_lock_seconds=30\n"
-		    "locale=en\ninput_locale=en\ntheme=light\nbrightness=7\n");
+	expect_file(
+		fixture->settings,
+		"screen_off_seconds=30\nauto_lock_seconds=30\nautosleep=off\n"
+		"locale=en\ninput_locale=en\ntheme=light\nbrightness=7\n");
 }
 
 static void test_brightness_restore(struct fixture *fixture, bool crash)
@@ -3601,9 +3652,10 @@ static void test_quick_settings_preview_ends(struct fixture *fixture,
 		wait_setting(fixture, settings, FPLINUX_UI_SESSION_SETTING,
 			     FPLINUX_UI_SETTING_AUTO_LOCK);
 		return_home(fixture, launcher);
-		stored = "screen_off_seconds=30\nauto_lock_seconds=0\n"
-			 "locale=en\ninput_locale=en\ntheme=light\n"
-			 "brightness=7\n";
+		stored =
+			"screen_off_seconds=30\nauto_lock_seconds=0\nautosleep=off\n"
+			"locale=en\ninput_locale=en\ntheme=light\n"
+			"brightness=7\n";
 	}
 	preview_in_quick_settings(fixture, launcher);
 	if (!strcmp(exit, "save")) {
@@ -3620,10 +3672,11 @@ static void test_quick_settings_preview_ends(struct fixture *fixture,
 		      reply.storage_state == FPLINUX_STORAGE_DURABLE);
 		set_quick_settings_view(fixture, launcher, false);
 		expect_file(fixture->brightness_level, "4\n");
-		expect_file(fixture->settings,
-			    "screen_off_seconds=30\nauto_lock_seconds=off\n"
-			    "locale=en\ninput_locale=en\ntheme=light\n"
-			    "brightness=4\n");
+		expect_file(
+			fixture->settings,
+			"screen_off_seconds=30\nauto_lock_seconds=off\nautosleep=off\n"
+			"locale=en\ninput_locale=en\ntheme=light\n"
+			"brightness=4\n");
 		return;
 	}
 	if (!strcmp(exit, "close")) {
@@ -3729,6 +3782,465 @@ static void test_quick_settings_authority(struct fixture *fixture)
 	expect_file(fixture->brightness_level, "7\n");
 }
 
+static struct fplinux_ui_session_message
+request_manual_standby(struct fixture *fixture, struct peer *launcher,
+		       uint32_t serial)
+{
+	struct fplinux_ui_session_message request = {
+		.type = FPLINUX_UI_SESSION_STANDBY,
+		.serial = serial,
+	};
+	struct fplinux_ui_session_message prepare, unexpected;
+
+	clear_messages(fixture, launcher);
+	CHECK(fplinux_session_key(fixture->session, FPLINUX_KEY_OK, true,
+				  fixture->now_ms));
+	issue(fixture, launcher, &request);
+	prepare = wait_message(fixture, launcher,
+			       FPLINUX_UI_SESSION_STANDBY_PREPARE, NULL);
+	CHECK(prepare.serial == serial);
+	CHECK(!take_message(launcher, FPLINUX_UI_SESSION_HOME, NULL,
+			    &unexpected));
+	expect_number(fixture->brightness_effective, 0);
+	return prepare;
+}
+
+static void
+close_standby_panel(struct fixture *fixture, struct peer *launcher,
+		    const struct fplinux_ui_session_message *prepare)
+{
+	issue(fixture, launcher, prepare);
+	set_quick_settings_view(fixture, launcher, false);
+}
+
+static struct fplinux_ui_session_message
+standby_visible_frame(struct fixture *fixture, struct peer *launcher,
+		      bool locked, uint64_t submission)
+{
+	struct fplinux_session *session = fixture->session;
+	struct fplinux_ui_session_message active;
+	pid_t pids[] = { launcher->pid };
+
+	do {
+		active = active_for(fixture, launcher, "");
+	} while (active.display != FPLINUX_UI_SESSION_DISPLAY_ON);
+	CHECK(active.locked == locked);
+	expect_number(fixture->brightness_effective, 0);
+	fplinux_session_surface_committed(session, launcher->pid,
+					  fixture->width, fixture->height);
+	fplinux_session_output_latched(session, submission - 1, pids, 1);
+	acknowledge(fixture, launcher, &active);
+	fplinux_session_output_presented(session, submission - 1);
+	expect_number(fixture->brightness_effective, 0);
+	fplinux_session_output_latched(session, submission, pids, 1);
+	expect_number(fixture->brightness_effective, 0);
+	fplinux_session_output_presented(session, submission);
+	expect_number(fixture->brightness_effective, 7);
+	return active;
+}
+
+static void expect_autosleep_setting(struct fixture *fixture,
+				     struct peer *settings, unsigned int modes,
+				     enum fplinux_ui_autosleep_mode mode)
+{
+	query_setting(fixture, settings, FPLINUX_UI_SETTING_AUTOSLEEP_MODES);
+	CHECK(wait_setting(fixture, settings, FPLINUX_UI_SESSION_SETTING,
+			   FPLINUX_UI_SETTING_AUTOSLEEP_MODES)
+		      .setting.value.autosleep_modes == modes);
+	query_setting(fixture, settings, FPLINUX_UI_SETTING_AUTOSLEEP);
+	CHECK(wait_setting(fixture, settings, FPLINUX_UI_SESSION_SETTING,
+			   FPLINUX_UI_SETTING_AUTOSLEEP)
+		      .setting.value.autosleep == mode);
+}
+
+static void test_standby_unsupported(struct fixture *fixture,
+				     const char *state_path, const char *modes)
+{
+	struct peer *launcher = start_launcher(fixture);
+	struct fplinux_ui_session_message request = {
+		.type = FPLINUX_UI_SESSION_STANDBY,
+		.serial = 72,
+	};
+	struct fplinux_ui_session_message reply;
+
+	CHECK(!launcher->standby);
+	set_quick_settings_view(fixture, launcher, true);
+	issue(fixture, launcher, &request);
+	reply = wait_message(fixture, launcher, FPLINUX_UI_SESSION_ERROR, NULL);
+	CHECK(reply.serial == 72 && !strcmp(reply.reason, "standby-failed"));
+	CHECK(!take_message(launcher, FPLINUX_UI_SESSION_HOME, NULL, &reply));
+	expect_file(state_path, modes);
+	set_quick_settings_view(fixture, launcher, false);
+	struct peer *settings = show_app(fixture, launcher, TEST_SETTINGS);
+
+	expect_autosleep_setting(fixture, settings, 0, FPLINUX_UI_AUTOSLEEP_NORMAL);
+}
+
+static void test_quick_settings_standby(struct fixture *fixture,
+					const char *state_path,
+					const char *modes, bool held_ok)
+{
+	struct fplinux_session *session = fixture->session;
+	struct peer *launcher = start_launcher(fixture);
+	struct fplinux_ui_session_message request = {
+		.type = FPLINUX_UI_SESSION_STANDBY,
+		.serial = 71,
+	};
+	struct fplinux_ui_session_message reply, prepare, active;
+	uint64_t time = fixture->now_ms;
+
+	CHECK(launcher->standby);
+	struct peer *app = show_app(fixture, launcher, TEST_APP);
+
+	CHECK(!app->standby);
+	issue(fixture, app, &request);
+	wait_reaped(fixture, app->pid);
+	expect_file(state_path, modes);
+	return_home(fixture, launcher);
+	issue(fixture, launcher, &request);
+	reply = wait_message(fixture, launcher, FPLINUX_UI_SESSION_STANDBY,
+			     NULL);
+	CHECK(reply.serial == 71);
+	preview_in_quick_settings(fixture, launcher);
+	prepare = request_manual_standby(fixture, launcher, 72);
+	expect_file(fixture->brightness_level, "3\n");
+	expect_file(state_path, modes);
+
+	request.serial = 72;
+	issue(fixture, launcher, &request);
+	CHECK(!take_message(launcher, FPLINUX_UI_SESSION_STANDBY_PREPARE, NULL,
+			    &reply));
+	request.serial = 73;
+	issue(fixture, launcher, &request);
+	reply = wait_message(fixture, launcher, FPLINUX_UI_SESSION_STANDBY,
+			     NULL);
+	CHECK(reply.serial == 73);
+	CHECK(!fplinux_session_key(session, FPLINUX_KEY_OK, true, time));
+	if (!held_ok)
+		CHECK(!fplinux_session_key(session, FPLINUX_KEY_OK, false,
+					   time));
+
+	issue(fixture, launcher, &prepare);
+	expect_file(state_path, modes);
+	set_quick_settings_view(fixture, launcher, false);
+	reply = wait_message(fixture, launcher, FPLINUX_UI_SESSION_STANDBY,
+			     NULL);
+	CHECK(reply.serial == 72);
+	expect_file(state_path, "standby\nfreeze\n");
+	expect_number(fixture->brightness_level, 7);
+	expect_number(fixture->brightness_effective, 0);
+	CHECK(fplinux_session_is_locked(session));
+	active = active_for(fixture, launcher, "");
+	CHECK(active.display == FPLINUX_UI_SESSION_DISPLAY_OFF &&
+	      !active.locked);
+
+	/* The wake counter also covers a short tap with no input after resume. */
+	if (held_ok) {
+		CHECK(!fplinux_session_key(session, FPLINUX_KEY_OK, true,
+					   time));
+		CHECK(!fplinux_session_key(session, FPLINUX_KEY_POWER, true,
+					   time));
+		CHECK(!fplinux_session_key(session, FPLINUX_KEY_OK, false,
+					   time));
+		CHECK(!fplinux_session_wake_pending(session));
+	}
+	write_file(fixture->power_key_wakeups, "6\n");
+	fixture->now_ms += 250;
+	pump(fixture, 4);
+	CHECK(fplinux_session_wake_pending(session));
+	CHECK(!phone_gesture(fixture, FPLINUX_KEY_SOFT_LEFT));
+	CHECK(!phone_gesture(fixture, FPLINUX_KEY_STAR));
+	CHECK(fplinux_session_is_locked(session));
+	expect_number(fixture->brightness_effective, 0);
+	active = standby_visible_frame(fixture, launcher, true, 12);
+	CHECK(!active.reason[0]);
+	if (held_ok)
+		CHECK(!fplinux_session_key(session, FPLINUX_KEY_POWER, false,
+					   fixture->now_ms));
+	CHECK(fplinux_session_is_locked(session));
+	expect_number(fixture->brightness_effective, 7);
+	CHECK(!phone_gesture(fixture, FPLINUX_KEY_SOFT_LEFT));
+	active = active_for(fixture, launcher, "");
+	CHECK(active.locked && !strcmp(active.reason, "unlock-press-star"));
+	CHECK(!phone_gesture(fixture, FPLINUX_KEY_STAR));
+	active = active_for(fixture, launcher, "");
+	CHECK(!active.locked &&
+	      active.launcher_view == FPLINUX_UI_LAUNCHER_VIEW_HOME);
+	CHECK(!fplinux_session_is_locked(session));
+	expect_number(fixture->brightness_effective, 7);
+
+	struct peer *settings = show_app(fixture, launcher, TEST_SETTINGS);
+
+	expect_autosleep_setting(fixture, settings, 0, FPLINUX_UI_AUTOSLEEP_OFF);
+}
+
+static void start_standby_timer(struct fixture *fixture, struct peer *launcher)
+{
+	struct peer *clocks = show_app(fixture, launcher, TEST_CLOCK);
+
+	clock_request(fixture, clocks, "timer-set",
+		      "{\"op\":\"timer-set\",\"seconds\":1}", 1);
+	clock_request(fixture, clocks, "timer-start",
+		      "{\"op\":\"timer-start\"}", 2);
+	return_home(fixture, launcher);
+}
+
+static void test_standby_wakes_for_clock(struct fixture *fixture,
+					 const char *state_path)
+{
+	struct peer *launcher = start_launcher(fixture);
+	struct fplinux_ui_session_message prepare, reply, active;
+	struct clock_ring ring;
+
+	start_standby_timer(fixture, launcher);
+	set_quick_settings_view(fixture, launcher, true);
+	prepare = request_manual_standby(fixture, launcher, 72);
+	CHECK(!fplinux_session_key(fixture->session, FPLINUX_KEY_OK, false,
+				   fixture->now_ms));
+	close_standby_panel(fixture, launcher, &prepare);
+	reply = wait_message(fixture, launcher, FPLINUX_UI_SESSION_STANDBY,
+			     NULL);
+	CHECK(reply.serial == 72);
+	expect_file(state_path, "standby\nfreeze\n");
+	expect_number(fixture->brightness_effective, 0);
+	fixture->now_ms += 1000;
+	pump(fixture, 4);
+	active = standby_visible_frame(fixture, launcher, true, 12);
+	CHECK(clock_wire_ring_decode(active.clock_data,
+				     strlen(active.clock_data),
+				     &ring) == CLOCK_OK);
+	CHECK(ring.event.kind == CLOCK_EVENT_TIMER && ring.event.id == 1);
+	reply = clock_request(fixture, launcher, "dismiss",
+			      "{\"op\":\"dismiss\",\"event_id\":1}", 74);
+	CHECK(!reply.reason[0]);
+	CHECK(fplinux_session_is_locked(fixture->session));
+}
+
+static void test_standby_wait_cancel(struct fixture *fixture,
+				     const char *state_path, const char *modes,
+				     const char *cause)
+{
+	struct fplinux_session *session = fixture->session;
+	struct peer *launcher = start_launcher(fixture);
+	struct fplinux_ui_session_message prepare, reply;
+	const char *reason = NULL;
+	int card_lock = -1;
+
+	if (!strcmp(cause, "clock"))
+		start_standby_timer(fixture, launcher);
+	set_quick_settings_view(fixture, launcher, true);
+	prepare = request_manual_standby(fixture, launcher, 72);
+	CHECK(!fplinux_session_key(session, FPLINUX_KEY_OK, false,
+				   fixture->now_ms));
+	if (!strcmp(cause, "output")) {
+		fplinux_session_output_reset(session);
+		reason = "standby-failed";
+	} else if (!strcmp(cause, "input")) {
+		CHECK(phone_gesture(fixture, FPLINUX_KEY_SOFT_RIGHT));
+		set_quick_settings_view(fixture, launcher, false);
+	} else if (!strcmp(cause, "scene")) {
+		set_quick_settings_view(fixture, launcher, false);
+		set_quick_settings_view(fixture, launcher, true);
+		issue(fixture, launcher, &prepare);
+	} else if (!strcmp(cause, "clock")) {
+		fixture->now_ms += 1000;
+		pump(fixture, 4);
+	} else if (!strcmp(cause, "wake")) {
+		write_file(fixture->power_key_wakeups, "6\n");
+		close_standby_panel(fixture, launcher, &prepare);
+	} else if (!strcmp(cause, "capture")) {
+		write_file(fixture->audio_capture_status, "state: RUNNING\n");
+		close_standby_panel(fixture, launcher, &prepare);
+		reason = "standby-capture-busy";
+	} else if (!strcmp(cause, "card")) {
+		card_lock = open(fixture->card_lock, O_CREAT | O_RDONLY, 0600);
+		CHECK(card_lock >= 0 &&
+		      flock(card_lock, LOCK_EX | LOCK_NB) == 0);
+		close_standby_panel(fixture, launcher, &prepare);
+		reason = "standby-storage-busy";
+	} else if (!strcmp(cause, "write")) {
+		CHECK(unlink(state_path) == 0);
+		CHECK(mkdir(state_path, 0700) == 0);
+		close_standby_panel(fixture, launcher, &prepare);
+		reason = "standby-failed";
+	} else {
+		CHECK(!strcmp(cause, "timeout"));
+		fixture->now_ms += 3000;
+		pump(fixture, 4);
+		reason = "standby-failed";
+	}
+	reply = wait_message(fixture, launcher,
+			     reason ? FPLINUX_UI_SESSION_ERROR :
+				      FPLINUX_UI_SESSION_STANDBY,
+			     NULL);
+	CHECK(reply.serial == 72);
+	if (reason)
+		CHECK(!strcmp(reply.reason, reason));
+	if (!strcmp(cause, "write")) {
+		CHECK(rmdir(state_path) == 0);
+		write_file(state_path, modes);
+	}
+	if (!strcmp(cause, "capture"))
+		write_file(fixture->audio_capture_status, "closed\n");
+	if (card_lock >= 0)
+		CHECK(close(card_lock) == 0);
+	struct fplinux_ui_session_message active =
+		standby_visible_frame(fixture, launcher, false, 12);
+	if (!strcmp(cause, "clock")) {
+		struct clock_ring ring;
+
+		CHECK(clock_wire_ring_decode(active.clock_data,
+					     strlen(active.clock_data),
+					     &ring) == CLOCK_OK);
+		CHECK(ring.event.kind == CLOCK_EVENT_TIMER &&
+		      ring.event.id == 1);
+		reply = clock_request(fixture, launcher, "dismiss",
+				      "{\"op\":\"dismiss\",\"event_id\":1}",
+				      74);
+		CHECK(!reply.reason[0]);
+	}
+	expect_file(state_path, modes);
+	CHECK(!fplinux_session_is_locked(session));
+
+	/* A stale acknowledgement cannot commit a newly opened panel's Sleep. */
+	set_quick_settings_view(fixture, launcher, true);
+	struct fplinux_ui_session_message next =
+		request_manual_standby(fixture, launcher, 73);
+	CHECK(!fplinux_session_key(session, FPLINUX_KEY_OK, false,
+				   fixture->now_ms));
+	issue(fixture, launcher, &prepare);
+	expect_file(state_path, modes);
+	close_standby_panel(fixture, launcher, &next);
+	reply = wait_message(fixture, launcher, FPLINUX_UI_SESSION_STANDBY,
+			     NULL);
+	CHECK(reply.serial == 73);
+	expect_file(state_path, "standby\nfreeze\n");
+}
+
+static void test_standby_launcher_restart(struct fixture *fixture,
+					  const char *state_path,
+					  const char *modes)
+{
+	struct fplinux_session *session = fixture->session;
+	struct peer *launcher = start_launcher(fixture);
+	struct command crash = { .type = COMMAND_CRASH };
+	struct fplinux_ui_session_message prepare, reply;
+
+	set_quick_settings_view(fixture, launcher, true);
+	request_manual_standby(fixture, launcher, 72);
+	CHECK(!fplinux_session_key(session, FPLINUX_KEY_OK, false,
+				   fixture->now_ms));
+	send_command(launcher->fd, &crash);
+	wait_reaped(fixture, launcher->pid);
+	launcher = wait_peer(fixture, TEST_LAUNCHER);
+	authenticate(fixture, launcher, NULL);
+	send_type(fixture, launcher, FPLINUX_UI_SESSION_READY);
+	fplinux_session_frame(session, launcher->pid);
+	standby_visible_frame(fixture, launcher, false, 12);
+	expect_file(state_path, modes);
+	CHECK(!take_message(launcher, FPLINUX_UI_SESSION_ERROR, NULL, &reply));
+	CHECK(!take_message(launcher, FPLINUX_UI_SESSION_STANDBY, NULL,
+			    &reply));
+
+	/* A restarted Launcher may begin its serial sequence again. */
+	set_quick_settings_view(fixture, launcher, true);
+	prepare = request_manual_standby(fixture, launcher, 72);
+	CHECK(!fplinux_session_key(session, FPLINUX_KEY_OK, false,
+				   fixture->now_ms));
+	close_standby_panel(fixture, launcher, &prepare);
+	reply = wait_message(fixture, launcher, FPLINUX_UI_SESSION_STANDBY,
+			     NULL);
+	CHECK(reply.serial == 72);
+	expect_file(state_path, "standby\nfreeze\n");
+}
+
+static void expect_automatic_standby_blocked(struct fixture *fixture,
+					     const char *state,
+					     const char *available)
+{
+	fixture->now_ms += 60000;
+	pump(fixture, 20);
+	expect_file(state, available);
+}
+
+static void test_automatic_standby(struct fixture *fixture, const char *state,
+				   const char *available,
+				   enum fplinux_ui_autosleep_mode initial_mode,
+				   enum fplinux_ui_autosleep_mode mode)
+{
+	struct peer *launcher = start_launcher(fixture);
+	struct peer *settings = show_app(fixture, launcher, TEST_SETTINGS);
+	struct fplinux_ui_session_message message = {
+		.type = FPLINUX_UI_SESSION_FILE_JOB,
+		.enabled = true,
+	};
+	uint64_t deadline;
+	char observed[9] = { 0 };
+	const char *command = mode == FPLINUX_UI_AUTOSLEEP_NORMAL ? "freeze\n" :
+								    "standby\n";
+	unsigned int modes = 1U << FPLINUX_UI_AUTOSLEEP_DEEP;
+
+	if (mode != FPLINUX_UI_AUTOSLEEP_DEEP)
+		modes |= 1U << FPLINUX_UI_AUTOSLEEP_NORMAL;
+	expect_autosleep_setting(fixture, settings, modes, initial_mode);
+	if (mode != initial_mode) {
+		send_setting(fixture, settings,
+			     (struct fplinux_ui_setting){
+				     .kind = FPLINUX_UI_SETTING_AUTOSLEEP,
+				     .operation = FPLINUX_UI_SETTING_SET,
+				     .value.autosleep = mode,
+			     });
+		CHECK(wait_setting(fixture, settings, FPLINUX_UI_SESSION_SETTING,
+				   FPLINUX_UI_SETTING_AUTOSLEEP)
+			      .setting.value.autosleep == mode);
+	}
+	return_home(fixture, launcher);
+	if (mode == FPLINUX_UI_AUTOSLEEP_OFF) {
+		expect_automatic_standby_blocked(fixture, state, available);
+		return;
+	}
+	write_file(fixture->usb_carrier, "1\n");
+	write_file(fixture->usb_suspended, "1\n");
+	write_file(fixture->charger_online, "unknown\n");
+	expect_automatic_standby_blocked(fixture, state, available);
+	CHECK(fplinux_session_is_locked(fixture->session));
+
+	write_file(fixture->charger_online, "1\n");
+	expect_automatic_standby_blocked(fixture, state, available);
+	expect_automatic_standby_blocked(fixture, state, available);
+
+	write_file(fixture->charger_online, "0\n");
+	write_file(fixture->usb_suspended, "0\n");
+	/* The charger transition wakes the display before it idles again. */
+	expect_automatic_standby_blocked(fixture, state, available);
+	expect_automatic_standby_blocked(fixture, state, available);
+	CHECK(unlink(fixture->usb_suspended) == 0);
+	expect_automatic_standby_blocked(fixture, state, available);
+	write_file(fixture->usb_suspended, "1invalid\n");
+	expect_automatic_standby_blocked(fixture, state, available);
+
+	issue(fixture, settings, &message);
+	write_file(fixture->usb_suspended, "1\n");
+	expect_automatic_standby_blocked(fixture, state, available);
+	write_file(fixture->audio_capture_status, "state: RUNNING\n");
+	message.enabled = false;
+	issue(fixture, settings, &message);
+	expect_automatic_standby_blocked(fixture, state, available);
+	write_file(fixture->audio_capture_status, "closed\n");
+	deadline = real_ms() + 2000;
+	do {
+		int fd;
+
+		pump(fixture, 2);
+		fd = open(state, O_RDONLY | O_CLOEXEC);
+		CHECK(fd >= 0);
+		CHECK(read(fd, observed, strlen(command)) >= 0);
+		CHECK(close(fd) == 0);
+	} while (strcmp(observed, command) && real_ms() < deadline);
+	CHECK(!strcmp(observed, command));
+	expect_file(fixture->wakeup_count, "12\n");
+}
+
 static void acknowledge_audio_with_next(struct fixture *fixture, bool hold_next)
 {
 	CHECK(fixture->held_audio_ack.type == FPLINUX_AUDIO_VOLUME_APPLIED &&
@@ -3772,7 +4284,7 @@ static void expect_saved_volume(struct fixture *fixture, const char *value)
 	char expected[256];
 
 	CHECK(snprintf(expected, sizeof(expected),
-		       "screen_off_seconds=30\nauto_lock_seconds=0\n"
+		       "screen_off_seconds=30\nauto_lock_seconds=0\nautosleep=off\n"
 		       "locale=en\ninput_locale=en\ntheme=light\n"
 		       "brightness=7\nvolume=%s\n",
 		       value) < (int)sizeof(expected));
@@ -4706,10 +5218,11 @@ static void test_volume_controls(struct fixture *fixture, const char *scenario)
 	}
 	CHECK(response.applied && response.setting.value.level == 0 &&
 	      response.storage_state == FPLINUX_STORAGE_DURABLE);
-	expect_file(fixture->settings,
-		    "screen_off_seconds=30\nauto_lock_seconds=0\n"
-		    "locale=en\ninput_locale=en\ntheme=light\n"
-		    "brightness=7\nvolume=0\n");
+	expect_file(
+		fixture->settings,
+		"screen_off_seconds=30\nauto_lock_seconds=0\nautosleep=off\n"
+		"locale=en\ninput_locale=en\ntheme=light\n"
+		"brightness=7\nvolume=0\n");
 	struct fplinux_session_settings loaded;
 
 	CHECK(fplinux_session_settings_load(&loaded, fixture->languages,
@@ -5574,7 +6087,7 @@ static void recover_settings_storage(void *context)
 		session->storage_state == FPLINUX_STORAGE_UNPUBLISHED ?
 			"screen_off_seconds=30\nauto_lock_seconds=off\n"
 			"locale=en\ninput_locale=en\ntheme=light\nbrightness=7\n" :
-			"screen_off_seconds=60\nauto_lock_seconds=off\n"
+			"screen_off_seconds=60\nauto_lock_seconds=off\nautosleep=off\n"
 			"locale=en\ninput_locale=en\ntheme=light\nbrightness=7\n");
 	sync_fails = false;
 	directory_sync_fails = false;
@@ -5610,9 +6123,10 @@ test_settings_preview_cancel_keeps_storage_retry(struct fixture *fixture,
 	CHECK(context.cancel_storage_state == context.storage_state);
 	CHECK(context.cancel_storage_error == EIO);
 	CHECK(sync_calls > context.sync_calls_after_failure);
-	expect_file(fixture->settings,
-		    "screen_off_seconds=60\nauto_lock_seconds=off\n"
-		    "locale=en\ninput_locale=en\ntheme=light\nbrightness=7\n");
+	expect_file(
+		fixture->settings,
+		"screen_off_seconds=60\nauto_lock_seconds=off\nautosleep=off\n"
+		"locale=en\ninput_locale=en\ntheme=light\nbrightness=7\n");
 }
 
 static void home_settings_session(void *context)
@@ -6391,8 +6905,6 @@ static void test_clock_realtime_alarm(struct fixture *fixture)
 	CHECK(!alarm_timer.it_value.tv_nsec);
 	CHECK(!alarm_timer.it_interval.tv_sec &&
 	      !alarm_timer.it_interval.tv_nsec);
-	CHECK(monotonic_timer.it_value.tv_sec == 10);
-	CHECK(!monotonic_timer.it_value.tv_nsec);
 	armed = alarm_arm_count;
 	pump(fixture, 4);
 	CHECK(alarm_arm_count == armed);
@@ -6445,6 +6957,23 @@ static void test_clock_realtime_alarm(struct fixture *fixture)
 			      NULL);
 	CHECK(!active.status_bar.alarm &&
 	      !active.clock_presentation.snooze_deadline_ms);
+
+	/* The shared dispatch timer can wake earlier for other session work. */
+	fixture->now_ms = 10950;
+	model = clock_snapshot(fixture, clocks, 7);
+	CHECK(model.active.kind == CLOCK_EVENT_NONE);
+	CHECK(!monotonic_timer.it_value.tv_sec);
+	CHECK(monotonic_timer.it_value.tv_nsec == 50000000);
+	struct pollfd countdown = {
+		.fd = monotonic_timer_fd,
+		.events = POLLIN,
+	};
+
+	CHECK(poll(&countdown, 1, 1000) == 1 && (countdown.revents & POLLIN));
+	fixture->now_ms = 11000;
+	active = clock_active(fixture, launcher, CLOCK_EVENT_TIMER, &ring);
+	CHECK(ring.event.due_monotonic_ms == 11000);
+	CHECK(!active.clock_presentation.timer_deadline_ms);
 	int descriptor = alarm_timer_fd;
 
 	fplinux_session_destroy(fixture->session);
@@ -6912,10 +7441,11 @@ static void test_volume_classes(struct fixture *fixture)
 				FPLINUX_UI_SETTING_ALARM_VOLUME);
 	CHECK(response.applied &&
 	      response.storage_state == FPLINUX_STORAGE_DURABLE);
-	expect_file(fixture->settings,
-		    "screen_off_seconds=30\nauto_lock_seconds=0\n"
-		    "locale=en\ninput_locale=en\ntheme=light\nbrightness=7\n"
-		    "volume=0\nalarm_volume=0\n");
+	expect_file(
+		fixture->settings,
+		"screen_off_seconds=30\nauto_lock_seconds=0\nautosleep=off\n"
+		"locale=en\ninput_locale=en\ntheme=light\nbrightness=7\n"
+		"volume=0\nalarm_volume=0\n");
 }
 
 static void test_volume_ringing_keys(struct fixture *fixture)
@@ -7095,8 +7625,8 @@ static void test_output_controls(struct fixture *fixture, bool headphones,
 		expect_file(
 			fixture->settings,
 			headphones ?
-				"screen_off_seconds=30\nauto_lock_seconds=0\nlocale=en\ninput_locale=en\ntheme=light\naudio_output=HEADPHONES\nbrightness=7\n" :
-				"screen_off_seconds=30\nauto_lock_seconds=0\nlocale=en\ninput_locale=en\ntheme=light\naudio_output=SPEAKER\nbrightness=7\n");
+				"screen_off_seconds=30\nauto_lock_seconds=0\nautosleep=off\nlocale=en\ninput_locale=en\ntheme=light\naudio_output=HEADPHONES\nbrightness=7\n" :
+				"screen_off_seconds=30\nauto_lock_seconds=0\nautosleep=off\nlocale=en\ninput_locale=en\ntheme=light\naudio_output=SPEAKER\nbrightness=7\n");
 	}
 }
 
@@ -8452,6 +8982,7 @@ int main(int argc, char **argv)
 			  !strncmp(argv[1], "settings-preview-cancel-", 24) ||
 			  !strncmp(argv[1], "task-view-", 10) ||
 			  !strncmp(argv[1], "wake-", 5) ||
+			  !strncmp(argv[1], "standby-", 8) ||
 			  (!strncmp(argv[1], "levels-", 7) &&
 			   strcmp(argv[1], "levels-unavailable"));
 	unsigned int keypad_max = 0;
@@ -8459,6 +8990,48 @@ int main(int argc, char **argv)
 	int height = argc == 7 ? atoi(argv[4]) : 320;
 	struct fixture *fixture;
 	char signal_path[PATH_MAX];
+	char power_state[PATH_MAX];
+	const char *standby_states = NULL;
+	bool autosleep = !strncmp(argv[1], "automatic-standby", 17);
+	enum fplinux_ui_autosleep_mode initial_autosleep_mode =
+		FPLINUX_UI_AUTOSLEEP_OFF;
+	enum fplinux_ui_autosleep_mode autosleep_mode =
+		FPLINUX_UI_AUTOSLEEP_DEEP;
+	bool standby_supported =
+		!strncmp(argv[1], "standby-quick-settings", 22) ||
+		!strncmp(argv[1], "standby-cancel-", 15) ||
+		!strcmp(argv[1], "standby-launcher-restart") ||
+		!strcmp(argv[1], "standby-wake-clock");
+
+	if (autosleep) {
+		if (!strcmp(argv[1], "automatic-standby-normal-default")) {
+			autosleep_mode = FPLINUX_UI_AUTOSLEEP_NORMAL;
+			initial_autosleep_mode = FPLINUX_UI_AUTOSLEEP_NORMAL;
+		} else if (!strcmp(argv[1], "automatic-standby-normal")) {
+			autosleep_mode = FPLINUX_UI_AUTOSLEEP_NORMAL;
+			initial_autosleep_mode = FPLINUX_UI_AUTOSLEEP_DEEP;
+			CHECK(setenv("FPLINUX_TEST_AUTOSLEEP_SETTING",
+				     "autosleep=deep\n", 1) == 0);
+		} else if (!strcmp(argv[1], "automatic-standby-off")) {
+			autosleep_mode = FPLINUX_UI_AUTOSLEEP_OFF;
+			CHECK(setenv("FPLINUX_TEST_AUTOSLEEP_SETTING",
+				     "autosleep=off\n", 1) == 0);
+		}
+		standby_states = autosleep_mode == FPLINUX_UI_AUTOSLEEP_DEEP ?
+					 "standby" :
+					 "standby\tfreeze";
+		CHECK(setenv("FPLINUX_TEST_AUTOSLEEP", "1", 1) == 0);
+	} else if (standby_supported) {
+		standby_states = "standby\tfreeze\n";
+	} else if (!strcmp(argv[1], "standby-unsupported")) {
+		standby_states = "freeze not-standby\n";
+		CHECK(setenv("FPLINUX_TEST_AUTOSLEEP_SETTING",
+			     "autosleep=normal\n", 1) == 0);
+	}
+	if (standby_states) {
+		path_join(power_state, argv[2], "power-state");
+		write_file(power_state, standby_states);
+	}
 
 	if (!strcmp(argv[1], "clock-reset-rtc"))
 		current_time = 0;
@@ -8479,7 +9052,7 @@ int main(int argc, char **argv)
 	fixture = create_fixture(
 		argv[2], width, height, brightness, keypad_max,
 		!strncmp(argv[1], "task-localized-", 15) ? "ru" : "en",
-		!strncmp(argv[1], "battery-notice-", 15) ||
+		autosleep || !strncmp(argv[1], "battery-notice-", 15) ||
 				!strcmp(argv[1], "light-effect-battery") ||
 				!strcmp(argv[1], "levels-battery-priority") ?
 			80 :
@@ -8489,7 +9062,8 @@ int main(int argc, char **argv)
 			(!strncmp(argv[1], "levels-", 7) &&
 			 strcmp(argv[1], "levels-unavailable")) ||
 			(!strncmp(argv[1], "volume-", 7) &&
-			 strcmp(argv[1], "volume-keys-unavailable")));
+			 strcmp(argv[1], "volume-keys-unavailable")),
+		standby_states ? power_state : NULL);
 
 	if (!strcmp(argv[1], "light-effect-policy"))
 		test_light_effect_policy(fixture);
@@ -8805,6 +9379,23 @@ int main(int argc, char **argv)
 		test_quick_settings_authority(fixture);
 	else if (!strncmp(argv[1], "quick-settings-", 15))
 		test_quick_settings_preview_ends(fixture, argv[1] + 15);
+	else if (autosleep)
+		test_automatic_standby(fixture, power_state, standby_states,
+				       initial_autosleep_mode, autosleep_mode);
+	else if (!strcmp(argv[1], "standby-unsupported"))
+		test_standby_unsupported(fixture, power_state, standby_states);
+	else if (!strcmp(argv[1], "standby-wake-clock"))
+		test_standby_wakes_for_clock(fixture, power_state);
+	else if (!strcmp(argv[1], "standby-launcher-restart"))
+		test_standby_launcher_restart(fixture, power_state,
+					      standby_states);
+	else if (!strncmp(argv[1], "standby-cancel-", 15))
+		test_standby_wait_cancel(fixture, power_state, standby_states,
+					 argv[1] + 15);
+	else if (standby_supported)
+		test_quick_settings_standby(
+			fixture, power_state, standby_states,
+			!strcmp(argv[1], "standby-quick-settings-held-ok"));
 	else if (brightness)
 		test_brightness_restore(fixture,
 					!strcmp(argv[1], "brightness-crash"));

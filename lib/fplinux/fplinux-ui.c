@@ -287,6 +287,7 @@ struct fplinux_ui {
 	bool audio;
 	bool background_audio;
 	bool vibration;
+	bool standby;
 	unsigned int light_effects;
 	uint32_t light_effect_serial;
 	struct fplinux_audio_client *audio_client;
@@ -860,8 +861,12 @@ static bool receive_session(struct fplinux_ui *ui)
 		    message.type == FPLINUX_UI_SESSION_OPEN_FILE ||
 		    message.type == FPLINUX_UI_SESSION_DOCUMENT_CHOICE ||
 		    message.type == FPLINUX_UI_SESSION_STORAGE_REQUEST ||
+		    message.type == FPLINUX_UI_SESSION_FILE_JOB ||
 		    message.type == FPLINUX_UI_SESSION_ACTIVATION_ACK ||
-		    message.type == FPLINUX_UI_SESSION_CLOSE_REPLY) {
+		    message.type == FPLINUX_UI_SESSION_CLOSE_REPLY ||
+		    ((message.type == FPLINUX_UI_SESSION_STANDBY ||
+		      message.type == FPLINUX_UI_SESSION_STANDBY_PREPARE) &&
+		     ui->config_mode != FPLINUX_UI_SESSION_LAUNCHER)) {
 			if (message.has_frame)
 				close(message.frame_fd);
 			errno = EPROTO;
@@ -905,6 +910,7 @@ static bool receive_session(struct fplinux_ui *ui)
 			/* Session may revoke a background grant for a retained app. */
 			ui->audio = message.audio;
 			ui->background_audio = message.background_audio;
+			ui->standby = message.standby;
 			ui->light_effects = message.light_effects;
 		}
 		if (message.type == FPLINUX_UI_SESSION_PREPARE_CLOSE) {
@@ -1045,7 +1051,12 @@ static bool receive_session(struct fplinux_ui *ui)
 		if (message.serial &&
 		    (message.type == FPLINUX_UI_SESSION_SETTING ||
 		     (message.type == FPLINUX_UI_SESSION_ERROR &&
-		      strcmp(message.name, "light_effect"))))
+		      strcmp(message.name, "light_effect") &&
+		      strcmp(message.reason, FPLINUX_UI_STANDBY_BUSY) &&
+		      strcmp(message.reason, FPLINUX_UI_STANDBY_STORAGE_BUSY) &&
+		      strcmp(message.reason, FPLINUX_UI_STANDBY_CLOCK_BUSY) &&
+		      strcmp(message.reason, FPLINUX_UI_STANDBY_CAPTURE_BUSY) &&
+		      strcmp(message.reason, FPLINUX_UI_STANDBY_FAILED))))
 			queue_frame_ack(ui, FPLINUX_UI_SESSION_REDRAW_ACK,
 					message.serial);
 		/* The event callback borrows an attached scene for this call. */
@@ -1895,6 +1906,7 @@ static int wait_config(struct fplinux_ui *ui)
 			ui->audio = config.audio;
 			ui->background_audio = config.background_audio;
 			ui->vibration = config.vibration;
+			ui->standby = config.standby;
 			ui->light_effects = config.light_effects;
 			ui->requested_mode = config.mode;
 			ui->fullscreen = config.mode ==
@@ -2786,6 +2798,21 @@ const void *fplinux_ui_glyph(struct fplinux_ui *ui, const char *name,
 	return glyph->image;
 }
 
+bool fplinux_ui_standby_available(const struct fplinux_ui *ui)
+{
+	return ui->config_mode == FPLINUX_UI_SESSION_LAUNCHER && ui->standby;
+}
+
+bool fplinux_ui_file_job_active(struct fplinux_ui *ui, bool active)
+{
+	const struct fplinux_ui_session_message message = {
+		.type = FPLINUX_UI_SESSION_FILE_JOB,
+		.enabled = active,
+	};
+
+	return fplinux_ui_session_send(ui->session_fd, &message);
+}
+
 bool fplinux_ui_send(struct fplinux_ui *ui,
 		     const struct fplinux_ui_session_message *message)
 {
@@ -2794,6 +2821,7 @@ bool fplinux_ui_send(struct fplinux_ui *ui,
 	    message->type == FPLINUX_UI_SESSION_ACTIVATION_ACK ||
 	    message->type == FPLINUX_UI_SESSION_PREPARE_CLOSE ||
 	    message->type == FPLINUX_UI_SESSION_STORAGE_REQUEST ||
+	    message->type == FPLINUX_UI_SESSION_FILE_JOB ||
 	    message->type == FPLINUX_UI_SESSION_STORAGE_RESULT ||
 	    message->type == FPLINUX_UI_SESSION_SYSTEM_LEVELS ||
 	    message->type == FPLINUX_UI_SESSION_WIFI_STATE ||
@@ -2804,6 +2832,12 @@ bool fplinux_ui_send(struct fplinux_ui *ui,
 	    (message->type >= FPLINUX_UI_SESSION_OPEN_FILE &&
 	     message->type <= FPLINUX_UI_SESSION_DOCUMENT_RESULT)) {
 		errno = EINVAL;
+		return false;
+	}
+	if ((message->type == FPLINUX_UI_SESSION_STANDBY ||
+	     message->type == FPLINUX_UI_SESSION_STANDBY_PREPARE) &&
+	    !fplinux_ui_standby_available(ui)) {
+		errno = ENOTSUP;
 		return false;
 	}
 	if (message->type == FPLINUX_UI_SESSION_ACTIVE_ACK) {

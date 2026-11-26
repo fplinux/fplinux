@@ -79,6 +79,7 @@ enum display_row {
 	DISPLAY_SCREEN_OFF,
 	DISPLAY_AUTO_LOCK,
 	DISPLAY_THEME,
+	DISPLAY_AUTOSLEEP,
 };
 
 enum time_language_row {
@@ -157,6 +158,12 @@ static const struct choice theme_choice = {
 	theme_labels, ARRAY_SIZE(theme_values),
 };
 
+static const char *const autosleep_labels[] = {
+	[FPLINUX_UI_AUTOSLEEP_OFF] = N_("Off"),
+	[FPLINUX_UI_AUTOSLEEP_NORMAL] = N_("Normal"),
+	[FPLINUX_UI_AUTOSLEEP_DEEP] = N_("Deep (experimental)"),
+};
+
 enum notice {
 	NOTICE_UNAVAILABLE,
 	NOTICE_NOT_SAVED,
@@ -222,6 +229,13 @@ struct settings_app {
 	bool output_known;
 	size_t screen_off;
 	size_t auto_lock;
+	struct choice autosleep_choice;
+	int autosleep_values[ARRAY_SIZE(autosleep_labels)];
+	const char *autosleep_options[ARRAY_SIZE(autosleep_labels)];
+	unsigned int autosleep_modes;
+	enum fplinux_ui_autosleep_mode autosleep;
+	bool autosleep_known;
+	bool autosleep_row;
 
 	/* The open choice list; a NULL choice is a language list. */
 	const struct choice *choice;
@@ -429,6 +443,14 @@ static enum fplinux_ui_theme_kind theme_kind(const struct settings_app *app)
 	return fplinux_ui_theme(app->ui)->kind;
 }
 
+static size_t option_index(const struct choice *choice, int value)
+{
+	for (size_t i = 0; i < choice->count; ++i)
+		if (choice->values[i] == value)
+			return i;
+	return choice->count;
+}
+
 /* The value a choice list marks: the index of the manager's value. */
 static size_t choice_current(const struct settings_app *app,
 			     const struct choice *choice)
@@ -439,6 +461,10 @@ static size_t choice_current(const struct settings_app *app,
 		return app->auto_lock;
 	if (choice == &app->output_choice)
 		return app->output;
+	if (choice == &app->autosleep_choice)
+		return app->autosleep_known ?
+			       option_index(choice, app->autosleep) :
+			       choice->count;
 	return (size_t)theme_kind(app);
 }
 
@@ -451,15 +477,9 @@ static union fplinux_ui_setting_value choice_value(const struct choice *choice,
 		return (union fplinux_ui_setting_value){ .route = option };
 	if (choice->setting == FPLINUX_UI_SETTING_THEME)
 		return (union fplinux_ui_setting_value){ .theme = option };
+	if (choice->setting == FPLINUX_UI_SETTING_AUTOSLEEP)
+		return (union fplinux_ui_setting_value){ .autosleep = option };
 	return (union fplinux_ui_setting_value){ .seconds = option };
-}
-
-static size_t option_index(const struct choice *choice, int value)
-{
-	for (size_t i = 0; i < choice->count; ++i)
-		if (choice->values[i] == value)
-			return i;
-	return choice->count;
 }
 
 /* A system glyph at the left of a row; rows go without when it is missing. */
@@ -1252,6 +1272,7 @@ static void open_date_time(struct settings_app *app)
 
 static void show_display(struct settings_app *app)
 {
+	const struct choice *autosleep = &app->autosleep_choice;
 	const char *brightness = "";
 	char level[8];
 
@@ -1273,6 +1294,58 @@ static void show_display(struct settings_app *app)
 			    choice_label(&auto_lock_choice, app->auto_lock));
 	fplinux_ui_list_set(app->display, DISPLAY_THEME, _(theme_choice.title),
 			    choice_label(&theme_choice, theme_kind(app)));
+	if (!autosleep->count) {
+		if (app->autosleep_row)
+			fplinux_ui_list_delete(app->display, DISPLAY_AUTOSLEEP);
+		app->autosleep_row = false;
+		return;
+	}
+	if (!app->autosleep_row) {
+		if (fplinux_ui_list_append(app->display, _(autosleep->title),
+					   NULL) == SIZE_MAX)
+			return;
+		set_glyph(app, app->display, DISPLAY_AUTOSLEEP, "moon");
+		app->autosleep_row = true;
+	}
+	fplinux_ui_list_set(
+		app->display, DISPLAY_AUTOSLEEP, _(autosleep->title),
+		choice_label(autosleep, choice_current(app, autosleep)));
+}
+
+static void update_autosleep_modes(struct settings_app *app, unsigned int modes)
+{
+	struct choice *choice = &app->autosleep_choice;
+	struct fplinux_ui_screen *list =
+		app->choice == choice ? app->choice_list : NULL;
+	size_t current;
+
+	if (app->autosleep_modes == modes)
+		return;
+	app->autosleep_modes = modes;
+	*choice = (struct choice){
+		.title = N_("Automatic sleep"),
+		.setting = FPLINUX_UI_SETTING_AUTOSLEEP,
+		.values = app->autosleep_values,
+		.labels = app->autosleep_options,
+	};
+	for (size_t mode = 0; modes && mode < ARRAY_SIZE(autosleep_labels);
+	     ++mode) {
+		if (mode != FPLINUX_UI_AUTOSLEEP_OFF && !(modes & (1U << mode)))
+			continue;
+		app->autosleep_values[choice->count] = mode;
+		app->autosleep_options[choice->count++] =
+			autosleep_labels[mode];
+	}
+	show_display(app);
+	if (!list)
+		return;
+	fplinux_ui_list_delete_all(list);
+	for (size_t i = 0; i < choice->count; ++i)
+		append_choice_row(app, list, choice, i);
+	current = choice_current(app, choice);
+	if (current < choice->count)
+		fplinux_ui_list_set_focused(list, current);
+	show_choice_state(app);
 }
 
 static void display_command(struct fplinux_ui *ui,
@@ -1303,6 +1376,12 @@ static void display_command(struct fplinux_ui *ui,
 	case DISPLAY_THEME:
 		open_choice(app, &theme_choice, (size_t)theme_kind(app));
 		break;
+	case DISPLAY_AUTOSLEEP:
+		if (app->autosleep_known && app->autosleep_choice.count)
+			open_choice(app, &app->autosleep_choice,
+				    choice_current(app,
+						   &app->autosleep_choice));
+		break;
 	}
 }
 
@@ -1325,6 +1404,7 @@ static void open_display(struct settings_app *app, size_t focus)
 	set_glyph(app, list, DISPLAY_THEME, "theme");
 	fplinux_ui_list_set_focused(list, focus);
 	app->display = list;
+	app->autosleep_row = false;
 	show_display(app);
 	fplinux_ui_push(app->ui, list);
 }
@@ -2122,6 +2202,16 @@ static void apply_setting(struct settings_app *app,
 		app->auto_lock =
 			option_index(&auto_lock_choice, setting->value.seconds);
 		break;
+	case FPLINUX_UI_SETTING_AUTOSLEEP:
+		app->autosleep = setting->value.autosleep;
+		app->autosleep_known = true;
+		show_display(app);
+		if (app->choice == &app->autosleep_choice)
+			show_choice_state(app);
+		return;
+	case FPLINUX_UI_SETTING_AUTOSLEEP_MODES:
+		update_autosleep_modes(app, setting->value.autosleep_modes);
+		return;
 	case FPLINUX_UI_SETTING_LOCALE:
 		/* The runtime has taken the new language from this reply. */
 		if (strcmp(app->locale, fplinux_ui_locale(app->ui)) ||
@@ -2179,6 +2269,8 @@ static const char *setting_title(enum fplinux_ui_setting_kind kind)
 		return _("Screen timeout");
 	case FPLINUX_UI_SETTING_AUTO_LOCK:
 		return _("Auto-lock");
+	case FPLINUX_UI_SETTING_AUTOSLEEP:
+		return _("Automatic sleep");
 	case FPLINUX_UI_SETTING_LOCALE:
 		return _("Language");
 	case FPLINUX_UI_SETTING_INPUT_LOCALE:
@@ -2293,6 +2385,11 @@ static void show_error(struct settings_app *app,
 		} else if (kind == FPLINUX_UI_SETTING_AUDIO_OUTPUTS ||
 			   kind == FPLINUX_UI_SETTING_AUDIO_OUTPUT) {
 			update_output_routes(app, 0);
+		} else if (kind == FPLINUX_UI_SETTING_AUTOSLEEP_MODES) {
+			update_autosleep_modes(app, 0);
+		} else if (kind == FPLINUX_UI_SETTING_AUTOSLEEP) {
+			app->autosleep_known = false;
+			show_display(app);
 		}
 		return;
 	}
@@ -2319,6 +2416,7 @@ static void show_error(struct settings_app *app,
 	show_notice(app);
 	if (!message->applied && (kind == FPLINUX_UI_SETTING_SCREEN_OFF ||
 				  kind == FPLINUX_UI_SETTING_AUTO_LOCK ||
+				  kind == FPLINUX_UI_SETTING_AUTOSLEEP ||
 				  kind == FPLINUX_UI_SETTING_LOCALE ||
 				  kind == FPLINUX_UI_SETTING_INPUT_LOCALE ||
 				  kind == FPLINUX_UI_SETTING_THEME ||
@@ -2580,6 +2678,8 @@ int main(int argc, char **argv)
 	/* Levels arrive in SYSTEM_LEVELS; CONFIG supplied language and theme. */
 	query_setting(&app, FPLINUX_UI_SETTING_SCREEN_OFF);
 	query_setting(&app, FPLINUX_UI_SETTING_AUTO_LOCK);
+	query_setting(&app, FPLINUX_UI_SETTING_AUTOSLEEP);
+	query_setting(&app, FPLINUX_UI_SETTING_AUTOSLEEP_MODES);
 	query_setting(&app, FPLINUX_UI_SETTING_INPUT_LOCALE);
 	result = fplinux_ui_run(app.ui);
 	lv_timer_delete(app.clock_timer);

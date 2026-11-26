@@ -47,6 +47,7 @@ def files_core(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 str(ROOT / "lib/fplinux/fplinux-utf8.c"),
                 "-Wl,--wrap=fclose",
                 "-Wl,--wrap=fsync",
+                "-Wl,--wrap=pthread_create",
                 "-Wl,--wrap=readdir",
                 "-Wl,--wrap=unlinkat",
                 "-Wl,--wrap=write",
@@ -81,6 +82,22 @@ def invoke(executable: Path, scenario: str, *arguments: Path | int) -> None:
 @pytest.mark.parametrize("scenario", ["listing", "cancel_listing", "worker", "name", "search"])
 def test_listing_worker_names_and_filter(files_core: Path, directory: Path, scenario: str) -> None:
     invoke(files_core, scenario, directory)
+
+
+def test_worker_reports_activity_through_copy_sync_failure_and_retry(
+    files_core: Path, directory: Path
+) -> None:
+    destination = directory / "destination"
+    invoke(files_core, "writing_worker", directory / "source", destination)
+    assert destination.read_bytes() == CONTENTS
+
+
+def test_home_creation_reports_activity_and_worker_close_releases_it(
+    files_core: Path, tmp_path: Path
+) -> None:
+    home = tmp_path / "Files"
+    invoke(files_core, "creating_worker", home)
+    assert home.is_dir()
 
 
 def test_directory_limit_discards_the_partial_result(files_core: Path, tmp_path: Path) -> None:

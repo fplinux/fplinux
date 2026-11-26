@@ -1161,6 +1161,18 @@ int fplinux_session_storage_fd(const struct fplinux_session_storage *storage)
 	return storage ? storage->notification[0] : -1;
 }
 
+bool fplinux_session_storage_busy(struct fplinux_session_storage *storage)
+{
+	bool busy;
+
+	if (!storage)
+		return false;
+	pthread_mutex_lock(&storage->mutex);
+	busy = storage->pending;
+	pthread_mutex_unlock(&storage->mutex);
+	return busy;
+}
+
 int fplinux_session_storage_request(struct fplinux_session_storage *storage,
 				    enum fplinux_volume_operation operation,
 				    uint32_t volume_id, uint32_t request_id)

@@ -38,6 +38,7 @@ struct fplinux_session_bluetooth {
 	int worker_fd;
 	pid_t worker;
 	uint32_t last_id;
+	uint32_t active_offer;
 	bool automatic_receive;
 	bool worker_failed;
 };
@@ -239,6 +240,12 @@ int fplinux_session_bluetooth_fd(
 	return bluetooth != NULL ? bluetooth->fd : -1;
 }
 
+bool fplinux_session_bluetooth_busy(
+	const struct fplinux_session_bluetooth *bluetooth)
+{
+	return bluetooth && (bluetooth->active_offer || bluetooth->lease >= 0);
+}
+
 static bool receive_worker_event(struct fplinux_session_bluetooth *bluetooth,
 				 struct fplinux_session_bluetooth_event *event)
 {
@@ -253,6 +260,20 @@ static bool receive_worker_event(struct fplinux_session_bluetooth *bluetooth,
 	if (size == sizeof(*event)) {
 		if (event->state == FPLINUX_SESSION_BLUETOOTH_OFFER)
 			bluetooth->last_id = event->id;
+		switch (event->state) {
+		case FPLINUX_SESSION_BLUETOOTH_OFFER:
+		case FPLINUX_SESSION_BLUETOOTH_TRANSFERRING:
+			bluetooth->active_offer = event->id;
+			break;
+		case FPLINUX_SESSION_BLUETOOTH_COMPLETE:
+		case FPLINUX_SESSION_BLUETOOTH_FAILED:
+		case FPLINUX_SESSION_BLUETOOTH_CLEARED:
+			if (bluetooth->active_offer == event->id)
+				bluetooth->active_offer = 0;
+			break;
+		default:
+			break;
+		}
 		return true;
 	}
 	if (size < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
@@ -276,6 +297,7 @@ static bool finish_worker(struct fplinux_session_bluetooth *bluetooth,
 	close(bluetooth->worker_fd);
 	bluetooth->worker_fd = -1;
 	bluetooth->worker = 0;
+	bluetooth->active_offer = 0;
 	watch_listener(bluetooth, true);
 	start_if_wanted(bluetooth);
 	*event = (struct fplinux_session_bluetooth_event){

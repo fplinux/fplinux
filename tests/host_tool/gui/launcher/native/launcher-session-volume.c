@@ -182,7 +182,8 @@ static void press(struct fixture *fixture, unsigned int key)
 	fplinux_ui_frame_send_key(keyboard, key, false);
 }
 
-static void expect_settings(struct fixture *fixture, const char *volume)
+static void expect_settings(struct fixture *fixture, const char *volume,
+			     bool saved)
 {
 	char actual[256], expected[256];
 	FILE *file = fopen(fixture->settings, "r");
@@ -194,9 +195,10 @@ static void expect_settings(struct fixture *fixture, const char *volume)
 	actual[bytes] = '\0';
 	assert(snprintf(expected, sizeof(expected),
 			"screen_off_seconds=30\nauto_lock_seconds=off\n"
-			"locale=en\ninput_locale=en\ntheme=light\n"
+			"%slocale=en\ninput_locale=en\ntheme=light\n"
 			"brightness=7\nvolume=%s\n",
-			volume) < (int)sizeof(expected));
+			saved ? "autosleep=off\n" : "", volume) <
+	       (int)sizeof(expected));
 	if (strcmp(actual, expected))
 		fprintf(stderr, "Expected settings:\n%sActual settings:\n%s",
 			expected, actual);
@@ -328,18 +330,18 @@ int main(int argc, char **argv)
 		wait_label(&fixture, "Back", true);
 		assert(fixture.audio_count == 3);
 		assert(fixture.audio_levels[2] == 6);
-		expect_settings(&fixture, "6");
+		expect_settings(&fixture, "6", true);
 	} else {
 		wait_label(&fixture, "← 7 →", true);
 		assert(fixture.audio_count == 4);
 		assert(fixture.audio_levels[3] == 7);
 		wait_label(&fixture, "Cancel", true);
-		expect_settings(&fixture, "8");
+		expect_settings(&fixture, "8", false);
 		press(&fixture, KEY_F14);
 		wait_label(&fixture, "Back", true);
 		wait_label(&fixture, "← 8 →", true);
 		assert(fixture.audio_levels[fixture.audio_count - 1] == 8);
-		expect_settings(&fixture, "8");
+		expect_settings(&fixture, "8", false);
 	}
 	fplinux_session_destroy(fixture.session);
 	close(fixture.audio_control);

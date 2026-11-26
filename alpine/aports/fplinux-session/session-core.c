@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -48,6 +49,7 @@
 #define FPLINUX_SESSION_LAUNCHER FPLINUX_DESKTOP_LAUNCHER_ID
 #define FPLINUX_SESSION_SETTINGS "org.fplinux.settings"
 #define FPLINUX_SESSION_FILES "org.fplinux.files"
+#define FPLINUX_SESSION_TERMINAL "org.fplinux.terminal"
 #define FPLINUX_SESSION_CLOCK "org.fplinux.clock"
 #define FPLINUX_SESSION_PROGRESS_MS 200U
 #define FPLINUX_SESSION_PROCESS_TICK_MS 100U
@@ -66,6 +68,16 @@
 #define FPLINUX_SESSION_WIFI_NOTICE_MS 3000U
 #define FPLINUX_SESSION_WIFI_RESTORE_ATTEMPTS 3U
 #define FPLINUX_SESSION_WIFI_RESTORE_RETRY_MS 2000U
+#define FPLINUX_SESSION_STANDBY_PREPARE_MS 2000U
+#define FPLINUX_SESSION_STANDBY_RESUME_MS 150U
+#define FPLINUX_SESSION_AUTOSLEEP_IDLE_MS 8000U
+#define FPLINUX_SESSION_AUTOSLEEP_RETRY_MS 30000U
+#define FPLINUX_SESSION_WAKEUP_COUNT_MS 1000U
+
+static void cancel_manual_standby(struct fplinux_session *session,
+				  const char *reason);
+static bool power_key_wakeups(const struct fplinux_session *session,
+			      unsigned long *count);
 
 static uint64_t system_ms(void)
 {
@@ -1173,6 +1185,8 @@ static void send_config(struct fplinux_session *session,
 				    process->background_audio,
 		.vibration = session->has_vibrator &&
 			     process != &session->launcher,
+		.standby = session->standby_available &&
+			   process == &session->launcher,
 		.light_effects = configured_light_effects(session, process),
 	};
 
@@ -1842,13 +1856,14 @@ static void bluetooth_action(struct fplinux_session *session,
 	changed(session);
 }
 
-static void return_home(struct fplinux_session *session)
+void fplinux_session_home(struct fplinux_session *session)
 {
 	struct fplinux_ui_session_message message = {
 		.type = FPLINUX_UI_SESSION_HOME,
 	};
 	unsigned int i;
 
+	cancel_manual_standby(session, NULL);
 	if (session->document.handler_id[0] && !document_delivered(session))
 		document_result(session, FPLINUX_UI_DOCUMENT_CANCELLED, 0);
 	session->return_token = 0;
@@ -1869,11 +1884,6 @@ static void return_home(struct fplinux_session *session)
 	session->launcher_quick_settings_view = false;
 	leave_app(session, true);
 	send_active(session);
-}
-
-void fplinux_session_home(struct fplinux_session *session)
-{
-	return_home(session);
 }
 
 static bool return_to_document_origin(struct fplinux_session *session,
@@ -4040,6 +4050,24 @@ static void handle_setting(struct fplinux_session *session,
 		return;
 	}
 	switch (setting->kind) {
+	case FPLINUX_UI_SETTING_AUTOSLEEP_MODES:
+		fplinux_session_setting_reply(
+			session, process, setting->kind,
+			(union fplinux_ui_setting_value){
+				.autosleep_modes = session->autosleep_modes,
+			},
+			0, false);
+		return;
+	case FPLINUX_UI_SETTING_AUTOSLEEP:
+		if (set &&
+		    setting->value.autosleep != FPLINUX_UI_AUTOSLEEP_OFF &&
+		    !(session->autosleep_modes &
+		      (1U << setting->value.autosleep))) {
+			fplinux_session_setting_error(process, message,
+						      "unavailable");
+			return;
+		}
+		break;
 	case FPLINUX_UI_SETTING_AUDIO_OUTPUTS:
 	case FPLINUX_UI_SETTING_AUDIO_OUTPUT_ACTIVE:
 		query_outputs(session, process, message);
@@ -4104,6 +4132,11 @@ static void handle_setting(struct fplinux_session *session,
 		}
 		input_changed = strcmp(next.input_locale,
 				       session->settings.input_locale) != 0;
+		if (next.autosleep != session->settings.autosleep) {
+			fplinux_session_wakeup_cancel(
+				&session->autosleep_wakeup);
+			session->autosleep_retry_ms = 0;
+		}
 		session->settings = next;
 		if (locale_changed)
 			refresh_default_titles(session);
@@ -4250,6 +4283,232 @@ static bool handle_clock(struct fplinux_session *session,
 	return true;
 }
 
+static unsigned int system_sleep_modes(const char *path)
+{
+	char mode[32];
+	FILE *file;
+	unsigned int modes = 0;
+
+	if (!path || !(file = fopen(path, "re")))
+		return 0;
+	while (fscanf(file, "%31s", mode) == 1) {
+		if (!strcmp(mode, "freeze"))
+			modes |= 1U << FPLINUX_UI_AUTOSLEEP_NORMAL;
+		else if (!strcmp(mode, "standby"))
+			modes |= 1U << FPLINUX_UI_AUTOSLEEP_DEEP;
+	}
+	fclose(file);
+	return modes;
+}
+
+static int enter_system_standby(const struct fplinux_session *session,
+				enum fplinux_ui_autosleep_mode mode,
+				const char *count, size_t length,
+				const char **blocker)
+{
+	const char *command = mode == FPLINUX_UI_AUTOSLEEP_NORMAL ? "freeze\n" :
+								    "standby\n";
+	const char *lock_path = session->options.card_lock_path;
+	int lock = -1;
+	int error = 0;
+
+	if (lock_path) {
+		lock = open(lock_path, O_RDONLY | O_CREAT | O_CLOEXEC, 0600);
+		if (lock < 0)
+			return errno;
+		if (flock(lock, LOCK_EX | LOCK_NB) < 0) {
+			error = errno;
+			if (blocker && error == EWOULDBLOCK)
+				*blocker = FPLINUX_UI_STANDBY_STORAGE_BUSY;
+		}
+	}
+	if (!error && count) {
+		error = fplinux_session_write_power(
+			session->options.wakeup_count_path, count, length);
+		/* The kernel rejected a stale wakeup_count before entering sleep. */
+		if (error == EINVAL)
+			error = ECANCELED;
+	}
+	if (!error)
+		error = fplinux_session_write_power(
+			session->options.standby_path, command,
+			strlen(command));
+	if (lock >= 0)
+		close(lock);
+	return error;
+}
+
+static const char *pcm_blocker(const char *path, const char *busy_reason)
+{
+	char state[64];
+	FILE *status = path ? fopen(path, "re") : NULL;
+	const char *reason;
+
+	if (!status)
+		return path && errno != ENOENT ? FPLINUX_UI_STANDBY_FAILED :
+						 NULL;
+	/* ALSA reports "closed" when the substream has no owner. */
+	if (!fgets(state, sizeof(state), status))
+		reason = FPLINUX_UI_STANDBY_FAILED;
+	else if (!strcmp(state, "closed\n"))
+		reason = NULL;
+	else if (!strncmp(state, "state:", sizeof("state:") - 1))
+		reason = busy_reason;
+	else
+		reason = FPLINUX_UI_STANDBY_FAILED;
+	fclose(status);
+	return reason;
+}
+
+static bool file_jobs_busy(const struct fplinux_session *session)
+{
+	for (unsigned int i = 0; i < FPLINUX_UI_SESSION_TASK_MAX; ++i) {
+		const struct process *process = &session->tasks[i];
+
+		if (!is_running(process))
+			continue;
+		if (process->file_job_active ||
+		    (!strcmp(process->policy.app_id, FPLINUX_SESSION_FILES) &&
+		     (!process->file_job_known || process->control_fd < 0)))
+			return true;
+	}
+	return false;
+}
+
+static const char *standby_blocker(const struct fplinux_session *session)
+{
+	int64_t alarm = fplinux_session_clock_alarm_deadline(&session->clock);
+	const char *reason;
+
+	if (clock_due(session) || (alarm && (!session->alarm_wakes_system ||
+					     session->alarm_due_utc != alarm ||
+					     alarm <= wall_utc(session))))
+		return FPLINUX_UI_STANDBY_CLOCK_BUSY;
+	if (fplinux_session_storage_busy(session->storage) ||
+	    fplinux_session_bluetooth_busy(session->bluetooth) ||
+	    file_jobs_busy(session))
+		return FPLINUX_UI_STANDBY_STORAGE_BUSY;
+	if (fplinux_session_audio_playing(&session->audio) ||
+	    fplinux_session_bluetooth_power_link_active(
+		    session->bluetooth_power))
+		return FPLINUX_UI_STANDBY_BUSY;
+	reason = pcm_blocker(session->options.audio_capture_status_path,
+			     FPLINUX_UI_STANDBY_CAPTURE_BUSY);
+	return reason ? reason :
+			pcm_blocker(session->options.audio_playback_status_path,
+				    FPLINUX_UI_STANDBY_BUSY);
+}
+
+static bool standby_busy(const struct fplinux_session *session)
+{
+	return standby_blocker(session) != NULL;
+}
+
+static bool standby_home(const struct fplinux_session *session)
+{
+	const struct process *launcher = &session->launcher;
+
+	return session->startup_presented && is_running(launcher) &&
+	       launcher->control_fd >= 0 && launcher->policy.ready &&
+	       session->launcher_home_view && !session->launcher_tasks_view &&
+	       !app_in_foreground(session) && !session->app->policy.shown &&
+	       !launch_in_progress(session) && !clock_due(session) &&
+	       !notice_due(session) && !bluetooth_due(session);
+}
+
+static void standby_reply(const struct process *launcher, uint32_t serial,
+			  const char *reason)
+{
+	struct fplinux_ui_session_message response = {
+		.type = reason ? FPLINUX_UI_SESSION_ERROR :
+				 FPLINUX_UI_SESSION_STANDBY,
+		.serial = serial,
+	};
+
+	if (launcher->control_fd < 0)
+		return;
+	if (reason)
+		fplinux_session_copy_value(response.reason,
+					   sizeof(response.reason), reason);
+	fplinux_ui_session_send(launcher->control_fd, &response);
+}
+
+static void finish_manual_standby(struct fplinux_session *session,
+				  const char *reason)
+{
+	struct manual_standby *standby = &session->manual_standby;
+	uint32_t serial = standby->serial;
+	pid_t pid = standby->launcher_pid;
+
+	fplinux_session_wakeup_cancel(&standby->wakeup);
+	*standby = (struct manual_standby){ 0 };
+	if (session->launcher.policy.pid == pid)
+		standby_reply(&session->launcher, serial, reason);
+}
+
+static void cancel_manual_standby(struct fplinux_session *session,
+				  const char *reason)
+{
+	if (!session->manual_standby.serial)
+		return;
+	fplinux_session_power_cancel_standby(&session->power,
+					     fplinux_session_now_ms(session));
+	session->light_pending = true;
+	session->wake_submission = (struct wake_submission){ 0 };
+	update_visibility(session);
+	send_active(session);
+	finish_manual_standby(session, reason);
+}
+
+static void standby_request(struct fplinux_session *session,
+			    const struct fplinux_ui_session_message *request)
+{
+	struct process *launcher = &session->launcher;
+	struct manual_standby *standby = &session->manual_standby;
+	struct fplinux_ui_session_message prepare = {
+		.type = FPLINUX_UI_SESSION_STANDBY_PREPARE,
+		.serial = request->serial,
+	};
+	uint64_t now = fplinux_session_now_ms(session);
+	const char *reason;
+
+	if (standby->serial == request->serial)
+		return;
+	if (standby->serial || !standby_home(session) ||
+	    !fplinux_session_quick_settings_shown(session) ||
+	    !fplinux_session_power_is_visible(&session->power) ||
+	    session->light_pending || session->power.red_pressed) {
+		standby_reply(launcher, request->serial, NULL);
+		return;
+	}
+	reason = standby_blocker(session);
+	if (!session->standby_available)
+		reason = FPLINUX_UI_STANDBY_FAILED;
+	if (reason || !show_backlight(session, 0)) {
+		standby_reply(launcher, request->serial,
+			      reason ? reason : FPLINUX_UI_STANDBY_FAILED);
+		return;
+	}
+	*standby = (struct manual_standby){
+		.serial = request->serial,
+		.launcher_pid = launcher->policy.pid,
+		.deadline_ms = now + FPLINUX_SESSION_STANDBY_PREPARE_MS,
+	};
+	standby->power_key_count_known =
+		power_key_wakeups(session, &standby->power_key_wakeups);
+	session->standby_ok_held = fplinux_session_power_key_is_down(
+		&session->power, FPLINUX_KEY_OK);
+	fplinux_session_power_blank_for_standby(&session->power, now);
+	/* Even cancellation in this dispatch must wait for a new visible frame. */
+	session->lit_display = FPLINUX_UI_SESSION_DISPLAY_OFF;
+	update_visibility(session);
+	if ((session->options.wakeup_count_path &&
+	     fplinux_session_wakeup_start(
+		     &standby->wakeup, session->options.wakeup_count_path)) ||
+	    !fplinux_ui_session_send(launcher->control_fd, &prepare))
+		cancel_manual_standby(session, FPLINUX_UI_STANDBY_FAILED);
+}
+
 static bool receive_message(struct fplinux_session *session, struct peer *peer,
 			    const struct fplinux_ui_session_message *message)
 {
@@ -4269,6 +4528,19 @@ static bool receive_message(struct fplinux_session *session, struct peer *peer,
 		return true;
 	}
 	switch (message->type) {
+	case FPLINUX_UI_SESSION_STANDBY:
+		if (process != &session->launcher)
+			return false;
+		standby_request(session, message);
+		break;
+	case FPLINUX_UI_SESSION_STANDBY_PREPARE:
+		if (process != &session->launcher)
+			return false;
+		if (session->manual_standby.serial == message->serial &&
+		    session->manual_standby.launcher_pid == peer->pid &&
+		    session->launcher_quick_settings_view)
+			session->manual_standby.prepared = true;
+		break;
 	case FPLINUX_UI_SESSION_WIFI_REQUEST:
 		if (strcmp(process->policy.app_id, FPLINUX_SESSION_SETTINGS))
 			return false;
@@ -4289,6 +4561,13 @@ static bool receive_message(struct fplinux_session *session, struct peer *peer,
 		if (process == &session->launcher)
 			return false;
 		storage_request(session, process, message);
+		break;
+	case FPLINUX_UI_SESSION_FILE_JOB:
+		if (strcmp(process->policy.app_id, FPLINUX_SESSION_FILES) &&
+		    strcmp(process->policy.app_id, FPLINUX_SESSION_SETTINGS))
+			return false;
+		process->file_job_known = true;
+		process->file_job_active = message->enabled;
 		break;
 	case FPLINUX_UI_SESSION_OPEN_FILE:
 		if (process == &session->launcher)
@@ -4346,6 +4625,7 @@ static bool receive_message(struct fplinux_session *session, struct peer *peer,
 			return false;
 		/* Nothing starts behind the keyguard. */
 		if (!session->power.locked) {
+			cancel_manual_standby(session, NULL);
 			clear_tasks_return(session);
 			launch(session, message->app_id,
 			       FPLINUX_UI_SESSION_ACTIVATION_OPEN,
@@ -4358,6 +4638,8 @@ static bool receive_message(struct fplinux_session *session, struct peer *peer,
 		if (process != &session->launcher)
 			return false;
 		if (message->launcher_view == FPLINUX_UI_LAUNCHER_VIEW_TASKS) {
+			if (message->enabled)
+				cancel_manual_standby(session, NULL);
 			session->launcher_tasks_view = message->enabled;
 			break;
 		}
@@ -4365,6 +4647,9 @@ static bool receive_message(struct fplinux_session *session, struct peer *peer,
 		    FPLINUX_UI_LAUNCHER_VIEW_QUICK_SETTINGS) {
 			session->launcher_quick_settings_view =
 				message->enabled;
+			if (message->enabled ||
+			    !session->manual_standby.prepared)
+				cancel_manual_standby(session, NULL);
 			if (fplinux_session_quick_settings_shown(session))
 				send_system_levels(session, process);
 			break;
@@ -4375,8 +4660,10 @@ static bool receive_message(struct fplinux_session *session, struct peer *peer,
 		if (message->launcher_view == FPLINUX_UI_LAUNCHER_VIEW_HOME)
 			session->launcher_home_view = true;
 		else if (message->launcher_view ==
-			 FPLINUX_UI_LAUNCHER_VIEW_CATALOGUE)
+			 FPLINUX_UI_LAUNCHER_VIEW_CATALOGUE) {
+			cancel_manual_standby(session, NULL);
 			session->launcher_home_view = false;
+		}
 		if (message->launcher_catalogue ==
 		    FPLINUX_UI_LAUNCHER_CATALOGUE_GRID)
 			session->launcher_list = false;
@@ -5215,6 +5502,149 @@ static void arm_alarm(struct fplinux_session *session)
 	session->alarm_due_utc = due;
 }
 
+static bool manual_standby_valid(const struct fplinux_session *session)
+{
+	return standby_home(session) &&
+	       session->power.display == FPLINUX_UI_SESSION_DISPLAY_OFF &&
+	       session->launcher.policy.pid ==
+		       session->manual_standby.launcher_pid;
+}
+
+static bool autosleep_clock_busy(const struct clock_model *clock)
+{
+	if (clock->timer.state == CLOCK_TIMER_RUNNING ||
+	    clock->stopwatch.running)
+		return true;
+	for (size_t i = 0; i < clock->alarm_count; ++i)
+		if (clock->alarms[i].snoozed)
+			return true;
+	return false;
+}
+
+static bool power_key_wakeups(const struct fplinux_session *session,
+			      unsigned long *count)
+{
+	const char *path = session->options.power_key_wakeups_path;
+	FILE *file = path ? fopen(path, "re") : NULL;
+	bool valid;
+
+	if (!file)
+		return false;
+	valid = fscanf(file, "%lu", count) == 1;
+	fclose(file);
+	return valid;
+}
+
+static bool standby_resume_red(const struct fplinux_session *session)
+{
+	unsigned long count;
+
+	return session->standby_resume_manual ||
+	       (power_key_wakeups(session, &count) &&
+		count != session->standby_power_key_wakeups);
+}
+
+static void finish_standby_resume(struct fplinux_session *session, uint64_t now,
+				  uint64_t *earliest)
+{
+	if (!session->standby_resume_ms)
+		return;
+	if (now >= session->standby_resume_ms) {
+		/* EIC1 can wake the AP after the user has already released Red. */
+		if (session->power.display == FPLINUX_UI_SESSION_DISPLAY_OFF &&
+		    standby_resume_red(session))
+			fplinux_session_power_activity(&session->power, true,
+						       now);
+		session->standby_resume_ms = 0;
+	} else {
+		consider(earliest, session->standby_resume_ms);
+	}
+}
+
+static bool autosleep_ready(struct fplinux_session *session)
+{
+	const struct fplinux_session_power *power = &session->power;
+	struct fplinux_ui_ssh_state ssh;
+	struct fplinux_ui_wifi_state wifi;
+
+	if (!(session->autosleep_modes & (1U << session->settings.autosleep)) ||
+	    session->manual_standby.serial || session->standby_resume_ms ||
+	    !session->startup_presented || !session->launcher_home_view ||
+	    session->launcher.control_fd < 0 || session->launcher_tasks_view ||
+	    session->launcher_quick_settings_view ||
+	    app_in_foreground(session) || launch_in_progress(session) ||
+	    power->display != FPLINUX_UI_SESSION_DISPLAY_OFF ||
+	    power->red_pressed ||
+	    (!power->locked &&
+	     power->auto_lock_seconds != FPLINUX_SESSION_AUTO_LOCK_OFF) ||
+	    session->charger_online || standby_busy(session) ||
+	    autosleep_clock_busy(&session->clock.model) ||
+	    session->bluetooth_connect_request.pending ||
+	    fplinux_session_bluetooth_power_discoverable(
+		    session->bluetooth_power) ||
+	    session->bluetooth_power_status.phase !=
+		    FPLINUX_UI_BLUETOOTH_POWER_IDLE)
+		return false;
+
+	/* The PTY may be running work for which Session has no state. */
+	if (task_for_id(session, FPLINUX_SESSION_TERMINAL))
+		return false;
+	fplinux_session_wireless_ssh_state(session->wireless, &ssh);
+	fplinux_session_wireless_wifi_state(session->wireless, &wifi);
+	/* Keeping the phone reachable takes precedence until network wake is ready. */
+	return !ssh.enabled && !ssh.listening &&
+	       !session->ssh_request.pending &&
+	       !session->wifi_request.pending &&
+	       (wifi.power == FPLINUX_UI_WIFI_UNAVAILABLE ||
+		wifi.power == FPLINUX_UI_WIFI_OFF);
+}
+
+static uint64_t autosleep_due_ms(const struct fplinux_session *session)
+{
+	uint64_t idle =
+		session->power.off_ms + FPLINUX_SESSION_AUTOSLEEP_IDLE_MS;
+
+	if (session->autosleep_wakeup.pid > 0)
+		return session->autosleep_deadline_ms;
+	return idle > session->autosleep_retry_ms ? idle :
+						    session->autosleep_retry_ms;
+}
+
+static int usb_link_flag(const char *path)
+{
+	FILE *file;
+	char flag, trailing;
+	int value = -EINVAL;
+
+	if (!path)
+		return -ENOENT;
+	file = fopen(path, "re");
+	if (!file)
+		return -errno;
+	if (fscanf(file, " %c %c", &flag, &trailing) == 1 && !ferror(file) &&
+	    (flag == '0' || flag == '1'))
+		value = flag - '0';
+	fclose(file);
+	return value;
+}
+
+static bool autosleep_usb_offline(const struct fplinux_session *session)
+{
+	int carrier;
+
+	if (fplinux_session_external_power_read(
+		    session->options.power_supply_dir,
+		    session->options.autosleep_supply) !=
+	    FPLINUX_SESSION_EXTERNAL_POWER_OFFLINE)
+		return false;
+	carrier = usb_link_flag(session->options.usb_carrier_path);
+	if (carrier == 0 || carrier == -ENOENT)
+		return true;
+	/* Carrier can persist after unplug while the gadget bus is suspended. */
+	return carrier == 1 &&
+	       usb_link_flag(session->options.usb_suspended_path) == 1;
+}
+
 static void advance(struct fplinux_session *session)
 {
 	struct itimerspec timer = { 0 };
@@ -5276,6 +5706,9 @@ static void advance(struct fplinux_session *session)
 	if (clock_due(session))
 		clear_held_scene(session);
 	poll_power(session, time);
+	if (session->manual_standby.serial && !manual_standby_valid(session))
+		cancel_manual_standby(session, NULL);
+	finish_standby_resume(session, time, &earliest);
 	manage_processes(session, time, &needs_tick);
 	quick_settings_gone(session);
 	if (!app_in_foreground(session) || launcher_on_top(session))
@@ -5371,6 +5804,8 @@ static void advance(struct fplinux_session *session)
 			 fplinux_session_power_deadline(&session->power));
 	if (session->options.power_supply_dir)
 		consider(&earliest, session->charger_poll_ms);
+	if (autosleep_ready(session))
+		consider(&earliest, autosleep_due_ms(session));
 	if (session->settings_retry_ms)
 		consider(&earliest, session->settings_retry_ms);
 	if (session->options.brightness_socket && session->brightness.fd < 0)
@@ -5378,6 +5813,13 @@ static void advance(struct fplinux_session *session)
 	if (fplinux_session_clock_deadline(&session->clock, time))
 		consider(&earliest,
 			 fplinux_session_clock_deadline(&session->clock, time));
+	if (session->manual_standby.serial) {
+		consider(&earliest, session->manual_standby.deadline_ms);
+		if (session->manual_standby.prepared &&
+		    !session->launcher_quick_settings_view)
+			consider(&earliest,
+				 time + FPLINUX_SESSION_PROCESS_TICK_MS);
+	}
 	if (earliest) {
 		uint64_t delay = earliest > time ? earliest - time : 1;
 
@@ -5385,6 +5827,129 @@ static void advance(struct fplinux_session *session)
 		timer.it_value.tv_nsec = (long)(delay % 1000) * 1000000;
 	}
 	timerfd_settime(session->timer_fd, 0, &timer, NULL);
+}
+
+static void enter_manual_standby(struct fplinux_session *session)
+{
+	struct manual_standby *standby = &session->manual_standby;
+	enum fplinux_ui_autosleep_mode mode = session->settings.autosleep;
+	char count[FPLINUX_SESSION_WAKEUP_BYTES];
+	unsigned long key_wakeups;
+	uint64_t now = fplinux_session_now_ms(session);
+	const char *reason;
+	int error, length = 0;
+
+	if (!standby->serial)
+		return;
+	if (now >= standby->deadline_ms) {
+		cancel_manual_standby(session, FPLINUX_UI_STANDBY_FAILED);
+		return;
+	}
+	if (!standby->prepared || session->launcher_quick_settings_view)
+		return;
+	if (standby->wakeup.pid > 0) {
+		length = fplinux_session_wakeup_take(&standby->wakeup, count);
+		if (!length)
+			return;
+	}
+	if (standby->power_key_count_known &&
+	    power_key_wakeups(session, &key_wakeups) &&
+	    key_wakeups != standby->power_key_wakeups) {
+		cancel_manual_standby(session, NULL);
+		return;
+	}
+	reason = standby_blocker(session);
+	if (length < 0 || reason || !show_backlight(session, 0)) {
+		cancel_manual_standby(
+			session, reason ? reason : FPLINUX_UI_STANDBY_FAILED);
+		return;
+	}
+	fplinux_session_power_lock_for_standby(&session->power);
+	send_active(session);
+	if (!(session->autosleep_modes & (1U << mode)))
+		mode = FPLINUX_UI_AUTOSLEEP_DEEP;
+	error = enter_system_standby(session, mode, length ? count : NULL,
+				     (size_t)length, &reason);
+	if (error == ECANCELED) {
+		cancel_manual_standby(session, NULL);
+	} else if (error) {
+		fprintf(stderr, "fplinux-session: standby: %s\n",
+			strerror(error));
+		cancel_manual_standby(
+			session, reason ? reason : FPLINUX_UI_STANDBY_FAILED);
+	} else {
+		session->standby_resume_manual =
+			!standby->power_key_count_known;
+		session->standby_wake_frame = true;
+		session->standby_power_key_wakeups = standby->power_key_wakeups;
+		session->standby_resume_ms = fplinux_session_now_ms(session) +
+					     FPLINUX_SESSION_STANDBY_RESUME_MS;
+		finish_manual_standby(session, NULL);
+	}
+	advance(session);
+}
+
+static bool enter_automatic_standby(struct fplinux_session *session)
+{
+	struct fplinux_session_wakeup *wakeup = &session->autosleep_wakeup;
+	enum fplinux_ui_autosleep_mode mode = session->settings.autosleep;
+	uint64_t now = fplinux_session_now_ms(session);
+	char count[FPLINUX_SESSION_WAKEUP_BYTES];
+	unsigned long key_wakeups;
+	int length, error;
+
+	if (!autosleep_ready(session)) {
+		fplinux_session_wakeup_cancel(wakeup);
+		if (session->power.display != FPLINUX_UI_SESSION_DISPLAY_OFF)
+			session->autosleep_retry_ms = 0;
+		return false;
+	}
+	if (wakeup->pid <= 0) {
+		if (now < autosleep_due_ms(session))
+			return false;
+		if (autosleep_usb_offline(session) &&
+		    !fplinux_session_wakeup_start(
+			    wakeup, session->options.wakeup_count_path) &&
+		    add_fd(session, wakeup->reply)) {
+			session->autosleep_deadline_ms =
+				now + FPLINUX_SESSION_WAKEUP_COUNT_MS;
+			return true;
+		}
+		fplinux_session_wakeup_cancel(wakeup);
+		session->autosleep_retry_ms =
+			now + FPLINUX_SESSION_AUTOSLEEP_RETRY_MS;
+		return true;
+	}
+	length = now < session->autosleep_deadline_ms ?
+			 fplinux_session_wakeup_take(wakeup, count) :
+			 -ETIMEDOUT;
+	if (!length && now < session->autosleep_deadline_ms)
+		return false;
+	fplinux_session_wakeup_cancel(wakeup);
+	session->autosleep_retry_ms = now + FPLINUX_SESSION_AUTOSLEEP_RETRY_MS;
+	if (length > 0 && autosleep_usb_offline(session) &&
+	    power_key_wakeups(session, &key_wakeups)) {
+		fprintf(stderr, "fplinux-session: automatic %s requested\n",
+			mode == FPLINUX_UI_AUTOSLEEP_NORMAL ? "s2idle" :
+							      "standby");
+		error = enter_system_standby(session, mode, count,
+					     (size_t)length, NULL);
+		if (error && error != ECANCELED)
+			fprintf(stderr,
+				"fplinux-session: automatic standby: %s\n",
+				strerror(error));
+		else if (!error) {
+			session->standby_resume_manual = false;
+			session->standby_power_key_wakeups = key_wakeups;
+			session->standby_resume_ms =
+				fplinux_session_now_ms(session) +
+				FPLINUX_SESSION_STANDBY_RESUME_MS;
+		}
+		session->autosleep_retry_ms =
+			fplinux_session_now_ms(session) +
+			FPLINUX_SESSION_AUTOSLEEP_RETRY_MS;
+	}
+	return true;
 }
 
 void fplinux_session_dispatch(struct fplinux_session *session)
@@ -5467,6 +6032,9 @@ void fplinux_session_dispatch(struct fplinux_session *session)
 	}
 	dispatch_storage(session);
 	advance(session);
+	enter_manual_standby(session);
+	if (enter_automatic_standby(session))
+		advance(session);
 }
 
 static void load_settings(struct fplinux_session *session)
@@ -5495,7 +6063,7 @@ fplinux_session_create(const struct fplinux_session_options *options)
 		fplinux_ui_profile_spec(0);
 	const struct fplinux_ui_profile_spec *profile;
 	struct fplinux_session *session;
-	unsigned int i;
+	unsigned int i, sleep_modes;
 	int error;
 
 	if (!options || options->width <= 0 || options->height <= 0 ||
@@ -5561,8 +6129,23 @@ fplinux_session_create(const struct fplinux_session_options *options)
 		AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 	session->timer_fd =
 		timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
-	session->alarm_fd =
-		timerfd_create(CLOCK_REALTIME, TFD_CLOEXEC | TFD_NONBLOCK);
+	sleep_modes = system_sleep_modes(options->standby_path);
+	session->standby_available = sleep_modes &
+				     (1U << FPLINUX_UI_AUTOSLEEP_DEEP);
+	if (sleep_modes && options->rtc_wakeup_enabled) {
+		session->alarm_fd = timerfd_create(CLOCK_REALTIME_ALARM,
+						   TFD_CLOEXEC | TFD_NONBLOCK);
+		session->alarm_wakes_system = session->alarm_fd >= 0;
+	}
+	if (options->autosleep_supply && options->wakeup_count_path &&
+	    options->power_key_wakeups_path && options->rtc_wakeup_enabled)
+		session->autosleep_modes = sleep_modes;
+	if (!session->settings.has_autosleep &&
+	    (session->autosleep_modes & (1U << FPLINUX_UI_AUTOSLEEP_NORMAL)))
+		session->settings.autosleep = FPLINUX_UI_AUTOSLEEP_NORMAL;
+	if (!session->alarm_wakes_system)
+		session->alarm_fd = timerfd_create(CLOCK_REALTIME,
+						   TFD_CLOEXEC | TFD_NONBLOCK);
 	if (session->epoll_fd < 0 || session->listener_fd < 0 ||
 	    session->timer_fd < 0 || session->alarm_fd < 0)
 		goto fail;
@@ -5657,6 +6240,8 @@ void fplinux_session_destroy(struct fplinux_session *session)
 	if (!session)
 		return;
 	session->destroying = true;
+	fplinux_session_wakeup_cancel(&session->autosleep_wakeup);
+	fplinux_session_wakeup_cancel(&session->manual_standby.wakeup);
 	fplinux_session_vibration_stop(&session->vibration);
 	show_vibration(session, false);
 	clear_held_scene(session);
@@ -5897,6 +6482,7 @@ void fplinux_session_output_resized(struct fplinux_session *session, int width,
 	    (width == session->output_width &&
 	     height == session->output_height))
 		return;
+	cancel_manual_standby(session, FPLINUX_UI_STANDBY_FAILED);
 	fprintf(stderr, "fplinux-session: output resized to %dx%d\n", width,
 		height);
 	session->output_width = width;
@@ -6005,6 +6591,12 @@ void fplinux_session_surface_committed(struct fplinux_session *session,
 	advance(session);
 }
 
+void fplinux_session_surface_removed(struct fplinux_session *session, pid_t pid)
+{
+	if (pid == session->manual_standby.launcher_pid)
+		cancel_manual_standby(session, FPLINUX_UI_STANDBY_FAILED);
+}
+
 /* The launcher supplies the whole view, or the bars of an integrated app. */
 static void wake_clients(struct fplinux_session *session,
 			 struct process **launcher, struct process **app)
@@ -6076,12 +6668,14 @@ void fplinux_session_output_presented(struct fplinux_session *session,
 		    (launcher ? session->last_active.serial : 0))
 		return;
 	session->light_pending = false;
+	session->standby_wake_frame = false;
 	session->wake_submission = (struct wake_submission){ 0 };
 	advance(session);
 }
 
 void fplinux_session_output_reset(struct fplinux_session *session)
 {
+	cancel_manual_standby(session, FPLINUX_UI_STANDBY_FAILED);
 	session->wake_submission = (struct wake_submission){ 0 };
 	session->startup_submission = 0;
 }
@@ -6165,7 +6759,25 @@ bool fplinux_session_key(struct fplinux_session *session, unsigned int code,
 	uint64_t time = fplinux_session_now_ms(session);
 	bool deliver = false;
 
+	if (code == FPLINUX_KEY_OK && session->standby_ok_held) {
+		if (pressed)
+			return false;
+		session->standby_ok_held = false;
+		fplinux_session_power_key(&session->power, code, false, time);
+		advance(session);
+		return false;
+	}
+
+	if (pressed &&
+	    (code == FPLINUX_KEY_POWER ?
+		     !session->power.red_pressed :
+		     !fplinux_session_power_key_is_down(&session->power, code)))
+		cancel_manual_standby(session, NULL);
+
 	if (code == FPLINUX_KEY_POWER) {
+		bool resume_press = pressed && session->standby_resume_ms &&
+				    time < session->standby_resume_ms &&
+				    standby_resume_red(session);
 		bool home_view = !launch_in_progress(session) &&
 				 !app_in_foreground(session) &&
 				 session->launcher_home_view &&
@@ -6182,6 +6794,8 @@ bool fplinux_session_key(struct fplinux_session *session, unsigned int code,
 			else
 				fplinux_session_home(session);
 		}
+		if (resume_press)
+			session->power.red_waking = true;
 		if (clock_due(session) && !pressed)
 			session->clock_display_suppressed =
 				session->power.display ==
@@ -6190,7 +6804,11 @@ bool fplinux_session_key(struct fplinux_session *session, unsigned int code,
 		bool clock_handled =
 			clock_key(session, code, pressed, &deliver);
 
-		if (!clock_handled)
+		if (!clock_handled && session->standby_wake_frame &&
+		    session->light_pending)
+			fplinux_session_power_consume_key(&session->power, code,
+							  pressed);
+		else if (!clock_handled)
 			deliver = fplinux_session_power_key(
 				&session->power, code, pressed, time);
 		else if (!pressed)
@@ -6219,6 +6837,8 @@ bool fplinux_session_key(struct fplinux_session *session, unsigned int code,
 
 void fplinux_session_cancel_input(struct fplinux_session *session)
 {
+	cancel_manual_standby(session, NULL);
+	session->standby_ok_held = false;
 	fplinux_session_power_cancel_input(&session->power);
 	fplinux_session_volume_cancel_input(session);
 	memset(session->clock_key_events, 0, sizeof(session->clock_key_events));

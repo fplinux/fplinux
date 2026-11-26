@@ -877,6 +877,71 @@ static void test_sound_controls(struct fplinux_ui *ui, bool headphones)
 		       headphones ? "Wired headphones" : "Speaker"));
 }
 
+static void test_automatic_sleep(struct fplinux_ui *ui)
+{
+	struct fplinux_ui_screen *display;
+	struct fplinux_ui_screen *selector;
+	const unsigned int normal = 1U << FPLINUX_UI_AUTOSLEEP_NORMAL;
+	const unsigned int deep = 1U << FPLINUX_UI_AUTOSLEEP_DEEP;
+
+	assert(has_query(ui, 0, FPLINUX_UI_SETTING_AUTOSLEEP));
+	assert(has_query(ui, 0, FPLINUX_UI_SETTING_AUTOSLEEP_MODES));
+	open_row(ui, "Display");
+	display = current(ui, "Display");
+	reply_result(ui, FPLINUX_UI_SETTING_AUTOSLEEP,
+		     (union fplinux_ui_setting_value){
+			     .autosleep = FPLINUX_UI_AUTOSLEEP_OFF,
+		     });
+	assert(!has_row(display, "Automatic sleep"));
+	reply_result(ui, FPLINUX_UI_SETTING_AUTOSLEEP_MODES,
+		     (union fplinux_ui_setting_value){ .autosleep_modes =
+							       normal });
+	assert(!strcmp(detail(ui, "Display", "Automatic sleep"), "Off"));
+	open_row(ui, "Automatic sleep");
+	selector = current(ui, "Automatic sleep");
+	assert(has_row(selector, "Normal"));
+	assert(!has_row(selector, "Deep (experimental)"));
+	assert(selector->rows[row_named(selector, "Off")].selected);
+	select_row(ui, "Normal");
+	assert(expect_sent(ui, ui->sent_count - 1, FPLINUX_UI_SETTING_AUTOSLEEP,
+			   FPLINUX_UI_SETTING_SET)
+		       ->autosleep == FPLINUX_UI_AUTOSLEEP_NORMAL);
+	assert(!strcmp(detail(ui, "Display", "Automatic sleep"), "Off"));
+	reply_result(ui, FPLINUX_UI_SETTING_AUTOSLEEP,
+		     (union fplinux_ui_setting_value){
+			     .autosleep = FPLINUX_UI_AUTOSLEEP_NORMAL,
+		     });
+	assert(!strcmp(detail(ui, "Display", "Automatic sleep"), "Normal"));
+
+	reply_result(ui, FPLINUX_UI_SETTING_AUTOSLEEP_MODES,
+		     (union fplinux_ui_setting_value){ .autosleep_modes =
+							       deep });
+	open_row(ui, "Automatic sleep");
+	selector = current(ui, "Automatic sleep");
+	assert(has_row(selector, "Off"));
+	assert(!has_row(selector, "Normal"));
+	assert(has_row(selector, "Deep (experimental)"));
+	reply_result(ui, FPLINUX_UI_SETTING_AUTOSLEEP_MODES,
+		     (union fplinux_ui_setting_value){
+			     .autosleep_modes = normal | deep,
+		     });
+	assert(has_row(selector, "Normal"));
+	assert(selector->rows[row_named(selector, "Normal")].selected);
+	select_row(ui, "Deep (experimental)");
+	assert(expect_sent(ui, ui->sent_count - 1, FPLINUX_UI_SETTING_AUTOSLEEP,
+			   FPLINUX_UI_SETTING_SET)
+		       ->autosleep == FPLINUX_UI_AUTOSLEEP_DEEP);
+	reply_result(ui, FPLINUX_UI_SETTING_AUTOSLEEP,
+		     (union fplinux_ui_setting_value){
+			     .autosleep = FPLINUX_UI_AUTOSLEEP_DEEP,
+		     });
+	assert(!strcmp(detail(ui, "Display", "Automatic sleep"),
+		       "Deep (experimental)"));
+	reply_result(ui, FPLINUX_UI_SETTING_AUTOSLEEP_MODES,
+		     (union fplinux_ui_setting_value){ .autosleep_modes = 0 });
+	assert(!has_row(display, "Automatic sleep"));
+}
+
 static void
 test_save_failure_preserves_state_and_cause(struct fplinux_ui *ui,
 					    enum fplinux_storage_state state,
@@ -1829,6 +1894,8 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		test_brightness_hidden(ui);
 	else if (!strcmp(scenario, "input"))
 		test_input_language(ui);
+	else if (!strcmp(scenario, "automatic-sleep"))
+		test_automatic_sleep(ui);
 	else if (!strcmp(scenario, "ssh-access"))
 		test_ssh_access(ui);
 	else if (!strcmp(scenario, "ssh-password"))

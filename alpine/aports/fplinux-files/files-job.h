@@ -15,6 +15,9 @@ struct fplinux_files_job_status {
 	int error;
 };
 
+/* Called on the UI thread. Rejecting acquisition prevents a write job. */
+typedef bool (*fplinux_files_job_activity_cb)(bool active, void *context);
+
 /* One worker and a coalesced notification pipe; only the UI collects results. */
 struct fplinux_files_job {
 	pthread_t thread;
@@ -25,6 +28,7 @@ struct fplinux_files_job {
 	bool create_directory;
 	bool retry;
 	bool has_operation;
+	bool activity_reported;
 	int pipe[2];
 	int directory_fd;
 	uint64_t last_progress_ms;
@@ -33,11 +37,15 @@ struct fplinux_files_job {
 	struct fplinux_files_directory directory;
 	struct fplinux_files_operation operation;
 	enum fplinux_files_action action;
+	fplinux_files_job_activity_cb report_activity;
+	void *activity_context;
 	char source[FPLINUX_FILES_PATH_MAX];
 	char destination[FPLINUX_FILES_PATH_MAX];
 };
 
-int fplinux_files_job_init(struct fplinux_files_job *job);
+int fplinux_files_job_init(struct fplinux_files_job *job,
+			   fplinux_files_job_activity_cb report_activity,
+			   void *context);
 int fplinux_files_job_read(struct fplinux_files_job *job, const char *path,
 			   bool create_directory, uint32_t mount_id);
 int fplinux_files_job_mutate(struct fplinux_files_job *job,

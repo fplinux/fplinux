@@ -64,6 +64,16 @@
         "24": "outline"
       }
     },
+    "moon": {
+      "source": "tabler",
+      "name": "moon",
+      "styles": {
+        "12": "filled",
+        "16": "filled",
+        "20": "outline",
+        "24": "outline"
+      }
+    },
     "bluetooth": {
       "source": "tabler",
       "name": "bluetooth",
