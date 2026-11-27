@@ -24,21 +24,6 @@ static int update_processing(void __iomem *vbc, u32 mask, u32 value)
 	return (readl(vbc + QIN_VBC_PROCESSING) & mask) == value ? 0 : -EIO;
 }
 
-static void write_scale(void __iomem *vbc, unsigned int coefficient, u16 value)
-{
-	writel(value, vbc + SPRD_VBC_EQ6_COEFFICIENT_HIGH(coefficient));
-	writel(0, vbc + SPRD_VBC_EQ6_COEFFICIENT_LOW(coefficient));
-}
-
-static void mute_scales(void __iomem *vbc)
-{
-	unsigned int i;
-
-	for (i = 0; i < SPRD_VBC_EQ6_SECTION_COUNT; i++)
-		write_scale(vbc, i * SPRD_VBC_EQ6_SECTION_COEFFICIENTS, 0);
-	write_scale(vbc, SPRD_VBC_EQ6_OUTPUT_SCALE, 0);
-}
-
 int qin_audio_processing_prepare(struct device *dev, void __iomem *vbc,
 				 const struct qin_audio_profile *profile,
 				 struct qin_audio_processing_state *state)
@@ -57,7 +42,7 @@ int qin_audio_processing_prepare(struct device *dev, void __iomem *vbc,
 		state->alc[i] = readl(vbc + SPRD_VBC_DAC_ALC_CONTROL(i));
 	state->active = true;
 	/* The DAC is stopped and both analog outputs are muted by the caller. */
-	mute_scales(vbc);
+	sprd_vbc_eq6_clear_scales(vbc);
 	ret = update_processing(vbc,
 				0xff | QIN_VBC_EQ6_ENABLE | QIN_VBC_ALC_ENABLE,
 				profile->limit | enable);
@@ -79,10 +64,12 @@ int qin_audio_processing_prepare(struct device *dev, void __iomem *vbc,
 		    (u16)profile->alc[i])
 			return -EIO;
 	}
-	write_scale(vbc, SPRD_VBC_EQ6_OUTPUT_SCALE, profile->output_scale);
+	sprd_vbc_eq6_write_coefficient(vbc, SPRD_VBC_EQ6_OUTPUT_SCALE,
+				       profile->output_scale);
 	for (i = 0; i < SPRD_VBC_EQ6_SECTION_COUNT; i++)
-		write_scale(vbc, i * SPRD_VBC_EQ6_SECTION_COEFFICIENTS,
-			    profile->section[i].scale);
+		sprd_vbc_eq6_write_coefficient(
+			vbc, i * SPRD_VBC_EQ6_SECTION_COEFFICIENTS,
+			profile->section[i].scale);
 	return 0;
 }
 
@@ -94,7 +81,7 @@ int qin_audio_processing_restore(struct device *dev, void __iomem *vbc,
 
 	if (!state->active)
 		return 0;
-	mute_scales(vbc);
+	sprd_vbc_eq6_clear_scales(vbc);
 	ret = update_processing(vbc, QIN_VBC_EQ6_ENABLE | QIN_VBC_ALC_ENABLE,
 				0);
 	if (ret)

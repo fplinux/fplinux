@@ -6,7 +6,45 @@
 #include "ums9117-jack.h"
 #include "ums9117-sc2720-codec.h"
 
+struct ums9117_pcm;
+
 extern struct platform_driver *pcm_reset_driver;
+
+/* The reset scenarios have no vibrator; these replace that external boundary. */
+void ums9117_vibrator_init(struct ums9117_pcm *audio)
+{
+}
+
+void ums9117_vibrator_stop(struct ums9117_pcm *audio)
+{
+}
+
+void ums9117_vibrator_set_lifecycle(struct ums9117_pcm *audio, bool *flag,
+				    bool value)
+{
+	*flag = value;
+}
+
+int ums9117_vibrator_register(struct ums9117_pcm *audio)
+{
+	return 0;
+}
+
+void ums9117_audio_set_music_mute(struct ums9117_audio *audio, bool mute)
+{
+}
+
+void ums9117_audio_set_vibrate_tone(
+	struct ums9117_audio *audio,
+	const struct ums9117_audio_vibrate_tone *tone)
+{
+}
+
+int ums9117_sc2720_codec_set_vibration(struct ums9117_sc2720_codec *codec,
+				       bool vibration)
+{
+	return 0;
+}
 
 /* FIFO samples and occupancies are controlled; no analog audio is modeled. */
 struct ums9117_audio {

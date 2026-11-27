@@ -20,6 +20,11 @@
 	} while (0)
 
 static u32 registers[256];
+static struct {
+	size_t offset;
+	u32 value;
+} writes[14];
+static unsigned int write_count;
 static unsigned int ignored_write;
 static int firmware_error;
 static int property_error;
@@ -38,6 +43,11 @@ void writel(u32 value, volatile void *address)
 		(const volatile u8 *)address - (const volatile u8 *)registers;
 
 	CHECK(offset < sizeof(registers) && !(offset & 3));
+	if (write_count < 14) {
+		writes[write_count].offset = offset;
+		writes[write_count].value = value;
+	}
+	write_count++;
 	if (offset == ignored_write)
 		return;
 	*(volatile u32 *)address = value;
@@ -129,7 +139,10 @@ static void check_parser_and_firmware_lifetime(void)
 	CHECK(profile.eq_enabled && profile.alc_enabled &&
 	      profile.digital_gain_enabled);
 	CHECK(profile.output_scale == 2044 && profile.alc[4] == -30);
-	CHECK(profile.section[0].b1 == -200 &&
+	CHECK(profile.section[0].scale == 2048 &&
+	      profile.section[0].b0 == 100 && profile.section[0].b1 == -200 &&
+	      profile.section[0].minus_a1 == -300 &&
+	      profile.section[0].b2 == 400 &&
 	      profile.section[0].minus_a2 == -500);
 	CHECK(qin_audio_profile_parse(bytes, 114, &profile) == -EINVAL);
 	bytes[8]++;
@@ -172,8 +185,14 @@ static void check_processing_restore_and_failed_writes(void)
 	registers[0x48 / 4] = 0x22;
 	memcpy(previous, registers, sizeof(previous));
 	ignored_write = ~0U;
+	write_count = 0;
 	CHECK(qin_audio_processing_prepare(&device, registers, &profile,
 					   &state) == 0);
+	for (i = 0; i < 7; i++) {
+		CHECK(writes[2 * i].offset == 0x100 + 56 * i);
+		CHECK(writes[2 * i + 1].offset == 0x104 + 56 * i);
+		CHECK(writes[2 * i].value == 0 && writes[2 * i + 1].value == 0);
+	}
 	CHECK(state.active);
 	CHECK(registers[0x48 / 4] == 0xa7f);
 	CHECK(registers[0x100 / 4] == 2048 && registers[0x108 / 4] == 100);

@@ -47,12 +47,7 @@ int qin_audio_profile_parse(const u8 *bytes, size_t size,
 		parsed.alc[i] = read_signed(&data);
 	for (i = 0; i < SPRD_VBC_EQ6_SECTION_COUNT; i++) {
 		section = &parsed.section[i];
-		section->scale = read_signed(&data);
-		section->b0 = read_signed(&data);
-		section->b1 = read_signed(&data);
-		section->minus_a1 = read_signed(&data);
-		section->b2 = read_signed(&data);
-		section->minus_a2 = read_signed(&data);
+		sprd_vbc_eq6_read_section(&data, section);
 		if (!sprd_vbc_eq6_section_valid(section))
 			return -EINVAL;
 	}

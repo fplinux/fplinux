@@ -60,14 +60,12 @@
 #define UMS9117_PCM_THREAD_NAME "ums9117-pcm"
 #define UMS9117_PCM_NAME "UMS9117 Headphones"
 
-#if IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR)
 /*
  * Keep the vibration path between the pulses of one pattern so that muting
  * and PA transitions do not repeat for each pulse. One second covers the
  * longest pause inside a Morse pattern with margin.
  */
 #define UMS9117_VIBRATOR_HOLD_MS 1000U
-#endif
 
 enum ums9117_pcm_service_result {
 	UMS9117_PCM_SERVICE_IDLE,
@@ -582,8 +580,7 @@ static bool ums9117_pcm_idle_wanted(const struct ums9117_pcm *audio)
 {
 	if (audio->fm_enabled)
 		return false;
-	return (IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR) &&
-		audio->vibrator.session) ||
+	return audio->vibrator.session ||
 	       (audio->idle_silence && audio->outputs);
 }
 
@@ -704,7 +701,6 @@ static int ums9117_pcm_apply_vibration_locked(struct ums9117_pcm *audio)
 	return ums9117_pcm_update_idle_locked(audio);
 }
 
-#if IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR)
 static void ums9117_pcm_set_tone_locked(struct ums9117_pcm *audio, bool on)
 {
 	ums9117_audio_set_vibration(audio->digital, on);
@@ -765,13 +761,11 @@ void ums9117_pcm_vibrate_off_locked(struct ums9117_pcm *audio)
 		mod_delayed_work(system_percpu_wq, &vibrator->hold_work,
 				 msecs_to_jiffies(UMS9117_VIBRATOR_HOLD_MS));
 }
-#endif
 
 /* Reapplies an active session after its route inputs changed. */
 static int ums9117_pcm_update_vibration_locked(struct ums9117_pcm *audio)
 {
-	if (!IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR) ||
-	    !audio->vibrator.session)
+	if (!audio->vibrator.session)
 		return 0;
 	return ums9117_pcm_apply_vibration_locked(audio);
 }
@@ -2009,9 +2003,7 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 	audio->alc_enabled = true;
 	mutex_init(&audio->lock);
 	spin_lock_init(&audio->fifo_lock);
-#if IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR)
 	ums9117_vibrator_init(audio);
-#endif
 	init_waitqueue_head(&audio->thread_wait);
 	hrtimer_setup(&audio->timer, ums9117_pcm_timer, CLOCK_MONOTONIC,
 		      HRTIMER_MODE_REL);
@@ -2056,8 +2048,7 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 	audio->speaker_supported =
 		audio->profile.fitted &&
 		ums9117_sc2720_codec_has_speaker(audio->codec);
-	if (IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR) &&
-	    audio->speaker_vibration && audio->profile.fitted)
+	if (audio->speaker_vibration && audio->profile.fitted)
 		ums9117_audio_set_vibrate_tone(audio->digital,
 					       &audio->profile.vibrate_tone);
 	if (audio->profile.fitted) {
@@ -2191,7 +2182,6 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 			return snd_card_free_on_error(&pdev->dev, ret);
 		}
 	}
-#if IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR)
 	if (audio->speaker_vibration) {
 		/* Applications find the vibrator even before device data exists. */
 		ret = ums9117_vibrator_register(audio);
@@ -2200,7 +2190,6 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 			return ret;
 		}
 	}
-#endif
 	ums9117_jack_start(audio->jack);
 	dev_dbg(audio->dev, "headphone volume source: %s\n",
 		audio->profile.fitted ? "fitted gain profile" :
@@ -2216,10 +2205,8 @@ static void ums9117_pcm_remove(struct platform_device *pdev)
 
 	/* A jack report during card disconnection is unsafe. */
 	ums9117_jack_stop(audio->jack);
-#if IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR)
 	ums9117_vibrator_set_lifecycle(audio, &audio->vibrator.stopping, true);
 	ums9117_vibrator_stop(audio);
-#endif
 	mutex_lock(&audio->lock);
 	audio->removing = true;
 	ums9117_pcm_stop_playback_refill_locked(audio);
@@ -2251,10 +2238,8 @@ static int ums9117_pcm_suspend(struct device *dev)
 	ret = ums9117_jack_suspend(audio->jack);
 	if (ret)
 		return ret;
-#if IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR)
 	ums9117_vibrator_set_lifecycle(audio, &audio->vibrator.suspended, true);
 	ums9117_vibrator_stop(audio);
-#endif
 	mutex_lock(&audio->lock);
 	audio->suspended = true;
 	mutex_unlock(&audio->lock);
@@ -2279,10 +2264,8 @@ static int ums9117_pcm_resume(struct device *dev)
 		ret = ums9117_pcm_start_idle_locked(audio);
 	mutex_unlock(&audio->lock);
 	/* An interrupted pulse is not resumed; new requests are accepted. */
-#if IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR)
 	ums9117_vibrator_set_lifecycle(audio, &audio->vibrator.suspended,
 				       false);
-#endif
 	ums9117_jack_resume(audio->jack);
 	return ret;
 }

@@ -20,6 +20,26 @@ struct sprd_vbc_eq6_section {
 	s16 minus_a2;
 };
 
+static inline s16 sprd_vbc_eq6_read_le16(const u8 *bytes)
+{
+	return (s16)((u16)bytes[0] | ((u16)bytes[1] << 8));
+}
+
+/* The caller validates that the complete section is present. */
+static inline void
+sprd_vbc_eq6_read_section(const u8 **data, struct sprd_vbc_eq6_section *section)
+{
+	const u8 *bytes = *data;
+
+	section->scale = sprd_vbc_eq6_read_le16(bytes);
+	section->b0 = sprd_vbc_eq6_read_le16(bytes + 2);
+	section->b1 = sprd_vbc_eq6_read_le16(bytes + 4);
+	section->minus_a1 = sprd_vbc_eq6_read_le16(bytes + 6);
+	section->b2 = sprd_vbc_eq6_read_le16(bytes + 8);
+	section->minus_a2 = sprd_vbc_eq6_read_le16(bytes + 10);
+	*data += 12;
+}
+
 static inline bool
 sprd_vbc_eq6_section_valid(const struct sprd_vbc_eq6_section *section)
 {

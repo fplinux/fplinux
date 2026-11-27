@@ -198,8 +198,7 @@ static void apply_dac_gain(struct ums9117_audio *audio)
 
 	if (!audio->dac_gain_configured)
 		return;
-	if (IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR) &&
-	    audio->music_muted) {
+	if (audio->music_muted) {
 		left_gain = UMS9117_VBC_DAC_DG_MINIMUM;
 		right_gain = UMS9117_VBC_DAC_DG_MINIMUM;
 	}
@@ -238,14 +237,12 @@ void ums9117_audio_set_dac_gain(struct ums9117_audio *audio, u8 left_gain,
 
 static u32 fm_mute_control(const struct ums9117_audio *audio)
 {
-	bool muted = IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR) &&
-		     audio->music_muted;
+	bool muted = audio->music_muted;
 	u32 value = UMS9117_VBC_FM_MUTE_ENABLE | UMS9117_VBC_FM_MUTE_STEP;
 
 	return muted ? value : value | UMS9117_VBC_FM_MUTE_UNMUTE;
 }
 
-#if IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR)
 void ums9117_audio_set_music_mute(struct ums9117_audio *audio, bool mute)
 {
 	if (audio->music_muted == mute)
@@ -266,7 +263,6 @@ void ums9117_audio_set_vibrate_tone(
 	audio->vibrate_tone = *tone;
 	audio->vibrate_tone_fitted = true;
 }
-#endif
 
 static void write_vibrate_tone_on(struct ums9117_audio *audio, bool on)
 {
@@ -274,7 +270,6 @@ static void write_vibrate_tone_on(struct ums9117_audio *audio, bool on)
 		    on ? UMS9117_VBC_VT_ON : 0);
 }
 
-#if IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR)
 /*
  * The generator latches off when its hold time expires until the enable is
  * cycled, so each pulse re-arms it. The caller only does this while the tone
@@ -287,15 +282,13 @@ static void arm_vibrate_tone(struct ums9117_audio *audio)
 	update_bits(audio->vbc, UMS9117_VBC_TONE_ENABLE, UMS9117_VBC_VT_ENABLE,
 		    UMS9117_VBC_VT_ENABLE);
 }
-#endif
 
 /* Called while the DAC is muted, before the requested tone state is set. */
 static void program_vibrate_tone(struct ums9117_audio *audio)
 {
 	const struct ums9117_audio_vibrate_tone *tone = &audio->vibrate_tone;
 
-	if (!IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR) ||
-	    !audio->vibrate_tone_fitted)
+	if (!audio->vibrate_tone_fitted)
 		return;
 	write_vibrate_tone_on(audio, false);
 	update_bits(audio->vbc, UMS9117_VBC_TONE_ENABLE, UMS9117_VBC_VT_ENABLE,
@@ -314,7 +307,6 @@ static void program_vibrate_tone(struct ums9117_audio *audio)
 	write_vibrate_tone_on(audio, audio->vibration);
 }
 
-#if IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR)
 void ums9117_audio_set_vibration(struct ums9117_audio *audio, bool on)
 {
 	if (audio->vibration == on)
@@ -326,7 +318,6 @@ void ums9117_audio_set_vibration(struct ums9117_audio *audio, bool on)
 		arm_vibrate_tone(audio);
 	write_vibrate_tone_on(audio, on);
 }
-#endif
 
 static unsigned int eq6_scale_coef(unsigned int section)
 {
@@ -336,13 +327,6 @@ static unsigned int eq6_scale_coef(unsigned int section)
 static unsigned int eq6_filter_coef(unsigned int section, unsigned int word)
 {
 	return eq6_scale_coef(section) + 1 + word;
-}
-
-static void write_eq6_coef(struct ums9117_audio *audio, unsigned int coef,
-			   s16 value)
-{
-	writel((u16)value, audio->vbc + SPRD_VBC_EQ6_COEFFICIENT_HIGH(coef));
-	writel(0, audio->vbc + SPRD_VBC_EQ6_COEFFICIENT_LOW(coef));
 }
 
 static int write_eq6_filters(struct ums9117_audio *audio,
@@ -366,8 +350,8 @@ static void clear_eq6_filters(struct ums9117_audio *audio)
 
 	for (section = 0; section < UMS9117_AUDIO_EQ_SECTION_COUNT; section++)
 		for (word = 0; word < SPRD_VBC_EQ6_FILTER_WORDS; word++)
-			write_eq6_coef(audio, eq6_filter_coef(section, word),
-				       0);
+			sprd_vbc_eq6_write_coefficient(
+				audio->vbc, eq6_filter_coef(section, word), 0);
 }
 
 /* Writes S0..S5 at step tenths of their targets; any zero scale is silent. */
@@ -378,9 +362,10 @@ static void write_eq6_scales(struct ums9117_audio *audio,
 	unsigned int section;
 
 	for (section = 0; section < UMS9117_AUDIO_EQ_SECTION_COUNT; section++)
-		write_eq6_coef(audio, eq6_scale_coef(section),
-			       sections[section].scale * step /
-				       UMS9117_VBC_DAC_EQ6_RAMP_STEPS);
+		sprd_vbc_eq6_write_coefficient(
+			audio->vbc, eq6_scale_coef(section),
+			sections[section].scale * step /
+				UMS9117_VBC_DAC_EQ6_RAMP_STEPS);
 }
 
 static void ramp_eq6_scales(struct ums9117_audio *audio,
@@ -403,11 +388,7 @@ static void ramp_eq6_scales(struct ums9117_audio *audio,
 
 static void clear_eq6_scales(struct ums9117_audio *audio)
 {
-	unsigned int section;
-
-	for (section = 0; section < UMS9117_AUDIO_EQ_SECTION_COUNT; section++)
-		write_eq6_coef(audio, eq6_scale_coef(section), 0);
-	write_eq6_coef(audio, SPRD_VBC_EQ6_OUTPUT_SCALE, 0);
+	sprd_vbc_eq6_clear_scales(audio->vbc);
 }
 
 /*
@@ -501,8 +482,8 @@ static int load_eq6(struct ums9117_audio *audio,
 	}
 	write_alc(audio, processing);
 	switch_alc(audio, alc_wanted(audio));
-	write_eq6_coef(audio, SPRD_VBC_EQ6_OUTPUT_SCALE,
-		       processing->output_scale);
+	sprd_vbc_eq6_write_coefficient(audio->vbc, SPRD_VBC_EQ6_OUTPUT_SCALE,
+				       processing->output_scale);
 	if (live)
 		ramp_eq6_scales(audio, sections, true);
 	else
@@ -675,8 +656,7 @@ void ums9117_audio_stop(struct ums9117_audio *audio)
 	audio->dac_running = false;
 	/* A capture session keeps the clocks, and with them EQ6 and ALC. */
 	disable_dac_processing(audio);
-	if (IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR) &&
-	    audio->vibrate_tone_fitted) {
+	if (audio->vibrate_tone_fitted) {
 		write_vibrate_tone_on(audio, false);
 		update_bits(audio->vbc, UMS9117_VBC_TONE_ENABLE,
 			    UMS9117_VBC_VT_ENABLE, 0);

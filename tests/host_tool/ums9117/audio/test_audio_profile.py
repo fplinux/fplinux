@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
-import pytest
+from typing import TYPE_CHECKING
 
 from tests import ROOT
 from tests.c_harness import c_build_directory, compile_c
 from tests.process import run_process
+
+if TYPE_CHECKING:
+    import pytest
 
 AUDIO = ROOT / "platforms/ums9117/linux/overlay/sound/drivers/ums9117"
 SHARED_INCLUDE = ROOT / "platforms/shared/linux/overlay/include"
@@ -19,13 +22,12 @@ UNALIGNED = ROOT / "tests/fixtures/ums9117-kernel/fm-compat"
 class AudioProfileHostComponentTests:
     """Replace kernel firmware/property boundaries while linking the real parser."""
 
-    @pytest.mark.parametrize("vibrator", [0, 1], ids=["without-vibrator", "with-vibrator"])
     def test_decoding_validation_and_firmware_lifetime(
-        self, vibrator: int, tmp_path_factory: pytest.TempPathFactory
+        self, tmp_path_factory: pytest.TempPathFactory
     ) -> None:
         """Preserve packed values, unsafe-input rejection and acquired-data cleanup."""
         with c_build_directory(tmp_path_factory, "audio_profile") as temporary:
-            executable = temporary / f"audio-profile-{vibrator}"
+            executable = temporary / "audio-profile"
             compile_c(
                 executable,
                 [
@@ -33,7 +35,6 @@ class AudioProfileHostComponentTests:
                     "-Wall",
                     "-Wextra",
                     "-Werror",
-                    f"-DCONFIG_SND_UMS9117_SPEAKER_VIBRATOR={vibrator}",
                     f"-I{COMPAT}",
                     f"-I{UNALIGNED}",
                     f"-I{AUDIO}",

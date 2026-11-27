@@ -148,12 +148,7 @@ static int parse_dac_processing(const u8 *data,
 	for (rate = 0; rate < UMS9117_AUDIO_DAC_RATE_COUNT; rate++) {
 		for (i = 0; i < UMS9117_AUDIO_EQ_SECTION_COUNT; i++) {
 			section = &processing->section[rate][i];
-			section->scale = read_s16(&data);
-			section->b0 = read_s16(&data);
-			section->b1 = read_s16(&data);
-			section->minus_a1 = read_s16(&data);
-			section->b2 = read_s16(&data);
-			section->minus_a2 = read_s16(&data);
+			sprd_vbc_eq6_read_section(&data, section);
 			if (!sprd_vbc_eq6_section_valid(section))
 				return -EINVAL;
 		}
@@ -255,8 +250,7 @@ int ums9117_audio_profile_parse(const char *machine_compatible, const u8 *bytes,
 	if (ret)
 		return ret;
 
-	if (IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR) &&
-	    speaker_vibration) {
+	if (speaker_vibration) {
 		ret = parse_vibrate_tone(
 			processing + UMS9117_AUDIO_PROFILE_PROCESSING_BYTES,
 			&profile->vibrate_tone);

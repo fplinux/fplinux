@@ -3,16 +3,17 @@
 
 from __future__ import annotations
 
-import pytest
+from typing import TYPE_CHECKING
 
 from tests import ROOT
 from tests.c_harness import c_build_directory, compile_c
 from tests.process import run_process
 
+if TYPE_CHECKING:
+    import pytest
 
-@pytest.mark.parametrize("vibrator", [0, 1], ids=["without-vibrator", "with-vibrator"])
+
 def test_codec_routes_playback_and_restores_state_after_stop_and_error(
-    vibrator: int,
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     """Register and GPIO fixtures observe routing, pulses and cleanup."""
@@ -28,7 +29,6 @@ def test_codec_routes_playback_and_restores_state_after_stop_and_error(
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                f"-DCONFIG_SND_UMS9117_SPEAKER_VIBRATOR={vibrator}",
                 f"-I{fixtures / 'codec-playback-compat'}",
                 f"-I{fixtures / 'native-operation-compat/codec'}",
                 f"-I{fixtures / 'native-operation-compat/audio'}",

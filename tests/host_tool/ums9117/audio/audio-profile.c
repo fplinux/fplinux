@@ -201,11 +201,7 @@ static void test_decoded_values(void)
 	memset(&profile, 0, sizeof(profile));
 	CHECK(parse(bytes, 822, true, &profile) == 0);
 	check_decoded_profile(&profile);
-	if (CONFIG_SND_UMS9117_SPEAKER_VIBRATOR)
-		check_decoded_tone(&profile.vibrate_tone);
-	else
-		CHECK(!memcmp(&profile.vibrate_tone, &untouched,
-			      sizeof(untouched)));
+	check_decoded_tone(&profile.vibrate_tone);
 
 	/* Both legal PGA extremes translate to codec levels, including combined. */
 	bytes[32] = 7;
@@ -384,7 +380,7 @@ static void test_tone_capability(void)
 	struct ums9117_audio_profile profile;
 	u8 bytes[822];
 	size_t i;
-	int expected = CONFIG_SND_UMS9117_SPEAKER_VIBRATOR ? -22 : 0;
+	int expected = -22;
 
 	for (i = 0; i < 3; i++) {
 		make_profile_bytes(bytes);
@@ -556,8 +552,7 @@ static void test_loader_copies_decoded_values(void)
 	check_firmware_balance(&dev);
 	CHECK(dev.released > 0);
 	check_decoded_profile(&profile);
-	if (CONFIG_SND_UMS9117_SPEAKER_VIBRATOR)
-		check_decoded_tone(&profile.vibrate_tone);
+	check_decoded_tone(&profile.vibrate_tone);
 	prepare_device(&dev);
 	make_headphone_profile_bytes(dev.bytes);
 	dev.firmware.size = 283;

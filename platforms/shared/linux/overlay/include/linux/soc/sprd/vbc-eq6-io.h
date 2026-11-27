@@ -16,6 +16,24 @@ struct sprd_vbc_eq6_mismatch {
 	u16 observed;
 };
 
+static inline void sprd_vbc_eq6_write_coefficient(void __iomem *vbc,
+						  unsigned int coefficient,
+						  u16 value)
+{
+	writel(value, vbc + SPRD_VBC_EQ6_COEFFICIENT_HIGH(coefficient));
+	writel(0, vbc + SPRD_VBC_EQ6_COEFFICIENT_LOW(coefficient));
+}
+
+static inline void sprd_vbc_eq6_clear_scales(void __iomem *vbc)
+{
+	unsigned int section;
+
+	for (section = 0; section < SPRD_VBC_EQ6_SECTION_COUNT; section++)
+		sprd_vbc_eq6_write_coefficient(
+			vbc, section * SPRD_VBC_EQ6_SECTION_COEFFICIENTS, 0);
+	sprd_vbc_eq6_write_coefficient(vbc, SPRD_VBC_EQ6_OUTPUT_SCALE, 0);
+}
+
 /* Scales and module lifetime remain with the caller that silences the route. */
 static inline int sprd_vbc_eq6_write_filters(
 	void __iomem *vbc,
@@ -34,11 +52,8 @@ static inline int sprd_vbc_eq6_write_filters(
 			coefficient =
 				section * SPRD_VBC_EQ6_SECTION_COEFFICIENTS +
 				1 + word;
-			writel((u16)words[word],
-			       vbc + SPRD_VBC_EQ6_COEFFICIENT_HIGH(
-					     coefficient));
-			writel(0,
-			       vbc + SPRD_VBC_EQ6_COEFFICIENT_LOW(coefficient));
+			sprd_vbc_eq6_write_coefficient(vbc, coefficient,
+						       (u16)words[word]);
 		}
 	}
 	for (section = 0; section < SPRD_VBC_EQ6_SECTION_COUNT; section++) {

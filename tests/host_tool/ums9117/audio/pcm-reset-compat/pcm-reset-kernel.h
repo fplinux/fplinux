@@ -10,8 +10,6 @@
 #include <linux/errno.h>
 #include <linux/types.h>
 
-#define CONFIG_SND_UMS9117_SPEAKER_VIBRATOR 0
-#define IS_ENABLED(option) (option)
 #define BIT(bit) (1UL << (bit))
 #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
 #define container_of(pointer, type, member) \

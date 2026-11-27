@@ -274,10 +274,8 @@ static void test_headphones_only_policy_rejects_speaker_routes(void)
 		       -EOPNOTSUPP);
 	}
 	assert(registers.writes == writes);
-#if CONFIG_SND_UMS9117_SPEAKER_VIBRATOR
 	assert(ums9117_sc2720_codec_set_vibration(codec, true) == -EOPNOTSUPP);
 	assert(registers.writes == writes);
-#endif
 	assert(!ums9117_sc2720_codec_prepare(codec, 1, 0x0a));
 	assert(!ums9117_sc2720_codec_enable(codec));
 	assert((registers.words[0x072c / 4] & 0xf000) == 0x1000);

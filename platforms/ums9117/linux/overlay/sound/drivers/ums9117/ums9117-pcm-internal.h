@@ -113,7 +113,6 @@ struct ums9117_pcm {
 	int idle_error;
 };
 
-#if IS_ENABLED(CONFIG_SND_UMS9117_SPEAKER_VIBRATOR)
 void ums9117_pcm_end_vibration_locked(struct ums9117_pcm *audio);
 int ums9117_pcm_vibrate_locked(struct ums9117_pcm *audio);
 void ums9117_pcm_vibrate_off_locked(struct ums9117_pcm *audio);
@@ -122,6 +121,5 @@ void ums9117_vibrator_stop(struct ums9117_pcm *audio);
 void ums9117_vibrator_set_lifecycle(struct ums9117_pcm *audio, bool *flag,
 				    bool value);
 int ums9117_vibrator_register(struct ums9117_pcm *audio);
-#endif
 
 #endif

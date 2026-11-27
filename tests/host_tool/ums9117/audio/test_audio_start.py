@@ -40,7 +40,6 @@ class AudioStartHostComponentTests:
                     "-Wextra",
                     "-Werror",
                     "-O2",
-                    "-DCONFIG_SND_UMS9117_SPEAKER_VIBRATOR=0",
                     f"-I{COMPAT}",
                     f"-I{TYPES}",
                     f"-I{AUDIO}",
