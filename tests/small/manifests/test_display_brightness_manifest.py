@@ -14,38 +14,21 @@ from fplinux_cli.manifests import targets
 class DisplayBrightnessManifestTests:
     """Keep the selected raw levels valid for the runtime configuration."""
 
-    @pytest.mark.parametrize(
-        ("target", "name", "boot_level", "maximum"),
-        [
-            ("nokia-ta1618", "ta1618-backlight", 15, 20),
-            ("inoi-240-modern-4g", "inoi240-backlight", 18, 31),
-            ("inoi-244-modern-4g", "inoi244-backlight", 18, 31),
-        ],
-        ids=["nokia-ta1618", "inoi-240-modern-4g", "inoi-244-modern-4g"],
-    )
-    def test_phone_tables_match_published_backlights_and_boot_levels(
-        self, target: str, name: str, boot_level: int, maximum: int
-    ) -> None:
-        """Current phones select their backlight and boot level within its raw range."""
-        table = targets.load_target(target)["display_brightness"]
-        assert (table["backlight"]) == (name)
-        assert (table["levels"][7]) == (boot_level)
-        assert (table["levels"][-1]) <= (maximum)
-
-    def test_absent_table_remains_supported(self) -> None:
-        """A headless target can omit the display configuration entirely."""
-        raw = common.load_toml(common.ROOT / "targets/nokia-ta1618/target.toml")
-        raw.pop("display_brightness")
-        with mock.patch.object(targets, "load_toml", return_value=raw):
-            assert ("display_brightness") not in (targets.load_target("nokia-ta1618"))
+    def test_qin_table_preserves_backlight_and_levels(self) -> None:
+        """The target manifest supplies the established Qin backlight scale."""
+        table = targets.load_target("xiaomi-qin-1s-plus")["display_brightness"]
+        assert table == {
+            "backlight": "sprd_backlight",
+            "levels": [0, 18, 36, 54, 72, 90, 108, 127, 169, 212, 255],
+        }
 
     @pytest.mark.parametrize("maximum", [255, 65535], ids=["eight-bit", "sixteen-bit"])
     def test_raw_levels_above_six_bits_are_preserved(self, maximum: int) -> None:
         """Backlights with wider raw ranges retain their target-selected levels."""
-        raw = common.load_toml(common.ROOT / "targets/nokia-ta1618/target.toml")
+        raw = common.load_toml(common.ROOT / "targets/xiaomi-qin-1s-plus/target.toml")
         raw["display_brightness"] = {"backlight": "screen", "levels": [*range(10), maximum]}
         with mock.patch.object(targets, "load_toml", return_value=raw):
-            table = targets.load_target("nokia-ta1618")["display_brightness"]
+            table = targets.load_target("xiaomi-qin-1s-plus")["display_brightness"]
         assert table == {"backlight": "screen", "levels": [*range(10), maximum]}
 
     @pytest.mark.parametrize(
@@ -79,11 +62,21 @@ class DisplayBrightnessManifestTests:
         self, table: dict[str, object], error: str
     ) -> None:
         """Reject unsafe names and malformed or non-ascending raw values."""
-        original = common.load_toml(common.ROOT / "targets/nokia-ta1618/target.toml")
+        original = common.load_toml(common.ROOT / "targets/xiaomi-qin-1s-plus/target.toml")
         raw = copy.deepcopy(original)
         raw["display_brightness"] = table
         with (
             mock.patch.object(targets, "load_toml", return_value=raw),
             pytest.raises(SystemExit, match=error),
+        ):
+            targets.load_target("xiaomi-qin-1s-plus")
+
+    def test_ums9117_rejects_manifest_brightness(self) -> None:
+        """UMS9117 brightness belongs to the board device tree, not its manifest."""
+        raw = common.load_toml(common.ROOT / "targets/nokia-ta1618/target.toml")
+        raw["display_brightness"] = {"backlight": "screen", "levels": list(range(11))}
+        with (
+            mock.patch.object(targets, "load_toml", return_value=raw),
+            pytest.raises(SystemExit, match="belongs in the board display device tree"),
         ):
             targets.load_target("nokia-ta1618")

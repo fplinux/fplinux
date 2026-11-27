@@ -55,16 +55,16 @@ def display_resources(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path
 
 
 @pytest.mark.parametrize(
-    "resource",
-    ["success", "ap-ahb-gate-set", "ap-ahb-reset-set", "ap-ahb-reset-clear"],
+    "scenario",
+    ["lcm", "spi", "ap-ahb-gate-set", "ap-ahb-reset-set", "ap-ahb-reset-clear"],
 )
-def test_display_initialization_requires_shared_mappings_before_register_writes(
-    display_resources: Path, resource: str
+def test_display_initialization_selects_transport_only_after_shared_mappings(
+    display_resources: Path, scenario: str
 ) -> None:
-    """Return ENOMEM without writes or setup when a shared mapping fails."""
+    """Initialize the profile's transport, or return ENOMEM before writes."""
     result = run_process(
-        [str(display_resources), resource],
-        name=f"exercise linked UMS9117 display initialization: {resource}",
+        [str(display_resources), scenario],
+        name=f"exercise linked UMS9117 display initialization: {scenario}",
         timeout=10,
         check=True,
     )
@@ -81,6 +81,19 @@ def test_display_backlight_applies_levels_and_fails_dark(
     result = run_process(
         [str(display_resources), mode],
         name=f"exercise linked UMS9117 backlight: {mode}",
+        timeout=10,
+        check=True,
+    )
+    assert result.stdout == "DRM display resource checks passed\n"
+
+
+@pytest.mark.parametrize("scenario", ["invalid-duty", "missing-backlight-name"])
+def test_display_rejects_invalid_board_backlight_before_writes(
+    display_resources: Path, scenario: str
+) -> None:
+    result = run_process(
+        [str(display_resources), scenario],
+        name=f"reject invalid board backlight: {scenario}",
         timeout=10,
         check=True,
     )

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
 
-#include <crypto/sha2.h>
 #include <linux/bitops.h>
 #include <linux/delay.h>
 #include <linux/device.h>
@@ -190,11 +189,9 @@ static int update_word(struct sdio_func *func, u32 address, u32 clear, u32 set)
 	return write_word(func, address, (value & ~clear) | set);
 }
 
-static int request_boot_data(struct device *dev, const u8 *image_sha256,
-			     const struct firmware **image,
+static int request_boot_data(struct device *dev, const struct firmware **image,
 			     const struct firmware **calibration)
 {
-	u8 digest[SHA256_DIGEST_SIZE];
 	const char *name;
 	const u8 *data;
 	int ret;
@@ -207,9 +204,6 @@ static int request_boot_data(struct device *dev, const u8 *image_sha256,
 		return ret;
 	if ((*image)->size != MARLIN2_IMAGE_BYTES)
 		return -EINVAL;
-	sha256((*image)->data, (*image)->size, digest);
-	if (memcmp(digest, image_sha256, sizeof(digest)))
-		return -EBADMSG;
 	ret = device_property_read_string(dev, "calibration-name", &name);
 	if (ret)
 		return ret;
@@ -404,7 +398,7 @@ static int marlin2_sdio_probe(struct sdio_func *func,
 	struct marlin2_sdio_runtime *runtime = NULL;
 	const struct firmware *calibration = NULL;
 	const struct firmware *image = NULL;
-	const struct marlin2_radio_board *board;
+	const struct marlin2_radio_boot_config *config;
 	struct mmc_host *host = func->card->host;
 	unsigned long deadline;
 	unsigned int saved_quirks;
@@ -417,8 +411,8 @@ static int marlin2_sdio_probe(struct sdio_func *func,
 	if (func->num != 1 ||
 	    !of_device_is_compatible(func->dev.of_node, "sprd,marlin2-sdio"))
 		return -ENODEV;
-	board = marlin2_radio_get_board(func);
-	if (!board)
+	config = marlin2_radio_get_boot_config(func);
+	if (!config)
 		return -ENODEV;
 	persistent = marlin2_radio_runtime_requested(func);
 	deadline = marlin2_radio_deadline(func);
@@ -430,8 +424,7 @@ static int marlin2_sdio_probe(struct sdio_func *func,
 			goto out_report;
 		}
 	}
-	ret = request_boot_data(&func->dev, board->image_sha256, &image,
-				&calibration);
+	ret = request_boot_data(&func->dev, &image, &calibration);
 	if (ret)
 		goto out_report;
 	if (func->max_blksize < MARLIN2_SDIO_BLOCK_BYTES ||
@@ -495,7 +488,7 @@ static int marlin2_sdio_probe(struct sdio_func *func,
 		result.packet_error = marlin2_packet_get_info_locked(
 			func, marlin2_radio_rx_request(func),
 			jiffies_to_msecs(jiffies), deadline, &result.packet);
-		if (board->require_get_info && result.packet_error)
+		if (config->require_get_info && result.packet_error)
 			ret = result.packet_error;
 		else
 			result.phase = MARLIN2_BOOT_COMPLETE;

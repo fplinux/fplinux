@@ -33,10 +33,10 @@ def _linux_declarations(root: Path) -> None:
         (directory / "platform.toml").write_text(f'[linux]\nsource_lock = "{source}"\n')
 
 
-def _linux_archive_slots(cache: Path, digest: str) -> tuple[Path, Path]:
+def _linux_archive_slots(cache: Path, platform: str, digest: str) -> tuple[Path, Path]:
     """Create the source tree and sparse originals owned by one archive."""
-    source = cache / "linux/sources" / digest
-    originals = cache / "linux/originals" / digest
+    source = cache / "linux/sources" / platform / digest
+    originals = cache / "linux/originals" / platform / digest
     for path in (source, originals):
         path.mkdir(parents=True)
         (path / ".fplinux-base").write_text(digest + "\n")
@@ -57,10 +57,10 @@ class LinuxArchivePruneTests:
         cache = root / ".cache"
         _linux_declarations(root)
         current = (
-            *_linux_archive_slots(cache, "a" * 64),
-            *_linux_archive_slots(cache, "b" * 64),
+            *_linux_archive_slots(cache, "first", "a" * 64),
+            *_linux_archive_slots(cache, "second", "b" * 64),
         )
-        retired = _linux_archive_slots(cache, "c" * 64)
+        retired = _linux_archive_slots(cache, "first", "c" * 64)
         with (
             mock.patch.object(prune_builds, "ROOT", root),
             mock.patch.object(common, "ROOT", root),
@@ -72,7 +72,10 @@ class LinuxArchivePruneTests:
         for path in current:
             assert (decisions[path.relative_to(cache).as_posix()]) == ("protected")
             assert path.is_dir()
-        assert (result.removed) == ((f"linux/originals/{'c' * 64}", f"linux/sources/{'c' * 64}"))
+        assert result.removed == (
+            f"linux/originals/first/{'c' * 64}",
+            f"linux/sources/first/{'c' * 64}",
+        )
         assert all(not path.exists() for path in retired)
 
     @staticmethod
@@ -82,7 +85,7 @@ class LinuxArchivePruneTests:
         cache = root / ".cache"
         _linux_declarations(root)
         (root / "platforms/second/platform.toml").write_text('[linux]\nsource_lock = "missing"\n')
-        paths = _linux_archive_slots(cache, "c" * 64)
+        paths = _linux_archive_slots(cache, "first", "c" * 64)
         with (
             mock.patch.object(prune_builds, "ROOT", root),
             mock.patch.object(common, "ROOT", root),
@@ -103,6 +106,8 @@ class LinuxArchivePruneTests:
         paths = (
             cache / "linux/sources" / ("d" * 64),
             cache / "linux/originals" / ("d" * 64),
+            cache / "linux/sources/first" / ("d" * 64),
+            cache / "linux/originals/first" / ("d" * 64),
             cache / "linux/sources/manual",
             cache / "linux/staging/manual",
         )
@@ -119,13 +124,34 @@ class LinuxArchivePruneTests:
         assert all((path / "notes").read_text() == "keep\n" for path in paths)
 
     @staticmethod
+    def test_prune_preserves_legacy_archive_only_slots(tmp_path: Path) -> None:
+        """Former archive-only paths are not platform-owned cleanup candidates."""
+        root = tmp_path
+        cache = root / ".cache"
+        _linux_declarations(root)
+        paths = []
+        for namespace in ("sources", "originals", "staging"):
+            path = cache / "linux" / namespace / ("c" * 64)
+            path.mkdir(parents=True)
+            (path / ".fplinux-base").write_text("c" * 64 + "\n")
+            paths.append(path)
+        with (
+            mock.patch.object(prune_builds, "ROOT", root),
+            mock.patch.object(common, "ROOT", root),
+        ):
+            result = apply_prune(cache)
+
+        assert result.removed == ()
+        assert all(path.is_dir() for path in paths)
+
+    @staticmethod
     def test_fixed_linux_staging_slots_are_disposable(tmp_path: Path) -> None:
         """An extraction slot is disposable even while its archive remains current."""
         root = tmp_path
         cache = root / ".cache"
         _linux_declarations(root)
-        current = cache / "linux/staging" / ("a" * 64)
-        retired = cache / "linux/staging" / ("c" * 64)
+        current = cache / "linux/staging/first" / ("a" * 64)
+        retired = cache / "linux/staging/first" / ("c" * 64)
         for path in (current, retired):
             path.mkdir(parents=True)
             (path / "partial").write_text("partial\n")
@@ -135,6 +161,33 @@ class LinuxArchivePruneTests:
         ):
             result = apply_prune(cache)
 
-        assert (result.removed) == ((f"linux/staging/{'a' * 64}", f"linux/staging/{'c' * 64}"))
+        assert result.removed == (
+            f"linux/staging/first/{'a' * 64}",
+            f"linux/staging/first/{'c' * 64}",
+        )
         assert not (current.exists())
         assert not (retired.exists())
+
+    @staticmethod
+    def test_shared_digest_retains_only_declared_platform_slot(tmp_path: Path) -> None:
+        """Retiring one platform does not retire another platform's same-archive slot."""
+        root = tmp_path
+        cache = root / ".cache"
+        _linux_declarations(root)
+        (root / "platforms/second/platform.toml").write_text('[linux]\nsource_lock = "linux_a"\n')
+        first = _linux_archive_slots(cache, "first", "a" * 64)
+        second = _linux_archive_slots(cache, "second", "a" * 64)
+        with (
+            mock.patch.object(prune_builds, "ROOT", root),
+            mock.patch.object(common, "ROOT", root),
+        ):
+            assert apply_prune(cache).removed == ()
+            (root / "platforms/second/platform.toml").unlink()
+            result = apply_prune(cache)
+
+        assert result.removed == (
+            f"linux/originals/second/{'a' * 64}",
+            f"linux/sources/second/{'a' * 64}",
+        )
+        assert all(path.is_dir() for path in first)
+        assert all(not path.exists() for path in second)

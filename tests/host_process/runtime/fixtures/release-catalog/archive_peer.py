@@ -24,7 +24,14 @@ from fplinux_cli.runtime.windows import host as windows_host
 from tests.windows_host_support import StubWindowsHost
 
 if TYPE_CHECKING:
-    from fplinux_cli.runtime.operations import BundlePaths, LiveRequest
+    from fplinux_cli.runtime.operations import (
+        BundlePaths,
+        CardRequest,
+        LiveRequest,
+        NandRequest,
+        PrepareRequest,
+        RunRequest,
+    )
     from fplinux_cli.runtime.workflow import CardInspector
 
 
@@ -51,6 +58,22 @@ def record_action(
         result["transfer"] = asdict(transfer)
     print("RUNTIME ACTION " + json.dumps(result, default=str))
     return int(os.environ["FPLINUX_TEST_ACTION_STATUS"])
+
+
+def record_request(
+    request: RunRequest | PrepareRequest | NandRequest | CardRequest,
+    bundle: Path,
+    data: Path,
+    logs: Path,
+    **options: object,
+) -> int:
+    """Report the request arriving at the selected runtime operation."""
+    fields = asdict(request)
+    if "profile" in fields:
+        fields["requested_profile"] = fields.pop("profile")
+    return record_action(
+        bundle, data, logs, **fields, request_kind=type(request).__name__, **options
+    )
 
 
 def saved_binding(target: str, *, runtime_root: Path) -> dict[str, str] | None:
@@ -83,6 +106,7 @@ def windows_snapshot() -> StubWindowsHost:
 
 
 def inspect_reader(
+    request: CardRequest,
     bundle: Path,
     data: Path,
     logs: Path,
@@ -103,7 +127,7 @@ def inspect_reader(
     log = RunLog(private_directory(logs), protect=private_directory)
     inspect_card((SimpleNamespace(run_remote=remote), {}), log)
     log.close("success")
-    return record_action(bundle, data, logs, **options)
+    return record_request(request, bundle, data, logs, **options)
 
 
 if __name__ == "__main__":
@@ -111,11 +135,11 @@ if __name__ == "__main__":
     card_boundary = (
         patch.object(card, "run_phone", inspect_reader)
         if sys.argv[1:3] == ["card", "inspect"]
-        else patch.object(card, "run_card", record_action)
+        else patch.object(card, "run_card", record_request)
     )
     with (
         ExitStack() as platform,
-        patch.object(workflow, "run_phone", record_action),
+        patch.object(workflow, "run_phone", record_request),
         patch.object(live, "console_bundle", record_action),
         patch.object(live, "console_card", record_enrolled_card),
         card_boundary,

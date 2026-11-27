@@ -153,7 +153,7 @@ def test_warm_rndis_authentication_requires_the_physical_port_through_publicatio
     monkeypatch.setattr(
         windows_transport, "time", SimpleNamespace(monotonic=lambda: clock, sleep=advance)
     )
-    monkeypatch.setattr(windows_transport.subprocess, "run", ssh)
+    monkeypatch.setattr(subprocess, "run", ssh)
 
     def authenticate() -> None:
         transport.authenticate(

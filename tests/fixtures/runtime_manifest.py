@@ -57,6 +57,7 @@ def runtime_manifest() -> dict[str, Any]:
         },
         "assets": {"fdl1": fdl1},
         "adapter": {"kind": "demo"},
+        "adapter_dependencies": [],
         "host_tools": {"loader": loader},
         "nand": None,
         "emmc": None,

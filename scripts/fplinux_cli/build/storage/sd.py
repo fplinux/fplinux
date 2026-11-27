@@ -27,7 +27,6 @@ if TYPE_CHECKING:
 _COMMAND_TIMEOUT_SECONDS = 120
 _COPY_CHUNK_BYTES = 1024 * 1024
 _SECTOR_BYTES = 512
-_ROM_READER_LIMIT = 1 * 1024**2
 _SYSTEM_FAT_OFFSET = 32 * 1024**2
 _SLOT_A_RECORD_OFFSET = 1 * 1024**2
 _SLOT_A_FIT_OFFSET = 4 * 1024**2
@@ -91,20 +90,17 @@ def build(
     destination: Path,
     *,
     storage: Mapping[str, object],
+    fit: Path,
     cold_boot: ColdSdBootstrap | None = None,
-    fit: Path | None = None,
 ) -> Path:
-    """Publish one ``FPLINUX.img.xz`` from ext4 and its optional autonomous entry."""
+    """Publish one ``FPLINUX.img.xz`` from ext4 and the selected boot payloads."""
     compressed_name = compressed_image_name(storage)
     if destination.name != compressed_name:
         raise SdImageError(f"microSD image must be named {compressed_name}")
     if destination.is_symlink() or (destination.exists() and not destination.is_file()):
         raise SdImageError(f"microSD output is invalid: {destination}")
-    if (cold_boot is None) != (fit is None):
-        message = "autonomous microSD image requires both its bootstrap and its FIT"
-        raise SdImageError(message)
-    if cold_boot is not None and storage["boot_offset"] != _SYSTEM_FAT_OFFSET:
-        message = "autonomous microSD image requires the system card layout"
+    if storage["boot_offset"] != _SYSTEM_FAT_OFFSET:
+        message = "microSD image requires the system card layout"
         raise SdImageError(message)
 
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -113,8 +109,7 @@ def build(
     ) as temporary_name:
         temporary = Path(temporary_name)
         raw, _ = _assemble(temporary, rootfs, storage=storage, cold_boot=cold_boot)
-        if fit is not None:
-            _install_factory_fit(raw, fit)
+        _install_factory_fit(raw, fit)
         staging = temporary / compressed_name
         with staging.open("wb") as stream:
             _run(["xz", "--threads=1", "--check=crc64", "--stdout", str(raw)], stdout=stream)
@@ -130,9 +125,9 @@ def write_boot_prefix(
     destination: Path,
     *,
     storage: Mapping[str, object],
-    cold_boot: ColdSdBootstrap,
+    cold_boot: ColdSdBootstrap | None,
 ) -> BootPrefix:
-    """Pack the MBR, ROM reader, FAT metadata and all allocated FAT clusters."""
+    """Pack the MBR, optional ROM reader and initialized FAT clusters and metadata."""
     if storage["boot_offset"] != _SYSTEM_FAT_OFFSET:
         message = "microSD boot prefix requires the system card layout"
         raise SdImageError(message)
@@ -146,10 +141,10 @@ def _allocated_fat_size(image: Path, boot_size: int) -> int:
     # Keep every FAT copy and the whole final allocated cluster, then round up for the writer.
     with image.open("rb") as stream:
         sector = stream.read(_SECTOR_BYTES)
-        sector_bytes, cluster_sectors, reserved_sectors, fat_copies = struct.unpack_from(
-            "<HBHB", sector, 11
-        )
-        total_sectors, fat_sectors = struct.unpack_from("<II", sector, 32)
+        geometry: tuple[int, int, int, int] = struct.unpack_from("<HBHB", sector, 11)
+        sector_bytes, cluster_sectors, reserved_sectors, fat_copies = geometry
+        sizes: tuple[int, int] = struct.unpack_from("<II", sector, 32)
+        total_sectors, fat_sectors = sizes
         data_start = reserved_sectors + fat_copies * fat_sectors
         if (
             sector_bytes != _SECTOR_BYTES
@@ -202,18 +197,20 @@ def _stage_fat(
     shared = image.parent / "Shared"
     shared.mkdir()
     os.utime(shared, (epoch, epoch))
-    directories = []
+    entries = []
     if cold_boot is not None:
         _require_input(cold_boot.stage0, "autonomous microSD stage0")
-        boot_files = image.parent / "fpbin_t117"
-        boot_files.mkdir()
-        stage0 = boot_files / "fpmain.bin"
+        stage0 = image.parent / cold_boot.stage0_fat_path
+        stage0.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(cold_boot.stage0, stage0)
         os.utime(stage0, (epoch, epoch))
-        os.utime(boot_files, (epoch, epoch))
-        directories.append(str(boot_files))
-    directories.append(str(shared))
-    _run(["mcopy", "-sm", "-i", str(image), *directories, "::"])
+        for directory in stage0.parents:
+            if directory == image.parent:
+                break
+            os.utime(directory, (epoch, epoch))
+        entries.append(str(image.parent / cold_boot.stage0_fat_path.parts[0]))
+    entries.append(str(shared))
+    _run(["mcopy", "-sm", "-i", str(image), *entries, "::"])
     allocated_size = _allocated_fat_size(image, boot_size)
     # The declared MBR extent retains the full FAT capacity. Copy its initialized bytes
     # explicitly so assembly is bounded even on filesystems without hole mapping.
@@ -294,14 +291,14 @@ def _assemble(
     if raw.stat().st_size != expected_raw_bytes:
         raise SdImageError(f"{image_name} size differs from the profile layout")
     if cold_boot is not None:
-        _install_card_reader(raw, cold_boot, boot_offset)
+        _install_card_reader(raw, cold_boot)
         extracted = temporary / "checked-stage0.bin"
         _run(
             [
                 "mcopy",
                 "-i",
                 f"{raw}@@{boot_offset}",
-                "::fpbin_t117/fpmain.bin",
+                f"::{cold_boot.stage0_fat_path.as_posix()}",
                 str(extracted),
             ]
         )
@@ -311,12 +308,12 @@ def _assemble(
     return raw, boot_offset + fat_size
 
 
-def _install_card_reader(image: Path, cold_boot: ColdSdBootstrap, boot_offset: int) -> None:
-    """Place the ROM's reader ahead of partition 1 while retaining the MBR table."""
+def _install_card_reader(image: Path, cold_boot: ColdSdBootstrap) -> None:
+    """Place the ROM reader before the FIT slots while preserving MBR metadata."""
     _require_input(cold_boot.reader, "autonomous microSD reader")
     reader = cold_boot.reader.read_bytes()
-    if not _SECTOR_BYTES < len(reader) <= min(boot_offset, _ROM_READER_LIMIT):
-        message = "autonomous reader must fit between the MBR and the first partition"
+    if not _SECTOR_BYTES < len(reader) <= min(cold_boot.reader_limit, _SLOT_A_RECORD_OFFSET):
+        message = "autonomous reader must fit in its reserved card prefix"
         raise SdImageError(message)
     with image.open("r+b") as stream:
         stream.seek(440)

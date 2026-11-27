@@ -155,7 +155,7 @@ def test_changed_native_decoder_bytes_reject_prepared_data_and_retain_raw_hit(
     decoder = native_tools / "ums9117-nand-ecc"
     decoder.write_bytes(b"native decoder A")
     spec = replace(cache.spec, nand={**cache.nand, "ecc_format": "ums9117-bch12"})
-    tools = DeviceDataTools(host_tools=native_tools)
+    tools = DeviceDataTools(nand_ecc=decoder)
     receipt_path = cache.phone / "receipt.json"
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     identity_document = json.dumps(

@@ -8,12 +8,6 @@ kind = "initramfs"
 packages = ["feature"]
 applications = []
 
-[bootstrap]
-kind = "linux"
-
-[uboot]
-kind = "none"
-
 [fit]
 kind = "none"
 

@@ -11,20 +11,22 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from fplinux_cli import common
-from fplinux_cli.build import inputs as inputs_build
-from fplinux_cli.build.bootstrap.recipe import bootstrap_recipe_digest
-from fplinux_cli.build.bootstrap.sc9820e import (
-    pack_payload,
-    verify_entry_load,
-    verify_ram_layout,
-)
+from fplinux_cli.build.bootstrap.stage import BootRecipe, load_boot_producer
 from fplinux_cli.build.device_tree import all_path_properties, memory_reservations
+from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
+from fplinux_cli.manifests.platforms import load_platform
+from fplinux_cli.manifests.targets import load_target
 
 from tests import ROOT
 from tests.fdt import binary_tree
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from platforms.sc9820e.build.loader import LoaderBuildInputs
+
+
+BOOT = load_boot_producer(ROOT, "sc9820e")
 
 
 @pytest.fixture
@@ -88,7 +90,7 @@ def test_whole_tree_and_reservations_preserve_exact_paths(ram_tree: bytes) -> No
 def test_payload_preserves_four_exact_regions_without_ram_address_padding(tmp_path: Path) -> None:
     """Each upload uses exact source bytes; large RAM gaps cost only alignment bytes."""
     image = tmp_path / "ramboot.bin"
-    regions, session = pack_payload(
+    regions, session = BOOT.pack_payload(
         {
             "entry": (b"entry\0helper", 0x80002060),
             "kernel": (b"kernel" * 12, 0x81008000),
@@ -141,32 +143,30 @@ def test_entry_binary_must_include_the_complete_executable_load(
     )
     program = struct.pack("<8I", 1, 128, 0x80002060, 0x80002060, len(body), len(body), 5, 4)
     elf = header + program + bytes(44) + body
-    verify_entry_load(elf, body, ram_layout)
+    BOOT.verify_entry_load(elf, body, ram_layout)
     with pytest.raises(SystemExit, match="complete bounded executable entry LOAD"):
-        verify_entry_load(elf, body[:6], ram_layout)
+        BOOT.verify_entry_load(elf, body[:6], ram_layout)
     with pytest.raises(SystemExit, match="complete bounded executable entry LOAD"):
-        verify_entry_load(elf, body, {**ram_layout, "entry_limit": 0x80002070})
+        BOOT.verify_entry_load(elf, body, {**ram_layout, "entry_limit": 0x80002070})
 
 
-def test_external_root_payload_retains_session_without_an_initramfs(tmp_path: Path) -> None:
-    """The external-root loader receives only three exact uploads and its session slot."""
-    image = tmp_path / "external-root.bin"
-    regions, session = pack_payload(
+def test_card_payload_delivers_only_entry_and_session(tmp_path: Path) -> None:
+    """The same personalization slot is the complete card session upload."""
+    image = tmp_path / "card-entry.bin"
+    regions, session = BOOT.pack_payload(
         {
             "entry": (b"entry", 0x80002060),
-            "kernel": (b"kernel", 0x81008000),
-            "dtb": (b"tree", 0x85400000),
         },
         image,
+        session_address=0x854C0000,
     )
     assert regions == {
         "entry": {"offset": 0, "size": 5, "load_address": 0x80002060},
-        "kernel": {"offset": 64, "size": 6, "load_address": 0x81008000},
-        "dtb": {"offset": 128, "size": 4, "load_address": 0x85400000},
+        "session": {"offset": 512, "size": 512, "load_address": 0x854C0000},
     }
-    assert session["offset"] == 192
+    assert session["offset"] == 512
     assert session["bytes"] == 512
-    assert image.read_bytes()[192:] == bytes(512)
+    assert image.read_bytes() == b"entry" + bytes(1024 - len(b"entry"))
 
 
 def test_external_root_ram_placement_checks_payload_without_claiming_an_initrd_arena(
@@ -174,7 +174,7 @@ def test_external_root_ram_placement_checks_payload_without_claiming_an_initrd_a
 ) -> None:
     """The absent archive has no RAM extent; real DTB and kernel bounds still apply."""
     layout = {**ram_layout, "initramfs_load": 0x88300100}
-    verify_ram_layout(
+    BOOT.verify_ram_layout(
         layout=layout,
         memory={"base": 0x80000000, "size": 0x20000000},
         tree=ram_tree,
@@ -185,7 +185,7 @@ def test_external_root_ram_placement_checks_payload_without_claiming_an_initrd_a
         loader_stack_guard=(0x808E0000, 0x808F0000),
     )
     with pytest.raises(SystemExit, match="DTB overlaps FDT reservation"):
-        verify_ram_layout(
+        BOOT.verify_ram_layout(
             layout={**layout, "fdt_load": 0x9EFF0000},
             memory={"base": 0x80000000, "size": 0x20000000},
             tree=ram_tree,
@@ -223,7 +223,7 @@ def test_ram_placement_preserves_linked_bss_page_tables_and_reservations(
         pytest.raises(SystemExit, match=message) if message is not None else nullcontext()
     )
     with expected_error:
-        verify_ram_layout(
+        BOOT.verify_ram_layout(
             layout={**ram_layout, **changes},
             memory={"base": 0x80000000, "size": 0x20000000},
             tree=ram_tree,
@@ -242,7 +242,7 @@ def test_runtime_kernel_may_reclaim_the_loader_stack_after_staged_upload(
     system_map.write_text(
         "c0004000 A swapper_pg_dir\nc0008000 T _text\nc095077c D _edata\nc0970614 B _end\n"
     )
-    verify_ram_layout(
+    BOOT.verify_ram_layout(
         layout=ram_layout,
         memory={"base": 0x80000000, "size": 0x20000000},
         tree=ram_tree,
@@ -258,17 +258,18 @@ def test_sc_recipe_tracks_entry_layout_and_loader_guard_without_firmware_or_gui_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ram_layout: dict[str, int]
 ) -> None:
     """Entry, staging and guard changes miss while run-side firmware and GUI remain hits."""
-    implementation = inputs_build.bootstrap_implementation_sources("sc9820e")
-    for relative, _source in implementation:
+    selection = {"platform": "sc9820e"}
+    for relative in BOOT.implementation_paths(selection):
         destination = tmp_path / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(b"implementation\n")
     shutil.copytree(ROOT / "platforms/sc9820e/bootstrap", tmp_path / "platforms/sc9820e/bootstrap")
-    target_source = tmp_path / "targets/demo/bootstrap"
+    target_source = tmp_path / "targets/demo/bootstrap/src"
     target_source.mkdir(parents=True)
-    entry = target_source / "entry.s"
+    entry = target_source / "linux-entry.s"
     entry.write_bytes(b"entry implementation\n")
     target: dict[str, Any] = {
+        **selection,
         "bootstrap": {
             "source": "targets/demo/bootstrap",
             "layout": ram_layout,
@@ -278,25 +279,89 @@ def test_sc_recipe_tracks_entry_layout_and_loader_guard_without_firmware_or_gui_
         "loader": {"stack_guard_start": 0x808E0000, "stack_guard_end": 0x808F0000},
     }
     platform = {"bootstrap": {"backend": "sc9820e", "toolchain": "arm-none-eabi"}}
+    recipe = BootRecipe({}, "demo", target, platform)
     monkeypatch.setattr(common, "ROOT", tmp_path)
-    baseline = bootstrap_recipe_digest({}, "demo", target, platform)
+    baseline = BOOT.bootstrap_recipe_digest(recipe)
     target["loader"]["firmware"] = "run-only input"
     target["display"] = {"width": 320, "height": 240}
-    assert bootstrap_recipe_digest({}, "demo", target, platform) == baseline
+    unused = target_source / "linux-entry.h"
+    unused.write_bytes(b"not included by the producer\n")
+    assert BOOT.bootstrap_recipe_digest(recipe) == baseline
     target["loader"]["stack_guard_end"] -= 4
-    assert bootstrap_recipe_digest({}, "demo", target, platform) != baseline
+    assert BOOT.bootstrap_recipe_digest(recipe) != baseline
     target["loader"]["stack_guard_end"] += 4
     entry.write_bytes(b"different entry implementation\n")
-    assert bootstrap_recipe_digest({}, "demo", target, platform) != baseline
+    assert BOOT.bootstrap_recipe_digest(recipe) != baseline
     entry.write_bytes(b"entry implementation\n")
     for relative in ("src/kernel-copy.c", "entry.s.in"):
         source = tmp_path / "platforms/sc9820e/bootstrap" / relative
         original = source.read_bytes()
         source.write_bytes(original + b"\n")
-        assert bootstrap_recipe_digest({}, "demo", target, platform) != baseline
+        assert BOOT.bootstrap_recipe_digest(recipe) != baseline
         source.write_bytes(original)
     ram_layout["kernel_stage"] += 4
-    assert bootstrap_recipe_digest({}, "demo", target, platform) != baseline
+    assert BOOT.bootstrap_recipe_digest(recipe) != baseline
     ram_layout["kernel_stage"] -= 4
     ram_layout["stack"] -= 8
-    assert bootstrap_recipe_digest({}, "demo", target, platform) != baseline
+    assert BOOT.bootstrap_recipe_digest(recipe) != baseline
+
+
+@pytest.mark.parametrize("profile", [None, "microsd-uboot"], ids=["ram", "card"])
+def test_session_header_change_only_rebuilds_the_card_loader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: str | None
+) -> None:
+    """Only the FDL2 build that consumes the shared header loses its cache hit."""
+    target = "xiaomi-qin-1s-plus"
+    config = load_target(target, profile)
+    platform = load_platform(config["platform"])
+    sources = common.load_toml(ROOT / "sources.lock.toml")
+    recipe = BootRecipe(sources, target, config, platform)
+    loader = load_platform_module(platform_module_path(ROOT, config["platform"], "loader"))
+    board_sources = f"targets/{target}/loader"
+    shutil.copytree(ROOT / board_sources, tmp_path / board_sources)
+    header_name = "platforms/shared/bootstrap/fplinux-boot-session.h"
+    header = tmp_path / header_name
+    selected = set(loader.card_source_paths(config)) | {ROOT / header_name}
+    for source in selected:
+        destination = tmp_path / source.relative_to(ROOT)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+
+    def assemble(
+        inputs: LoaderBuildInputs,
+        _pins: object,
+        _target_source: Path,
+        temporary: Path,
+        **_compile_options: object,
+    ) -> Path:
+        """Stand in for compilation while retaining real source selection and receipts."""
+        output = temporary / "publish"
+        output.mkdir()
+        payload = header.read_bytes() if header in inputs.card_sources else b"plain loader\n"
+        for role in ("fdl1", "fdl2", "sml"):
+            for suffix in ("bin", "elf", "map"):
+                (output / f"{role}.{suffix}").write_bytes(payload)
+        return output
+
+    with monkeypatch.context() as patched:
+        patched.setattr(common, "ROOT", tmp_path)
+        patched.setenv("FPLINUX_ENVIRONMENT_RECIPE", "1" * 64)
+        patched.setenv("FPLINUX_ENVIRONMENT_CONTENT", "2" * 64)
+        patched.setattr(loader, "_build_chain", assemble)
+        work = tmp_path / "work"
+        lock = work / "assets.lock.toml"
+        before = loader.build_loaders(recipe, work=work, jobs=1, lock_output=lock)
+        original = (work / "assets/fdl2.bin").read_bytes()
+        assert loader.build_loaders(recipe, work=work, jobs=1, lock_output=lock) == before
+        changed = b"new shared session header\n"
+        header.write_bytes(changed)
+        after = loader.build_loaders(recipe, work=work, jobs=1, lock_output=lock)
+        produced = (work / "assets/fdl2.bin").read_bytes()
+
+    if profile is None:
+        assert after == before
+        assert produced == original == b"plain loader\n"
+    else:
+        assert after != before
+        assert original != changed
+        assert produced == changed

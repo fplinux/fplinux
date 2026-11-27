@@ -76,16 +76,12 @@ export const loadPhones = (root = repositoryRoot) => {
 		const platform = platformSchema.parse(
 			readManifest(`platforms/${target.platform}/platform.toml`)
 		);
-		const panelPath = path.posix.join(directory, target.display.panel);
+		const panelPath = target.display.panel;
 		const display = panelSchema.parse(readManifest(panelPath));
 		const { brand, hardware_codes: hardwareCodes, product } = target.identity;
 		const name = `${brand} ${product}${hardwareCodes.length ? ` (${hardwareCodes.join(", ")})` : ""}`;
-		const profiles = ["default"];
-		if (target.microsd !== undefined) {
-			profiles.push(
-				target.platform === "sc9820e" ? "microsd-root" : "microsd-uboot"
-			);
-		}
+		const profiles =
+			target.microsd === undefined ? ["default"] : ["default", "microsd-uboot"];
 		return {
 			...page,
 			bootInstructions: target.adapter.boot_instructions,

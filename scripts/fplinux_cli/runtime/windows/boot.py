@@ -136,10 +136,10 @@ def boot_archive(  # noqa: PLR0913 -- native loading inputs have separate owners
         events("host-preparation")
     root = bundle.root
     system_card = boots_system_card(bundle.runtime)
-    split_upload = bundle.runtime["identity"]["platform"]["name"] == "sc9820e"
+    bridge_tool = bundle.tools.get("bridge")
     if bootrom_location is not None and (
         system_card
-        or split_upload
+        or bridge_tool is None
         or on_wait is None
         or previous_boot_id is None
         or "warm-fdl1" not in bundle.runtime["assets"]
@@ -174,9 +174,7 @@ def boot_archive(  # noqa: PLR0913 -- native loading inputs have separate owners
     ready = False
     try:
         loader_directory = directory
-        if split_upload:
-            if device_data is None:
-                fail("Split upload requires the prepared device data capsule")
+        if bridge_tool is None:
             loader_directory = directory / "uploads"
             loader_directory.mkdir()
             host.secure_new(loader_directory, directory=True)
@@ -272,7 +270,7 @@ def boot_archive(  # noqa: PLR0913 -- native loading inputs have separate owners
         if events is not None:
             events("ram-loader-complete")
         image.unlink()
-        if split_upload:
+        if bridge_tool is None:
             shutil.rmtree(loader_directory)
         else:
             (directory / "fdl1.bin").unlink()
@@ -285,12 +283,11 @@ def boot_archive(  # noqa: PLR0913 -- native loading inputs have separate owners
                     destination = payload / name
                     shutil.copyfile(source, destination)
                     host.secure_new(destination)
-        if not split_upload:
             if events is not None:
                 events("bootstrap-handoff")
             host.run_tool(
                 [
-                    str(bundle.tools["bridge"]),
+                    str(bridge_tool),
                     "--wait",
                     str(config["handoff_wait_seconds"]),
                     "--fplinux-handoff",
@@ -321,15 +318,12 @@ def boot_archive(  # noqa: PLR0913 -- native loading inputs have separate owners
             events("linux-transition")
         wait_seconds = bundle.runtime["usb"]["linux_gadget"]["wait_seconds"]
         transport = WindowsTransport(host, bundle.tools, wait_seconds=wait_seconds)
-        location_options = (
-            {"usb_location": bootrom_location} if bootrom_location is not None else {}
-        )
         transport.authenticate(
             session,
             expected_device_identity=bundle.device_identity,
             timeout=wait_seconds,
             events=events,
-            **location_options,
+            usb_location=bootrom_location,
         )
         if previous_boot_id is not None:
             verify_restarted_session((transport, session), previous_boot_id)

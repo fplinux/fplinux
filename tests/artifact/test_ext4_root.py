@@ -12,7 +12,9 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from fplinux_cli.alpine import rootfs_files
+from fplinux_cli.alpine.rootfs_state import write_receipt
 from fplinux_cli.artifacts.release_identity import ReleaseContext
+from fplinux_cli.build.storage import card
 from fplinux_cli.build.storage import ext4 as ext4_root
 from fplinux_cli.common import sha256_file
 from fplinux_cli.manifests.targets import load_target
@@ -46,11 +48,11 @@ class Ext4Inputs:
             plan = self.plan()
         return ext4_root.build(self.source, self.output, plan)
 
-    def dump_os_release(self, image: Path) -> bytes:
+    def dump_os_release(self, image: Path, *, member: str = "/etc/os-release") -> bytes:
         """Read one known file through ext4, independent of the producer receipt."""
         dumped = self.root / "dumped-os-release"
         result = subprocess.run(
-            ["debugfs", "-R", f"dump /etc/os-release {dumped}", str(image)],
+            ["debugfs", "-R", f"dump {member} {dumped}", str(image)],
             capture_output=True,
             text=True,
             check=False,
@@ -111,20 +113,34 @@ class Ext4RootTests:
         assert (ext4_inputs.dump_os_release(image)) == (ext4_inputs.os_release.read_bytes())
         assert ext4_root.cache_hit(ext4_inputs.output, plan)
 
-    def test_direct_card_ext4_contains_the_composed_system_card_profile(
-        self, ext4_inputs: Ext4Inputs
+    def test_qin_factory_card_contains_the_composed_root_in_slot_a(
+        self, ext4_inputs: Ext4Inputs, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        profile = load_target("xiaomi-qin-1s-plus", "microsd-root")
+        """The selected card root keeps its release identity inside the slotted ext4 image."""
+        target = "xiaomi-qin-1s-plus"
+        profile = load_target(target, "microsd-uboot")
         release = ReleaseContext("abcdef134578", "1.0.0", None, "abcdef134578" + "0" * 52)
         rootfs_files._stamp_release(  # noqa: SLF001 -- compose bytes before the ext4 writer.
             ext4_inputs.source, release, card_profile=profile["profile"]
         )
+        base_world = ext4_inputs.source / "etc/fplinux/base-world"
+        base_world.parent.mkdir()
+        base_world.write_bytes(b"fplinux-session\n")
+        rootfs = ext4_inputs.root / "rootfs.cpio"
+        rootfs_files._write_rootfs_cpio(ext4_inputs.source, rootfs)  # noqa: SLF001
+        recipe = "a" * 64
+        write_receipt(rootfs.parent, recipe)
+        monkeypatch.setenv("FPLINUX_ENVIRONMENT_ARTIFACT_RECIPE", "b" * 64)
+        fit = ext4_inputs.root / "FPLINUX.ITB"
+        fit.write_bytes(b"verified FIT fixture\n")
 
-        image = replace(ext4_inputs, spec=profile["image"]).build()
+        image = card.build_partition(
+            target, profile["image"], rootfs, recipe, ext4_inputs.output, fit=fit
+        )
 
-        assert ext4_inputs.dump_os_release(image) == (
+        assert ext4_inputs.dump_os_release(image, member="/system/a/root/etc/os-release") == (
             b'NAME="FPLinux"\nID=fplinux\nVERSION_ID=1.0.0\nBUILD_ID=abcdef134578\n'
-            b"FPLINUX_SYSTEM_CARD_PROFILE=microsd-root\n"
+            b"FPLINUX_SYSTEM_CARD_PROFILE=microsd-uboot\n"
         )
 
     def test_uboot_card_can_grow_without_relocating_group_descriptors(

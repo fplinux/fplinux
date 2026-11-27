@@ -7,22 +7,28 @@ from __future__ import annotations
 import struct
 from typing import TYPE_CHECKING
 
-from fplinux_cli.common import sha256_bytes
 from fplinux_cli.device_data.audio_profile import AUDIO_RECORD_SIZES, prepare_headset_gain_profile
 from fplinux_cli.device_data.formats import (
     DeviceDataPreparation,
     PhysicalNand,
-    RequiredPartition,
     fixed_nv_records,
     nv_checksum,
     redundant_vbm_partitions,
 )
-from fplinux_cli.device_data.marlin2 import (
+
+from platforms.ums9117.host.device_data.marlin2 import (
+    DOWNLOADED_NV,
+    PROTECT_NV,
     RADIO_RECORD_SIZES,
+    REQUIRED_PARTITIONS,
+    RUNNING_NV,
+    WCN_CODE,
+    is_nonzero_unicast_mac,
     prepare_radio_calibration,
     prepare_radio_group,
+    radio_image,
 )
-from fplinux_cli.device_data.running_nv import read_running_nv_record
+from platforms.ums9117.host.device_data.running_nv import read_running_nv_record
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -30,18 +36,6 @@ if TYPE_CHECKING:
     from fplinux_cli.device_data.formats import AudioProfileContext, PreparedGroup
 
 _VBM_COPY_OFFSETS = (0x7FC0000, 0x7FE0000)
-_DOWNLOADED_NV = 0x10000001
-_RUNNING_NV = 0x10000003
-_PROTECT_NV = 0x1000000F
-_WCN_CODE = 0x10000014
-_REQUIRED_PARTITIONS = {
-    _DOWNLOADED_NV: RequiredPartition("DownloadedNV", 0x100),
-    _RUNNING_NV: RequiredPartition("RunningNV", 0x001),
-    _PROTECT_NV: RequiredPartition("ProtectNV", 0x100),
-    _WCN_CODE: RequiredPartition("External radio code", 0x100),
-}
-_WCN_IMAGE_BYTES = 592896
-_WCN_IMAGE_SHA256 = "5fdd81da4e8ef9a520dcb1d61543b0e62cb258be8b7a8966ffd648bccc3d5690"
 _PREFIX = "bq-2830l-tank-connect-max"
 _RUNNING_NV_HEADER = struct.Struct("<HHHHI")
 _RUNNING_NV_SHORT_SLOT_BYTES = 32
@@ -66,7 +60,7 @@ def prepare_radio_mac(partition: bytes) -> bytes:
         if header_checksum != nv_checksum(header):
             continue
         address = partition[start + _RUNNING_NV_HEADER.size : start + record_bytes]
-        if data_checksum != nv_checksum(address) or address == bytes(6) or address[0] & 1:
+        if data_checksum != nv_checksum(address) or not is_nonzero_unicast_mac(address):
             continue
         addresses.add(address)
     if not addresses:
@@ -79,17 +73,13 @@ def prepare_radio_mac(partition: bytes) -> bytes:
 
 
 def _prepare_radio_firmware(
-    code: bytes,
+    image: bytes,
     running: bytes,
     downloaded: Mapping[int, bytes],
     protected: Mapping[int, bytes],
     *,
     bluetooth_settings: bytes,
 ) -> PreparedGroup:
-    image = code[:_WCN_IMAGE_BYTES]
-    if len(image) != _WCN_IMAGE_BYTES or sha256_bytes(image) != _WCN_IMAGE_SHA256:
-        message = "external radio image does not match the supported firmware"
-        raise ValueError(message)
     calibration = prepare_radio_calibration(downloaded, protected)
     mac = prepare_radio_mac(running)
     return prepare_radio_group(
@@ -106,13 +96,13 @@ def prepare_device_data(
     nand: PhysicalNand, *, audio: AudioProfileContext
 ) -> DeviceDataPreparation:
     """Retain matching fixed data, saved Wi-Fi identity and current Bluetooth settings."""
-    partitions = redundant_vbm_partitions(nand, _VBM_COPY_OFFSETS, _REQUIRED_PARTITIONS)
+    partitions = redundant_vbm_partitions(nand, _VBM_COPY_OFFSETS, REQUIRED_PARTITIONS)
     required_sizes = {**AUDIO_RECORD_SIZES, **RADIO_RECORD_SIZES}
-    downloaded = fixed_nv_records(nand.partition_bytes(partitions[_DOWNLOADED_NV]), required_sizes)
-    protected = fixed_nv_records(nand.partition_bytes(partitions[_PROTECT_NV]), required_sizes)
+    downloaded = fixed_nv_records(nand.partition_bytes(partitions[DOWNLOADED_NV]), required_sizes)
+    protected = fixed_nv_records(nand.partition_bytes(partitions[PROTECT_NV]), required_sizes)
     bluetooth_settings = read_running_nv_record(
         nand,
-        partitions[_RUNNING_NV],
+        partitions[RUNNING_NV],
         identifier=401,
         size=8,
         virtual_blocks=_RUNNING_NV_VIRTUAL_BLOCKS,
@@ -127,8 +117,8 @@ def prepare_device_data(
         headfree_headphones_only=audio.headfree_headphones_only,
     )
     radio = _prepare_radio_firmware(
-        nand.partition_bytes(partitions[_WCN_CODE]),
-        nand.partition_bytes(partitions[_RUNNING_NV]),
+        radio_image(nand, partitions[WCN_CODE]),
+        nand.partition_bytes(partitions[RUNNING_NV]),
         downloaded,
         protected,
         bluetooth_settings=bluetooth_settings,

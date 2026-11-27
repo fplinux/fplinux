@@ -40,6 +40,7 @@ class Ums9117MmcSlotPolicyTests:
                     f"-I{HARNESS / 'ums9117-sdio-compat'}",
                     f"-I{UBOOT}",
                     f"-I{ROOT / 'platforms/ums9117/common'}",
+                    f"-I{ROOT / 'platforms/ums9117/linux/overlay/include/dt-bindings/mfd'}",
                     str(HARNESS / "ums9117-mmc.c"),
                     str(UBOOT / "ums9117-mmc.c"),
                     str(UBOOT / "ums9117-sdio-slot.c"),

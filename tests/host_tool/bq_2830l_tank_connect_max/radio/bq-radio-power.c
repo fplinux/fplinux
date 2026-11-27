@@ -26,6 +26,12 @@ struct cleanup_action {
 	void (*function)(void *);
 	void *context;
 };
+struct gpio_event {
+	const struct gpio_desc *gpio;
+	int value;
+	bool direction_output;
+	unsigned long time_ms;
+};
 static struct {
 	struct platform_device pdev;
 	struct platform_driver *driver;
@@ -36,6 +42,8 @@ static struct {
 	struct sdio_func func;
 	struct regmap aon, pins;
 	struct gpio_desc enable, reset, request;
+	struct gpio_event gpio_events[32];
+	size_t gpio_event_count;
 	struct regulator wcn, pa;
 	struct clk clock;
 	struct marlin2_transport *transport;
@@ -50,8 +58,10 @@ static struct {
 	void *allocation;
 	bool populated;
 	bool irq_active;
+	bool itel;
 	int boot_error;
 	int pa_error;
+	int reset_error;
 	int wlan_error;
 } fixture;
 
@@ -103,12 +113,16 @@ void devm_release_action(struct device *dev, void (*action)(void *),
 
 int platform_driver_register(struct platform_driver *driver)
 {
+	const struct of_device_id *match;
+
 	assert(!strcmp(driver->driver.name, "bq2830l-radio"));
 	fixture.driver = driver;
 	fixture.pdev.dev.driver = &driver->driver;
-	if (!device_get_match_data(&fixture.pdev.dev))
-		return -ENODEV;
-	return driver->probe(&fixture.pdev);
+	for (match = driver->driver.of_match_table; match->compatible; match++)
+		if (of_device_is_compatible(fixture.pdev.dev.of_node,
+					    match->compatible))
+			return driver->probe(&fixture.pdev);
+	return -ENODEV;
 }
 
 void platform_driver_unregister(struct platform_driver *driver)
@@ -136,12 +150,8 @@ struct regmap *syscon_regmap_lookup_by_phandle(struct device_node *node,
 {
 	if (!strcmp(name, "sprd,aon-apb"))
 		return &fixture.aon;
-	if (of_device_is_compatible(node, "fplinux,itel-neo-r60-marlin2")) {
-		if (!strcmp(name, "fplinux,radio-pins"))
-			return &fixture.pins;
-	} else if (!strcmp(name, "bq,pins")) {
+	if (!strcmp(name, "fplinux,radio-pins"))
 		return &fixture.pins;
-	}
 	return ERR_PTR(-ENOENT);
 }
 
@@ -175,6 +185,28 @@ struct gpio_desc *devm_gpiod_get(struct device *dev, const char *name,
 	return &fixture.request;
 }
 
+static void record_gpio_event(struct gpio_desc *gpio, int value,
+			      bool direction_output)
+{
+	assert(fixture.gpio_event_count < ARRAY_SIZE(fixture.gpio_events));
+	fixture.gpio_events[fixture.gpio_event_count++] =
+		(struct gpio_event){ gpio, value, direction_output, jiffies };
+}
+
+int gpiod_direction_output(struct gpio_desc *gpio, int value)
+{
+	record_gpio_event(gpio, value, true);
+	if (gpio == &fixture.reset && fixture.reset_error)
+		return fixture.reset_error;
+	return gpiod_direction_output_raw(gpio, value);
+}
+
+void gpiod_set_value_cansleep(struct gpio_desc *gpio, int value)
+{
+	record_gpio_event(gpio, value, false);
+	gpio->value = value;
+}
+
 struct regulator *devm_regulator_get_exclusive(struct device *dev,
 					       const char *name)
 {
@@ -205,17 +237,15 @@ int regulator_set_voltage(struct regulator *rail, int minimum, int maximum)
 
 int regulator_enable(struct regulator *rail)
 {
-	bool itel = of_device_is_compatible(&fixture.node,
-					    "fplinux,itel-neo-r60-marlin2");
-
 	assert(rail->exclusive);
 	if (rail == &fixture.pa) {
-		assert(!!fixture.wcn.enables != itel);
-		assert(!!(fixture.aon.words[1] & BIT(2)) != itel);
+		assert(!!fixture.wcn.enables != fixture.itel);
+		assert(!!(fixture.aon.words[1] & BIT(2)) != fixture.itel);
 	} else {
-		if (itel)
+		if (fixture.itel)
 			assert(fixture.pa.enables);
 		assert(fixture.aon.words[1] & BIT(2));
+		assert(fixture.wcn.voltage_uv == 1587500);
 	}
 	if (rail == &fixture.pa && fixture.pa_error)
 		return fixture.pa_error;
@@ -259,8 +289,11 @@ int of_platform_populate(struct device_node *node, const void *matches,
 		.phase = MARLIN2_BOOT_COMPLETE,
 		.ready = true,
 	};
+	const struct marlin2_radio_boot_config *config;
 
-	if (of_device_is_compatible(node, "fplinux,itel-neo-r60-marlin2")) {
+	config = marlin2_radio_get_boot_config(&fixture.func);
+	assert(config && config->require_get_info == fixture.itel);
+	if (fixture.itel) {
 		result.chip_id[0] = 0x23490001;
 		result.chip_id[1] = result.chip_id[0];
 		result.image_bytes = 592896;
@@ -281,15 +314,6 @@ bool of_device_is_compatible(struct device_node *node, const char *name)
 	return node && !strcmp(name, node->compatible);
 }
 
-const void *device_get_match_data(const struct device *dev)
-{
-	const struct of_device_id *match;
-
-	for (match = dev->driver->of_match_table; match->compatible; match++)
-		if (of_device_is_compatible(dev->of_node, match->compatible))
-			return match->data;
-	return NULL;
-}
 bool mod_delayed_work(struct workqueue_struct *workqueue,
 		      struct delayed_work *work, unsigned long delay)
 {
@@ -314,8 +338,7 @@ int device_property_read_string(struct device *dev, const char *name,
 {
 	if (strcmp(name, "bluetooth-config-name"))
 		return -ENOENT;
-	if (of_device_is_compatible(dev->of_node,
-				    "fplinux,itel-neo-r60-marlin2"))
+	if (fixture.itel)
 		*value = "ums9117/itel-neo-r60-plus-wcn-bluetooth.bin";
 	else
 		*value = "ums9117/bq-2830l-tank-connect-max-wcn-bluetooth.bin";
@@ -323,11 +346,26 @@ int device_property_read_string(struct device *dev, const char *name,
 }
 int device_property_read_u32(struct device *dev, const char *name, u32 *value)
 {
-	if (strcmp(name, "fplinux,radio-pad-0464"))
+	if (!strcmp(name, "fplinux,radio-pad-0464"))
+		*value = fixture.itel ? 0x2001 : 0x102001;
+	else if (!strcmp(name, "fplinux,boot-timeout-ms"))
+		*value = fixture.itel ? 120000 : 60000;
+	else
 		return -ENOENT;
-	*value = 0x2001;
 	return 0;
 }
+
+bool device_property_read_bool(struct device *dev, const char *name)
+{
+	if (!strcmp(name, "fplinux,fm"))
+		return !fixture.itel;
+	if (!strcmp(name, "fplinux,wifipa-first") ||
+	    !strcmp(name, "fplinux,reset-after-enable") ||
+	    !strcmp(name, "fplinux,require-get-info"))
+		return fixture.itel;
+	assert(false);
+}
+
 int request_firmware_direct(const struct firmware **firmware, const char *name,
 			    struct device *dev)
 {
@@ -482,12 +520,13 @@ void marlin2_wlan_unregister(struct marlin2_wlan *wlan)
 	marlin2_channel_unregister(wlan->channel);
 }
 
-static void setup(bool inherited_on, const char *compatible)
+static void prepare_fixture(bool inherited_on, bool itel)
 {
 	memset(&fixture, 0, sizeof(fixture));
 	jiffies = 0;
 	fixture.pdev.dev.of_node = &fixture.node;
-	fixture.node.compatible = compatible;
+	fixture.node.compatible = "fplinux,ums9117-marlin2-radio";
+	fixture.itel = itel;
 	fixture.mmc_parent.parent = &fixture.pdev.dev;
 	fixture.host =
 		(struct mmc_host){ 10240, 10240, 20, &fixture.mmc_parent };
@@ -500,7 +539,29 @@ static void setup(bool inherited_on, const char *compatible)
 	fixture.wcn.voltage_uv = 1800000;
 	/* An exclusive regulator handle begins with the inherited enable count. */
 	fixture.pa.enables = inherited_on ? 1 : 0;
+}
+
+static void setup(bool inherited_on, bool itel)
+{
+	prepare_fixture(inherited_on, itel);
 	assert(!bq_radio_host_init());
+}
+
+static void check_gpio_events(const struct gpio_event *expected, size_t count,
+			      unsigned long elapsed_ms)
+{
+	size_t index;
+
+	assert(fixture.gpio_event_count == count && jiffies == elapsed_ms);
+	for (index = 0; index < count; index++) {
+		const struct gpio_event *event = &fixture.gpio_events[index];
+
+		assert(event->gpio == expected[index].gpio);
+		assert(event->value == expected[index].value);
+		assert(event->direction_output ==
+		       expected[index].direction_output);
+		assert(event->time_ms == expected[index].time_ms);
+	}
 }
 
 static void check_restored(bool inherited_on)
@@ -514,7 +575,7 @@ static void check_shared_lifetime(bool inherited_on)
 {
 	struct marlin2_channel *other;
 
-	setup(inherited_on, "bq,2830l-radio");
+	setup(inherited_on, false);
 	assert(fixture.fm.registered);
 	assert(!marlin2_channel_open(fixture.wlan.channel));
 	printf("active supplies: inherited_on=%u pa_enabled=%u wcn_enabled=%u\n",
@@ -536,7 +597,7 @@ static void check_shared_lifetime(bool inherited_on)
 
 static void check_failed_boot(bool pa_failure)
 {
-	setup(false, "bq,2830l-radio");
+	setup(false, false);
 	if (pa_failure)
 		fixture.pa_error = -EIO;
 	else
@@ -566,7 +627,7 @@ static void check_wlan_start(void)
 {
 	struct device_attribute *start;
 
-	setup(false, "bq,2830l-radio");
+	setup(false, false);
 	start = radio_attribute("wlan_start");
 	assert(start && start->store);
 	assert(start->store(&fixture.pdev.dev, start, "0", 1) == -EINVAL);
@@ -592,9 +653,16 @@ static void check_wlan_start(void)
 
 static void check_bq_shutdown(void)
 {
+	const struct gpio_event expected[] = {
+		{ &fixture.reset, 1, true, 0 },
+		{ &fixture.enable, 0, true, 0 },
+		{ &fixture.enable, 1, false, 100 },
+		{ &fixture.reset, 1, false, 102 },
+		{ &fixture.reset, 0, false, 104 },
+	};
 	struct device_attribute *start;
 
-	setup(false, "bq,2830l-radio");
+	setup(false, false);
 	fixture.pins.words[0x464 / 4] = 0x2001;
 	start = radio_attribute("start");
 	assert(start && start->store);
@@ -603,6 +671,8 @@ static void check_bq_shutdown(void)
 	assert(fixture.populated && fixture.irq_active &&
 	       fixture.fm.registered);
 	assert(fixture.pins.words[0x464 / 4] == 0x102001);
+	check_gpio_events(expected, ARRAY_SIZE(expected), 106);
+	assert(marlin2_radio_deadline(&fixture.func) == 60000);
 
 	fixture.driver->shutdown(&fixture.pdev);
 	check_restored(false);
@@ -614,9 +684,15 @@ static void check_bq_shutdown(void)
 
 static void check_itel_runtime(void)
 {
+	const struct gpio_event expected[] = {
+		{ &fixture.enable, 0, true, 0 },
+		{ &fixture.enable, 1, false, 100 },
+		{ &fixture.reset, 1, true, 100 },
+		{ &fixture.reset, 0, false, 102 },
+	};
 	struct device_attribute *start;
 
-	setup(false, "fplinux,itel-neo-r60-marlin2");
+	setup(false, true);
 	assert(fixture.wlan.channel && !fixture.fm.registered);
 	assert(!fixture.populated && !fixture.cleanup_work);
 	start = radio_attribute("start");
@@ -627,6 +703,8 @@ static void check_itel_runtime(void)
 	assert(fixture.populated && fixture.wcn.enables && fixture.pa.enables);
 	assert(fixture.pins.words[0x464 / 4] == 0x2001);
 	assert(fixture.irq_active && !fixture.cleanup_work);
+	check_gpio_events(expected, ARRAY_SIZE(expected), 124);
+	assert(marlin2_radio_deadline(&fixture.func) == 120000);
 	assert(start->store(&fixture.pdev.dev, start, "1", 1) == 1);
 	marlin2_channel_close(fixture.wlan.channel);
 	assert(fixture.populated && fixture.irq_active);
@@ -645,7 +723,7 @@ static void check_itel_diagnostic(void)
 	struct device_attribute *boot;
 	char text[4096];
 
-	setup(false, "fplinux,itel-neo-r60-marlin2");
+	setup(false, true);
 	result = radio_attribute("result");
 	boot = radio_attribute("boot");
 	assert(result && result->show && boot && boot->store);
@@ -662,20 +740,37 @@ static void check_itel_diagnostic(void)
 	bq_radio_host_exit();
 }
 
-int main(int argc, char **argv)
+static void check_itel_reset_failure_turns_enable_back_off(void)
 {
-	if (argc == 1) {
-		check_shared_lifetime(false);
-		check_shared_lifetime(true);
-		check_failed_boot(false);
-		check_failed_boot(true);
-		check_wlan_start();
-		check_bq_shutdown();
-	} else {
-		assert(argc == 2 && !strcmp(argv[1], "itel-only"));
-	}
+	const struct gpio_event expected[] = {
+		{ &fixture.enable, 0, true, 0 },
+		{ &fixture.enable, 1, false, 100 },
+		{ &fixture.reset, 1, true, 100 },
+		{ &fixture.enable, 0, false, 100 },
+	};
+
+	setup(false, true);
+	fixture.reset_error = -EIO;
+	fixture.pins.words[0x464 / 4] = 0x102001;
+	assert(marlin2_channel_open(fixture.wlan.channel) == -EIO);
+	check_gpio_events(expected, ARRAY_SIZE(expected), 100);
+	check_restored(false);
+	assert(fixture.pins.words[0x464 / 4] == 0x102001);
+	assert(!(fixture.aon.words[1] & BIT(2)));
+	bq_radio_host_exit();
+}
+
+int main(void)
+{
+	check_shared_lifetime(false);
+	check_shared_lifetime(true);
+	check_failed_boot(false);
+	check_failed_boot(true);
+	check_wlan_start();
+	check_bq_shutdown();
 	check_itel_runtime();
 	check_itel_diagnostic();
+	check_itel_reset_failure_turns_enable_back_off();
 	puts("Marlin2 radio power host component cases passed");
 	return 0;
 }

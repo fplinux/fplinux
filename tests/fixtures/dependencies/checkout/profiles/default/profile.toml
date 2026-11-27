@@ -1,8 +1,15 @@
+name = "default"
+
+[linux.root]
+kind = "initramfs"
+
 [rootfs]
-packages = []
+packages = ["fplinux-soundfont-lite"]
+applications = []
 
-[bootstrap]
-kind = "linux"
-
-[uboot]
+[fit]
 kind = "none"
+
+[runtime]
+transport = "usb-ncm"
+runnable = true

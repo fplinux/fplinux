@@ -179,7 +179,9 @@ class KernelPatchToolTests:
         archive = self.archive(kernel_root, kernel_base)
         source = {"version": "fixture", "algorithm": "sha256", "checksum": sha256_file(archive)}
         with pytest.raises(SystemExit, match=r"Linux patch needs formatting: bad.patch"):
-            check_linux_changes([step], archive, source, kernel_root / "config.patch")
+            check_linux_changes(
+                [step], archive, source, kernel_root / "config.patch", platform="fixture"
+            )
         assert (step.source.read_bytes()) == (original)
 
     def test_formatter_reads_the_canonical_original_and_declared_archive_name(
@@ -197,6 +199,7 @@ class KernelPatchToolTests:
         context = LinuxContext(
             "fixture",
             "default",
+            "fixture",
             {
                 "version": "fixture",
                 "algorithm": "sha256",
@@ -227,7 +230,7 @@ class KernelPatchToolTests:
         delta = kernel_root / "config.patch"
         archive = self.archive(kernel_root, kernel_base)
         source = {"version": "fixture", "algorithm": "sha256", "checksum": sha256_file(archive)}
-        check_linux_changes([step], archive, source, delta)
+        check_linux_changes([step], archive, source, delta, platform="fixture")
         generated = LinuxInput("platform-patch", "config.patch", "", delta)
         destination = kernel_root / "result"
         list(project_changes(kernel_base, [generated], destination))

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 config DRM_UMS9117
-	bool
-	depends on DRM && ARCH_UMS9117
+	bool "UMS9117 LCDC display"
+	depends on DRM=y && ARCH_UMS9117
 	select DRM_CLIENT_SELECTION
 	select DRM_FBDEV_EMULATION
 	select DRM_GEM_DMA_HELPER
@@ -13,19 +13,3 @@ config DRM_UMS9117
 	  board's SPI or LCM/DBI transport. Transfer completion is separate
 	  from panel refresh timing. In-kernel console support uses DRM's
 	  fbdev emulation.
-
-config DRM_UMS9117_SPI
-	bool
-	depends on DRM_UMS9117
-
-config DRM_UMS9117_LCM
-	bool
-	depends on DRM_UMS9117
-
-config DRM_UMS9117_WAKE_REINIT
-	bool
-	depends on DRM_UMS9117
-
-config DRM_UMS9117_WAKE_SLEEP_OUT
-	bool
-	depends on DRM_UMS9117

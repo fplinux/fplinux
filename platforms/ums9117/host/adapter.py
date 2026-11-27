@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# ruff: noqa: INP001
 """Fixed UMS9117 host translation for RAM and system microSD boot."""
 
 from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -21,12 +21,102 @@ from fplinux_cli.runtime.ssh import session as ssh_session
 from fplinux_cli.runtime.ssh import transport as ssh_transport
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Collection, Iterator, Mapping
     from typing import TextIO
 
 BACKLIGHT_CHANNELS = "rgbw"
 SESSION_ID = re.compile(r"[0-9a-f]{64}\Z")
 DISPLAY_KEYS = frozenset({"spi_mode", "lcd_id", "backlight_channels", "backlight_level"})
+FITTED_PARSER_MODULE = "platforms.ums9117.host.device_data.fitted"
+
+
+def runtime_dependencies(groups: Collection[str], *, fitted: bool) -> dict[str, tuple[str, ...]]:
+    """Declare platform-specific modules delivered for the selected preparation groups."""
+    modules: list[str] = []
+    if groups:
+        modules.append("scripts/fplinux_cli/device_data/nv_volume.py")
+        platform_modules: list[str] = []
+        if fitted or {"bluetooth", "fm-radio"} & set(groups):
+            platform_modules.extend(("bluetooth_firmware", "cm4", "fitted", "fm_radio"))
+        if "wcn-firmware" in groups:
+            platform_modules.append("marlin2")
+        if "wcn-firmware" in groups or (not fitted and {"bluetooth", "fm-radio"} & set(groups)):
+            platform_modules.append("running_nv")
+        if platform_modules:
+            modules.extend(
+                (
+                    "platforms/__init__.py",
+                    "platforms/ums9117/__init__.py",
+                    "platforms/ums9117/host/__init__.py",
+                    "platforms/ums9117/host/device_data/__init__.py",
+                )
+            )
+            modules.extend(
+                f"platforms/ums9117/host/device_data/{module}.py" for module in platform_modules
+            )
+    return {
+        "runtime": (),
+        "preparation": tuple(modules),
+    }
+
+
+def validate_runtime_reader(runtime: dict[str, Any]) -> None:
+    """Only the NAND reader is supported by this platform."""
+    if runtime["emmc"] is not None:
+        fail("this platform does not support the runtime eMMC reader")
+    if runtime["nand"] is not None:
+        try:
+            validate_nand_ecc(runtime["nand"], name="runtime NAND")
+        except ValueError as error:
+            fail(str(error))
+
+
+def validate_nand_ecc(nand: Mapping[str, Any], *, name: str) -> None:
+    """Admit only the BCH page layouts supported by this platform's decoder."""
+    if "ecc_format" not in nand:
+        return
+    main_bytes = {1088: 1024, 2176: 2048}.get(nand["raw_page_bytes"])
+    if nand["ecc_format"] != "ums9117-bch12" or main_bytes is None:
+        raise ValueError(
+            f"{name} ECC requires ums9117-bch12 with 1088- or 2176-byte UMS9117 pages"
+        )
+    if nand.get("page_main_bytes", 2048) != main_bytes:
+        raise ValueError(f"{name} page_main_bytes disagrees with its ums9117-bch12 format")
+
+
+def windows_nand_ecc_command(
+    compiler: Path, source: Path, output: Path, package: Path
+) -> list[str]:
+    """Prepare the native BCH corrector and its Windows source and license notices."""
+    command = [
+        str(compiler),
+        "-s",
+        "-O2",
+        "-g0",
+        "-Wall",
+        "-Wextra",
+        "-std=c11",
+        "-pedantic",
+        "-fno-ident",
+        "-Wl,--no-insert-timestamp",
+        "-o",
+        str(output),
+        f"{output.stem}.c",
+        "bch.c",
+        "fplinux-cli.c",
+        "-lws2_32",
+    ]
+    licenses = package / "licenses/windows-host"
+    licenses.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source / "COPYING", licenses / f"{output.stem}-COPYING.txt")
+    source_command = [*command]
+    source_command[0] = compiler.name
+    source_command[source_command.index("-o") + 1] = output.name
+    (source / "BUILD-WINDOWS.txt").write_text(
+        f"Build with the x86-64 LLVM-MinGW UCRT compiler:\n{shlex.join(source_command)}\n",
+        encoding="utf-8",
+    )
+    return command
 
 
 def fail(message: str) -> NoReturn:
@@ -143,6 +233,24 @@ def adapter_config(value: object) -> dict[str, Any]:
         ),
         "boot_instructions": text(value, "boot_instructions"),
     }
+
+
+def validate_windows_runtime(runtime: dict[str, Any], *, image: Path) -> set[str]:
+    """Admit the wrapped payload and the loader and bridge required by its handoff."""
+    runtime_target_display_name(runtime)
+    adapter_config(runtime["adapter"])
+    with image.open("rb") as stream:
+        if stream.read(4) != b"DHTB":
+            fail("The RAM payload does not have its required header")
+    return {"loader", "bridge"}
+
+
+def validate_linux_runtime(runtime: dict[str, Any], *, image: Path) -> None:
+    """Require the wrapped payload before preparing a Linux host session."""
+    del runtime
+    with image.open("rb") as stream:
+        if stream.read(4) != b"DHTB":
+            fail("RAM payload does not have a DHTB header")
 
 
 def loader_arguments(  # noqa: PLR0913 -- loader images, addresses and wait policy are distinct inputs.

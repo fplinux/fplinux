@@ -9,13 +9,16 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pytest
-from fplinux_cli.build.bootstrap.verify import verify_images, verify_sd_stage0_image
 from fplinux_cli.build.storage.uboot import UbootBuild
+from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
 
+from tests import ROOT
 from tests.fdt import binary_tree
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+VERIFY = load_platform_module(platform_module_path(ROOT, "ums9117", "verify"))
 
 
 @dataclass(frozen=True)
@@ -39,8 +42,9 @@ class UmsImage:
 
     def verify(self, *, payload_limit: int = 0x80200000) -> dict[str, int | str]:
         """Exercise the image entry point used by the corresponding build mode."""
+        result: dict[str, int | str]
         if self.uboot is not None:
-            return verify_sd_stage0_image(
+            result = VERIFY.verify_sd_stage0_image(
                 self.image,
                 self.uboot,
                 map_file=self.map_file,
@@ -48,7 +52,8 @@ class UmsImage:
                 payload_limit=payload_limit,
                 layout={"uboot_stack": 0x80110000},
             )
-        return verify_images(
+            return result
+        result = VERIFY.verify_images(
             self.image,
             zimage=self.kernel,
             dtb=self.dtb,
@@ -58,6 +63,7 @@ class UmsImage:
             payload_limit=payload_limit,
             forbidden_markers=[],
         )
+        return result
 
 
 @pytest.fixture(params=("ram", "stage0"))

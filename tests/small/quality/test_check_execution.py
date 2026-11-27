@@ -272,11 +272,11 @@ class KernelLocalInputTests:
         for name, platform in (
             ("first", "ums9117"),
             ("second", "ums9117"),
-            ("other-profile", "sc9820e"),
         ):
             manifest = linux_inputs.target(workspace, name, platform_name=platform)
             with manifest.open("a", encoding="utf-8") as stream:
                 stream.write("\n[microsd]\n")
+        linux_inputs.target(workspace, "other-profile", platform_name="sc9820e")
         catalog = (
             Path(__file__).parent / "fixtures/kernel-inputs/source-catalog.txt.in"
         ).read_text(encoding="utf-8") % {"checksum": checksum, "size": len(original)}
@@ -312,6 +312,7 @@ class KernelLocalInputTests:
                     source_build_metadata(
                         source.id, load_toml(workspace / "sources.lock.toml")[source.id]
                     ),
+                    platform="ums9117",
                     archive=local_archive,
                 )
                 assert (base.source / "Makefile").read_bytes() == makefile

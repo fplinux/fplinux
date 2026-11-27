@@ -171,6 +171,34 @@ class CheckScopeTests:
         unrelated = {**inputs, f"{owner}/linux/notes.txt": b"changed unrelated\n"}
         assert receipt_matches(tmp_path, recipe(unrelated))
 
+    def test_kernel_receipt_tracks_selected_platform_build_code(self, tmp_path: Path) -> None:
+        """A platform validator edit invalidates kernel checks, unlike an unrelated platform."""
+        selected = "platforms/demo/build/board_dtb.py"
+        unrelated = "platforms/other/build/board_dtb.py"
+        inputs = {
+            "targets/demo/target.toml": b'platform = "demo"\n',
+            "platforms/demo/platform.toml": (FIXTURES / "linux-empty.toml.fixture").read_bytes(),
+            selected: b"validator = 1\n",
+            unrelated: b"validator = 1\n",
+        }
+
+        def recipe(contents: dict[str, bytes]) -> CheckReceiptRecipe:
+            snapshot = WorkspaceSnapshot(
+                tuple(WorkspaceFile(path, data, 0o644) for path, data in contents.items()),
+                "a" * 64,
+            )
+            return check_scope_receipt_recipe(
+                "kernel",
+                check_scope_closure_digest("kernel", snapshot),
+                environment_generation="b" * 64,
+                orchestration_recipe="c" * 64,
+            )
+
+        publish_success_receipt(tmp_path, recipe(inputs))
+        assert receipt_matches(tmp_path, recipe(inputs))
+        assert not receipt_matches(tmp_path, recipe({**inputs, selected: b"validator = 2\n"}))
+        assert receipt_matches(tmp_path, recipe({**inputs, unrelated: b"validator = 2\n"}))
+
     @pytest.mark.parametrize(
         "owner",
         [
@@ -229,26 +257,26 @@ class CheckScopeTests:
         """Panel validation and Linux rendering revoke only their affected scope receipts."""
         inputs = {
             "targets/phone/target.toml": (
-                b'platform = "demo"\n[display]\npanel = "display/chosen.toml"\n'
+                b'platform = "demo"\n[display]\npanel = "platforms/demo/panels/chosen.toml"\n'
             ),
             "targets/headless/target.toml": (b'platform = "demo"\n[display]\nboot_font = "6x8"\n'),
             "platforms/demo/platform.toml": (FIXTURES / "linux-empty.toml.fixture").read_bytes(),
-            "targets/phone/display/chosen.toml": b"width = 240\nheight = 320\n",
-            "targets/phone/display/unlisted.toml": b"width = 128\nheight = 160\n",
-            "targets/headless/display/chosen.toml": b"width = 128\nheight = 160\n",
+            "platforms/demo/panels/chosen.toml": b"width = 240\nheight = 320\n",
+            "platforms/demo/panels/unlisted.toml": b"width = 128\nheight = 160\n",
+            "platforms/demo/panels/headless.toml": b"width = 128\nheight = 160\n",
             "scripts/fplinux_cli/build/display.py": (
                 FIXTURES / "render_panel.py.fixture"
             ).read_bytes(),
             "README.md": b"Phone documentation.\n",
         }
         changes = {
-            "declared-panel": ("targets/phone/display/chosen.toml", b"width = 0\nheight = 320\n"),
+            "declared-panel": ("platforms/demo/panels/chosen.toml", b"width = 0\nheight = 320\n"),
             "renderer": (
                 "scripts/fplinux_cli/build/display.py",
                 (FIXTURES / "render_changed_panel.py.fixture").read_bytes(),
             ),
-            "unlisted-panel": ("targets/phone/display/unlisted.toml", b"width = 0\n"),
-            "headless-panel": ("targets/headless/display/chosen.toml", b"width = 0\n"),
+            "unlisted-panel": ("platforms/demo/panels/unlisted.toml", b"width = 0\n"),
+            "headless-panel": ("platforms/demo/panels/headless.toml", b"width = 0\n"),
             "documentation": ("README.md", b"Changed phone documentation.\n"),
         }
 

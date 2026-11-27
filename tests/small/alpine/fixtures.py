@@ -80,6 +80,7 @@ class AlpineSourceContext:
         signing_key: str | None = None,
         packages: tuple[str, ...] | None = None,
         display_brightness: dict[str, Any] | None = None,
+        display_brightness_recipe: str | None = None,
         *,
         root_kind: str = "initramfs",
         card_profile: str | None = None,
@@ -94,6 +95,7 @@ class AlpineSourceContext:
             self.root,
             release=ReleaseContext(release_id, release_version, None, release_id + "0" * 52),
             display_brightness=display_brightness,
+            display_brightness_recipe=display_brightness_recipe,
             root_kind=root_kind,
             card_profile=card_profile,
         )

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fplinux_cli.build.phone_data import preparation_recipe
+from fplinux_cli.build.runtime import runtime_host_tools
 from fplinux_cli.build.workflow import build, prepare_host_tool
 from fplinux_cli.common import ROOT, fail
 from fplinux_cli.data_paths import data_root
@@ -18,7 +19,6 @@ from fplinux_cli.device_data.board_report import BOARD_REPORT_MODULE, write_boar
 from fplinux_cli.device_data.formats import AudioProfileContext
 from fplinux_cli.device_data.prepare import (
     NAND_ECC_MODULE,
-    NAND_ECC_TOOL,
     DeviceDataSpec,
     DeviceDataTools,
     _require_directory,
@@ -27,6 +27,7 @@ from fplinux_cli.device_data.prepare import (
     prepare_from_originals,
 )
 from fplinux_cli.device_data.store import locked_phone_store, phone_store_directory
+from fplinux_cli.manifests.platforms import load_platform
 from fplinux_cli.manifests.targets import load_target
 from fplinux_cli.reporting.run import RunReporter
 from fplinux_cli.runtime.runner import prepare_target
@@ -39,12 +40,18 @@ def _target_spec(target: str, config: Mapping[str, Any]) -> DeviceDataSpec:
     """Resolve checkout-owned module paths before entering the shared extractor."""
     declaration = config["device_data"]
     fitted_prefix = declaration.get("fitted_prefix")
-    parser = declaration.get("parser") if fitted_prefix is None else None
+    parser = declaration.get("parser")
     originals_parser = declaration.get("originals_parser")
     nand = config.get("nand")
     return DeviceDataSpec(
         target=target,
-        parser=None if parser is None else ROOT / "targets" / target / str(parser),
+        parser=(
+            ROOT / "platforms" / str(config["platform"]) / "host/device_data/fitted.py"
+            if fitted_prefix is not None
+            else None
+            if parser is None
+            else ROOT / "targets" / target / str(parser)
+        ),
         originals_parser=(
             None if originals_parser is None else ROOT / "targets" / target / str(originals_parser)
         ),
@@ -80,7 +87,11 @@ def _saved_source_tools(
     board_report: bool = False,
 ) -> Iterator[DeviceDataTools]:
     """Prepare only the native tools needed by this explicit saved-source command."""
-    required = [NAND_ECC_TOOL] if spec.ecc_module is not None else []
+    required = (
+        [runtime_host_tools(load_platform(platform), nand_ecc=True)["nand_ecc"]]
+        if spec.ecc_module is not None
+        else []
+    )
     if board_report:
         required.append("fphelper_t117")
     if not required:
@@ -92,7 +103,10 @@ def _saved_source_tools(
             prepare_host_tool(
                 spec.target, platform, tool, host_tools, reporter=reporter, cache=cache
             )
-        yield DeviceDataTools(host_tools=host_tools)
+        yield DeviceDataTools(
+            host_tools=host_tools,
+            nand_ecc=host_tools / required[0] if spec.ecc_module is not None else None,
+        )
 
 
 def prepare_device_data(  # noqa: PLR0913 -- explicit source, build and loader controls.

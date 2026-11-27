@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# ruff: noqa: INP001
 """Correct the selected main-area sectors of the declared UMS9117 BCH12 format."""
 
 from __future__ import annotations
 
-import os
 import subprocess
 from typing import TYPE_CHECKING
 
@@ -17,7 +15,6 @@ _RAW_PAGE_SECTOR_BYTES = {1088: 512, 2176: 1024}
 _OOB_RECORD_BYTES = 32
 _PARITY_OFFSET = 4
 _PARITY_BYTES = 21
-_TOOL = "ums9117-nand-ecc"
 
 
 def decode_main(
@@ -26,7 +23,7 @@ def decode_main(
     offset: int,
     size: int,
     *,
-    host_tools: Path,
+    tool: Path,
 ) -> bytes:
     """Correct complete selected codewords and return only the requested main bytes.
 
@@ -36,7 +33,6 @@ def decode_main(
     if sector_bytes is None:
         message = "UMS9117 BCH12 requires 1088- or 2176-byte raw pages"
         raise ValueError(message)
-    tool = host_tools / (_TOOL + ".exe" if os.name == "nt" else _TOOL)
     if tool.is_symlink() or not tool.is_file():
         raise ValueError(f"NAND ECC host tool is missing or invalid: {tool}")
     first_sector = offset // sector_bytes

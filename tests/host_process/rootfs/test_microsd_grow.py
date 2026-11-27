@@ -47,7 +47,7 @@ class CardContext:
     os_release: Path
     calls: Path
 
-    def run(
+    def run(  # noqa: PLR0913 -- each status controls a distinct external command boundary.
         self,
         *args: str,
         growpart_status: int = 0,
@@ -86,6 +86,7 @@ class CardContext:
         return self.calls.read_text(encoding="utf-8").splitlines()
 
     def set_profile(self, *profiles: str) -> None:
+        """Write profile declarations as the booted system would expose them."""
         fields = "".join(f"FPLINUX_SYSTEM_CARD_PROFILE={profile}\n" for profile in profiles)
         self.os_release.write_text(f"NAME=FPLinux\n{fields}", encoding="ascii")
 
@@ -125,12 +126,7 @@ def card(tmp_path: Path) -> CardContext:
 
 
 @pytest.mark.parametrize("growpart_status", [0, 1], ids=["grow", "nochange"])
-@pytest.mark.parametrize("marked", [True, False], ids=["declared-profile", "unmarked-slot"])
-def test_slot_growth_uses_mounted_sd_partition(
-    card: CardContext, growpart_status: int, marked: bool
-) -> None:
-    if not marked:
-        card.set_profile()
+def test_slot_growth_uses_mounted_sd_partition(card: CardContext, growpart_status: int) -> None:
     result = card.run(growpart_status=growpart_status)
 
     assert result.returncode == 0, result.stderr
@@ -200,43 +196,34 @@ def test_internal_mmc_card_is_never_resized(card: CardContext) -> None:
     assert card.recorded_calls() == []
 
 
-def test_declared_direct_profile_grows_the_mounted_sd_partition(card: CardContext) -> None:
-    card.set_profile("microsd-root")
-    card.mountinfo.write_text(DIRECT_MOUNTS, encoding="utf-8")
-
-    result = card.run()
-
-    assert result.returncode == 0, result.stderr
-    assert card.recorded_calls() == [
-        "growpart:--update=on /dev/mmcblk1 2",
-        "resize2fs:/dev/mmcblk1p2",
-    ]
-
-
 @pytest.mark.parametrize(
     ("mounts", "profiles"),
     [
+        pytest.param(SLOTTED_MOUNTS, (), id="unmarked-slot"),
         pytest.param(DIRECT_MOUNTS, (), id="unmarked-direct-root"),
+        pytest.param(DIRECT_MOUNTS, ("microsd-root",), id="removed-direct-profile"),
         pytest.param(DIRECT_MOUNTS, ("microsd-uboot",), id="slotted-profile-with-direct-root"),
-        pytest.param(SLOTTED_MOUNTS, ("microsd-root",), id="direct-profile-with-slotted-root"),
         pytest.param(SLOTTED_MOUNTS, ("invalid",), id="unknown-profile"),
         pytest.param(SLOTTED_MOUNTS, ('"microsd-uboot"',), id="quoted-profile"),
         pytest.param(SLOTTED_MOUNTS, ("microsd-uboot", "microsd-uboot"), id="duplicate-profile"),
-        pytest.param(
-            DIRECT_MOUNTS + "41 40 179:2 / /run/fplinux-card rw - ext4 /dev/mmcblk0p2 rw\n",
-            ("microsd-root",),
-            id="direct-root-with-foreign-backing",
-        ),
     ],
 )
-def test_unverified_system_card_refuses_growth_and_poweroff(
+def test_unverified_system_card_refuses_growth_shutdown_and_restart(
     card: CardContext, mounts: str, profiles: tuple[str, ...]
 ) -> None:
     card.set_profile(*profiles)
     card.mountinfo.write_text(mounts, encoding="utf-8")
 
-    for arguments in ((), ("shutdown",), ("prepare-poweroff",), ("poweroff",)):
-        assert card.run(*arguments).returncode != 0
+    assert card.run().returncode == 1
+    for operation in (
+        "shutdown",
+        "prepare-poweroff",
+        "poweroff",
+        "check-restart",
+        "prepare-restart",
+        "verify-restart",
+    ):
+        assert card.run(operation).returncode == 1
     assert card.recorded_calls() == []
 
 
@@ -280,29 +267,16 @@ def test_shutdown_rejects_a_read_only_bind_with_a_writable_superblock(card: Card
     ]
 
 
-def test_shutdown_leaves_direct_root_to_openrc(card: CardContext) -> None:
-    card.set_profile("microsd-root")
-    card.mountinfo.write_text(DIRECT_MOUNTS, encoding="utf-8")
-
-    assert card.run("shutdown").returncode == 0
-    assert card.recorded_calls() == []
-
-
-@pytest.mark.parametrize("mountpoint", ["/run/fplinux-card", "/"], ids=["slot", "direct-root"])
 def test_usb_poweroff_stops_the_session_and_releases_the_actual_system_card(
-    card: CardContext, mountpoint: str
+    card: CardContext,
 ) -> None:
-    if mountpoint == "/":
-        card.set_profile("microsd-root")
-        card.mountinfo.write_text(DIRECT_MOUNTS, encoding="utf-8")
-
     preparation = card.run("prepare-poweroff")
     assert preparation.returncode == 0, preparation.stderr
-    assert preparation.stdout == f"readonly {mountpoint}\n"
+    assert preparation.stdout == "readonly /run/fplinux-card\n"
     assert card.recorded_calls() == [
         "rc-service:fplinux-session stop",
         "sync:",
-        f"mount:-o remount,ro /dev/mmcblk1p2 {mountpoint}",
+        "mount:-o remount,ro /dev/mmcblk1p2 /run/fplinux-card",
     ]
 
     poweroff = card.run("poweroff")
@@ -377,16 +351,10 @@ def test_usb_poweroff_refuses_storage_that_becomes_busy_after_preparation(
 
 
 @pytest.mark.parametrize("operation", ["prepare-poweroff", "shutdown"])
-@pytest.mark.parametrize("root", ["slot", "direct"])
 def test_shutdown_disconnects_shared_files_before_finalizing_the_card(
-    card: CardContext, operation: str, root: str
+    card: CardContext, operation: str
 ) -> None:
-    direct = root == "direct"
-    if direct:
-        card.set_profile("microsd-root")
-    mounts = DIRECT_MOUNTS if direct else SLOTTED_MOUNTS
-    mountpoint = "/" if direct else "/run/fplinux-card"
-    card.mountinfo.write_text(mounts + SHARED_MOUNTS, encoding="utf-8")
+    card.mountinfo.write_text(SLOTTED_MOUNTS + SHARED_MOUNTS, encoding="utf-8")
 
     result = card.run(operation)
 
@@ -395,12 +363,11 @@ def test_shutdown_disconnects_shared_files_before_finalizing_the_card(
         "sync:",
         "umount:/mnt/card",
         "umount:/run/fplinux-shared-card/fat",
+        "mount:-o remount,ro /dev/mmcblk1p2 /run/fplinux-card",
     ]
     if operation == "prepare-poweroff":
-        assert result.stdout == f"readonly {mountpoint}\n"
+        assert result.stdout == "readonly /run/fplinux-card\n"
         calls.insert(0, "rc-service:fplinux-session stop")
-    if operation == "prepare-poweroff" or not direct:
-        calls.append(f"mount:-o remount,ro /dev/mmcblk1p2 {mountpoint}")
     assert card.recorded_calls() == calls
 
 
@@ -482,27 +449,6 @@ def test_bootrom_restart_refuses_disk_backed_swap_before_stopping_gui(card: Card
         result = card.run(operation)
         assert result.returncode == 1
         assert "Disable disk-backed swap /var/lib/fplinux/swapfile" in result.stderr
-        assert card.recorded_calls() == []
-
-
-@pytest.mark.parametrize(
-    ("mounts", "profiles"),
-    [
-        (DIRECT_MOUNTS, ("microsd-root",)),
-        (CARD_ONLY_MOUNTS, ()),
-    ],
-    ids=["direct-root", "unmarked-slot"],
-)
-def test_bootrom_restart_requires_a_declared_uboot_slot(
-    card: CardContext, mounts: str, profiles: tuple[str, ...]
-) -> None:
-    card.mountinfo.write_text(mounts, encoding="utf-8")
-    card.set_profile(*profiles)
-
-    for operation in ("check-restart", "prepare-restart", "verify-restart"):
-        result = card.run(operation)
-        assert result.returncode == 1
-        assert "requires the microsd-uboot profile" in result.stderr
         assert card.recorded_calls() == []
 
 

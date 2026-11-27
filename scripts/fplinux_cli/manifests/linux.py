@@ -17,11 +17,13 @@ from fplinux_cli.manifests.identity import (
     validate_platform_name,
     validate_target_identity,
 )
+from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
 from fplinux_cli.manifests.source_catalog import resolve_source_record
 from fplinux_cli.manifests.values import (
     KCONFIG_SYMBOL,
     TARGET_NAME,
     exact_table,
+    firmware_array,
     nonempty_string,
     path_array,
     path_steps,
@@ -33,6 +35,7 @@ from fplinux_cli.manifests.values import (
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping
     from pathlib import Path
+    from types import ModuleType
 
 _REPOSITORY_SOURCE_BASE = PurePosixPath()
 
@@ -53,6 +56,36 @@ class LinuxTarget:
     name: str
     config: dict[str, Any]
     platform: dict[str, Any]
+
+
+def load_linux_adapter(
+    root: Path, platform: str, *, captured: Mapping[str, bytes] | None = None
+) -> ModuleType | None:
+    """Load a platform's Linux projection from checkout or captured source."""
+    path = platform_module_path(root, platform, "linux")
+    if captured is None:
+        if not path.exists() and not path.is_symlink():
+            return None
+        return load_platform_module(path)
+    source = captured.get(path.relative_to(root).as_posix())
+    return None if source is None else load_platform_module(path, source=source)
+
+
+def linux_adapter_nand_policy(
+    adapter: ModuleType | None, nand: object, linux: Mapping[str, Any]
+) -> object:
+    """Apply the platform's NAND policy when it provides one."""
+    if adapter is not None and hasattr(adapter, "linux_nand_policy"):
+        return adapter.linux_nand_policy(nand, linux)
+    if "nand_expected_id" in linux:
+        fail("target linux nand_expected_id requires a declared NAND reader")
+    return None
+
+
+def wcn_firmware_declaration(value: object) -> list[dict[str, Any]]:
+    """Validate the input files and destination names for fitted WCN firmware."""
+    group = exact_table(value, {"firmware"}, "target WCN firmware")
+    return firmware_array(group["firmware"], "target WCN firmware")
 
 
 def linux_dt_config_checks(value: object, name: str) -> list[dict[str, str]]:
@@ -210,9 +243,9 @@ def normalize_linux_integration(
     if not isinstance(value, dict):
         fail(f"{name} must be a table")
     return {
-        "patches": path_array(value.get("patches"), f"{name} patches", allow_empty=True),
+        "patches": path_array(value.get("patches", []), f"{name} patches", allow_empty=True),
         "copies": linux_copy_steps(
-            value.get("copies"),
+            value.get("copies", []),
             value.get("overlay"),
             name,
             root=root,
@@ -249,9 +282,10 @@ def discover_linux_targets(
     sources: dict[str, Any],
     source_sha256: str,
     *,
+    platform: str,
     captured: Mapping[str, bytes] | None = None,
 ) -> tuple[LinuxTarget, ...]:
-    """Find Linux-only peer inputs by archive digest, across platform and ARCH boundaries."""
+    """Find Linux-only peers of one platform using the same source archive."""
     sha256_value(source_sha256, "Linux source")
     platforms: dict[str, dict[str, Any]] = {}
     targets: list[LinuxTarget] = []
@@ -280,6 +314,8 @@ def discover_linux_targets(
             )
         except IdentityError as error:
             fail(str(error))
+        if platform_name != platform:
+            continue
         if platform_name not in platforms:
             platforms[platform_name] = _linux_manifest(
                 root, f"platforms/{platform_name}/platform.toml", captured
@@ -328,8 +364,14 @@ def discover_linux_targets(
                 source_base=PurePosixPath("targets") / target,
                 captured=captured,
             ),
-            "display": load_display(target, raw.get("display"), root=root, captured=captured),
+            "display": load_display(
+                target, raw.get("display"), platform=platform_name, root=root, captured=captured
+            ),
         }
+        adapter = load_linux_adapter(root, platform_name, captured=captured)
+        config["linux"]["nand"] = linux_adapter_nand_policy(adapter, raw.get("nand"), raw["linux"])
+        if adapter is not None and hasattr(adapter, "peer_linux_inputs"):
+            adapter.peer_linux_inputs(raw, config)
         try:
             config["audio_policy"] = audio_policy_from_profile(raw.get("audio_profile"))
         except AudioPolicyError as error:

@@ -156,9 +156,10 @@ def _decode_running_build(output: str, *, inspect_card: bool) -> RunningBuild:
     kernel_release, *metadata = lines
     build_id = metadata[0].strip() if metadata else ""
     card_slot = None
-    if inspect_card:
-        if len(metadata) != 2 or (card_slot := _decode_card_slot(metadata[1])) is None:
-            fail("Cannot verify the running microSD slot")
+    if inspect_card and (
+        len(metadata) != 2 or (card_slot := _decode_card_slot(metadata[1])) is None
+    ):
+        fail("Cannot verify the running microSD slot")
     return RunningBuild(
         kernel_release=kernel_release.strip(), build_id=build_id or "unknown", card_slot=card_slot
     )

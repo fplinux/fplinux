@@ -11,15 +11,18 @@ import tarfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fplinux_cli import common
 from fplinux_cli.build import inputs as build_inputs
-from fplinux_cli.build import loaders
 from fplinux_cli.build import process as build_process
+from fplinux_cli.build.bootstrap.stage import BootRecipe
+from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
 
 from tests import ROOT
+
+loaders = load_platform_module(platform_module_path(ROOT, "sc9820e", "loader"))
 
 
 def _elf(*, bits: int, machine: int, entry: int) -> bytes:
@@ -43,14 +46,21 @@ class LoaderCheckout:
 
     def build(self) -> dict[str, tuple[str, str]]:
         """Use the public producer interface with the test's declared board and archives."""
-        return loaders.build_loaders(
-            self.sources,
-            "phone",
-            self.config,
+        result = loaders.build_loaders(
+            BootRecipe(self.sources, "phone", self.config, {}),
             work=self.work,
             jobs=2,
             lock_output=self.work / "assets.lock.toml",
         )
+        assert isinstance(result, dict)
+        assert all(
+            isinstance(name, str)
+            and isinstance(asset, tuple)
+            and len(asset) == 2
+            and all(isinstance(value, str) for value in asset)
+            for name, asset in result.items()
+        )
+        return cast("dict[str, tuple[str, str]]", result)
 
     def run(
         self,
@@ -170,6 +180,7 @@ def loader_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoaderCh
             },
         },
         "bootstrap": {"layout": {"entry_load": 0x80002060}},
+        "uboot": {"kind": "none"},
         "rootfs": {"packages": ["example"]},
     }
     checkout = LoaderCheckout(tmp_path, tmp_path / "work", config, sources)

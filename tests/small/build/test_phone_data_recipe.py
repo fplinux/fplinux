@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import shutil
 import struct
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -15,6 +16,7 @@ from fplinux_cli.build.phone_data import acquisition_recipe, preparation_recipe
 from fplinux_cli.build.runtime import preparation_source_files, runtime_source_files
 from fplinux_cli.device_data.nand_backup import current_backup
 
+from tests import ROOT
 from tests.fdt import binary_tree
 
 if TYPE_CHECKING:
@@ -102,9 +104,17 @@ def phone_data_inputs(tmp_path: Path) -> PhoneDataInputs:
         },
     }
     root = tmp_path / "source"
+    for platform in ("ums9117", "sc9820e"):
+        adapter = root / "platforms" / platform / "host/adapter.py"
+        adapter.parent.mkdir(parents=True, exist_ok=True)
+        adapter.write_bytes((ROOT / "platforms" / platform / "host/adapter.py").read_bytes())
+    nand_platform = root / "platforms/ums9117/build/linux.py"
+    nand_platform.parent.mkdir(parents=True)
+    nand_platform.write_bytes((ROOT / "platforms/ums9117/build/linux.py").read_bytes())
     for source in runtime_source_files("phone", config, root=root).values():
         source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_bytes(b"def prepare():\n    return b'phone'\n")
+        if not source.exists():
+            source.write_bytes(b"def prepare():\n    return b'phone'\n")
     linux = tmp_path / "linux"
     for relative, content in (
         ("drivers/memory/ums9117/ums9117-nandc-ro.c", b"int read_page(void) { return 0; }\n"),
@@ -148,6 +158,31 @@ def test_acquisition_recipe_ignores_unrelated_phandle_numbering(
     before = phone_data_inputs.acquisition()
     phone_data_inputs.dtb.write_bytes(nand_tree(phandle=40))
     assert phone_data_inputs.acquisition() == before
+
+
+def test_nand_acquisition_uses_captured_platform_without_shipping_it(
+    phone_data_inputs: PhoneDataInputs, tmp_path: Path
+) -> None:
+    expected = phone_data_inputs.acquisition()
+    delivered = tmp_path / "delivered"
+    for relative in (
+        "scripts/fplinux_cli/runtime/nand_backup.py",
+        "scripts/fplinux_cli/device_data/nand_geometry.py",
+    ):
+        destination = delivered / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(phone_data_inputs.root / relative, destination)
+    assert (
+        acquisition_recipe(
+            phone_data_inputs.config,
+            source_root=delivered,
+            source_catalog_root=phone_data_inputs.root,
+            linux_source=phone_data_inputs.linux,
+            dtb=phone_data_inputs.dtb,
+        )
+        == expected
+    )
+    assert not (delivered / "platforms").exists()
 
 
 @pytest.mark.parametrize(
@@ -328,3 +363,24 @@ def test_preparation_ignores_human_identity_and_boot_instructions(
     phone_data_inputs.config["identity"]["display_name"] = "New Phone Name"
     phone_data_inputs.config["runtime"] = {"boot_instructions": "Connect the phone."}
     assert phone_data_inputs.preparation() == before
+
+
+def test_fitted_preparation_receipt_uses_captured_adapter_entry(
+    phone_data_inputs: PhoneDataInputs,
+) -> None:
+    config = phone_data_inputs.config
+    config["device_data"]["fitted_prefix"] = "phone"
+    for source in preparation_source_files("phone", config, root=phone_data_inputs.root).values():
+        if not source.exists():
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(b"SOURCE = 'fixture'\n")
+    before = phone_data_inputs.preparation()
+    adapter = phone_data_inputs.root / "platforms/ums9117/host/adapter.py"
+    adapter.write_text(
+        adapter.read_text().replace(
+            'FITTED_PARSER_MODULE = "platforms.ums9117.host.device_data.fitted"',
+            'FITTED_PARSER_MODULE = "platforms.ums9117.host.device_data.other"',
+        )
+    )
+
+    assert phone_data_inputs.preparation() != before

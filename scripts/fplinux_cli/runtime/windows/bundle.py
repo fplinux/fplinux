@@ -38,24 +38,14 @@ def validate_archive(
     runner = bundle_runtime
     if runtime["transport"] != "usb-ncm":
         fail("This archive does not support the authenticated Linux endpoint")
-    tool_paths = windows_tool_paths(runtime["host_tools"])
-    platform_name = runtime["identity"]["platform"]["name"]
-    native_roles = {"loader", "bridge"} if platform_name == "ums9117" else {"loader"}
+    adapter = runner.load_adapter(root / runner.adapter_path(runtime))
+    validate_windows_runtime = getattr(adapter, "validate_windows_runtime", None)
+    if not callable(validate_windows_runtime):
+        fail("This platform has no Windows RAM loader")
+    native_roles = validate_windows_runtime(runtime, image=root / runtime["image"])
     if any(runtime["host_tools"].get(role) != WINDOWS_TOOLS[role] for role in native_roles):
         fail("The RAM runner does not select this archive's native Windows tools")
-    adapter = runner.load_adapter(root / runner.adapter_path(runtime))
-    if platform_name == "sc9820e":
-        adapter.validate_runtime(runtime)
-        if "initramfs" not in runtime["adapter"]["regions"]:
-            fail("Windows archives require a RAM root filesystem")
-    elif platform_name == "ums9117":
-        adapter.runtime_target_display_name(runtime)
-        adapter.adapter_config(runtime["adapter"])
-        with (root / runtime["image"]).open("rb") as stream:
-            if stream.read(4) != b"DHTB":
-                fail("The RAM payload does not have its required header")
-    else:
-        fail("This platform has no Windows RAM loader")
+    tool_paths = windows_tool_paths(runtime["host_tools"])
     windows = _validate_windows_manifest(lambda name: root / name)
     if windows["host_tools"] != tool_paths:
         fail("Windows host tools do not match this archive format")

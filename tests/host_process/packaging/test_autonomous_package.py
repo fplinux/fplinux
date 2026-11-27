@@ -12,7 +12,6 @@ import subprocess
 import sys
 import tarfile
 import zipfile
-from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest import mock
@@ -32,6 +31,8 @@ from tests.host_process.packaging.autonomous_package_fixtures import (
 from tests.process import run_process
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from tests.host_process.packaging.autonomous_package_fixtures import ArchiveInputs
 
 _PEERS = ROOT / "tests/host_process/packaging/fixtures/autonomous-package"

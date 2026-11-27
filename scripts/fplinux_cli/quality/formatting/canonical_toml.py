@@ -71,6 +71,7 @@ _TARGET_ORDER = {
         "memory",
         "dtb",
         "debug_dtb",
+        "nand_expected_id",
         "patches",
         "additional_forbidden_dtb_markers",
         "additional_forbidden_config",
@@ -112,7 +113,7 @@ _TARGET_ORDER = {
 _PLATFORM_ORDER = {
     "": ("identity", "rootfs", "bundle", "uboot", "linux", "bootstrap", "runtime", "host"),
     "identity": ("vendor", "soc", "aliases", "compatible"),
-    "rootfs": ("packages",),
+    "rootfs": ("packages", "card_packages", "shared_ram", "bluetooth_firmware_group"),
     "bundle": ("packages",),
     "uboot": ("source", "archive_prefix", "defconfig", "patches", "required_config", "copies"),
     "uboot.copies": _COPY_FIELDS,
@@ -126,6 +127,7 @@ _PLATFORM_ORDER = {
         "config_script",
         "dts_directory",
         "platform_identity_header",
+        "nand_raw_device",
         "targets",
         "image_output",
         "dtb_output_directory",
@@ -161,6 +163,7 @@ _PLATFORM_ORDER = {
         "payload_limit",
         "shared_copies",
         "layout",
+        "card_layout",
     ),
     "bootstrap.shared_copies": _COPY_FIELDS,
     "bootstrap.layout": (
@@ -174,6 +177,20 @@ _PLATFORM_ORDER = {
         "framebuffer",
         "framebuffer_size",
         "timer_hz",
+    ),
+    "bootstrap.card_layout": (
+        "resident_start",
+        "resident_limit",
+        "uboot_load",
+        "uboot_size",
+        "uboot_stack",
+        "fit_load",
+        "fit_size",
+        "fdt_size",
+        "fdt_pad",
+        "dma_load",
+        "session_load",
+        "initramfs_size",
     ),
     "runtime": ("fdl1_load_address", "adapter", "usb"),
     "runtime.adapter": (
@@ -206,23 +223,11 @@ _PLATFORM_ORDER = {
 }
 
 _PROFILE_ORDER = {
-    "": ("name", "linux", "rootfs", "bootstrap", "uboot", "fit", "layout", "storage", "runtime"),
+    "": ("name", "linux", "rootfs", "fit", "storage", "runtime"),
     "linux": ("root",),
     "linux.root": ("kind", "filesystem", "wait_seconds"),
     "rootfs": ("packages", "applications"),
-    "bootstrap": ("kind",),
-    "uboot": ("kind",),
     "fit": ("kind", "filename"),
-    "layout": (
-        "resident_start",
-        "resident_limit",
-        "uboot_load",
-        "uboot_size",
-        "uboot_stack",
-        "fit_load",
-        "fit_size",
-        "fdt_pad",
-    ),
     "storage": (
         "filename",
         "disk_signature",
@@ -522,10 +527,10 @@ def _normalize_value(
             normalized.append(normalized_table)
         return AoT(normalized, name=value.name, parsed=True)
     if isinstance(value, Array):
-        if (order is _TARGET_ORDER or order is _PLATFORM_ORDER) and path in {
-            "rootfs.packages",
-            "bundle.packages",
-        }:
+        if (
+            (order is _TARGET_ORDER or order is _PLATFORM_ORDER)
+            and path in {"rootfs.packages", "bundle.packages"}
+        ) or (order is _PLATFORM_ORDER and path == "rootfs.card_packages"):
             return _sort_package_array(value)
         if order is _PROFILE_ORDER and path == "rootfs.applications":
             return _sort_package_array(value)

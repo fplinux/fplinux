@@ -6,6 +6,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_reserved_mem.h>
+#include <linux/pm.h>
 #include <linux/property.h>
 
 #include <drm/clients/drm_client_setup.h>
@@ -26,6 +27,7 @@
 #include <drm/drm_vblank.h>
 
 #include "ums9117-drm-internal.h"
+#include "fplinux-ums9117-panel-matches.h"
 
 static struct ums9117_drm *to_ums9117_drm(struct drm_device *drm)
 {
@@ -284,7 +286,7 @@ static void ums9117_drm_release_dma_pool(struct drm_device *drm, void *data)
 	of_reserved_mem_device_release(drm->dev);
 }
 
-int ums9117_drm_probe(struct platform_device *pdev)
+static int ums9117_drm_probe(struct platform_device *pdev)
 {
 	static const u32 formats[] = { DRM_FORMAT_RGB565, DRM_FORMAT_NV16 };
 	static const u64 modifiers[] = {
@@ -298,21 +300,12 @@ int ums9117_drm_probe(struct platform_device *pdev)
 	int ret;
 
 	if (!profile || !profile->name || !profile->width || !profile->height ||
-	    !profile->init || !profile->init_count ||
-	    !profile->wled_backlight_name)
+	    !profile->init || !profile->init_count)
 		return -EINVAL;
-	if (!(IS_ENABLED(CONFIG_DRM_UMS9117_SPI) &&
-	      profile->transport == UMS9117_DRM_TRANSPORT_SPI1) &&
-	    !(IS_ENABLED(CONFIG_DRM_UMS9117_LCM) &&
-	      profile->transport == UMS9117_DRM_TRANSPORT_LCM_DBI))
+	if (profile->transport != UMS9117_DRM_TRANSPORT_SPI1 &&
+	    profile->transport != UMS9117_DRM_TRANSPORT_LCM_DBI)
 		return dev_err_probe(dev, -EINVAL,
-				     "panel transport not built\n");
-	if ((profile->wake_finish &&
-	     !IS_ENABLED(CONFIG_DRM_UMS9117_WAKE_REINIT)) ||
-	    (!profile->wake_finish &&
-	     !IS_ENABLED(CONFIG_DRM_UMS9117_WAKE_SLEEP_OUT)))
-		return dev_err_probe(dev, -EINVAL,
-				     "panel wake strategy not built\n");
+				     "unsupported panel transport\n");
 	udrm = devm_drm_dev_alloc(dev, &ums9117_drm_driver, struct ums9117_drm,
 				  drm);
 	if (IS_ERR(udrm))
@@ -386,25 +379,22 @@ int ums9117_drm_probe(struct platform_device *pdev)
 	drm_client_setup_with_fourcc(drm, DRM_FORMAT_RGB565);
 	return 0;
 }
-EXPORT_SYMBOL_GPL(ums9117_drm_probe);
 
-void ums9117_drm_shutdown(struct platform_device *pdev)
+static void ums9117_drm_shutdown(struct platform_device *pdev)
 {
 	struct ums9117_drm *udrm = platform_get_drvdata(pdev);
 
 	drm_atomic_helper_shutdown(&udrm->drm);
 	ums9117_drm_display_shutdown(udrm);
 }
-EXPORT_SYMBOL_GPL(ums9117_drm_shutdown);
 
-void ums9117_drm_remove(struct platform_device *pdev)
+static void ums9117_drm_remove(struct platform_device *pdev)
 {
 	struct ums9117_drm *udrm = platform_get_drvdata(pdev);
 
 	drm_dev_unplug(&udrm->drm);
 	ums9117_drm_shutdown(pdev);
 }
-EXPORT_SYMBOL_GPL(ums9117_drm_remove);
 
 static int __maybe_unused ums9117_drm_suspend(struct device *dev)
 {
@@ -428,8 +418,22 @@ static int __maybe_unused ums9117_drm_resume(struct device *dev)
 	return ret;
 }
 
-DEFINE_SIMPLE_DEV_PM_OPS(ums9117_drm_pm_ops, ums9117_drm_suspend,
-			 ums9117_drm_resume);
+static DEFINE_SIMPLE_DEV_PM_OPS(ums9117_drm_pm_ops, ums9117_drm_suspend,
+				ums9117_drm_resume);
 
-MODULE_DESCRIPTION("UMS9117 atomic DRM display core");
+MODULE_DEVICE_TABLE(of, ums9117_drm_of_match);
+
+static struct platform_driver ums9117_drm_platform_driver = {
+	.probe = ums9117_drm_probe,
+	.remove = ums9117_drm_remove,
+	.shutdown = ums9117_drm_shutdown,
+	.driver = {
+		.name = "ums9117-drm",
+		.of_match_table = ums9117_drm_of_match,
+		.pm = pm_sleep_ptr(&ums9117_drm_pm_ops),
+	},
+};
+module_platform_driver(ums9117_drm_platform_driver);
+
+MODULE_DESCRIPTION("UMS9117 atomic DRM display");
 MODULE_LICENSE("GPL");

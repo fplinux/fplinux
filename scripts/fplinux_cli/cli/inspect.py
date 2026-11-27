@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING, Any
 from fplinux_cli.artifacts.footprint import FootprintError, compare_footprints, inspect_footprint
 from fplinux_cli.artifacts.release import current_release_context
 from fplinux_cli.artifacts.release_identity import release_context_from_fields
-from fplinux_cli.common import display_text, fail, sha256_file
+from fplinux_cli.common import ROOT, display_text, fail, sha256_file
+from fplinux_cli.data_paths import data_root
 from fplinux_cli.runtime.bundle_session import resolve_target_bundle
 
 if TYPE_CHECKING:
@@ -100,8 +101,6 @@ def _compare_current_bundle(  # noqa: PLR0913 -- build context and phone selecti
 ) -> None:
     from fplinux_cli.alpine.signing import signing_key_identity  # noqa: PLC0415
     from fplinux_cli.build.reuse import build_identity, manifest_matches_identity  # noqa: PLC0415
-    from fplinux_cli.common import ROOT  # noqa: PLC0415
-    from fplinux_cli.data_paths import data_root  # noqa: PLC0415
     from fplinux_cli.environment.definition import (  # noqa: PLC0415
         environment_recipe_digest,
         load_environment_lock,
@@ -143,9 +142,10 @@ def _compare_current_bundle(  # noqa: PLR0913 -- build context and phone selecti
     for name, matches in comparisons.items():
         print(f"{name}: {'unavailable' if matches is None else 'current' if matches else 'stale'}")
     identity = build_identity(snapshot, state, cache)
-    if False in comparisons.values():
+    local_comparisons = {name: value for name, value in comparisons.items() if name != "source"}
+    if False in local_comparisons.values():
         result = "stale"
-    elif None in comparisons.values():
+    elif None in local_comparisons.values():
         result = "unavailable"
     elif manifest_matches_identity(manifest, identity):
         result = "current"

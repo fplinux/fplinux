@@ -19,7 +19,13 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def emmc_tree(*, handle: int = 1, voltage: int = 3000000, display: int = 10) -> bytes:
+def emmc_tree(
+    *,
+    handle: int = 1,
+    voltage: int = 3000000,
+    display: int = 10,
+    compatible: bytes = b"fplinux,sc9820e-emmc-ro\0sprd,sdhc-r10\0",
+) -> bytes:
     """Represent independent reader, clock and regulator nodes with unrelated display data."""
     return binary_tree(
         [("#address-cells", struct.pack(">I", 1)), ("#size-cells", struct.pack(">I", 1))],
@@ -32,7 +38,7 @@ def emmc_tree(*, handle: int = 1, voltage: int = 3000000, display: int = 10) -> 
                     (
                         "mmc@20600000",
                         [
-                            ("compatible", b"fplinux,sc9820e-emmc-ro\0sprd,sdhc-r10\0"),
+                            ("compatible", compatible),
                             ("reg", struct.pack(">II", 0x20600000, 0x1000)),
                             ("clocks", struct.pack(">II", handle, 0)),
                             ("vmmc-supply", struct.pack(">I", handle + 1)),
@@ -130,12 +136,19 @@ def emmc_inputs(tmp_path: Path) -> EmmcInputs:
         },
     }
     root = tmp_path / "source"
+    adapter = root / "platforms/sc9820e/host/adapter.py"
+    adapter.parent.mkdir(parents=True)
+    adapter.write_bytes((ROOT / "platforms/sc9820e/host/adapter.py").read_bytes())
+    platform = root / "platforms/sc9820e/build/linux.py"
+    platform.parent.mkdir(parents=True)
+    platform.write_bytes((ROOT / "platforms/sc9820e/build/linux.py").read_bytes())
     resource = root / "targets/phone/device-data/rf-fields.tsv"
     resource.parent.mkdir(parents=True)
     resource.write_bytes(b"kind\tkey\toffset\twidth\tcount\n")
     for source in runtime_source_files("phone", config, root=root).values():
         source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_bytes(b"SOURCE = 'original'\n")
+        if not source.exists():
+            source.write_bytes(b"SOURCE = 'original'\n")
     projector = root / "scripts/fplinux_cli/build/host_tools/phone_data.py"
     projector.parent.mkdir(parents=True)
     projector.write_bytes(b"def project():\n    return 'original'\n")
@@ -175,6 +188,58 @@ def test_emmc_originals_survive_unrelated_display_and_preparation_changes(
     )
     emmc_inputs.config["audio_policy"]["speaker_vibration"] = True
     assert emmc_inputs.acquisition() == before
+
+
+def test_emmc_acquisition_rejects_a_tree_without_the_read_only_reader(
+    emmc_inputs: EmmcInputs,
+) -> None:
+    emmc_inputs.dtb.write_bytes(emmc_tree(compatible=b"sprd,sdhc-r10\0"))
+    with pytest.raises(SystemExit, match="requires exactly one compiled read-only reader"):
+        emmc_inputs.acquisition()
+
+
+def test_emmc_acquisition_uses_the_selected_platform_reader(emmc_inputs: EmmcInputs) -> None:
+    platform = emmc_inputs.root / "platforms/test-platform/build/linux.py"
+    platform.parent.mkdir(parents=True)
+    platform.write_text(
+        'EMMC_READER_SOURCES = ("drivers/mmc/core/block.c",)\n'
+        "EMMC_READER_DIRECTORIES = ()\n"
+        "def emmc_acquisition_tree(dtb, raw_device):\n"
+        '    return {"/reader": {"device": raw_device}}\n'
+    )
+    emmc_inputs.config["platform"] = "test-platform"
+    before = emmc_inputs.acquisition()
+    (emmc_inputs.linux / "drivers/clk/sprd/sc9820e-sdio-clock.c").write_bytes(b"unselected\n")
+    assert emmc_inputs.acquisition() == before
+    (emmc_inputs.linux / "drivers/mmc/core/block.c").write_bytes(b"selected\n")
+    assert emmc_inputs.acquisition() != before
+
+
+def test_emmc_acquisition_uses_captured_platform_without_shipping_it(
+    emmc_inputs: EmmcInputs, tmp_path: Path
+) -> None:
+    expected = emmc_inputs.acquisition()
+    delivered = tmp_path / "delivered"
+    for relative in (
+        "scripts/fplinux_cli/runtime/emmc_files.py",
+        "scripts/fplinux_cli/runtime/emmc-files/collect.sh",
+        "scripts/fplinux_cli/device_data/emmc.py",
+        "scripts/fplinux_cli/device_data/emmc-files/read_files.py",
+    ):
+        destination = delivered / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(emmc_inputs.root / relative, destination)
+    assert (
+        acquisition_recipe(
+            emmc_inputs.config,
+            source_root=delivered,
+            source_catalog_root=emmc_inputs.root,
+            linux_source=emmc_inputs.linux,
+            dtb=emmc_inputs.dtb,
+        )
+        == expected
+    )
+    assert not (delivered / "platforms").exists()
 
 
 @pytest.mark.parametrize(

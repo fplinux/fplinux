@@ -24,8 +24,8 @@ def declared_profiles() -> dict[str, frozenset[str]] | None:
 
 
 def _profile_slot_entries(
+    cache: Path,
     root: Path,
-    identity_root: str,
     declared: dict[str, frozenset[str]] | None,
 ) -> list[InventoryEntry]:
     """Classify managed target/profile slots without touching default target state."""
@@ -43,7 +43,7 @@ def _profile_slot_entries(
         if not profiles.is_dir() or profiles.is_symlink():
             continue
         for path in sorted(profiles.iterdir(), key=lambda item: item.name):
-            identity = f"{identity_root}/{target.name}/profiles/{path.name}"
+            identity = path.relative_to(cache)
             if path.is_symlink() or not path.is_dir() or TARGET_NAME.fullmatch(path.name) is None:
                 entries.append(
                     InventoryEntry(
@@ -83,6 +83,7 @@ def _profile_slot_entries(
                         "orphaned managed profile cache",
                         logical,
                         allocated,
+                        owner_root=profiles.relative_to(cache),
                     )
                 )
     return entries
@@ -92,8 +93,8 @@ def profile_cache_entries(cache: Path) -> list[InventoryEntry]:
     """Remove only orphaned profile-only cache slots in explicit CLI namespaces."""
     declared = declared_profiles()
     return [
-        *_profile_slot_entries(cache / "out", "out", declared),
-        *_profile_slot_entries(cache / "analysis" / "sparse", "analysis/sparse", declared),
+        *_profile_slot_entries(cache, cache / "out", declared),
+        *_profile_slot_entries(cache, cache / "analysis" / "sparse", declared),
     ]
 
 
@@ -105,7 +106,7 @@ def profile_check_receipt_entries(cache: Path) -> list[InventoryEntry]:
     declared = declared_profiles()
     entries: list[InventoryEntry] = []
     for profile in sorted(root.iterdir(), key=lambda item: item.name):
-        identity = f"check-results/profiles/{profile.name}"
+        identity = profile.relative_to(cache)
         if (
             profile.is_symlink()
             or not profile.is_dir()
@@ -149,6 +150,7 @@ def profile_check_receipt_entries(cache: Path) -> list[InventoryEntry]:
                     "orphaned managed profile check receipt",
                     logical,
                     allocated,
+                    owner_root=root.relative_to(cache),
                 )
             )
     return entries

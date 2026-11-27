@@ -22,7 +22,7 @@ from fplinux_cli.common import fail, is_sha256, relative_name, sha256_bytes, sha
 from fplinux_cli.data_paths import data_root
 
 from . import live
-from .bundle import MICROSD_BOOT_MODE, MICROSD_BOOT_PROFILE, TARGET_NAME
+from .bundle import MICROSD_BOOT_PROFILE, TARGET_NAME
 from .cli import argument_parser, confirm_card_action, operation_request
 from .data_paths import archive_runtime_root
 from .operations import (
@@ -391,7 +391,10 @@ def _choose_action(
     }
     if microsd:
         choices["2"] = ("Install on microSD", CardRequest(target=target))
-        choices["3"] = ("Start from microSD", RunRequest(target=target, boot=MICROSD_BOOT_MODE))
+        choices["3"] = (
+            "Start from microSD",
+            RunRequest(target=target, profile=MICROSD_BOOT_PROFILE),
+        )
         choices["4"] = ("Update microSD", CardRequest(target=target, action="update"))
         choices["5"] = (
             "Select a previous microSD build",
@@ -415,14 +418,14 @@ def _choose_action(
             build_id = input("Previous confirmed build ID: ").strip()
             return CardRequest(target=target, action="rollback", build_id=build_id)
         if copy_files and action in {"7", "8"}:
-            boot = None
+            profile = None
             if microsd:
                 system = input("Running system (1. RAM, 2. microSD): ").strip()
                 if system not in {"1", "2"}:
                     print("Enter 1 for RAM or 2 for microSD.")
                     continue
                 if system == "2":
-                    boot = MICROSD_BOOT_MODE
+                    profile = MICROSD_BOOT_PROFILE
             local = input("File on this computer: ")
             remote = input("Absolute file path on the phone: ")
             if not local or not remote:
@@ -430,7 +433,7 @@ def _choose_action(
                 continue
             return LiveRequest(
                 target=target,
-                boot=boot,
+                profile=profile,
                 transfer=FileTransfer(
                     direction="upload" if action == "7" else "pull",
                     local=Path(local),
@@ -478,7 +481,7 @@ def _connection_files(
 
 def _selects_microsd(request: Operation) -> bool:
     return isinstance(request, RunRequest | LiveRequest) and (
-        request.boot == MICROSD_BOOT_MODE
+        request.profile == MICROSD_BOOT_PROFILE
         or (
             isinstance(request, LiveRequest) and (request.shutdown or request.card_cid is not None)
         )
@@ -535,6 +538,12 @@ def archive_operation_paths(
     log_override: Path | None = None,
 ) -> BundlePaths:
     """Resolve a typed request against this release and its exact installation scope."""
+    if isinstance(request, RunRequest | LiveRequest) and request.profile not in {
+        None,
+        "default",
+        MICROSD_BOOT_PROFILE,
+    }:
+        fail(f"profile {request.profile} is not available in this archive")
     if isinstance(request, RunRequest | LiveRequest) and (
         error := session_selection_error(request)
     ):

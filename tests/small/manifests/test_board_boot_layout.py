@@ -7,8 +7,10 @@ from unittest import mock
 
 import pytest
 from fplinux_cli import common
-from fplinux_cli.build.bootstrap.recipe import effective_boot_layout
 from fplinux_cli.manifests import targets
+from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
+
+from tests import ROOT
 
 
 def test_smaller_board_selects_its_own_ram_and_handoff_arenas() -> None:
@@ -31,7 +33,8 @@ def test_smaller_board_selects_its_own_ram_and_handoff_arenas() -> None:
     with mock.patch.object(targets, "load_toml", return_value=raw):
         selected = targets.load_target("nokia-ta1618")
     assert selected["bootstrap"]["layout"] == layout
-    assert effective_boot_layout(selected) == layout
+    recipe = load_platform_module(platform_module_path(ROOT, "ums9117", "recipe"))
+    assert recipe.effective_boot_layout(selected) == layout
     assert targets.load_target("nokia-ta1618")["bootstrap"]["layout"]["ram_size"] == 0x04000000
 
 

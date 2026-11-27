@@ -9,12 +9,14 @@ import subprocess
 from typing import TYPE_CHECKING
 
 import pytest
+from fplinux_cli.runtime import bundle as runtime_bundle
 from fplinux_cli.runtime.windows import boot as windows_boot
 from fplinux_cli.runtime.windows import bundle as windows_bundle
 from fplinux_cli.runtime.windows import host as windows_host
 from fplinux_cli.runtime.windows import transport as windows_transport
 from fplinux_cli.runtime.windows.host import bound_interface, exact_usb_devices
 
+from tests.fixtures.portable_archive import refresh_archive
 from tests.windows_host_support import (
     StubWindowsHost,
     admitted_windows,
@@ -43,6 +45,16 @@ def test_changed_native_tool_is_rejected_before_windows_discovery(tmp_path: Path
     root = archive_files(tmp_path)
     (root / "tools/openssh/ssh.exe").write_bytes(b"different tool\n")
     with pytest.raises(SystemExit, match=r"Windows file checksum differs: tools/openssh/ssh.exe"):
+        admitted_windows(root)
+
+
+def test_ums9117_windows_archive_rejects_an_unwrapped_payload(tmp_path: Path) -> None:
+    root = archive_files(tmp_path)
+    image = root / "image/ramboot.bin"
+    image.write_bytes(b"RAW0" + image.read_bytes()[4:])
+    refresh_archive(root)
+
+    with pytest.raises(SystemExit, match="The RAM payload does not have its required header"):
         admitted_windows(root)
 
 
@@ -89,12 +101,76 @@ def test_sc9820e_archive_admits_its_compact_ram_image_without_a_bridge(tmp_path:
     assert (tmp_path / "image/ramboot.bin").read_bytes()[:8] == b"entry123"
 
 
-def test_sc9820e_windows_archive_requires_an_initramfs(tmp_path: Path) -> None:
+def test_archive_rejects_omitted_adapter_dependency(tmp_path: Path) -> None:
+    root = archive_files(tmp_path, platform="sc9820e")
+    runtime_path = root / "runtime-manifest.json"
+    runtime = json.loads(runtime_path.read_text())
+    runtime["adapter_dependencies"] = []
+    del runtime["sha256"]["scripts/fplinux_cli/fdt.py"]
+    refresh_archive(root, runtime)
+
+    with pytest.raises(SystemExit, match="dependencies differ from the platform declaration"):
+        admitted_windows(root)
+
+
+def test_sc9820e_archive_rejects_a_nand_reader(tmp_path: Path) -> None:
+    root = archive_files(tmp_path, platform="sc9820e")
+    runtime_path = root / "runtime-manifest.json"
+    runtime = json.loads(runtime_path.read_text())
+    runtime["nand"] = {"raw_device": "/dev/raw-nand", "acquisition_recipe": "a" * 64}
+    refresh_archive(root, runtime)
+
+    with pytest.raises(SystemExit, match="does not support the runtime NAND reader"):
+        admitted_windows(root)
+
+
+def test_archive_rejects_unhashed_declared_adapter_dependency(tmp_path: Path) -> None:
+    root = archive_files(tmp_path, platform="sc9820e")
+    runtime_path = root / "runtime-manifest.json"
+    runtime = json.loads(runtime_path.read_text())
+    del runtime["sha256"]["scripts/fplinux_cli/fdt.py"]
+    refresh_archive(root, runtime)
+
+    with pytest.raises(SystemExit, match="runtime hashes do not include"):
+        admitted_windows(root)
+
+
+def test_emmc_helper_is_not_imported_before_its_checksum_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = archive_files(tmp_path, platform="sc9820e", card_boot=True)
+    (root / "scripts/fplinux_cli/device_data/emmc.py").write_text("unverified bytes\n")
+
+    def reject_import(name: str) -> object:
+        pytest.fail(f"attempted import before content admission: {name}")
+
+    def reject_adapter(_path: Path) -> object:
+        pytest.fail("attempted adapter load before content admission")
+
+    monkeypatch.setattr(runtime_bundle, "import_module", reject_import)
+    monkeypatch.setattr(runtime_bundle, "load_adapter", reject_adapter)
+    with pytest.raises(SystemExit, match=r"device_data/emmc\.py SHA256 mismatch"):
+        admitted_windows(root)
+
+
+def test_qin_windows_archive_admits_card_boot_without_a_ram_root(tmp_path: Path) -> None:
+    bundle = admitted_windows(archive_files(tmp_path, platform="sc9820e", card_boot=True))
+
+    assert bundle.runtime["target"] == "xiaomi-qin-1s-plus"
+    assert bundle.runtime["profile"] == "microsd-uboot"
+    assert set(bundle.runtime["adapter"]["regions"]) == {"entry", "session"}
+    assert bundle.tools["loader"] == tmp_path / "tools/spd_dump.exe"
+    assert "bridge" not in bundle.tools
+
+
+def test_sc9820e_windows_archive_rejects_ram_regions_for_card_boot(tmp_path: Path) -> None:
     bundle = admitted_windows(archive_files(tmp_path, platform="sc9820e"))
     runtime = copy.deepcopy(bundle.runtime)
-    del runtime["adapter"]["regions"]["initramfs"]
+    runtime["profile"] = "microsd-uboot"
 
-    with pytest.raises(SystemExit, match="Windows archives require a RAM root filesystem"):
+    with pytest.raises(
+        SystemExit, match="SC9820E upload regions do not match the selected profile"
+    ):
         windows_bundle.validate_archive(
             tmp_path, runtime, generation=bundle.generation, device_identity=bundle.device_identity
         )

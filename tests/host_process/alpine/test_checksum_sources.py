@@ -13,9 +13,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fplinux_cli.alpine.aports import materialize_aport_sources
-from fplinux_cli.alpine.sources import replace_checksum_block
+from fplinux_cli.alpine.sources import materialize_source_metadata, replace_checksum_block
 from fplinux_cli.dependencies.inputs import DependencyInput
 from fplinux_cli.dependencies.snapshots import preserve_inputs, restore_manifest_inputs
+from fplinux_cli.manifests.source_catalog import ResolvedSource
 
 from tests import ROOT
 from tests.process import run_process
@@ -143,6 +144,67 @@ def test_native_unpack_and_patch_order_use_verified_local_originals(
     assert (context.stage / "src/extra-4.5/extra.txt").read_bytes() == b"secondary source\n"
     assert all(path.stat().st_mode & 0o777 == 0o600 for path in context.originals)
     assert all(path.stat().st_uid == os.getuid() for path in context.originals)
+
+
+@pytest.mark.parametrize("verify_local", [True, False], ids=["normal-build", "checksum"])
+def test_materialization_uses_one_catalog_for_copies_and_native_metadata(
+    materialization_inputs: MaterializationInputs,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    verify_local: bool,
+) -> None:
+    """A catalog edit during acquisition cannot mix versions into the staged recipe."""
+    context = materialization_inputs
+    catalog = context.root / "sources.lock.toml"
+    original_acquire = ResolvedSource.acquire
+    edited = False
+
+    def acquire_then_edit(source: ResolvedSource, cache: Path, *, offline: bool = True) -> Path:
+        nonlocal edited
+        result = original_acquire(source, cache, offline=offline)
+        if not edited:
+            catalog.write_text(catalog.read_text().replace('version="4.5"', 'version="9.9"'))
+            edited = True
+        return result
+
+    monkeypatch.setattr(ResolvedSource, "acquire", acquire_then_edit)
+    context.materialize(verify_local=verify_local)
+
+    recipe = (context.stage / "APKBUILD").read_text()
+    assert "pkgver=1.2.7\n" in recipe
+    assert "_extraver=4.5\n" in recipe
+    checksums = recipe.split('sha512sums="\n', 1)[1].split('"\n', 1)[0].splitlines()
+    expected_names = ("sample.tar.gz", "upstream.patch", "local.patch", "extra.tar.gz")
+    assert checksums == [
+        f"{hashlib.sha512((context.stage / name).read_bytes()).hexdigest()}  {name}"
+        for name in expected_names
+    ]
+
+
+def test_checksum_materialization_uses_the_admitted_staged_recipe(
+    materialization_inputs: MaterializationInputs,
+) -> None:
+    """Checksum preparation reads newly admitted sources from its staged APKBUILD."""
+    context = materialization_inputs
+    aport = context.root / "alpine/aports/fplinux-materialization-fixture"
+    shutil.copytree(aport, context.stage)
+    staged_recipe = context.stage / "APKBUILD"
+    staged_recipe.write_text(
+        staged_recipe.read_text().replace("\tlocal.patch\n", "\tlocal.patch\n\tnew-local.c\n")
+    )
+    (context.stage / "new-local.c").write_bytes(b"new source\n")
+
+    materialize_source_metadata(
+        "fplinux-materialization-fixture",
+        context.root,
+        context.stage,
+        cache=context.cache,
+        verify_local=False,
+    )
+
+    assert "\tnew-local.c\n" in staged_recipe.read_text()
+    assert "\tnew-local.c\n" not in (aport / "APKBUILD").read_text()
+    assert (context.stage / "sample.tar.gz").is_file()
 
 
 def test_upstream_pin_mismatch_stops_before_native_checksum_generation(

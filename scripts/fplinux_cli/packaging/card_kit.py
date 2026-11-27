@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 
 def supports_release_card(target: str) -> bool:
-    """Select models that have the UMS9117 system-card profile."""
+    """Select models that have the shared system-card profile."""
     return MICROSD_BOOT_PROFILE in discover_profiles(target)
 
 

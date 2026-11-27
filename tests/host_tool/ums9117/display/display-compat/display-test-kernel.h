@@ -77,6 +77,9 @@ int of_property_count_u32_elems(const struct device_node *node,
 				const char *name);
 int of_property_read_u32(const struct device_node *node, const char *name,
 			 u32 *value);
+bool of_property_read_bool(const struct device_node *node, const char *name);
+int of_property_read_string(const struct device_node *node, const char *name,
+			    const char **value);
 struct property;
 struct property *of_find_property(const struct device_node *node,
 				  const char *name, int *length);

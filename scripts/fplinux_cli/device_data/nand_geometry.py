@@ -17,7 +17,6 @@ PAGE_MAIN_BYTES = 2048
 PHYSICAL_PAGE_COUNT = 65536
 PAGES_PER_BLOCK = 64
 BLOCK_MAIN_BYTES = PAGE_MAIN_BYTES * PAGES_PER_BLOCK
-_BCH12_MAIN_BYTES = {1088: 1024, 2176: 2048}
 _LAYOUT_FIELDS = (
     "page_main_bytes",
     "oob_bytes",
@@ -29,7 +28,7 @@ NAND_ACQUISITION_FIELDS = ("raw_device", "interface", "id", "raw_page_bytes", *_
 _ID_BYTES = re.compile(r"(?:[0-9a-f]{2})+")
 
 
-def validate_nand_declaration(nand: Mapping[str, Any], *, platform: str, name: str) -> None:
+def validate_nand_declaration(nand: Mapping[str, Any], *, name: str) -> None:
     """Check the shared NAND fields admitted by target and runtime manifests."""
     fields = set(nand)
     allowed = {*NAND_ACQUISITION_FIELDS, "ecc_format"}
@@ -67,14 +66,10 @@ def validate_nand_declaration(nand: Mapping[str, Any], *, platform: str, name: s
         nand["page_main_bytes"] + nand["oob_bytes"]
     ):
         raise ValueError(f"{name} raw_page_bytes must equal page_main_bytes plus oob_bytes")
-    if "ecc_format" in fields:
-        main_bytes = _BCH12_MAIN_BYTES.get(nand["raw_page_bytes"])
-        if nand["ecc_format"] != "ums9117-bch12" or platform != "ums9117" or main_bytes is None:
-            raise ValueError(
-                f"{name} ECC requires ums9117-bch12 with 1088- or 2176-byte UMS9117 pages"
-            )
-        if nand.get("page_main_bytes", PAGE_MAIN_BYTES) != main_bytes:
-            raise ValueError(f"{name} page_main_bytes disagrees with its ums9117-bch12 format")
+    if "ecc_format" in fields and (
+        not isinstance(nand["ecc_format"], str) or not nand["ecc_format"]
+    ):
+        raise ValueError(f"{name} ecc_format must be a non-empty string")
 
 
 def nand_interface(nand: Mapping[str, Any] | None) -> Literal["spi", "parallel"]:

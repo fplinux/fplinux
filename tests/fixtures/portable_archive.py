@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from fplinux_cli.build.runtime import runtime_source_files
+from fplinux_cli.build.runtime import adapter_dependencies, runtime_source_files
 from fplinux_cli.runtime.data_paths import archive_runtime_root
 
 from tests import ROOT
@@ -140,6 +140,7 @@ def portable_archive(tmp_path: Path) -> Iterator[PortableArchive]:
             "originals_parser": None,
             "required_groups": ["bluetooth", "audio-profile", "fm-radio"],
             "preparation_recipe": "b" * 64,
+            "fitted": False,
             "audio_policy": {
                 "speaker_vibration": False,
                 "speaker_from_headphones": False,
@@ -191,6 +192,8 @@ def portable_archive(tmp_path: Path) -> Iterator[PortableArchive]:
         runtime["adapter"]["boot_instructions"] = "Connect the powered-off phone while holding *."
         runtime["device_data"] = descriptor
         runtime["nand"] = nand
+        dependencies = adapter_dependencies(config, root=ROOT, preparation=True)
+        runtime["adapter_dependencies"] = [*dependencies["runtime"], *dependencies["preparation"]]
         refresh_archive(archive, runtime)
         dump = workspace / "saved-nand.bin"
         with dump.open("wb") as stream:

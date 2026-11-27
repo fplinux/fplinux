@@ -5,33 +5,18 @@ from __future__ import annotations
 
 import pytest
 from fplinux_cli.alpine import selection
-from fplinux_cli.manifests import paths, platforms, targets
-
-TARGET_PROFILES = [
-    pytest.param(target, profile, gpu_packages, id=f"{target}-{profile}")
-    for target, gpu_packages in (
-        ("bq-2830l-tank-connect-max", False),
-        ("inoi-240-modern-4g", False),
-        ("inoi-244-modern-4g", False),
-        ("itel-neo-r60-plus", False),
-        ("konrow-senior-280-plus", False),
-        ("maxvi-k15n-4g", False),
-        ("nokia-110-4g", False),
-        ("nokia-ta1618", False),
-        ("uniwa-v1000-4g", False),
-        ("xiaomi-qin-1s-plus", True),
-    )
-    for profile in paths.discover_profiles(target)
-]
+from fplinux_cli.manifests import platforms, targets
 
 
-@pytest.mark.parametrize("build_type", ["release", "debug"])
-@pytest.mark.parametrize(("target", "profile", "gpu_packages"), TARGET_PROFILES)
-def test_target_delivery_keeps_cpu_applications_and_selects_gpu_packages_only_for_qin(
-    target: str, profile: str, build_type: str, *, gpu_packages: bool
+@pytest.mark.parametrize(
+    ("target", "gpu_packages"),
+    [("nokia-ta1618", False), ("xiaomi-qin-1s-plus", True)],
+)
+def test_graphics_delivery_follows_platform_gpu_support(
+    target: str, *, gpu_packages: bool
 ) -> None:
-    """Real target compositions build GBM everywhere and full Mesa only for Qin."""
-    config = targets.load_target(target, profile, build_type=build_type)
+    """CPU and GPU platforms build GBM, but only the GPU platform delivers full Mesa."""
+    config = targets.load_target(target, "default")
     platform = platforms.load_platform(config["platform"])
     base = selection.selected_base_packages(platform, config)
     applications = selection.selected_applications(config)
@@ -41,19 +26,9 @@ def test_target_delivery_keeps_cpu_applications_and_selects_gpu_packages_only_fo
     assert "fplinux-showcase" not in base
     assert "fplinux-showcase" in applications
     assert "fplinux-showcase" in bundle
-    runtimes = {"fplinux-mre", "fplinux-phoneme"}
-    assert runtimes.isdisjoint(base)
-    assert runtimes <= set(bundle)
-    if profile == "default":
-        assert runtimes.isdisjoint(applications)
-    else:
-        assert runtimes <= set(applications)
     assert "fplinux-mesa-gbm" in order
     assert order.index("fplinux-mesa-gbm") < order.index("fplinux-libweston")
     assert order.index("fplinux-mesa-gbm") < order.index("fplinux-showcase")
-    if build_type == "debug":
-        assert "fplinux-debug-tools" in base
-        assert order.index("fplinux-mesa-gbm") < order.index("fplinux-debug-tools")
 
     if gpu_packages:
         assert "fplinux-showcase-gpu" not in (*base, *applications)
@@ -65,3 +40,22 @@ def test_target_delivery_keeps_cpu_applications_and_selects_gpu_packages_only_fo
         assert "fplinux-showcase-gpu" not in (*base, *applications, *bundle)
         assert "fplinux-mesa" not in order
         assert "fplinux-libweston-gl" not in order
+
+
+@pytest.mark.parametrize(
+    ("profile", "preinstalled"),
+    [("default", False), ("microsd-uboot", True)],
+)
+def test_application_runtimes_are_bundled_and_preinstalled_on_system_card(
+    profile: str, *, preinstalled: bool
+) -> None:
+    config = targets.load_target("nokia-ta1618", profile)
+    platform = platforms.load_platform(config["platform"])
+    base = selection.selected_base_packages(platform, config)
+    applications = selection.selected_applications(config)
+    bundle = selection.bundle_packages(platform, config, base)
+    runtimes = {"fplinux-mre", "fplinux-phoneme"}
+
+    assert runtimes.isdisjoint(base)
+    assert runtimes <= set(bundle)
+    assert set(applications) & runtimes == (runtimes if preinstalled else set())

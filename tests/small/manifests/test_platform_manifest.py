@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +37,9 @@ def platform_manifest() -> Iterator[PlatformManifest]:
         manifest = root / "platforms/ums9117/platform.toml"
         manifest.parent.mkdir(parents=True)
         (manifest.parent / "linux/overlay").mkdir(parents=True)
+        module = manifest.parent / "build/manifest.py"
+        module.parent.mkdir()
+        shutil.copyfile(REPOSITORY_MANIFEST.parent / "build/manifest.py", module)
         base = REPOSITORY_MANIFEST.read_text(encoding="utf-8")
         with mock.patch.object(common, "ROOT", root):
             yield PlatformManifest(manifest=manifest, base=base)

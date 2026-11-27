@@ -8,6 +8,8 @@ arch="noarch"
 license="GPL-2.0-only"
 depends="fplinux-audio fplinux-mesa"
 options="!check"
+# fplinux-source: targets/xiaomi-qin-1s-plus/package-config/drirc
+# fplinux-source: targets/xiaomi-qin-1s-plus/package-config/alsa.conf
 source="
 	drirc
 	alsa.conf

@@ -32,6 +32,42 @@ class LinuxManifestTests:
     """Collect compatible source integrations without loading peer build artifacts."""
 
     @staticmethod
+    def test_omitted_operations_match_explicit_empty_in_live_and_captured_discovery(
+        tmp_path: Path, linux_sources: dict[str, Any]
+    ) -> None:
+        """Live discovery and captured inputs agree when optional operations are absent."""
+        linux_inputs.platform(tmp_path, "demo", source_lock="base", arch="arm")
+        manifest = linux_inputs.target(tmp_path, "phone", platform_name="demo")
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8")
+            .split("[[linux.copies]]")[0]
+            .replace("patches = []\n", ""),
+            encoding="utf-8",
+        )
+        omitted = discover_linux_targets(tmp_path, linux_sources, "1" * 64, platform="demo")
+        captured = {
+            path.relative_to(tmp_path).as_posix(): path.read_bytes()
+            for path in tmp_path.rglob("*")
+            if path.is_file()
+        }
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8").replace(
+                "[linux]\n", "[linux]\npatches = []\ncopies = []\n"
+            ),
+            encoding="utf-8",
+        )
+        explicit = discover_linux_targets(tmp_path, linux_sources, "1" * 64, platform="demo")
+        snapshot = discover_linux_targets(
+            tmp_path, linux_sources, "1" * 64, platform="demo", captured=captured
+        )
+
+        assert omitted == explicit == snapshot
+        assert omitted[0].config["linux"]["patches"] == []
+        assert omitted[0].config["linux"]["copies"] == [
+            {"source": "linux/overlay/drivers/demo/phone.c", "destination": "drivers/demo/phone.c"}
+        ]
+
+    @staticmethod
     @pytest.mark.parametrize(
         ("declaration", "speaker_vibration"),
         [("", False), ("speaker_vibration = true\n", True)],
@@ -45,7 +81,7 @@ class LinuxManifestTests:
         with target.open("a", encoding="utf-8") as output:
             output.write("\n[audio_profile]\nfirmware = []\n" + declaration)
 
-        targets = discover_linux_targets(tmp_path, linux_sources, "1" * 64)
+        targets = discover_linux_targets(tmp_path, linux_sources, "1" * 64, platform="demo")
 
         assert targets[0].config["audio_policy"] == {
             "headfree_headphones_only": False,
@@ -54,10 +90,10 @@ class LinuxManifestTests:
         }
 
     @staticmethod
-    def test_archive_digest_groups_distinct_platforms_and_architectures(
+    def test_archive_digest_does_not_group_distinct_platforms(
         linux_sources: dict[str, Any],
     ) -> None:
-        """Lock aliases and differing ARCH values share only their exact archive digest."""
+        """An identical archive does not add another platform's Linux operations."""
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             linux_inputs.platform(root, "first", source_lock="base", arch="arm")
@@ -72,15 +108,17 @@ class LinuxManifestTests:
                 "different": {**linux_sources["base"], "checksum": "2" * 64},
             }
 
-            targets = discover_linux_targets(root, sources, "1" * 64)
+            targets = discover_linux_targets(root, sources, "1" * 64, platform="first")
+            (root / "platforms/second/platform.toml").unlink()
+            without_foreign_platform = discover_linux_targets(
+                root, sources, "1" * 64, platform="first"
+            )
 
-        assert ([target.name for target in targets]) == (["a-phone", "b-phone"])
-        assert ([target.config["platform"] for target in targets]) == (["first", "second"])
-        assert ([target.platform["linux"]["arch"] for target in targets]) == (["arm", "riscv"])
-        assert ([target.platform["linux"]["dts_directory"] for target in targets]) == (
-            ["arch/arm/boot/dts", "arch/riscv/boot/dts"]
-        )
-        assert (targets[0].config["identity"]["display_name"]) == ("Example a-phone")
+        assert without_foreign_platform == targets
+        assert [target.name for target in targets] == ["a-phone"]
+        assert targets[0].config["platform"] == "first"
+        assert targets[0].platform["linux"]["arch"] == "arm"
+        assert targets[0].config["identity"]["display_name"] == "Example a-phone"
 
     @staticmethod
     def test_linux_projection_ignores_peer_bootstrap_and_asset_requirements(
@@ -98,7 +136,7 @@ class LinuxManifestTests:
             with target.open("a", encoding="utf-8") as output:
                 output.write("\n[adapter]\nboot_instructions = false\n[bluetooth]\nfirmware = 5\n")
 
-            targets = discover_linux_targets(root, linux_sources, "1" * 64)
+            targets = discover_linux_targets(root, linux_sources, "1" * 64, platform="demo")
 
         assert (len(targets)) == (1)
         assert {step["destination"] for step in targets[0].config["linux"]["copies"]} == {
@@ -115,7 +153,9 @@ class LinuxManifestTests:
         linux_inputs.platform(tmp_path, "demo", source_lock="base", arch="arm")
         manifest = linux_inputs.target(tmp_path, "phone", platform_name="demo")
         with manifest.open("a", encoding="utf-8") as output:
-            output.write('\n[display]\npanel = "display/panel.toml"\nboot_font = "6x8"\n')
+            output.write(
+                '\n[display]\npanel = "platforms/demo/panels/test-panel.toml"\nboot_font = "6x8"\n'
+            )
         manifest.write_text(
             manifest.read_text(encoding="utf-8").replace(
                 "[linux]\n",
@@ -124,9 +164,14 @@ class LinuxManifestTests:
             ),
             encoding="utf-8",
         )
-        panel = tmp_path / "targets/phone/display/panel.toml"
-        panel.parent.mkdir()
+        panel = tmp_path / "platforms/demo/panels/test-panel.toml"
+        panel.parent.mkdir(parents=True)
         panel.write_bytes((ROOT / "tests/fixtures/display/panel.toml").read_bytes())
+        adapter = linux_inputs.write(
+            tmp_path,
+            "platforms/demo/build/display.py",
+            "def normalize_panel(raw):\n    return raw\n",
+        )
         overlay = tmp_path / "targets/phone/linux/overlay"
         driver = linux_inputs.write(tmp_path, "targets/phone/linux/overlay/drivers/new.c", "old\n")
         captured = {
@@ -138,8 +183,11 @@ class LinuxManifestTests:
         linux_inputs.write(tmp_path, "targets/phone/linux/overlay/drivers/later.c", "later\n")
         manifest.write_text("not TOML\n")
         panel.write_text("not TOML\n")
+        adapter.write_text("not Python\n")
 
-        discovered = discover_linux_targets(tmp_path, linux_sources, "1" * 64, captured=captured)
+        discovered = discover_linux_targets(
+            tmp_path, linux_sources, "1" * 64, platform="demo", captured=captured
+        )
 
         assert discovered[0].config["display"]["width"] == 128
         assert discovered[0].config["display"]["height"] == 160
@@ -159,3 +207,76 @@ class LinuxManifestTests:
             {"source": "linux/overlay/drivers/new.c", "destination": "drivers/new.c"},
         ]
         assert (overlay / "drivers/later.c").is_file()
+
+    @staticmethod
+    def test_captured_peer_linux_policy_uses_captured_platform_code(
+        tmp_path: Path, linux_sources: dict[str, Any]
+    ) -> None:
+        """A captured source keeps its platform policy after the live code changes."""
+        linux_inputs.platform(tmp_path, "demo", source_lock="base", arch="arm")
+        linux_inputs.target(tmp_path, "phone", platform_name="demo")
+        adapter = linux_inputs.write(
+            tmp_path,
+            "platforms/demo/build/linux.py",
+            'def peer_linux_inputs(raw, config):\n    config["platform_input"] = "captured"\n',
+        )
+        captured = {
+            path.relative_to(tmp_path).as_posix(): path.read_bytes()
+            for path in tmp_path.rglob("*")
+            if path.is_file()
+        }
+        adapter.write_text(
+            'def peer_linux_inputs(raw, config):\n    config["platform_input"] = "live"\n',
+            encoding="utf-8",
+        )
+
+        (snapshot,) = discover_linux_targets(
+            tmp_path, linux_sources, "1" * 64, platform="demo", captured=captured
+        )
+        (live,) = discover_linux_targets(tmp_path, linux_sources, "1" * 64, platform="demo")
+
+        assert snapshot.config["platform_input"] == "captured"
+        assert live.config["platform_input"] == "live"
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        ("selection", "chip", "message"),
+        [
+            pytest.param('"declared"', "", "without nand.id", id="missing-shared-id"),
+            pytest.param(
+                "0xb1a1",
+                "id = 0xb1a1\nraw_page_bytes = 2176\n",
+                "to reuse nand.id",
+                id="duplicate-id",
+            ),
+            pytest.param(
+                "true", "", "must be an integer in 0..65535", id="expected-id-is-not-a-flag"
+            ),
+            pytest.param(
+                '"declared"',
+                'interface = "parallel"\nid = 0xba98\nraw_page_bytes = 1088\n'
+                "page_main_bytes = 1024\noob_bytes = 64\npages_per_block = 64\n"
+                "block_count = 2048\n",
+                "requires a declared UMS9117 SPI NAND reader",
+                id="parallel-driver-rejects-the-property",
+            ),
+        ],
+    )
+    def test_peer_nand_projection_rejects_invalid_spi_chip_checks(
+        tmp_path: Path, linux_sources: dict[str, Any], selection: str, chip: str, message: str
+    ) -> None:
+        """Invalid checks do not generate a device tree that makes the reader unusable."""
+        linux_inputs.platform(tmp_path, "ums9117", source_lock="base", arch="arm")
+        linux_inputs.write(
+            tmp_path,
+            "platforms/ums9117/build/linux.py",
+            (ROOT / "platforms/ums9117/build/linux.py").read_text(encoding="utf-8"),
+        )
+        manifest = linux_inputs.target(tmp_path, "phone", platform_name="ums9117")
+        declaration = manifest.read_text(encoding="utf-8").replace(
+            "[linux]\n", f"[linux]\nnand_expected_id = {selection}\n"
+        )
+        manifest.write_text(declaration + "\n[nand]\n" + chip, encoding="utf-8")
+
+        with pytest.raises(SystemExit, match=message):
+            discover_linux_targets(tmp_path, linux_sources, "1" * 64, platform="ums9117")

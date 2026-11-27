@@ -9,9 +9,10 @@
 #include "ums9117-sc2720.dtsi"
 #include "ums9117-musb-cold.dtsi"
 #include "fplinux-uniwa-v1000-4g-identity.dtsi"
-#include "ums9117-nand-readonly.dtsi"
+#include "fplinux-uniwa-v1000-4g-nand.dtsi"
 #include "uniwa-v1000-4g-camera.dtsi"
-#include "uniwa-v1000-4g-bluetooth.dtsi"
+#include "ums9117-bluetooth.dtsi"
+#include "fplinux-uniwa-v1000-4g-bluetooth.dtsi"
 #include "uniwa-v1000-4g-display.dtsi"
 
 #include "fplinux-uniwa-v1000-4g-audio-policy.dtsi"
@@ -95,10 +96,6 @@
 	sprd,voltage-code = <6>;
 
 	status = "okay";
-};
-
-&nandc {
-	fplinux,nand-id = <0x000061cd>;
 };
 
 &sdio0_mmc {

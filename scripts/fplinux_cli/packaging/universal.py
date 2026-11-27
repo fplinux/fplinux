@@ -10,7 +10,8 @@ from textwrap import dedent
 from typing import TYPE_CHECKING, Any
 
 from fplinux_cli.common import canonical_json_bytes, fail, sha256_bytes
-from fplinux_cli.packaging.boot_components import BOOT_COMPONENTS, exact_component_offset
+from fplinux_cli.fdt import FdtError, parse_fdt
+from fplinux_cli.packaging.boot_components import BOOT_COMPONENTS
 from fplinux_cli.packaging.readme import append_source_companion
 
 if TYPE_CHECKING:
@@ -66,7 +67,7 @@ def _readme(host: str, source_stem: str, *, has_documents: bool) -> bytes:
 
         Commands for scripts, with the exact model ID from the menu:
           {launcher} run TARGET
-          {launcher} run TARGET --boot microsd
+          {launcher} run TARGET --profile microsd-uboot
           {launcher} console [TARGET]
           {launcher} verify [TARGET]
           {launcher} nand identify --target TARGET
@@ -143,11 +144,26 @@ class HostArchive:
         return parts
 
     def _fit_parts(self, fit: bytes, image: bytes, metadata: dict[str, Any]) -> list[str]:
+        try:
+            parsed = parse_fdt(fit, allow_structure_padding=True)
+            kernel_properties = parsed.property_ranges["/images/kernel"]
+            compression = fit[kernel_properties["compression"]]
+            embedded = kernel_properties["data"]
+        except (FdtError, KeyError) as error:
+            fail(f"invalid release SD FIT kernel: {error}")
+        if compression == b"gzip\0":
+            return [self._object(fit)]
+        if compression != b"none\0":
+            fail("unsupported release SD FIT kernel compression")
+
         start, size = metadata["kernel"]
         kernel = image[start : start + size]
-        position = exact_component_offset(fit, kernel, "the release kernel in the SD FIT")
+        if fit[embedded] != kernel:
+            fail("the uncompressed SD FIT kernel differs from the release RAM kernel")
         return [
-            self._object(part) for part in (fit[:position], kernel, fit[position + size :]) if part
+            self._object(part)
+            for part in (fit[: embedded.start], kernel, fit[embedded.stop :])
+            if part
         ]
 
     def _bundle(

@@ -6,18 +6,15 @@ from __future__ import annotations
 import io
 import shutil
 from contextlib import redirect_stdout
-from typing import TYPE_CHECKING
+from pathlib import Path
 from unittest import mock
 
 import fplinux_cli.cache.prune.operations as prune_operations
 import pytest
-from fplinux_cli.cache.prune.model import PruneSafetyError
+from fplinux_cli.cache.prune.model import InventoryEntry, PrunePlan, PruneSafetyError
 from fplinux_cli.cache.prune.operations import apply_prune, plan_prune, prune
 
 from tests.small.cache.prune_fixtures import _workspace
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 class PruneApplySafetyTests:
@@ -42,6 +39,67 @@ class PruneApplySafetyTests:
         with (
             mock.patch.object(prune_operations, "plan_prune", return_value=plan),
             pytest.raises(PruneSafetyError, match="not a real directory"),
+        ):
+            apply_prune(cache)
+        assert sentinel.read_bytes() == b"keep\n"
+
+    @staticmethod
+    @pytest.mark.parametrize(
+        "relative_path",
+        [
+            Path("../outside"),
+            Path("/outside"),
+            Path("downloads/input"),
+            Path("unknown/data"),
+            Path("workspaces"),
+            Path("linux/sources"),
+            Path("analysis/sparse"),
+            Path("logs/check"),
+            Path("logs/check/profiles"),
+        ],
+    )
+    def test_apply_rejects_outside_unknown_and_namespace_roots(
+        tmp_path: Path, relative_path: Path
+    ) -> None:
+        """Even a supplied candidate cannot grant ownership of a persistent root."""
+        cache = tmp_path / "data"
+        cache.mkdir()
+        sentinel = cache / "keep"
+        sentinel.write_bytes(b"keep\n")
+        plan = PrunePlan(
+            (InventoryEntry(relative_path, "candidate", "test", 0, 0, relative_path.parent),)
+        )
+
+        with (
+            mock.patch.object(prune_operations, "plan_prune", return_value=plan),
+            pytest.raises(PruneSafetyError, match="invalid managed candidate"),
+        ):
+            apply_prune(cache)
+        assert sentinel.read_bytes() == b"keep\n"
+
+    @staticmethod
+    def test_apply_rejects_candidate_outside_its_discovered_owner(tmp_path: Path) -> None:
+        """A candidate cannot borrow deletion authority from an unrelated owner."""
+        cache = tmp_path / "data"
+        candidate = cache / "workspaces/other"
+        candidate.mkdir(parents=True)
+        sentinel = candidate / "keep"
+        sentinel.write_bytes(b"keep\n")
+        plan = PrunePlan(
+            (
+                InventoryEntry(
+                    Path("workspaces/other"),
+                    "candidate",
+                    "test",
+                    0,
+                    0,
+                    Path("workspaces/owner"),
+                ),
+            )
+        )
+        with (
+            mock.patch.object(prune_operations, "plan_prune", return_value=plan),
+            pytest.raises(PruneSafetyError, match="invalid managed candidate"),
         ):
             apply_prune(cache)
         assert sentinel.read_bytes() == b"keep\n"

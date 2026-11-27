@@ -4,8 +4,8 @@
  *
  * The controller implements the SDHCI 4.10 register layout in v4 mode, but
  * its register interface is 32-bit only.  Board resources are owned by their
- * normal kernel providers; this driver owns only the SDHCI window. Removable
- * slots use EIC GPIO interrupts; fixed-session cards are probed at startup.
+ * normal kernel providers; this driver owns only the SDHCI window. Cards and
+ * SDIO devices are fixed for the powered session and probed at startup.
  */
 #include <linux/bitops.h>
 #include <linux/clk.h>
@@ -21,7 +21,6 @@
 #include <linux/mmc/host.h>
 #include <linux/mmc/mmc.h>
 #include <linux/mmc/sd.h>
-#include <linux/mmc/slot-gpio.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
 #include <linux/property.h>
@@ -43,9 +42,6 @@
 #define UMS9117_SDHCI_MAX_SEGS 32U
 #define UMS9117_SDHCI_MAX_REQUEST_BYTES SZ_128K
 #define UMS9117_SDHCI_ADMA_TABLE_COUNT (UMS9117_SDHCI_MAX_SEGS * 2U + 1U)
-
-#define UMS9117_SDHCI_CD_SETTLE_MIN_US 3000U
-#define UMS9117_SDHCI_CD_SETTLE_MAX_US 4000U
 
 #define UMS9117_SDHCI_CMD6_CHECK_ARG 0x00fffff0U
 #define UMS9117_SDHCI_CMD6_SWITCH_ARG 0x80fffff1U
@@ -896,15 +892,9 @@ static int ums9117_sdhci_probe(struct platform_device *pdev)
 	ret = mmc_of_parse(host->mmc);
 	if (ret)
 		return ret;
-	if (mmc_card_is_removable(host->mmc) &&
-	    !mmc_host_can_gpio_cd(host->mmc))
+	if (mmc_card_is_removable(host->mmc))
 		return dev_err_probe(&pdev->dev, -EINVAL,
-				     "card-detect GPIO is required\n");
-	if (mmc_host_can_gpio_cd(host->mmc)) {
-		/* GPIO acquisition enables the EIC input; allow data to settle. */
-		usleep_range(UMS9117_SDHCI_CD_SETTLE_MIN_US,
-			     UMS9117_SDHCI_CD_SETTLE_MAX_US);
-	}
+				     "non-removable device is required\n");
 	if (!ums_host->sdio) {
 		ret = ums9117_sdhci_get_supplies(host);
 		if (ret)
@@ -962,16 +952,6 @@ static int ums9117_sdhci_probe(struct platform_device *pdev)
 	ret = __sdhci_add_host(host);
 	if (ret)
 		goto out_cleanup;
-	/* MMC falls back to polling when its GPIO IRQ request fails. */
-	if ((mmc_card_is_removable(host->mmc) && host->mmc->slot.cd_irq < 0) ||
-	    host->mmc->caps & MMC_CAP_NEEDS_POLL) {
-		ret = host->mmc->slot.cd_irq;
-		if (ret >= 0)
-			ret = -ENXIO;
-		sdhci_remove_host(host, false);
-		return dev_err_probe(&pdev->dev, ret,
-				     "card-detect GPIO IRQ is required\n");
-	}
 	return 0;
 
 out_cleanup:

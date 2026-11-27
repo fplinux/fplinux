@@ -8,8 +8,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fplinux_cli.common import ROOT
-from fplinux_cli.device_data.marlin2 import prepare_radio_calibration
 
+from platforms.ums9117.host.device_data.marlin2 import prepare_radio_calibration
 from tests.small.device_data.nv_fixtures import radio_records
 
 if TYPE_CHECKING:

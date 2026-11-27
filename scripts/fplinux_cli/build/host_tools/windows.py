@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import re
-import shlex
 import shutil
 import subprocess
 import tarfile
@@ -20,12 +19,13 @@ from fplinux_cli.build.host_tools.windows_environment import WindowsBuildEnviron
 from fplinux_cli.build.runtime import runtime_host_tools, selected_host_tool_recipes
 from fplinux_cli.build.sources import source_lock_entry
 from fplinux_cli.common import canonical_json_bytes, fail
-from fplinux_cli.device_data.prepare import NAND_ECC_TOOL
+from fplinux_cli.manifests.platform_code import load_platform_module
 from fplinux_cli.manifests.platforms import load_platform
 from fplinux_cli.manifests.source_catalog import load_host_sources, resolve_source
 from fplinux_cli.manifests.values import relative_value
 
 if TYPE_CHECKING:
+    from types import ModuleType
     from typing import Any
 
 _USB_LOCATION_SOURCE = "fplinux-usb-location.c"
@@ -154,6 +154,8 @@ def _build_tools(  # noqa: PLR0913 -- source cache and compile paths are distinc
     cache: Path,
     environment: WindowsBuildEnvironment,
     recipes: list[dict[str, Any]],
+    nand_ecc_name: str | None,
+    nand_ecc_adapter: ModuleType | None,
 ) -> None:
     sources = common.load_toml(common.ROOT / "sources.lock.toml")
     include = libusb / "include" / "libusb-1.0"
@@ -183,37 +185,29 @@ def _build_tools(  # noqa: PLR0913 -- source cache and compile paths are distinc
             source,
             [common.ROOT / relative for relative in recipe["patches"]],
         )
-        is_ecc = recipe["name"] == NAND_ECC_TOOL
-        main = f"{recipe['name']}.c"
         output = tools / f"{recipe['name']}.exe"
-        command = [
-            str(compiler),
-            "-s",
-            "-O2",
-            "-g0",
-            "-Wall",
-            "-Wextra",
-            "-std=c11" if is_ecc else "-std=c99",
-            "-pedantic",
-            "-fno-ident",
-            "-Wl,--no-insert-timestamp",
-            "-o",
-            str(output),
-            main,
-        ]
-        if is_ecc:
-            command.extend(["bch.c", "fplinux-cli.c", "-lws2_32"])
-            license_directory = package / "licenses/windows-host"
-            license_directory.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source / "COPYING", license_directory / "ums9117-nand-ecc-COPYING.txt")
-            source_command = [*command]
-            source_command[0] = compiler.name
-            source_command[source_command.index("-o") + 1] = output.name
-            (source / "BUILD-WINDOWS.txt").write_text(
-                f"Build with the x86-64 LLVM-MinGW UCRT compiler:\n{shlex.join(source_command)}\n",
-                encoding="utf-8",
-            )
+        if recipe["name"] == nand_ecc_name:
+            if nand_ecc_adapter is None or not callable(
+                getattr(nand_ecc_adapter, "windows_nand_ecc_command", None)
+            ):
+                fail("platform adapter does not provide the Windows NAND ECC build recipe")
+            command = nand_ecc_adapter.windows_nand_ecc_command(compiler, source, output, package)
         else:
+            command = [
+                str(compiler),
+                "-s",
+                "-O2",
+                "-g0",
+                "-Wall",
+                "-Wextra",
+                "-std=c99",
+                "-pedantic",
+                "-fno-ident",
+                "-Wl,--no-insert-timestamp",
+                "-o",
+                str(output),
+                f"{recipe['name']}.c",
+            ]
             for name in _USB_LOCATION_FILES:
                 shutil.copyfile(Path(__file__).with_name(name), source / name)
             command.extend(
@@ -263,6 +257,16 @@ def prepare_windows_host(*, cache: Path, platform: str, nand_ecc: bool = False) 
     cache = cache.resolve()
     lock = load_host_sources(common.ROOT, "windows-host.lock.toml")
     recipes = _native_tool_recipes(platform, nand_ecc=nand_ecc)
+    nand_ecc_name = (
+        runtime_host_tools(load_platform(platform), nand_ecc=True)["nand_ecc"]
+        if nand_ecc
+        else None
+    )
+    nand_ecc_adapter = (
+        load_platform_module(common.ROOT / "platforms" / platform / "host/adapter.py")
+        if nand_ecc
+        else None
+    )
     root = cache / "windows-host" / platform
     archives = {
         name: resolve_source(common.ROOT, entry["source_id"]).acquire(cache, offline=True)
@@ -316,6 +320,8 @@ def prepare_windows_host(*, cache: Path, platform: str, nand_ecc: bool = False) 
             cache=cache,
             environment=environment,
             recipes=recipes,
+            nand_ecc_name=nand_ecc_name,
+            nand_ecc_adapter=nand_ecc_adapter,
         )
         shutil.copyfile(libusb / "MinGW64/dll/libusb-1.0.dll", package / "tools/libusb-1.0.dll")
         _extract_python(archives["python"], package / "runtime", version=lock["python"]["version"])

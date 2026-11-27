@@ -11,8 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from fplinux_cli import common
+from fplinux_cli.build.runtime import runtime_host_tools, selected_host_tool_recipes
 from fplinux_cli.common import ZIP_TIMESTAMP, canonical_json_bytes, fail, sha256_bytes
-from fplinux_cli.device_data.prepare import NAND_ECC_TOOL
+from fplinux_cli.manifests.platforms import load_platform
 from fplinux_cli.runtime.windows_tools import windows_tool_paths
 
 
@@ -46,9 +47,9 @@ def _linux_ecc_sources(platform: str, *, cache: Path) -> dict[str, bytes]:
     from fplinux_cli.manifests.platforms import load_platform  # noqa: PLC0415
     from fplinux_cli.manifests.source_catalog import acquire_source  # noqa: PLC0415
 
-    recipe = next(
-        item for item in load_platform(platform)["host"]["tools"] if item["name"] == NAND_ECC_TOOL
-    )
+    declaration = load_platform(platform)
+    tool = runtime_host_tools(declaration, nand_ecc=True)["nand_ecc"]
+    recipe = selected_host_tool_recipes(declaration, [tool])[0]
     sources = common.load_toml(common.ROOT / "sources.lock.toml")
     lock = source_lock_entry(sources, recipe["source_lock"])
     archive = acquire_source(common.ROOT, recipe["source_lock"], cache)
@@ -61,12 +62,12 @@ def _linux_ecc_sources(platform: str, *, cache: Path) -> dict[str, bytes]:
         license_contents = (source / "COPYING").read_bytes()
         with zipfile.ZipFile(payload, "w", compression=zipfile.ZIP_DEFLATED) as output:
             for path in sorted(source.iterdir()):
-                member = zipfile.ZipInfo(f"{NAND_ECC_TOOL}/{path.name}", ZIP_TIMESTAMP)
+                member = zipfile.ZipInfo(f"{tool}/{path.name}", ZIP_TIMESTAMP)
                 member.compress_type = zipfile.ZIP_DEFLATED
                 output.writestr(member, path.read_bytes())
     return {
-        "sources/ums9117-nand-ecc-source.zip": payload.getvalue(),
-        "licenses/host-tools/ums9117-nand-ecc-COPYING.txt": license_contents,
+        f"sources/{tool}-source.zip": payload.getvalue(),
+        f"licenses/host-tools/{tool}-COPYING.txt": license_contents,
     }
 
 
@@ -81,7 +82,7 @@ class HostPayloads:
     windows: dict[tuple[str, bool], AutonomousPayload] = field(default_factory=dict)
     ecc_sources: dict[str, dict[str, bytes]] = field(default_factory=dict)
 
-    def _linux(self, platform: str, *, has_ecc: bool) -> AutonomousPayload:
+    def _linux(self, config: dict[str, Any], *, has_ecc: bool) -> AutonomousPayload:
         from fplinux_cli.build.host_tools.linux_host import prepare_linux_host  # noqa: PLC0415
 
         if self.linux is None:
@@ -89,15 +90,25 @@ class HostPayloads:
                 prepare_linux_host(cache=self.cache, jobs=self.jobs), host="linux"
             )
         files = dict(self.linux.files)
-        if platform == "ums9117":
+        platform = load_platform(config["platform"])
+        host_tools = runtime_host_tools(platform, nand_ecc=has_ecc)
+        recipes = selected_host_tool_recipes(platform, host_tools.values())
+        sources = common.load_toml(common.ROOT / "sources.lock.toml")
+        has_unlicense = any(
+            sources[recipe["source_lock"]].get("license") == "Unlicense" for recipe in recipes
+        ) or any(asset["license"] == "Unlicense" for asset in config["loader_assets"])
+        if has_unlicense:
             notice = common.ROOT / "LICENSES/Unlicense.txt"
             if notice.is_symlink() or not notice.is_file():
                 fail(f"host tool license is missing or invalid: {notice}")
             files["licenses/host-tools/Unlicense.txt"] = notice.read_bytes()
         if has_ecc:
-            if platform not in self.ecc_sources:
-                self.ecc_sources[platform] = _linux_ecc_sources(platform, cache=self.cache)
-            files.update(self.ecc_sources[platform])
+            platform_name = config["platform"]
+            if platform_name not in self.ecc_sources:
+                self.ecc_sources[platform_name] = _linux_ecc_sources(
+                    platform_name, cache=self.cache
+                )
+            files.update(self.ecc_sources[platform_name])
         return AutonomousPayload(files, self.linux.executables.copy())
 
     def _windows(
@@ -135,4 +146,4 @@ class HostPayloads:
         has_ecc = descriptor is not None and descriptor["ecc_module"] is not None
         if host == "windows":
             return self._windows(platform, has_ecc=has_ecc, runtime=runtime)
-        return self._linux(platform, has_ecc=has_ecc)
+        return self._linux(config, has_ecc=has_ecc)

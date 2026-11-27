@@ -14,7 +14,7 @@ from fplinux_cli.data_paths import data_root
 from fplinux_cli.quality.source_gate import validate_directory_names
 from fplinux_cli.source_paths import git_source_excludes, source_path_excluded
 
-from .capture import WorkspaceSnapshot, snapshot_from_inventory
+from .capture import WorkspaceSnapshot, workspace_snapshot
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -91,8 +91,6 @@ def quality_workspace_snapshot(
 ) -> WorkspaceSnapshot:
     """Read the complete quality closure before deciding whether staging is needed."""
     cache = data_root(ROOT) if selected_data_root is None else selected_data_root
-    return snapshot_from_inventory(
-        lambda: quality_files(
-            enforce_source_policy=enforce_source_policy, selected_data_root=cache
-        )
+    return workspace_snapshot(
+        quality_files(enforce_source_policy=enforce_source_policy, selected_data_root=cache)
     )

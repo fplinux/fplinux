@@ -6,20 +6,29 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fplinux_cli.runtime import release_catalog, workflow
 from fplinux_cli.runtime.operations import RunRequest, execute_operation
 
 from tests import ROOT
+from tests.fixtures.executables import install_python_script
+from tests.fixtures.portable_archive import (
+    portable_archive as portable_archive,  # noqa: PLC0414 -- pytest fixture export.
+)
 from tests.process import python_environment
 from tests.windows_host_support import endpoint_session
 
+if TYPE_CHECKING:
+    from tests.fixtures.portable_archive import PortableArchive
+
 _PEER = Path(__file__).with_name("fixtures") / "release-catalog/archive_peer.py"
+_ENTRY = ROOT / "scripts/fplinux_cli/packaging/release-launcher/release_entry.py"
 _RELEASE = {
     "release_id": "aaaaaaaaaaaa",
     "release_version": "1.0.0",
@@ -155,6 +164,61 @@ def _record(result: subprocess.CompletedProcess[str]) -> dict[str, Any]:
     line = next(line for line in result.stdout.splitlines() if marker in line)
     action: dict[str, Any] = json.loads(line.partition(marker)[2])
     return action
+
+
+@pytest.mark.parametrize(
+    ("arguments", "status", "message"),
+    [
+        (("run", "--help"), 0, "--profile NAME"),
+        (("run", "jade", "--boot", "microsd"), 2, "unrecognized arguments: --boot microsd"),
+        (("console", "jade", "--boot", "microsd"), 2, "unrecognized arguments: --boot microsd"),
+        (("verify", "jade", "--boot", "microsd"), 2, "unrecognized arguments: --boot microsd"),
+        (("run", "jade", "--profile", "unknown"), 2, "invalid choice: 'unknown'"),
+        (
+            ("run", "opal", "--profile", "microsd-uboot"),
+            2,
+            "opal has no system microSD boot",
+        ),
+        (("verify", "--profile", "default"), 1, "No known live phone connection"),
+        (("verify", "--profile", "microsd-uboot"), 1, "No known live phone connection"),
+    ],
+)
+def test_release_entry_validates_profile_without_creating_state(
+    archive: Path,
+    portable_archive: PortableArchive,
+    arguments: tuple[str, ...],
+    status: int,
+    message: str,
+) -> None:
+    """Run the production wrapper and isolated entry with no connected phone."""
+    entry = archive / "fplinux.py"
+    shutil.copyfile(_ENTRY, entry)
+    shutil.copyfile(
+        ROOT / "scripts/fplinux_cli/packaging/release-launcher/run.sh", archive / "Run.sh"
+    )
+    shutil.copytree(portable_archive.root / "scripts", archive / "scripts")
+    loader = archive / "runtime/lib/ld-musl-x86_64.so.1"
+    loader.parent.mkdir(parents=True)
+    install_python_script(
+        ROOT / "tests/host_process/runtime/fixtures/archive-cli/archive_loader.py", loader
+    )
+    environment = portable_archive.environment()
+    environment["FPLINUX_DATA_DIR"] = "runtime data"
+    result = subprocess.run(
+        ["sh", str(archive / "Run.sh"), *arguments],
+        cwd=archive.parent,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+
+    assert result.returncode == status, (result.stdout, result.stderr)
+    assert message in result.stdout + result.stderr
+    assert "--boot" not in result.stdout
+    assert not (archive / "runtime data").exists()
+    assert not list(archive.rglob("__pycache__"))
 
 
 def _session_root(archive: Path, target: str) -> Path:
@@ -411,8 +475,8 @@ def test_archive_menu_and_explicit_console_route_the_same_file_transfer(
     remote = "/phone/file.bin"
     operands = [local, remote] if direction == "upload" else [remote, local]
 
-    boot = ["--boot", "microsd"] if profile is not None else []
-    explicit = _launch(archive, "console", target, *boot, f"--{direction}", *operands)
+    profile_args = ["--profile", profile] if profile is not None else []
+    explicit = _launch(archive, "console", target, *profile_args, f"--{direction}", *operands)
     menu = _launch(archive, terminal=f"{selection}\n{choice}\n{system}{local}\n{remote}\n")
 
     assert explicit.returncode == menu.returncode == 23
@@ -502,12 +566,13 @@ def test_only_successful_menu_install_prompts_to_close(archive: Path) -> None:
 
 def test_card_start_and_verify_select_stage0_and_leave_default_ram_workflow(archive: Path) -> None:
     menu = _launch(archive, terminal="1\n3\n")
-    boot = _launch(archive, "run", "jade", "--boot", "microsd")
-    console = _launch(archive, "console", "jade", "--boot", "microsd")
-    verify = _launch(archive, "verify", "jade", "--boot", "microsd")
+    boot = _launch(archive, "run", "jade", "--profile", "microsd-uboot")
+    console = _launch(archive, "console", "jade", "--profile", "microsd-uboot")
+    verify = _launch(archive, "verify", "jade", "--profile", "microsd-uboot")
     ram = _launch(archive, "run", "jade")
+    explicit_ram = _launch(archive, "run", "jade", "--profile", "default")
 
-    for result in (menu, boot, console, verify, ram):
+    for result in (menu, boot, console, verify, ram, explicit_ram):
         assert result.returncode == 23, (result.stdout, result.stderr)
     assert "Start from microSD" in menu.stdout
     action = _record(menu)
@@ -521,6 +586,9 @@ def test_card_start_and_verify_select_stage0_and_leave_default_ram_workflow(arch
     assert not (bundle / "card").exists()
     assert _record(ram)["bundle"] != action["bundle"]
     assert _record(ram)["profile"] is None
+    assert _record(explicit_ram)["bundle"] == _record(ram)["bundle"]
+    assert _record(explicit_ram)["profile"] is None
+    assert (Path(_record(ram)["bundle"]) / "ramboot.bin").read_bytes() == b"Jade shared"
     assert _record(ram)["data"] == action["data"]
 
 
@@ -554,15 +622,15 @@ def test_programmatic_card_boot_preserves_event_sink_and_runtime_status(
 ) -> None:
     events = archive.parent / "loader events.jsonl"
 
-    def phone_workflow(bundle: Path, _data: Path, _logs: Path, **options: object) -> int:
+    def phone_workflow(request: RunRequest, bundle: Path, _data: Path, _logs: Path) -> int:
         assert (bundle / "ramboot.bin").read_bytes() == b"Jade microSD Stage0"
-        assert options["events"] == events
-        assert options["loader_trace"] is True
+        assert request.events == events
+        assert request.loader_trace is True
         return 29
 
     monkeypatch.setenv("FPLINUX_DATA_DIR", "runtime data")
     monkeypatch.setattr(workflow, "run_phone", phone_workflow)
-    request = RunRequest(target="jade", boot="microsd", events=events, loader_trace=True)
+    request = RunRequest(target="jade", profile="microsd-uboot", events=events, loader_trace=True)
     paths = release_catalog.archive_operation_paths(
         archive, release_catalog.load_catalog(archive), request
     )
@@ -582,7 +650,7 @@ def test_card_start_rejects_ram_build_recipe_for_the_same_phone(archive: Path) -
     }
     path.write_text(json.dumps(catalog), encoding="utf-8")
 
-    result = _launch(archive, "run", "jade", "--boot", "microsd")
+    result = _launch(archive, "run", "jade", "--profile", "microsd-uboot")
 
     assert result.returncode == 1
     assert "phone model jade and boot profile" in result.stderr
@@ -715,7 +783,7 @@ def test_prepare_passes_phone_data_and_dump_options_to_the_selected_model(archiv
     assert result.returncode == 23, (result.stdout, result.stderr)
     action = _record(result)
     assert action["target"] == "opal"
-    assert action["prepare_only"] is True
+    assert action["request_kind"] == "PrepareRequest"
     assert action["replace"] is True
     assert action["loader_trace"] is True
     assert action["phone_data"] == str(archive.parent / "phone originals")
@@ -727,23 +795,32 @@ def test_prepare_passes_phone_data_and_dump_options_to_the_selected_model(archiv
     ("arguments", "terminal", "status", "output"),
     [
         (("--help",), "", 0, "connect to its USB session"),
+        (("run", "--help"), "", 0, "--profile NAME"),
         (("nand", "identify", "--help"), "", 0, "--target MODEL"),
         (("run", "other"), "", 2, "invalid choice: 'other'"),
         (("run", "jade", "--target", "opal"), "", 2, "unrecognized arguments: --target opal"),
+        (("run", "jade", "--boot", "microsd"), "", 2, "unrecognized arguments: --boot microsd"),
+        (("run", "jade", "--profile", "unknown"), "", 2, "invalid choice: 'unknown'"),
         (
-            ("run", "opal", "--boot", "microsd"),
+            ("console", "jade", "--shutdown", "--profile", "default"),
+            "",
+            2,
+            "--shutdown requires the microsd-uboot profile",
+        ),
+        (
+            ("run", "opal", "--profile", "microsd-uboot"),
             "",
             2,
             "opal has no system microSD boot",
         ),
         (
-            ("run", "jade", "--boot", "microsd", "--from-dump", "backup.bin"),
+            ("run", "jade", "--profile", "microsd-uboot", "--from-dump", "backup.bin"),
             "",
             2,
             "uses the phone data already on the card",
         ),
         (
-            ("verify", "--boot", "microsd", "--phone-data", "another-phone"),
+            ("verify", "--profile", "microsd-uboot", "--phone-data", "another-phone"),
             "",
             2,
             "uses the phone data already on the card",

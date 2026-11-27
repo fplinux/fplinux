@@ -62,11 +62,13 @@ class RootfsPruneTests:
             "first": {
                 "platform": "platform-a",
                 "linux": {"root": {"kind": "initramfs"}},
+                "display": {"panel": None},
                 "device_data": {"groups": {}},
             },
             "second": {
                 "platform": "platform-b",
                 "linux": {"root": {"kind": "initramfs"}},
+                "display": {"panel": None},
                 "device_data": {"groups": {}},
                 "display_brightness": {
                     "backlight": "second-backlight",
@@ -75,8 +77,8 @@ class RootfsPruneTests:
             },
         }
         platform_configs: dict[str, dict[str, object]] = {
-            "platform-a": {},
-            "platform-b": {},
+            "platform-a": {"rootfs": {"shared_ram": False}},
+            "platform-b": {"rootfs": {"shared_ram": False}},
         }
         package_selections = {
             "platform-a": first_packages,
@@ -92,6 +94,7 @@ class RootfsPruneTests:
             applications: tuple[str, ...],
             firmware_inputs: tuple[firmware_inputs.FirmwareInput, ...],
             display_brightness: dict[str, object] | None,
+            display_brightness_recipe: str | None,
             root_kind: str,
             card_profile: str | None,
         ) -> str:
@@ -99,6 +102,7 @@ class RootfsPruneTests:
             assert not applications
             assert (root_kind) == ("initramfs")
             assert card_profile is None
+            assert display_brightness_recipe is None
             assert (firmware_inputs) == (())
             assert (display_brightness) == (
                 target_configs["first" if packages == first_packages else "second"].get(
@@ -166,10 +170,13 @@ class RootfsPruneTests:
                 return_value={
                     "platform": "platform",
                     "linux": {"root": {"kind": "initramfs"}},
+                    "display": {"panel": None},
                     "device_data": {"groups": {}},
                 },
             ),
-            mock.patch.object(prune_alpine, "load_platform", return_value={}),
+            mock.patch.object(
+                prune_alpine, "load_platform", return_value={"rootfs": {"shared_ram": False}}
+            ),
             mock.patch.object(prune_alpine, "selected_base_packages", return_value=()),
             mock.patch.object(prune_alpine, "alpine_rootfs_recipe", return_value="0" * 64),
             mock.patch.object(prune_alpine, "environment_recipe_digest", return_value="a" * 64),
@@ -198,6 +205,7 @@ class RootfsPruneTests:
         target_config = {
             "platform": "platform",
             "linux": {"root": {"kind": "initramfs"}},
+            "display": {"panel": None},
             "device_data": {
                 "groups": {
                     "bluetooth": [
@@ -220,7 +228,9 @@ class RootfsPruneTests:
             patch_prune_discovery("discover_targets", return_value=("phone",)),
             patch_prune_discovery("discover_profiles", return_value=("default",)),
             mock.patch.object(prune_alpine, "load_target", return_value=target_config),
-            mock.patch.object(prune_alpine, "load_platform", return_value={}),
+            mock.patch.object(
+                prune_alpine, "load_platform", return_value={"rootfs": {"shared_ram": False}}
+            ),
             mock.patch.object(prune_alpine, "selected_base_packages", return_value=()),
             mock.patch.object(prune_alpine, "alpine_rootfs_recipe", return_value="0" * 64),
             mock.patch.object(
@@ -259,6 +269,7 @@ class RootfsPruneTests:
         def target_config(
             _target: str, profile: str | None = None, *, build_type: str = "release"
         ) -> dict[str, object]:
+            card = profile == "microsd-uboot"
             firmware = (
                 [
                     {
@@ -267,16 +278,15 @@ class RootfsPruneTests:
                         "size": 8,
                     }
                 ]
-                if profile == "microsd-root"
+                if card
                 else []
             )
             return {
                 "platform": "platform",
                 "profile": profile,
                 "build_type": build_type,
-                "linux": {
-                    "root": {"kind": "external" if profile == "microsd-root" else "initramfs"}
-                },
+                "linux": {"root": {"kind": "external" if card else "initramfs"}},
+                "display": {"panel": None},
                 "device_data": {
                     "groups": (
                         {
@@ -291,7 +301,7 @@ class RootfsPruneTests:
         def selected_packages(
             _platform: dict[str, object], config: dict[str, object]
         ) -> tuple[str, ...]:
-            return ("package-host",) if config["profile"] == "microsd-root" else ("package-base",)
+            return ("package-host",) if config["profile"] == "microsd-uboot" else ("package-base",)
 
         def rootfs_recipe(  # noqa: PLR0913 -- match the rootfs recipe's significant inputs.
             _image: str,
@@ -302,14 +312,16 @@ class RootfsPruneTests:
             applications: tuple[str, ...],
             firmware_inputs: tuple[firmware_inputs.FirmwareInput, ...],
             display_brightness: dict[str, object] | None,
+            display_brightness_recipe: str | None,
             root_kind: str,
             card_profile: str | None,
         ) -> str:
             assert release == current_release_context()
             assert not applications
             assert (display_brightness) is None
+            assert display_brightness_recipe is None
             assert (root_kind) == ("external" if packages == ("package-host",) else "initramfs")
-            assert card_profile == ("microsd-root" if packages == ("package-host",) else None)
+            assert card_profile == ("microsd-uboot" if packages == ("package-host",) else None)
             recipes: dict[tuple[str, ...], str] = {
                 ("package-base",): default_recipe,
                 ("package-host",): profile_recipe,
@@ -325,14 +337,17 @@ class RootfsPruneTests:
 
         with (
             patch_prune_discovery("discover_targets", return_value=("phone",)),
-            patch_prune_discovery("discover_profiles", return_value=("default", "microsd-root")),
+            patch_prune_discovery("discover_profiles", return_value=("default", "microsd-uboot")),
             mock.patch.object(prune_alpine, "load_target", side_effect=target_config),
-            mock.patch.object(prune_alpine, "load_platform", return_value={}),
+            mock.patch.object(
+                prune_alpine, "load_platform", return_value={"rootfs": {"shared_ram": False}}
+            ),
             mock.patch.object(
                 prune_alpine,
                 "selected_base_packages",
                 side_effect=selected_packages,
             ),
+            mock.patch.object(prune_alpine, "shared_card_packages", return_value=None),
             mock.patch.object(prune_alpine, "alpine_rootfs_recipe", side_effect=rootfs_recipe),
             mock.patch.object(
                 prune_alpine,
@@ -369,10 +384,13 @@ class RootfsPruneTests:
                 return_value={
                     "platform": "platform",
                     "linux": {"root": {"kind": "initramfs"}},
+                    "display": {"panel": None},
                     "device_data": {"groups": {}},
                 },
             ),
-            mock.patch.object(prune_alpine, "load_platform", return_value={}),
+            mock.patch.object(
+                prune_alpine, "load_platform", return_value={"rootfs": {"shared_ram": False}}
+            ),
             mock.patch.object(
                 prune_alpine,
                 "selected_base_packages",
@@ -421,7 +439,7 @@ class RootfsPruneTests:
         captured = firmware_inputs.capture_external_device_data("phone", groups)
         environment_recipe = environment_artifact_recipe_digest("a" * 64, "b" * 64)
         signing_key = alpine_signing.signing_key_identity(cache)
-        profile = "microsd-root" if root_kind == "external" else "default"
+        profile = "microsd-uboot" if root_kind == "external" else "default"
 
         def recipe_for(*selected_groups: str) -> str:
             selected = tuple(item for group in selected_groups for item in captured[group])
@@ -460,11 +478,15 @@ class RootfsPruneTests:
                     "platform": "platform",
                     "profile": profile,
                     "linux": {"root": {"kind": root_kind}},
+                    "display": {"panel": None},
                     "device_data": {"groups": groups},
                 },
             ),
-            mock.patch.object(prune_alpine, "load_platform", return_value={}),
+            mock.patch.object(
+                prune_alpine, "load_platform", return_value={"rootfs": {"shared_ram": False}}
+            ),
             mock.patch.object(prune_alpine, "selected_base_packages", return_value=()),
+            mock.patch.object(prune_alpine, "shared_card_packages", return_value=None),
             mock.patch.object(prune_alpine, "environment_recipe_digest", return_value="a" * 64),
         ):
             removed = prune_operations.discard_obsolete_rootfs(cache)
@@ -499,10 +521,13 @@ class RootfsPruneTests:
                 return_value={
                     "platform": "platform",
                     "linux": {"root": {"kind": "initramfs"}},
+                    "display": {"panel": None},
                     "device_data": {"groups": {}},
                 },
             ),
-            mock.patch.object(prune_alpine, "load_platform", return_value={}),
+            mock.patch.object(
+                prune_alpine, "load_platform", return_value={"rootfs": {"shared_ram": False}}
+            ),
             mock.patch.object(prune_alpine, "selected_base_packages", return_value=()),
             mock.patch.object(prune_alpine, "alpine_rootfs_recipe", return_value="8" * 64),
             mock.patch.object(prune_alpine, "environment_recipe_digest", return_value="a" * 64),

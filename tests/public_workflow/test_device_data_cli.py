@@ -62,6 +62,7 @@ def device_data_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DeviceDa
     monkeypatch.setenv("FPLINUX_DATA_DIR", str(tmp_path / ".data"))
     for destination, source in (
         ("platforms/sc9820e/platform.toml", "tests/fixtures/sc9820e-manifest/platform.toml"),
+        ("platforms/sc9820e/build/manifest.py", "platforms/sc9820e/build/manifest.py"),
         ("targets/example/target.toml", "tests/fixtures/sc9820e-manifest/target.toml"),
         (
             "targets/example/originals_parser.py",
@@ -327,6 +328,7 @@ def test_public_nand_import_retains_canonical_source_and_only_known_acquisition_
     root = nand_import_root
     for relative in (
         "platforms/ums9117/platform.toml",
+        "platforms/ums9117/build/manifest.py",
         "platforms/ums9117/loader/assets.lock.toml",
         "sources.lock.toml",
         "profiles/default/profile.toml",
@@ -340,8 +342,7 @@ def test_public_nand_import_retains_canonical_source_and_only_known_acquisition_
         'platform = "demo"', 'platform = "ums9117"'
     )
     target.write_text(
-        declaration
-        + '\n[nand]\nraw_device = "/dev/test-nand"\nid = 0x21e5\nraw_page_bytes = 2112\n',
+        declaration + "\n[nand]\nid = 0x21e5\nraw_page_bytes = 2112\n",
         encoding="utf-8",
     )
     shutil.copyfile(

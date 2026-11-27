@@ -15,13 +15,13 @@ from fplinux_cli.artifacts.release import capture_public_sources, source_identit
 from fplinux_cli.common import canonical_json_bytes, fail
 from fplinux_cli.data_paths import data_root
 from fplinux_cli.environment.downloads import download_locked_file
+from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from fplinux_cli.artifacts.release import PublicSourceSnapshot
     from fplinux_cli.dependencies.inputs import DependencyInput
-    from fplinux_cli.manifests.loaders import LoaderSource
 
 
 @dataclass(frozen=True)
@@ -79,43 +79,6 @@ def _collect_archives(
             }
         )
     return records
-
-
-def _loader_license_notices(
-    sources: Sequence[LoaderSource], files: dict[str, bytes]
-) -> dict[str, bytes]:
-    """Retain the board initializer and secure monitor's original license files."""
-    notices = {}
-    for source in sources:
-        if source.role == "fdl1":
-            continue
-        member = f"upstream/{source.cache_name}"
-        with tarfile.open(fileobj=io.BytesIO(files[member])) as archive:
-            if source.role == "fdl2":
-                prefix = f"{source.archive_prefix}/Licenses/"
-                selected = [
-                    item
-                    for item in archive.getmembers()
-                    if item.isfile() and item.name.startswith(prefix)
-                ]
-                if not selected:
-                    fail("RAM board initializer license files are missing")
-            else:
-                prefix = f"{source.archive_prefix}/"
-                selected = [
-                    item
-                    for item in archive.getmembers()
-                    if item.isfile() and item.name == f"{prefix}docs/license.rst"
-                ]
-                if not selected:
-                    fail("RAM secure monitor license is missing")
-            for item in selected:
-                stream = archive.extractfile(item)
-                if stream is None:
-                    fail(f"RAM loader license is not a regular file: {item.name}")
-                name = item.name.removeprefix(prefix)
-                notices[f"licenses/loaders/{source.role}/{name}"] = stream.read()
-    return notices
 
 
 def _linux_runtime_sources(
@@ -230,6 +193,7 @@ def collect_source_files(
         selected_packages,
     )
     from fplinux_cli.dependencies.inputs import (  # noqa: PLC0415
+        boot_source_declarations,
         build_source_inputs,
         deduplicate_inputs,
     )
@@ -240,6 +204,7 @@ def collect_source_files(
     platform = load_platform(config["platform"])
     packages: set[str] = set()
     inputs: list[DependencyInput] = []
+    boot_records: list[dict[str, Any]] = []
     for selected in (config,) if card_config is None else (config, card_config):
         rootfs = selected_packages(platform, selected, common.ROOT)
         packages.update(rootfs)
@@ -249,16 +214,17 @@ def collect_source_files(
             for item in build_source_inputs(common.ROOT, platform, selected)
             if item.purpose == "source-original"
         )
-    records = _collect_archives(deduplicate_inputs(inputs), payload.files, cache=cache)
-    if platform["bootstrap"]["backend"] == "sc9820e":
-        from fplinux_cli.manifests.loaders import loader_sources  # noqa: PLC0415
-
-        sources = common.load_toml(common.ROOT / "sources.lock.toml")
-        payload.notices.update(
-            _loader_license_notices(
-                loader_sources(config["loader"]["build"], sources), payload.files
-            )
+        _source_ids, selected_records = boot_source_declarations(
+            common.ROOT, config["platform"], selected, platform, profile=selected.get("profile")
         )
+        for record in selected_records:
+            if record not in boot_records:
+                boot_records.append(record)
+    records = _collect_archives(deduplicate_inputs(inputs), payload.files, cache=cache)
+    notices_path = platform_module_path(common.ROOT, config["platform"], "source_notices")
+    if notices_path.exists() or notices_path.is_symlink():
+        notices = load_platform_module(notices_path)
+        payload.notices.update(notices.collect_notices(boot_records, payload.files))
     if host == "linux":
         records.extend(_linux_runtime_sources(payload.files, payload.notices, cache=cache))
     else:

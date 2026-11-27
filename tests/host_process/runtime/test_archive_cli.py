@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from typing import TYPE_CHECKING
 
@@ -21,13 +22,14 @@ if TYPE_CHECKING:
 @pytest.mark.parametrize(
     ("arguments", "command_help", "status", "message"),
     [
-        (["--help"], "run", 0, "--from-dump"),
+        (["--help"], None, 0, "{run,console,verify,prepare,nand}"),
         (["run", "--help"], "run", 0, "--from-dump"),
         (["console", "--help"], "console", 0, "--allow-other-build"),
         (["verify", "--help"], "verify", 0, "--phone-data"),
         (["prepare", "--help"], "prepare", 0, "--from-dump"),
         (["nand", "identify", "--help"], "nand identify", 0, "--bundle"),
         (["run", "--reconnect"], None, 2, "unrecognized arguments: --reconnect"),
+        (["run", "--boot", "microsd"], None, 2, "unrecognized arguments: --boot microsd"),
         (["verify", "--exec", "true"], None, 2, "unrecognized arguments: --exec true"),
         (
             ["verify"],
@@ -43,13 +45,14 @@ if TYPE_CHECKING:
         ),
     ],
     ids=[
-        "default-run",
+        "top-level-help",
         "explicit-run",
         "explicit-console",
         "explicit-verify",
         "explicit-prepare",
         "explicit-nand",
         "removed-reconnect",
+        "removed-boot",
         "verify-rejects-remote-action",
         "verify-without-session",
         "delivered-diagnostic-console",
@@ -64,6 +67,9 @@ def test_shell_launcher_routes_commands_through_delivered_runtime(
 ) -> None:
     """Use the requested command and stop without a boot on a missing session."""
     archive = portable_archive
+    shutil.copyfile(
+        ROOT / "scripts/fplinux_cli/packaging/release-launcher/run.sh", archive.root / "Run.sh"
+    )
     loader = archive.root / "runtime/lib/ld-musl-x86_64.so.1"
     loader.parent.mkdir(parents=True)
     install_python_script(

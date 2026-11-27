@@ -18,6 +18,11 @@ extend-ignore-re = [
   "\\b[0-9a-f]{7,}\\b",
   # NAND reports encode manufacturer and device bytes as hexadecimal text.
   "id_bytes=[0-9a-f]+",
+  # A fitted NAND ID in hexadecimal notation.
+  "\\b98ba\\b",
+  "\\b98 BA 90 55 76 16\\b",
+  # HarfBuzz OpenType header.
+  "\\bhb-ot\\.h\\b",
   # The upstream BusyBox patch filename cannot be corrected locally.
   "0004-Avoid-redefined-warnings-when-buiding-with-utmps\\.patch",
 ]
@@ -48,6 +53,8 @@ TPE1 = "TPE1"
 UMS9117 = "UMS9117"
 WIPHY_FLAG_HAVE_AP_SME = "WIPHY_FLAG_HAVE_AP_SME"
 _paeth = "_paeth"
+# Shared object ABI version in the Alpine recipe.
+_sover = "_sover"
 anc_indicators = "anc_indicators"
 anc_show_backlight = "anc_show_backlight"
 anc_show_trusted_indicator = "anc_show_trusted_indicator"
@@ -58,6 +65,8 @@ anc_vibrate = "anc_vibrate"
 # ARM AND instruction that updates condition flags.
 ands = "ands"
 gl_pathc = "gl_pathc"
+# HarfBuzz OpenType API.
+hb_ot_font_set_funcs = "hb_ot_font_set_funcs"
 ki_filp = "ki_filp"
 mke2fs = "mke2fs"
 msg_controllen = "msg_controllen"
@@ -92,6 +101,20 @@ extend-glob = ["spi-sprd-adi.c.fixture"]
 # Keep the unmodified source fixture's spelling.
 sigle = "sigle"
 
+[type.device-preparation-test]
+extend-glob = ["test_preparation.py"]
+
+[type.device-preparation-test.extend-words]
+# Exact truncated NV fixture bytes.
+curren = "curren"
+
+[type.ums9117-sdboot-test]
+extend-glob = ["test_ums9117_sdboot.py"]
+
+[type.ums9117-sdboot-test.extend-words]
+# Ordered slot B then A attempts.
+ba = "ba"
+
 [type.efuse-fixture]
 extend-glob = ["sprd-efuse.c.fixture"]
 
@@ -107,6 +130,24 @@ extend-glob = ["NOTICE"]
 Calle = "Calle"
 Collet = "Collet"
 Corpoation = "Corpoation"
+
+[type.phoneme-monitor-patch]
+extend-glob = ["vm-0025-continue-after-monitor-stubs-on-deoptimization.patch"]
+
+[type.phoneme-monitor-patch.extend-words]
+# Preserve unchanged upstream patch context.
+ncessary = "ncessary"
+
+[type.phoneme-midp-patch]
+extend-glob = ["midp-0016-pace-callserially-batches.patch"]
+
+[type.phoneme-midp-patch.extend-identifiers]
+# Exception variable in unchanged upstream patch context.
+thr = "thr"
+
+[type.phoneme-midp-patch.extend-words]
+# Preserve unchanged upstream patch context.
+unitl = "unitl"
 
 [type.sprd-dma-header]
 extend-glob = ["sprd-dma.h"]

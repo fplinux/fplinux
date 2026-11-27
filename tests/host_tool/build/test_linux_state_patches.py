@@ -72,7 +72,9 @@ class SharedLinuxPatchTests:
     ) -> None:
         """Formatting before a build primes its source; warm original reads write nothing."""
         source_lock = linux_source.sources["linux"]
-        original = read_base(linux_source.archive, source_lock, {"drivers/common.c"})
+        original = read_base(
+            linux_source.archive, source_lock, {"drivers/common.c"}, platform="soc"
+        )
         assert (original["drivers/common.c"].contents) == (b"int common = 1;\n")
         linux_source.archive.unlink()
         target = linux_source.root / "targets/beta"
@@ -85,7 +87,10 @@ class SharedLinuxPatchTests:
         assert ((source / "drivers/common.c").read_text()) == ("int common = 2;\n")
         before = linux_source.snapshot(linux_source.cache)
         original = read_base(
-            linux_source.archive, source_lock, {"drivers/common.c", "drivers/alpha.c"}
+            linux_source.archive,
+            source_lock,
+            {"drivers/common.c", "drivers/alpha.c"},
+            platform="soc",
         )
         assert (original["drivers/common.c"].contents) == (b"int common = 1;\n")
         assert ("drivers/alpha.c") not in (original)

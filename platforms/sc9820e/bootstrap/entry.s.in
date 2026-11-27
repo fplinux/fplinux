@@ -6,17 +6,25 @@
 	.global _start
 	.type _start, %function
 _start:
+	@KERNEL_SIZE_SETUP@
+	cmp	r4, #0
+	beq	.Linvalid_kernel_size
+	ldr	r3, =@KERNEL_LIMIT@
+	cmp	r4, r3
+	bhi	.Linvalid_kernel_size
 	ldr	r0, =@STACK@
 	bl	sc9820e_target_prepare_kernel
 	ldr	sp, =@STACK@
 	ldr	r0, =@KERNEL_LOAD@
 	ldr	r1, =@KERNEL_STAGE@
-	ldr	r2, =@KERNEL_BYTES@
+	mov	r2, r4
 	bl	sc9820e_copy_kernel
 	ldr	r0, =@KERNEL_LOAD@
 	ldr	r1, =@FDT_LOAD@
 	ldr	r2, =@STACK@
 	b	sc9820e_enter_linux
+.Linvalid_kernel_size:
+	b	.Linvalid_kernel_size
 	.size _start, . - _start
 	.ltorg
 	.section .note.GNU-stack, "", %progbits

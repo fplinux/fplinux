@@ -119,6 +119,59 @@ def test_diagnostic_command_runs_once_and_reports_actual_build(
     assert json.loads((run_dir / "run.json").read_text())["status"] == "failed"
 
 
+@pytest.mark.parametrize("returncode", [129, 130, 143])
+@pytest.mark.parametrize("action", ["exec", "shell"])
+def test_remote_signal_status_is_not_reported_as_host_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, returncode: int, action: str
+) -> None:
+    phone = Phone()
+    if action == "exec":
+        original_run = phone.run_remote
+
+        def run_remote(
+            session: dict[str, Any], command: str, **options: object
+        ) -> subprocess.CompletedProcess[str]:
+            if command.startswith("uname -r;"):
+                return original_run(session, command, **options)
+            return subprocess.CompletedProcess(command, returncode)
+
+        monkeypatch.setattr(phone, "run_remote", run_remote)
+    else:
+        monkeypatch.setattr(phone, "run_shell", lambda _session: returncode)
+    result = live.console_connection(
+        (phone, {"target": "phone"}),
+        tmp_path / "data",
+        tmp_path / "logs",
+        admitted=None,
+        exec_command="false" if action == "exec" else None,
+    )
+
+    assert result == returncode
+    run_dir = next((tmp_path / "logs").iterdir())
+    assert json.loads((run_dir / "run.json").read_text())["status"] == "failed"
+    assert "Cancelled." not in (run_dir / "runtime.log").read_text()
+
+
+def test_local_interrupt_is_reported_as_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    phone = Phone()
+
+    def interrupt(_session: dict[str, Any]) -> int:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(phone, "run_shell", interrupt)
+    assert (
+        live.console_connection(
+            (phone, {"target": "phone"}), tmp_path / "data", tmp_path / "logs", admitted=None
+        )
+        == 130
+    )
+    run_dir = next((tmp_path / "logs").iterdir())
+    assert json.loads((run_dir / "run.json").read_text())["status"] == "interrupted"
+    assert "Cancelled." in (run_dir / "runtime.log").read_text()
+
+
 def test_shell_requires_launcher_lock_but_one_shot_command_does_not(tmp_path: Path) -> None:
     data = tmp_path / "data"
     data.mkdir(mode=0o700)
@@ -260,43 +313,40 @@ def test_strict_shell_rechecks_source_and_phone_data_before_replug(
 
 
 @pytest.mark.parametrize(
-    ("profile", "mountpoint", "powered_status", "usb_present"),
+    ("powered_status", "usb_present"),
     [
-        ("microsd-uboot", "/run/fplinux-card", 0, True),
-        ("microsd-root", "/", 0, False),
-        ("microsd-uboot", "/run/fplinux-card", 255, False),
+        (0, True),
+        (0, False),
+        (255, False),
     ],
-    ids=["slot-usb-still-present", "direct-root-usb-gone", "lost-poweroff-reply"],
+    ids=["usb-still-present", "usb-gone", "lost-poweroff-reply"],
 )
-def test_shutdown_reports_the_read_only_receipt_poweroff_reply_and_usb_observation(  # noqa: PLR0913 -- fixtures and transport observations.
+def test_shutdown_reports_the_read_only_receipt_poweroff_reply_and_usb_observation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     *,
-    profile: str,
-    mountpoint: str,
     powered_status: int,
     usb_present: bool,
 ) -> None:
     phone = Phone(present=usb_present)
     admitted = ValidatedBundle(
         tmp_path,
-        {"target": "phone", "profile": profile, "release_id": "012345abcdef"},
+        {"target": "phone", "profile": "microsd-uboot", "release_id": "012345abcdef"},
         "a" * 64,
         "b" * 64,
         None,
     )
     monkeypatch.setattr(live, "_prepared_identity", lambda *_args: None)
-    metadata = "uname -r; sed -n 's/^BUILD_ID=//p' /etc/os-release"
-    metadata_reply = "6.18.42-card\n012345abcdef\n"
-    if profile == "microsd-uboot":
-        metadata += " && /usr/libexec/fplinux/card-boot inspect"
-        metadata_reply += "slot=b\n"
+    metadata = (
+        "uname -r; sed -n 's/^BUILD_ID=//p' /etc/os-release"
+        " && /usr/libexec/fplinux/card-boot inspect"
+    )
     prepare = "/usr/libexec/fplinux/microsd-grow prepare-poweroff"
     request = "/usr/libexec/fplinux/microsd-grow poweroff"
     replies = {
-        metadata: (0, metadata_reply),
-        prepare: (0, f"readonly {mountpoint}\n"),
+        metadata: (0, "6.18.42-card\n012345abcdef\nslot=b\n"),
+        prepare: (0, "readonly /run/fplinux-card\n"),
         request: (powered_status, ""),
     }
 
@@ -320,7 +370,7 @@ def test_shutdown_reports_the_read_only_receipt_poweroff_reply_and_usb_observati
 
     diagnostics = capsys.readouterr().err
     observation = "still detected" if usb_present else "no longer detected"
-    assert f"confirmed read-only at {mountpoint}." in diagnostics
+    assert "confirmed read-only at /run/fplinux-card." in diagnostics
     assert f"USB connection is {observation}." in diagnostics
     assert ("accepted the power-off request" in diagnostics) is (powered_status == 0)
     assert ("SSH could not confirm" in diagnostics) is (powered_status == 255)
@@ -387,12 +437,20 @@ def test_shutdown_never_requests_poweroff_without_the_expected_read_only_receipt
     assert "confirmed read-only" not in diagnostics
 
 
-@pytest.mark.parametrize("profile", [None, "microsd-uboot"], ids=["ram", "wrong-generation"])
-def test_shutdown_rejects_a_ram_build_or_mismatched_saved_build_before_remote_commands(
+@pytest.mark.parametrize(
+    ("profile", "expected"),
+    [
+        pytest.param(None, "requires a selected microSD system build", id="ram"),
+        pytest.param("microsd-root", "requires a selected microSD system build", id="removed"),
+        pytest.param("microsd-uboot", "different build", id="wrong-generation"),
+    ],
+)
+def test_shutdown_rejects_an_unsupported_or_mismatched_build_before_remote_commands(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     profile: str | None,
+    expected: str,
 ) -> None:
     phone = Phone()
     admitted = ValidatedBundle(
@@ -413,5 +471,4 @@ def test_shutdown_rejects_a_ram_build_or_mismatched_saved_build_before_remote_co
 
     assert status == 1
     assert not phone.commands
-    expected = "requires a selected microSD system build" if profile is None else "different build"
     assert expected in capsys.readouterr().err

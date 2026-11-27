@@ -144,7 +144,7 @@ index 891601b..aa1dcb5 100644
  	ret = mmc_of_parse(host->mmc);
  	if (ret)
  		return ret;
--	if (!mmc_card_is_removable(host->mmc) ||
+-	if (mmc_card_is_removable(host->mmc) ||
 -	    !(host->mmc->caps2 & MMC_CAP2_NO_MMC) ||
 -	    !(host->mmc->caps2 & MMC_CAP2_NO_SDIO))
 +	if (sprd_host->emmc_read_only) {
@@ -160,11 +160,11 @@ index 891601b..aa1dcb5 100644
 +		host->quirks |= SDHCI_QUIRK_FORCE_1_BIT_DATA;
 +		host->quirks2 |= SDHCI_QUIRK2_HOST_NO_CMD23;
 +		host->mmc->caps2 |= MMC_CAP2_BOOTPART_NOACC;
-+	} else if (!mmc_card_is_removable(host->mmc) ||
++	} else if (mmc_card_is_removable(host->mmc) ||
 +		   !(host->mmc->caps2 & MMC_CAP2_NO_MMC) ||
 +		   !(host->mmc->caps2 & MMC_CAP2_NO_SDIO))
  		return dev_err_probe(dev, -EINVAL,
- 				     "r10 supports removable SD only\n");
+ 				     "r10 needs non-removable SD\n");
 
 @@ -1232,10 +1264,20 @@ static int sdhci_sprd_r10_probe(struct platform_device *pdev)
  	}

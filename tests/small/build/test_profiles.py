@@ -9,13 +9,12 @@ from unittest import mock
 
 import pytest
 from fplinux_cli import common
-from fplinux_cli.alpine import selection as alpine_state
-from fplinux_cli.build.bootstrap.recipe import bootstrap_display, generated_bootstrap_files
 from fplinux_cli.build.bootstrap.verify import verify_forbidden_dtb_markers
 from fplinux_cli.build.kernel import configuration as kernel_build
 from fplinux_cli.build.kernel import prepare as linux_build
 from fplinux_cli.common import ROOT
 from fplinux_cli.manifests import kernel, paths, platforms, targets
+from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
 
 from tests.fdt import binary_tree
 
@@ -23,6 +22,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 PROFILE_FIXTURES = ROOT / "tests/fixtures/profile-config"
+UMS_RECIPE = load_platform_module(platform_module_path(ROOT, "ums9117", "recipe"))
 REPOSITORY_PROFILES = [
     pytest.param(target, profile, id=f"{target}-{profile}")
     for target in paths.discover_targets()
@@ -39,6 +39,7 @@ class ProfileContext:
         shutil.copyfile(PROFILE_FIXTURES / "sources.lock.toml", self.root / "sources.lock.toml")
         shutil.copytree(ROOT / "profiles", self.root / "profiles")
         self.platform = common.load_toml(PROFILE_FIXTURES / "platform.toml")
+        self.platform["linux"]["nand_raw_device"] = "/dev/first-nand-raw"
         shared = self.root / "platforms/demo"
         (shared / "kernel").mkdir(parents=True)
         (shared / "kernel/defconfig").write_text("CONFIG_FEATURE=y\nCONFIG_BOARD=1\n")
@@ -69,7 +70,10 @@ def profile_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProfileC
     """Bind board loading to one owned profile checkout for this scenario."""
     context = ProfileContext(tmp_path)
     monkeypatch.setattr(common, "ROOT", context.root)
-    monkeypatch.setattr(targets, "load_platform", mock.Mock(return_value=context.platform))
+    manifest = load_platform_module(platform_module_path(ROOT, "ums9117", "manifest"))
+    monkeypatch.setattr(
+        targets, "load_platform_definition", mock.Mock(return_value=(context.platform, manifest))
+    )
     return context
 
 
@@ -358,18 +362,31 @@ class GlobalProfileTests:
         card = targets.load_target("itel-neo-r60-plus", "microsd-uboot")
         assert card["display"]["width"] > 0
         assert card["display"]["height"] > 0
-        assert bootstrap_display(card) == {"width": 0, "height": 0}
-        generated = generated_bootstrap_files(card, platforms.load_platform("ums9117"))
+        assert UMS_RECIPE.bootstrap_display(card) == {"width": 0, "height": 0}
+        generated = UMS_RECIPE.generated_bootstrap_files(card, platforms.load_platform("ums9117"))
         assert b'"--headless"' in generated["generated/fplinux-bootstrap-options.h"]
 
-    def test_konrow_stays_on_ram_and_qin_keeps_its_developer_profile(self) -> None:
-        """Extra UMS9117 cards do not enable Konrow or change Qin's Linux entry."""
+    def test_konrow_stays_ram_only(self) -> None:
+        """Other slot-capable boards do not enable Konrow's system-card profile."""
         assert paths.discover_profiles("konrow-senior-280-plus") == ("default",)
-        assert paths.discover_profiles("xiaomi-qin-1s-plus") == ("default", "microsd-root")
-        qin = targets.load_target("xiaomi-qin-1s-plus", "microsd-root")
-        assert qin["bootstrap"]["kind"] == "linux"
-        assert qin["uboot"]["kind"] == "none"
-        assert qin["linux"]["root"]["kind"] == "external"
+
+    def test_qin_and_nokia_share_card_policy_but_keep_distinct_boot_paths(self) -> None:
+        """The same clean-install card policy resolves each phone's own loader and memory map."""
+        target = "xiaomi-qin-1s-plus"
+        assert paths.discover_profiles(target) == ("default", "microsd-uboot")
+        qin = targets.load_target(target, "microsd-uboot")
+        nokia = targets.load_target("nokia-ta1618", "microsd-uboot")
+        assert qin["storage"] == nokia["storage"]
+        assert qin["linux"]["root"] == nokia["linux"]["root"]
+        assert qin["fit"]["filename"] == nokia["fit"]["filename"] == "FPLINUX.ITB"
+        assert qin["bootstrap"]["kind"] == "uboot-fdl2"
+        assert qin["uboot"]["kind"] == "fdl2"
+        assert qin["fit"]["kernel_compression"] == "gzip"
+        assert qin["layout"]["fit_load"] == 0x83000000
+        assert nokia["bootstrap"]["kind"] == "uboot-stage0"
+        assert nokia["uboot"]["kind"] == "full"
+        assert nokia["fit"]["kernel_compression"] == "none"
+        assert nokia["layout"]["fit_load"] == 0x83200000
 
     @staticmethod
     @pytest.mark.parametrize(("target", "profile"), REPOSITORY_PROFILES)
@@ -388,15 +405,12 @@ class GlobalProfileTests:
             assert "warm-fdl1" not in assets
 
     @pytest.mark.parametrize("profile", ["default", "microsd-uboot"])
-    def test_nand_reader_stays_board_owned_across_boot_profiles(
+    def test_nand_reader_stays_concrete_across_boot_profiles(
         self, profile_context: ProfileContext, profile: str
     ) -> None:
-        """Boot policy preserves an explicit reader and supplies none to other boards."""
+        """Boot policy resolves the platform reader only for boards declaring NAND."""
         path = profile_context.root / "targets/first/target.toml"
-        path.write_text(
-            path.read_text()
-            + '\n[nand]\nraw_device = "/dev/first-nand-raw"\nid = 0xb1a1\nraw_page_bytes = 2176\n'
-        )
+        path.write_text(path.read_text() + "\n[nand]\nid = 0xb1a1\nraw_page_bytes = 2176\n")
         assert (targets.load_target("first", profile)["nand"]) == (
             {"raw_device": "/dev/first-nand-raw", "id": 0xB1A1, "raw_page_bytes": 2176}
         )
@@ -406,12 +420,12 @@ class GlobalProfileTests:
         ("table", "expected"),
         [
             pytest.param(
-                'raw_device = "/dev/first-nand-raw"\n',
+                "",
                 {"raw_device": "/dev/first-nand-raw"},
                 id="reader-only",
             ),
             pytest.param(
-                'raw_device = "/dev/first-nand-raw"\nid = 0xc1c8\nraw_page_bytes = 2176\n',
+                "id = 0xc1c8\nraw_page_bytes = 2176\n",
                 {"raw_device": "/dev/first-nand-raw", "id": 0xC1C8, "raw_page_bytes": 2176},
                 id="unlisted-chip",
             ),
@@ -420,7 +434,7 @@ class GlobalProfileTests:
     def test_nand_chip_declaration_is_optional_and_not_limited_to_known_chips(
         self, profile_context: ProfileContext, table: str, expected: dict[str, str | int]
     ) -> None:
-        """A board can name only its reader, or expect a chip the host has not seen before."""
+        """A board can leave its chip unspecified or expect an unlisted chip."""
         path = profile_context.root / "targets/first/target.toml"
         base = path.read_text()
         path.write_text(base + "\n[nand]\n" + table)
@@ -439,7 +453,7 @@ class GlobalProfileTests:
         """Half a chip declaration cannot silently disable the device comparison."""
         path = profile_context.root / "targets/first/target.toml"
         base = path.read_text()
-        path.write_text(base + '\n[nand]\nraw_device = "/dev/first-nand-raw"\n' + declaration)
+        path.write_text(base + "\n[nand]\n" + declaration)
         with (
             pytest.raises(SystemExit, match="requires both id and raw_page_bytes"),
         ):
@@ -452,7 +466,7 @@ class GlobalProfileTests:
         path = profile_context.root / "targets/first/target.toml"
         base = path.read_text()
         declaration = (
-            '\n[nand]\nraw_device = "/dev/first-nand-raw"\ninterface = "parallel"\n'
+            '\n[nand]\ninterface = "parallel"\n'
             "id = 0xba98\nraw_page_bytes = 1088\npage_main_bytes = 1024\n"
             "oob_bytes = 64\npages_per_block = 64\n"
         )
@@ -464,16 +478,6 @@ class GlobalProfileTests:
         nand = targets.load_target("first")["nand"]
         assert nand["interface"] == "parallel"
         assert nand["block_count"] == 2048
-
-    def test_nand_reader_requires_a_device_path(self, profile_context: ProfileContext) -> None:
-        """A board cannot accidentally point a physical NAND backup at a regular file."""
-        path = profile_context.root / "targets/first/target.toml"
-        path.write_text(
-            path.read_text()
-            + '\n[nand]\nraw_device = "/tmp/nand.raw"\nid = 0xb1a1\nraw_page_bytes = 2176\n'
-        )
-        with pytest.raises(SystemExit, match="device directly under /dev"):
-            targets.load_target("first")
 
 
 class KernelConfigCompositionTests:
@@ -494,11 +498,10 @@ class KernelConfigCompositionTests:
         policy.write_text(
             "# CONFIG_MODULES is not set\n# CONFIG_DEVMEM is not set\nCONFIG_LOG_BUF_SHIFT=16\n"
         )
-        composed = kernel.compose_kernel_config(base, board, policy, boot_font="6x8")
+        composed = kernel.compose_kernel_config(base, board, policy)
         assert (composed) == (
             b"CONFIG_KALLSYMS=y\n# CONFIG_MODULES is not set\n"
             b"# CONFIG_DEVMEM is not set\nCONFIG_LOG_BUF_SHIFT=16\n"
-            b"CONFIG_FONTS=y\nCONFIG_FONT_6x8=y\n"
         )
         actual.write_bytes(composed)
         kernel_build.assert_build_type_kconfig(actual, policy, "release")
@@ -516,9 +519,8 @@ class KernelConfigCompositionTests:
         fragment = tmp_path / "fragment"
         base.write_text("CONFIG_SHARED=y\nCONFIG_BOARD=1\nCONFIG_UNUSED=y\n")
         fragment.write_text("CONFIG_BOARD=2\n# CONFIG_UNUSED is not set\nCONFIG_DEVICE=y\n")
-        assert (kernel.compose_kernel_config(base, fragment, boot_font="7x14")) == (
+        assert (kernel.compose_kernel_config(base, fragment)) == (
             b"CONFIG_SHARED=y\nCONFIG_BOARD=2\n# CONFIG_UNUSED is not set\nCONFIG_DEVICE=y\n"
-            b"CONFIG_FONTS=y\nCONFIG_FONT_7x14=y\n"
         )
 
 
@@ -527,10 +529,10 @@ class BuildTypeSelectionTests:
 
     @staticmethod
     @pytest.mark.parametrize(("target", "profile"), REPOSITORY_PROFILES)
-    def test_debug_adds_tools_without_changing_boot_bundle_or_linux_source_recipe(
+    def test_build_type_does_not_change_boot_policy_or_linux_source_recipe(
         target: str, profile: str
     ) -> None:
-        """Debug adds tracing tools while retaining boot policy, optional APKs and sources."""
+        """Debug and release retain the same boot policy and Linux source recipe."""
         sources = common.load_toml(ROOT / "sources.lock.toml")
         release = targets.load_target(target, profile)
         debug = targets.load_target(target, profile, build_type="debug")
@@ -539,13 +541,6 @@ class BuildTypeSelectionTests:
         assert (debug["build_type"]) == ("debug")
         assert (release["linux"]["root"]) == (debug["linux"]["root"])
         assert (release["profile"]) == (debug["profile"])
-        release_packages = alpine_state.selected_packages(platform, release)
-        debug_packages = alpine_state.selected_packages(platform, debug)
-        assert "fplinux-debug-tools" not in release_packages
-        assert debug_packages == tuple(sorted((*release_packages, "fplinux-debug-tools")))
-        assert (alpine_state.bundle_packages(platform, release, release_packages)) == (
-            alpine_state.bundle_packages(platform, debug, debug_packages)
-        )
         linux = sources[platform["linux"]["source_lock"]]
         assert (linux_build.linux_recipe_digest(linux, target, release, platform)) == (
             linux_build.linux_recipe_digest(linux, target, debug, platform)

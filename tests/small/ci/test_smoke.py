@@ -9,6 +9,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from fplinux_cli.ci import smoke
@@ -156,6 +158,39 @@ def test_native_smoke_extracts_under_prepared_permissions_and_cleans_up(
     assert all(root.parent.parent == distribution for root in launched_roots)
     assert all(not root.exists() for root in launched_roots)
     assert set(distribution.iterdir()) == original_files
+
+
+@pytest.mark.parametrize("card_available", [False, True], ids=["ram-only", "card-profile"])
+def test_smoke_selects_card_profile_only_for_archives_with_a_card_kit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, card_available: bool
+) -> None:
+    actions: list[tuple[str, ...]] = []
+    files = {"card/layout.json": ()} if card_available else {}
+    catalog: Any = SimpleNamespace(targets={"phone": SimpleNamespace(files=files)})
+
+    def launch(
+        _root: Path,
+        _host: str,
+        _scope: Path,
+        _target: str,
+        *,
+        attempt: int,
+        action: tuple[str, ...] = ("run",),
+    ) -> None:
+        assert attempt == len(actions) + 1
+        actions.append(action)
+
+    monkeypatch.setattr(smoke, "read_target_manifest", lambda *_args: {"device_data": None})
+    monkeypatch.setattr(smoke, "_launch_to_invitation", launch)
+    monkeypatch.setattr(smoke, "_native_python", lambda *_args: ["python"])
+    monkeypatch.setattr(
+        subprocess, "run", lambda command, **_kwargs: subprocess.CompletedProcess(command, 0)
+    )
+    smoke._smoke_target(tmp_path, "linux", catalog, "phone")  # noqa: SLF001 -- smoke policy.
+
+    assert actions == [("run",), ("run",)] + (
+        [("card", "inspect"), ("run", "--profile", "microsd-uboot")] if card_available else []
+    )
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the launcher peer uses POSIX shell")

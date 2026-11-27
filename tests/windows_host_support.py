@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 
-from fplinux_cli.build.runtime import runtime_source_files
+from fplinux_cli.build.runtime import adapter_dependencies, runtime_source_files
 from fplinux_cli.runtime import bundle as bundle_runtime
 from fplinux_cli.runtime.windows.host import WindowsHost
 from fplinux_cli.runtime.windows.transport import WindowsTransport
@@ -185,13 +185,15 @@ def session_preparation_bundle(directory: Path) -> WindowsBundle:
     return replace(bundle, runtime=runtime)
 
 
-def archive_files(directory: Path, *, platform: str = "ums9117") -> Path:
+def archive_files(directory: Path, *, platform: str = "ums9117", card_boot: bool = False) -> Path:
     """Create a canonical synthetic archive and native file closure for its real consumer."""
     runtime = runtime_manifest()
+    if card_boot:
+        runtime["profile"] = "microsd-uboot"
     files = {"tools/spd_dump.exe": b"synthetic native loader\n"}
     runtime["host_tools"] = {"loader": "tools/spd_dump.exe"}
     if platform == "sc9820e":
-        sc_runtime, _session, _assets = prepare_runtime(directory)
+        sc_runtime, _session, _assets = prepare_runtime(directory, card_boot=card_boot)
         image_path = directory / "ramboot.bin"
         image = bytearray(image_path.read_bytes())
         image_path.unlink()
@@ -210,6 +212,27 @@ def archive_files(directory: Path, *, platform: str = "ums9117") -> Path:
             "compatible": "sprd,sc9820e",
             "display_name": "Unisoc SC9820E",
         }
+        if card_boot:
+            runtime["target"] = "xiaomi-qin-1s-plus"
+            runtime["usb"]["linux_gadget"]["product_id"] = 0xA4A6
+            runtime["identity"]["target"] = {
+                "brand": "Xiaomi",
+                "product": "Qin 1s+",
+                "hardware_codes": [],
+                "compatible": "xiaomi,qin1s-plus",
+                "display_name": "Xiaomi Qin 1s+",
+            }
+            runtime["emmc"] = {
+                "raw_device": "/dev/mmcblk1",
+                "files": [
+                    {
+                        "name": "audio_hw.xml",
+                        "locations": [["system", "/etc/audio_hw.xml"]],
+                        "max_bytes": 65536,
+                    }
+                ],
+                "acquisition_recipe": "a" * 64,
+            }
         files["image/ramboot.bin"] = bytes(image)
         for relative in runtime["assets"].values():
             files[relative] = (directory / relative).read_bytes()
@@ -225,10 +248,14 @@ def archive_files(directory: Path, *, platform: str = "ums9117") -> Path:
         )
     else:
         raise ValueError(platform)
-    sources = runtime_source_files(
-        "demo",
-        {"platform": platform, "linux": {"root": {"kind": "initramfs"}}},
-    )
+    config = {
+        "platform": platform,
+        "linux": {"root": {"kind": "external" if card_boot else "initramfs"}},
+        "emmc": runtime["emmc"],
+    }
+    sources = runtime_source_files(runtime["target"], config)
+    dependencies = adapter_dependencies(config, root=ROOT, preparation=False)
+    runtime["adapter_dependencies"] = [*dependencies["runtime"], *dependencies["preparation"]]
     runtime["device_data"] = None
     runtime["nand"] = None
     runtime["sha256"] = {}
@@ -255,9 +282,9 @@ def archive_files(directory: Path, *, platform: str = "ums9117") -> Path:
         },
         "kbuild_receipt": None,
         "linux_recipe": None,
-        "profile": None,
+        "profile": runtime["profile"],
         "build_type": "release",
-        "target": "demo",
+        "target": runtime["target"],
         "workspace_digest": None,
         "release_id": "aaaaaaaaaaaa",
         "source_commit": "a" * 40,

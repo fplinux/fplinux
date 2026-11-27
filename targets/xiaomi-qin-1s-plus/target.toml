@@ -47,7 +47,7 @@ files = [
 ]
 
 [display]
-panel = "display/panel.toml"
+panel = "platforms/sc9820e/panels/gc9307-mipi-dbi-240x320.toml"
 boot_font = "7x14"
 
 [display_brightness]
@@ -56,7 +56,6 @@ levels = [0, 18, 36, 54, 72, 90, 108, 127, 169, 212, 255]
 
 [rootfs]
 packages = [
-  "fplinux-audio",
   "fplinux-font-terminus-8x16",
   "fplinux-gpu-probe",
   "fplinux-libweston-gl",

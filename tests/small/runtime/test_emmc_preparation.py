@@ -36,6 +36,7 @@ def test_first_emmc_preparation_reads_once_and_next_launch_reuses_originals(
         "target": "example",
         "identity": {"target": {"compatible": "test,phone"}},
         "host_tools": {},
+        "adapter_dependencies": [],
         "nand": None,
         "emmc": {
             "raw_device": "/dev/mmcblk1",

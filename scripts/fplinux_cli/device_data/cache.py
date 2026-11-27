@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 
@@ -25,12 +24,9 @@ def preparation_identity(spec: DeviceDataSpec, tools: DeviceDataTools, *, source
         fail("This phone-data selection has no preparation implementation")
     native = None
     if source_kind == "physical-nand" and spec.nand is not None and "ecc_format" in spec.nand:
-        from .prepare import NAND_ECC_TOOL  # noqa: PLC0415 -- selected native decoder.
-
-        if tools.host_tools is None:
+        if tools.nand_ecc is None:
             fail("device-data preparation requires its native NAND ECC decoder")
-        executable = NAND_ECC_TOOL + (".exe" if os.name == "nt" else "")
-        native = sha256_file(tools.host_tools / executable)
+        native = sha256_file(tools.nand_ecc)
     return sha256_bytes(
         canonical_json_bytes({"implementation": spec.preparation_recipe, "native_ecc": native})
     )

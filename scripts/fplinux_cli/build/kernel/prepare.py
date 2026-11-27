@@ -11,10 +11,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from fplinux_cli import common
 from fplinux_cli.build import inputs as inputs_build
 from fplinux_cli.build import sources as sources_build
-from fplinux_cli.build.display import render_linux_display_files
+from fplinux_cli.build.display import render_linux_display_files, shared_panel_projection
 from fplinux_cli.build.identity import (
-    linux_audio_policy_dtsi,
-    linux_audio_policy_dtsi_name,
     linux_identity_dtsi,
     linux_identity_dtsi_name,
     linux_machine_binding,
@@ -27,6 +25,7 @@ from fplinux_cli.manifests.linux import (
     discover_linux_targets,
     is_shared_linux_operation,
     linux_declarations,
+    load_linux_adapter,
 )
 from fplinux_cli.manifests.source_catalog import resolve_source_record
 from fplinux_cli.manifests.values import sha256_value
@@ -78,11 +77,14 @@ def generated_linux_files(
     platform_identity = platform["identity"]
     platform_linux = platform["linux"]
     dts_directory = platform_linux["dts_directory"]
+    display = target_config["display"]
     generated = {
         f"{dts_directory}/{linux_identity_dtsi_name(target)}": linux_identity_dtsi(
             target_identity, platform_identity
         ),
-        **render_linux_display_files(target, target_config["display"]),
+        **render_linux_display_files(
+            target, display, platform=target_config["platform"], dts_directory=dts_directory
+        ),
         platform_linux["platform_identity_header"]: linux_platform_identity_header(
             platform_identity
         ),
@@ -90,9 +92,10 @@ def generated_linux_files(
             target_identity, arch=platform_linux["arch"]
         ): linux_machine_binding(target_identity, platform_identity, arch=platform_linux["arch"]),
     }
-    if target_config["platform"] == "ums9117":
-        generated[f"{dts_directory}/{linux_audio_policy_dtsi_name(target)}"] = (
-            linux_audio_policy_dtsi(target_config["audio_policy"])
+    adapter = load_linux_adapter(common.ROOT, target_config["platform"])
+    if adapter is not None and hasattr(adapter, "generated_linux_files"):
+        generated.update(
+            adapter.generated_linux_files(target, target_config, dts_directory=dts_directory)
         )
     return generated
 
@@ -165,6 +168,7 @@ def shared_integration(
             if name in generated and generated[name] != contents:
                 fail(f"Linux generated destination has conflicting owners: {name}")
             generated[name] = contents
+    generated.update(shared_panel_projection(targets))
     # Every platform patch/copy precedes board patches; all append fragments apply once.
     order = {
         "platform-patch": 0,
@@ -264,7 +268,9 @@ def prepare_linux(
     """Prepare all compatible boards in one upstream source slot before its consumers run."""
     source_lock = sources_build.source_lock_entry(sources, platform["linux"]["source_lock"])
     digest = sha256_value(source_lock.get("sha256"), "Linux source")
-    targets = discover_linux_targets(common.ROOT, sources, digest)
+    targets = discover_linux_targets(
+        common.ROOT, sources, digest, platform=target_config["platform"]
+    )
     selected = next((item for item in targets if item.name == target), None)
     if selected is None:
         fail(f"selected target has no shared Linux integration: {target}")
@@ -273,7 +279,9 @@ def prepare_linux(
         fail(f"target {target}: profile-specific Linux integration cannot share source")
     inputs, generated = shared_integration(targets)
     try:
-        base = linux_state.ensure_linux_base(inputs_build.CACHE, source_lock)
+        base = linux_state.ensure_linux_base(
+            inputs_build.CACHE, source_lock, platform=target_config["platform"]
+        )
         original_paths = linux_state.original_paths(base)
         names = {name for step in inputs for name in step.destinations()} | generated.keys()
         missing = (names | {".clang-format"}) - original_paths.keys()

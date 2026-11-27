@@ -11,9 +11,7 @@ from fplinux_cli import common
 from fplinux_cli.artifacts.bundles import BundleStateError, resolve_current_bundle
 from fplinux_cli.common import fail
 from fplinux_cli.data_paths import data_root
-from fplinux_cli.manifests.paths import normalize_profile
 
-from .bundle import MICROSD_BOOT_MODE, MICROSD_BOOT_PROFILE
 from .data_paths import checkout_runtime_root
 
 if TYPE_CHECKING:
@@ -30,23 +28,6 @@ def profile_command(
     if profile is not None:
         rendered += f" --profile {profile}"
     return rendered
-
-
-def selected_context_profile(
-    target: str | None,
-    *,
-    profile: str | None,
-    boot: str | None,
-) -> str | None:
-    """Resolve one explicit contributor profile or public boot mode without fallback."""
-    if profile is not None and boot is not None:
-        fail("--boot and --profile cannot be used together")
-    if boot is None:
-        return normalize_profile(profile)
-    if boot == MICROSD_BOOT_MODE:
-        return MICROSD_BOOT_PROFILE
-    fail(f"boot mode {boot} is not available for target {target}")
-    return None
 
 
 def bundle_manifest(bundle: CurrentBundle) -> dict[str, Any]:

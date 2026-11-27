@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from fplinux_cli import common
 from fplinux_cli.common import fail
+from fplinux_cli.manifests.platform_code import load_platform_module
 from fplinux_cli.manifests.values import relative_value
 
 if TYPE_CHECKING:
@@ -95,12 +96,28 @@ _EMMC_RUNTIME_MODULES = (
     "runtime/emmc_files.py",
     "runtime/emmc-files/collect.sh",
 )
-_RADIO_MODULES = (
-    "device_data/bluetooth_firmware.py",
-    "device_data/cm4.py",
-    "device_data/fitted.py",
-    "device_data/fm_radio.py",
-)
+
+
+def adapter_dependencies(
+    config: dict[str, Any], *, root: Path, preparation: bool
+) -> dict[str, tuple[str, ...]]:
+    """Read the selected adapter's delivery contract from the captured source tree."""
+    path = root / "platforms" / config["platform"] / "host" / "adapter.py"
+    adapter = load_platform_module(path)
+    groups = config.get("device_data", {}).get("groups", {}) if preparation else {}
+    fitted = preparation and config.get("device_data", {}).get("fitted_prefix") is not None
+    dependencies = adapter.runtime_dependencies(groups.keys(), fitted=fitted)
+    if not isinstance(dependencies, dict) or set(dependencies) != {"runtime", "preparation"}:
+        fail("platform adapter has an invalid runtime dependency declaration")
+    result: dict[str, tuple[str, ...]] = {}
+    for role, entries in dependencies.items():
+        if not isinstance(entries, tuple) or any(not isinstance(entry, str) for entry in entries):
+            fail(f"platform adapter {role} dependencies must be a tuple of paths")
+        result[role] = tuple(relative_value(entry, "adapter dependency") for entry in entries)
+    paths = (*result["runtime"], *result["preparation"])
+    if len(set(paths)) != len(paths):
+        fail("platform adapter dependencies must be unique")
+    return result
 
 
 def _parser_delivery_path(target: str, filename: object) -> str:
@@ -131,6 +148,7 @@ def device_data_descriptor(target: str, config: dict[str, Any]) -> dict[str, Any
         "groups": groups,
         "required_groups": declarations.get("required_groups", list(groups)),
         "audio_policy": config["audio_policy"],
+        "fitted": declarations.get("fitted_prefix") is not None,
         "ecc_module": (
             f"platforms/{config['platform']}/host/nand_ecc.py"
             if runtime_needs_nand_ecc(config)
@@ -139,12 +157,24 @@ def device_data_descriptor(target: str, config: dict[str, Any]) -> dict[str, Any
     }
 
 
-def fitted_parser(target: str, config: dict[str, Any]) -> tuple[str, bytes] | None:
+def fitted_parser(
+    target: str, config: dict[str, Any], *, root: Path | None = None
+) -> tuple[str, bytes] | None:
     """Bind the manifest's fitted prefix to the standalone runtime parser entry point."""
     declarations = config.get("device_data", {})
     prefix = declarations.get("fitted_prefix")
     if prefix is None:
         return None
+    source_root = common.ROOT if root is None else root
+    path = source_root / "platforms" / config["platform"] / "host" / "adapter.py"
+    adapter = load_platform_module(path)
+    module = getattr(adapter, "FITTED_PARSER_MODULE", None)
+    if (
+        not isinstance(module, str)
+        or not module
+        or any(not part.isidentifier() for part in module.split("."))
+    ):
+        fail("platform adapter does not declare a fitted parser module")
     relative = _parser_delivery_path(target, declarations["parser"])
     contents = dedent('''\
         # SPDX-License-Identifier: GPL-2.0-only
@@ -152,20 +182,20 @@ def fitted_parser(target: str, config: dict[str, Any]) -> tuple[str, bytes] | No
 
         from functools import partial
 
-        from fplinux_cli.device_data.fitted import prepare_fitted_data
+        from {module} import prepare_fitted_data
 
         prepare_device_data = partial(prepare_fitted_data, prefix={prefix!r})
-        ''').format(prefix=prefix)
+        ''').format(module=module, prefix=prefix)
     return relative, contents.encode("utf-8")
 
 
 def runtime_host_tools(platform: dict[str, Any], *, nand_ecc: bool) -> dict[str, str]:
     """Select the native tools required by the published runtime roles."""
     tools = dict(platform["host"]["runtime_tools"])
-    if nand_ecc:
-        from fplinux_cli.device_data.prepare import NAND_ECC_TOOL  # noqa: PLC0415
-
-        tools["nand_ecc"] = NAND_ECC_TOOL
+    if not nand_ecc:
+        tools.pop("nand_ecc", None)
+    elif "nand_ecc" not in tools:
+        fail("platform host runtime tools do not declare the NAND ECC role")
     return tools
 
 
@@ -203,17 +233,11 @@ def preparation_source_files(
         selected.append("device_data/nand_backup.py")
     if config.get("emmc") is not None:
         selected.extend(_EMMC_MODULES)
-    if {"bluetooth", "fm-radio"} & groups.keys():
-        selected.extend(_RADIO_MODULES)
-    if config["platform"] == "ums9117":
-        selected.append("device_data/nv_volume.py")
-        if "wcn-firmware" in groups:
-            selected.append("device_data/marlin2.py")
-        if {"bluetooth", "fm-radio", "wcn-firmware"} & groups.keys():
-            selected.append("device_data/running_nv.py")
     files = {
         f"scripts/fplinux_cli/{name}": root / "scripts/fplinux_cli" / name for name in selected
     }
+    for relative in adapter_dependencies(config, root=root, preparation=True)["preparation"]:
+        files[relative] = root / relative
     target_root = root / "targets" / target
     parser_sources = set()
     for role in ("parser", "originals_parser"):
@@ -244,8 +268,6 @@ def runtime_source_files(
     """Map delivered paths to their sole build-time source, preserving module ownership."""
     source_root = common.ROOT if root is None else root
     selected = list(_RUNTIME_MODULES)
-    if config["platform"] == "sc9820e":
-        selected.append("fdt.py")
     if config.get("emmc") is not None:
         selected.extend(_EMMC_RUNTIME_MODULES)
     descriptor = device_data_descriptor(target, config)
@@ -257,6 +279,10 @@ def runtime_source_files(
     files["60-fplinux.rules"] = source_root / "common/60-fplinux.rules"
     adapter = f"platforms/{config['platform']}/host/adapter.py"
     files[adapter] = source_root / adapter
+    for relative in adapter_dependencies(
+        config, root=source_root, preparation=descriptor is not None
+    )["runtime"]:
+        files[relative] = source_root / relative
     powershell = source_root / "scripts/fplinux_cli/runtime/windows/powershell"
     for source in sorted(powershell.rglob("*.ps1")):
         relative = source.relative_to(powershell).as_posix()

@@ -32,7 +32,7 @@ class BuildIdentity:
     environment_recipe: str
     environment_content: str
     apk_signing_key: str
-    release: ReleaseContext
+    release_version: str
 
 
 def profile_log_target(target: str, profile: str | None) -> str:
@@ -51,7 +51,7 @@ def manifest_matches_identity(manifest: dict[str, Any], identity: BuildIdentity 
         "environment_recipe": identity.environment_recipe,
         "environment_content": identity.environment_content,
         "apk_signing_key": identity.apk_signing_key,
-        **identity.release.fields(),
+        "release_version": identity.release_version,
     }
     return all(manifest.get(field) == value for field, value in fields.items())
 
@@ -85,8 +85,9 @@ def matching_target_bundle(  # noqa: PLR0913 -- identity and release selection u
     *,
     build_type: str = "release",
     cache: Path | None = None,
+    release: ReleaseContext | None = None,
 ) -> tuple[CurrentBundle, dict[str, Any]] | None:
-    """Return only a fully valid current generation for the exact causal inputs."""
+    """Return a valid generation for the causal inputs and any required release."""
     try:
         bundle = resolve_current_bundle(
             (data_root(common.ROOT) if cache is None else cache) / "out",
@@ -98,6 +99,10 @@ def matching_target_bundle(  # noqa: PLR0913 -- identity and release selection u
     except BundleStateError, OSError, UnicodeDecodeError, ValueError:
         return None
     if not manifest_matches_identity(manifest, identity):
+        return None
+    if release is not None and any(
+        manifest.get(field) != value for field, value in release.fields().items()
+    ):
         return None
     files = manifest.get("files")
     try:
@@ -125,5 +130,5 @@ def build_identity(
         environment_state.recipe,
         environment_state.content,
         signing_key,
-        snapshot.release_context,
+        snapshot.release_context.release_version,
     )

@@ -2,7 +2,6 @@
 #ifndef MARLIN2_RADIO_H
 #define MARLIN2_RADIO_H
 
-#include <crypto/sha2.h>
 #include <linux/mmc/sdio_func.h>
 #include <linux/types.h>
 
@@ -10,24 +9,8 @@
 
 struct gpio_desc;
 
-struct marlin2_radio_pin {
-	u32 offset;
-	u32 value;
-	const char *value_property;
-};
-
-struct marlin2_radio_board {
-	const struct marlin2_radio_pin *pins;
-	size_t num_pins;
-	const char *pins_phandle;
-	int (*enable_controls)(struct gpio_desc *enable,
-			       struct gpio_desc *reset);
-	u8 image_sha256[SHA256_DIGEST_SIZE];
-	unsigned int timeout_ms;
-	int wcn_voltage_uv;
-	bool wifipa_first;
+struct marlin2_radio_boot_config {
 	bool require_get_info;
-	bool fm;
 };
 
 extern struct sdio_driver marlin2_sdio_driver;
@@ -63,8 +46,8 @@ struct marlin2_boot_result {
 	bool packet_attempted;
 };
 
-const struct marlin2_radio_board *
-marlin2_radio_get_board(struct sdio_func *func);
+const struct marlin2_radio_boot_config *
+marlin2_radio_get_boot_config(struct sdio_func *func);
 void marlin2_radio_report(struct sdio_func *func, int error,
 			  const struct marlin2_boot_result *result);
 bool marlin2_radio_runtime_requested(struct sdio_func *func);

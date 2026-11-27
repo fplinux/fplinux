@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Current package producers, build dependencies and shared project sources."""
 
+from .lock import _package_id
+
 UTF8_SOURCES = (
     "lib/fplinux/fplinux-utf8.c",
     "include/fplinux/fplinux-utf8.h",
@@ -254,10 +256,6 @@ SHARED_APORT_SOURCES = {
         *DRM_SESSION_SOURCES,
         *CLI_SOURCES,
     ),
-    "fplinux-qin1splus-config": (
-        "targets/xiaomi-qin-1s-plus/package-config/drirc",
-        "targets/xiaomi-qin-1s-plus/package-config/alsa.conf",
-    ),
     "fplinux-rotate": (*DRM_SESSION_SOURCES, *CLI_SOURCES),
     "fplinux-text-shaping": UTF8_SOURCES,
     "fplinux-session": (
@@ -396,6 +394,7 @@ SHARED_APORT_SOURCES = {
     ),
 }
 COMMON_PACKAGES = (
+    "fplinux-audio",
     "fplinux-audiod",
     "fplinux-base",
     "fplinux-brand",
@@ -523,3 +522,9 @@ SUBPACKAGE_APORTS = {
 SHARED_APORT_SOURCE_PATHS = frozenset(
     path for paths in SHARED_APORT_SOURCES.values() for path in paths
 )
+
+
+def aport_producer(package: str) -> str:
+    """Resolve the current child APK names to the aport that builds them."""
+    name = _package_id(package, "FPLinux package")
+    return SUBPACKAGE_APORTS.get(name, name)

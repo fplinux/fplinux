@@ -14,13 +14,14 @@ import pytest
 from fplinux_cli import common
 from fplinux_cli.build import inputs as inputs_build
 from fplinux_cli.build import process as process_build
-from fplinux_cli.build.bootstrap import recipe as bootstrap_build
 from fplinux_cli.build.bootstrap import stage as bootstrap_stage
+from fplinux_cli.build.display import render_bootstrap_display
 from fplinux_cli.manifests.targets import load_target
 
 from tests import ROOT
 
 BOOTSTRAP_FILES = ROOT / "tests/small/build/bootstrap/fixtures/bootstrap-recipe"
+BOOT = bootstrap_stage.load_boot_producer(ROOT, "ums9117")
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -43,18 +44,15 @@ class BootstrapContext:
         self.write("alpine/aports/fplinux-brand/fplinux-mark-dark.svg", b"mark\n")
         self.font_source = SimpleNamespace(id="font", algorithm="sha256", checksum="c" * 64)
         self.write("patches/vendor.patch", b"vendor patch\n")
-        for relative, _source in inputs_build.bootstrap_implementation_sources():
-            self.write(relative, b"builder implementation\n")
-        for owner in ("environment/downloads.py", "manifests/values.py"):
-            relative = f"scripts/fplinux_cli/{owner}"
-            self.write(relative, (ROOT / relative).read_bytes())
-        self.write("scripts/fplinux_cli/build/environment.py", b"build environment\n")
         self.target_config = json.loads(
             (BOOTSTRAP_FILES / "target.json").read_text(encoding="utf-8")
         )
+        self.target_config["platform"] = "ums9117"
         self.platform = json.loads((BOOTSTRAP_FILES / "platform.json").read_text(encoding="utf-8"))
         self.target_config["bootstrap"]["layout"] = self.platform["bootstrap"]["layout"].copy()
         self.sources = common.load_toml(BOOTSTRAP_FILES / "sources.lock.toml")
+        for relative in BOOT.implementation_paths(self.target_config):
+            self.write(relative, b"builder implementation\n")
 
     def write(self, relative: str, contents: bytes) -> Path:
         """Write one test repository file."""
@@ -63,21 +61,22 @@ class BootstrapContext:
         path.write_bytes(contents)
         return path
 
-    def digest(self) -> str:
+    def digest(self, *, panel_data: bytes | None = None) -> str:
         """Compute the bootstrap recipe against the temporary repository."""
         with (
             mock.patch.object(common, "ROOT", self.root),
             mock.patch(
-                "fplinux_cli.build.bootstrap.recipe.aport_sources",
+                "fplinux_cli.alpine.sources.aport_sources",
                 return_value=[self.font_source],
             ),
         ):
-            return bootstrap_build.bootstrap_recipe_digest(
-                self.sources,
-                "demo",
-                self.target_config,
-                self.platform,
+            digest: str = BOOT.bootstrap_recipe_digest(
+                bootstrap_stage.BootRecipe(
+                    self.sources, "demo", self.target_config, self.platform
+                ),
+                panel_data,
             )
+            return digest
 
 
 @pytest.fixture
@@ -109,6 +108,7 @@ class BootstrapRecipeTests:
             "toolchain",
             "build-targets",
             "build-environment",
+            "image-verifier",
             "verified-transfer",
             "sha-validation",
             "display-name",
@@ -142,6 +142,9 @@ class BootstrapRecipeTests:
             ),
             "build-environment": lambda: bootstrap_context.write(
                 "scripts/fplinux_cli/build/environment.py", b"changed environment\n"
+            ),
+            "image-verifier": lambda: bootstrap_context.write(
+                "platforms/ums9117/build/verify.py", b"changed image verifier\n"
             ),
             "verified-transfer": lambda: bootstrap_context.write(
                 "scripts/fplinux_cli/environment/downloads.py", b"changed verified transfer\n"
@@ -234,12 +237,31 @@ class BootstrapRecipeTests:
         bootstrap_context.target_config["bootstrap"].update(
             source=source, lcd_config="bootstrap/lcd_config.h"
         )
-        baseline = bootstrap_context.digest()
-        bootstrap_context.write("targets/another/display/panel.toml", b"unselected panel\n")
-        assert baseline == bootstrap_context.digest()
+        pins = {"control_base": 0xB0, "control": [[0, 0, 0x182001]]}
+        panel_data = render_bootstrap_display(
+            bootstrap_context.target_config["display"], platform="ums9117", pins=pins
+        )
+        baseline = bootstrap_context.digest(panel_data=panel_data)
+        bootstrap_context.write("platforms/demo/panels/unselected.toml", b"unselected panel\n")
+        assert baseline == bootstrap_context.digest(panel_data=panel_data)
 
         commands[0]["data"][0] = 0x48
-        assert baseline != bootstrap_context.digest()
+        changed = render_bootstrap_display(
+            bootstrap_context.target_config["display"], platform="ums9117", pins=pins
+        )
+        assert baseline != bootstrap_context.digest(panel_data=changed)
+
+    def test_projected_board_pins_change_bootstrap_recipe(
+        self, bootstrap_context: BootstrapContext
+    ) -> None:
+        """A change in projected board wiring invalidates the bootstrap recipe."""
+        bootstrap_context.write("targets/demo/bootstrap/lcd_config.h", b"panel wrapper\n")
+        bootstrap_context.target_config["bootstrap"]["lcd_config"] = "bootstrap/lcd_config.h"
+
+        baseline = bootstrap_context.digest(panel_data=b"panel with board pin value 1")
+
+        assert baseline == bootstrap_context.digest(panel_data=b"panel with board pin value 1")
+        assert baseline != bootstrap_context.digest(panel_data=b"panel with board pin value 2")
 
     @pytest.mark.parametrize(
         "source", ["targets/demo/bootstrap", "platforms/demo/bootstrap-microsd"]
@@ -350,14 +372,16 @@ class BootstrapRecipeTests:
             pytest.raises(RuntimeError, match="stop before compilation"),
         ):
             bootstrap_stage.build_bootstrap(
-                bootstrap_context.sources,
-                "demo",
-                bootstrap_context.target_config,
-                bootstrap_context.platform,
-                work=work,
-                zimage=zimage,
-                dtb=dtb,
-                rootfs_output=root.parent,
+                BOOT,
+                bootstrap_stage.BootRecipe(
+                    bootstrap_context.sources,
+                    "demo",
+                    bootstrap_context.target_config,
+                    bootstrap_context.platform,
+                ),
+                bootstrap_stage.BootstrapInputs(
+                    work=work, zimage=zimage, dtb=dtb, rootfs_output=root.parent
+                ),
             )
         panel = work / "bootstrap/vendor/runtime/lcd_config.h"
         assert (panel.read_bytes()) == (expected)

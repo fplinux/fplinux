@@ -87,6 +87,7 @@ class FPLinuxBrightnessCliTests:
     def test_cli_rejects_invalid_level_reply(
         self, brightness: BrightnessProcesses, packet: bytes
     ) -> None:
+        """A malformed daemon reply must not be presented as a valid level."""
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
             listener.bind(str(brightness.socket_path))
             listener.listen()

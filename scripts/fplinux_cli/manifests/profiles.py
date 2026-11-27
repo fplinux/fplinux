@@ -3,25 +3,34 @@
 
 from __future__ import annotations
 
-import re
 import tomllib
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
-from fplinux_cli import common
 from fplinux_cli.common import fail
 from fplinux_cli.manifests.paths import profile_manifest_path
-from fplinux_cli.manifests.source_catalog import resolve_source
 from fplinux_cli.manifests.values import (
-    GIT_COMMIT,
     UUID,
     basename_value,
     exact_table,
     integer_value,
     nonempty_string,
     package_array,
-    relative_value,
-    sha256_value,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
+    from types import ModuleType
+
+
+@dataclass(frozen=True)
+class CardBoot:
+    """Platform-owned boot components and placement for the common system card."""
+
+    bootstrap: dict[str, str]
+    uboot: dict[str, Any]
+    layout: dict[str, int]
+    kernel_compression: str
 
 
 def _profile_linux_root(value: object, name: str) -> dict[str, Any]:
@@ -49,173 +58,24 @@ def _profile_linux_root(value: object, name: str) -> dict[str, Any]:
     }
 
 
-def _profile_bootstrap(value: object, board: object, platform: dict[str, Any]) -> dict[str, str]:
-    """Select the Linux bootstrap or the platform's resident U-Boot bootstrap."""
-    selection = exact_table(value, {"kind"}, "profile bootstrap")
-    kind = selection["kind"]
-    if kind == "linux":
-        return {"kind": "linux"}
-    if kind != "uboot-stage0":
-        fail("profile bootstrap kind must be linux or uboot-stage0")
-    bootstrap = exact_table(board, {"image", "map"}, "target microsd bootstrap")
-    source = relative_value(
-        platform["bootstrap"].get("stage0_source"), "platform bootstrap stage0_source"
-    )
-    source_path = common.ROOT / source
-    if source_path.is_symlink() or not source_path.is_dir():
-        fail(f"platform microSD bootstrap source is missing or invalid: {source_path}")
-    return {
-        "kind": kind,
-        "source": source,
-        "image": relative_value(bootstrap.get("image"), "target microsd bootstrap image"),
-        "map": relative_value(bootstrap.get("map"), "target microsd bootstrap map"),
-    }
-
-
-def _profile_uboot_lock(profile: str, relative: str) -> dict[str, str]:
-    """Load the immutable U-Boot source lock declared by the platform."""
-    path = common.ROOT / relative
-    if path.is_symlink() or not path.is_file():
-        fail(f"U-Boot source lock is missing or invalid: {path}")
-    try:
-        with path.open("rb") as stream:
-            raw = tomllib.load(stream)
-    except (OSError, tomllib.TOMLDecodeError) as error:
-        fail(f"profile {profile} U-Boot lock is invalid: {path}: {error}")
-    lock = exact_table(
-        raw,
-        {
-            "source",
-            "repository",
-            "tag",
-            "commit",
-            "license",
-        },
-        f"profile {profile} U-Boot lock",
-    )
-    normalized: dict[str, Any] = {
-        key: nonempty_string(lock.get(key), f"profile {profile} U-Boot lock {key}") for key in lock
-    }
-    source = resolve_source(common.ROOT, normalized.pop("source"))
-    normalized.update(
-        version=source.version,
-        archive_url=source.url,
-        archive_sha256=source.checksum,
-        destination=source.destination,
-        source_id=source.id,
-    )
-    if re.fullmatch(r"[0-9]{4}\.[0-9]{2}", normalized["version"]) is None:
-        fail(f"profile {profile} U-Boot version must use YYYY.MM syntax")
-    if not normalized["repository"].startswith("https://"):
-        fail(f"profile {profile} U-Boot repository must use HTTPS")
-    if not normalized["archive_url"].startswith("https://"):
-        fail(f"profile {profile} U-Boot archive_url must use HTTPS")
-    if GIT_COMMIT.fullmatch(normalized["commit"]) is None:
-        fail(f"profile {profile} U-Boot commit must be 40 lowercase hex digits")
-    sha256_value(normalized["archive_sha256"], f"profile {profile} U-Boot archive")
-    if normalized["tag"] != f"v{normalized['version']}":
-        fail(f"profile {profile} U-Boot tag must match its version")
-    return normalized
-
-
-def _profile_uboot(profile: str, value: object, platform: dict[str, Any]) -> dict[str, Any]:
-    """Select the platform U-Boot for this boot profile."""
-    selection = exact_table(value, {"kind"}, "profile uboot")
-    kind = selection["kind"]
-    if kind == "none":
-        return {"kind": "none"}
-    if kind != "full":
-        fail("profile uboot kind must be none or full")
-    base = platform.get("uboot")
-    if base is None:
-        fail(f"profile {profile} requires platform U-Boot sources")
-    for relative in [base["defconfig"], *base["patches"]]:
-        path = common.ROOT / relative
-        if path.is_symlink() or not path.is_file():
-            fail(f"U-Boot source is missing or invalid: {path}")
-    for step in base["copies"]:
-        path = common.ROOT / step["source"]
-        if path.is_symlink() or not path.is_file():
-            fail(f"U-Boot copy source is missing or invalid: {path}")
-    return {
-        "kind": kind,
-        **base,
-        "lock": _profile_uboot_lock(profile, base["source"]),
-    }
-
-
-def _profile_layout(value: object, name: str, platform_layout: dict[str, int]) -> dict[str, int]:
-    """Merge and validate one profile delta over the platform boot layout."""
-    fields = {
-        "resident_start",
-        "resident_limit",
-        "uboot_load",
-        "uboot_size",
-        "uboot_stack",
-        "fit_load",
-        "fit_size",
-        "fdt_pad",
-    }
-    layout = exact_table(value, fields, name)
-    normalized = {
-        **platform_layout,
-        **{
-            field: integer_value(
-                layout.get(field),
-                f"{name} {field}",
-                bounds=(0, 0xFFFFFFFF),
-                alignment=0x1000,
-            )
-            for field in fields
-        },
-    }
-    ram_end = normalized["ram_base"] + normalized["ram_size"]
-    kernel_end = normalized["kernel_load"] + normalized["kernel_size"]
-    fit_end = normalized["fit_load"] + normalized["fit_size"]
-    fdt_end = normalized["fdt_load"] + normalized["fdt_size"]
-    framebuffer_end = normalized["framebuffer"] + normalized["framebuffer_size"]
-    if ram_end > 0x100000000:
-        fail(f"{name} RAM range exceeds the 32-bit address space")
-    if not (
-        normalized["ram_base"]
-        <= normalized["resident_start"]
-        < normalized["uboot_stack"]
-        < normalized["resident_limit"]
-        == normalized["uboot_load"]
-    ):
-        fail(f"{name} resident stage, stack and U-Boot load are inconsistent")
-    if normalized["uboot_load"] + normalized["uboot_size"] > normalized["kernel_load"]:
-        fail(f"{name} U-Boot binary arena overlaps the kernel arena")
-    if not (
-        normalized["kernel_load"]
-        <= normalized["kernel_entry"]
-        < kernel_end
-        == normalized["fit_load"]
-    ):
-        fail(f"{name} kernel entry or FIT boundary is inconsistent")
-    if fit_end != normalized["fdt_load"]:
-        fail(f"{name} FIT arena must end at the fixed DTB address")
-    if normalized["fdt_pad"] >= normalized["fdt_size"]:
-        fail(f"{name} U-Boot FDT padding must fit inside the DTB arena")
-    if fdt_end > normalized["framebuffer"]:
-        fail(f"{name} DTB arena overlaps the framebuffer")
-    if framebuffer_end != ram_end:
-        fail(f"{name} framebuffer must end at the RAM boundary")
-    return normalized
-
-
-def _profile_fit(value: object, name: str, layout: dict[str, int] | None) -> dict[str, Any]:
+def _profile_fit(
+    value: object, name: str, layout: dict[str, int] | None, *, kernel_compression: str
+) -> dict[str, Any]:
     """Validate one native FIT image contract."""
     if not isinstance(value, dict):
         fail(f"{name} must be a table")
     kind = value.get("kind")
     if kind == "none":
         exact_table(value, {"kind"}, name)
+        if layout is not None:
+            fail(f"{name} system-card boot requires SHA-256 FIT")
         return {"kind": "none"}
     if kind != "sha256":
         fail(f"{name} kind must be none or sha256")
     if layout is None:
         fail(f"{name} SHA-256 FIT requires a boot layout")
+    if layout["fdt_pad"] >= layout["fdt_size"]:
+        fail(f"{name} FDT padding must fit inside the DTB arena")
     fit = exact_table(
         value,
         {"kind", "filename"},
@@ -224,6 +84,7 @@ def _profile_fit(value: object, name: str, layout: dict[str, int] | None) -> dic
     return {
         "kind": "sha256",
         "filename": basename_value(fit.get("filename"), f"{name} filename"),
+        "kernel_compression": kernel_compression,
         "kernel_load": layout["kernel_load"],
         "kernel_entry": layout["kernel_entry"],
         "fdt_load": layout["fdt_load"],
@@ -329,26 +190,30 @@ def _profile_storage(value: object, name: str) -> dict[str, Any]:
 
 
 def load_profile(
-    target: str, profile: str, platform: dict[str, Any], microsd: dict[str, Any]
+    profile: str,
+    platform: dict[str, Any],
+    board: dict[str, Any],
+    *,
+    manifest: ModuleType,
+    source_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Load one global boot policy and resolve its board-owned inputs."""
-    path = profile_manifest_path(target, profile)
+    """Resolve global boot policy with the platform and board inputs it needs."""
+    path = profile_manifest_path(profile, root=source_root)
     try:
         with path.open("rb") as stream:
             raw = tomllib.load(stream)
     except (OSError, tomllib.TOMLDecodeError) as error:
         fail(f"profile manifest is invalid: {path}: {error}")
-    fields = {"name", "linux", "rootfs", "bootstrap", "uboot", "fit", "runtime"}
-    if profile != "default":
+    system_card = profile == "microsd-uboot"
+    fields = {"name", "linux", "rootfs", "fit", "runtime"}
+    if system_card:
         fields.add("storage")
-    if profile == "microsd-uboot":
-        fields.add("layout")
     config = exact_table(raw, fields, f"profile {profile}")
     if config["name"] != profile:
         fail(f"profile name does not match its directory: {path}")
     linux = exact_table(config["linux"], {"root"}, f"profile {profile} linux")
     root = _profile_linux_root(linux["root"], f"profile {profile} linux root")
-    expected_root = "initramfs" if profile == "default" else "external"
+    expected_root = "external" if system_card else "initramfs"
     if root["kind"] != expected_root:
         fail(f"profile {profile} requires {expected_root} root")
     rootfs = exact_table(
@@ -363,44 +228,34 @@ def load_profile(
             "fplinux-resize2fs",
             "fplinux-soundfont",
         ]
-        if profile != "default"
+        if system_card
         else ["fplinux-soundfont-lite"]
     )
-    if profile == "microsd-uboot":
-        expected_packages = sorted(
-            [*expected_packages, "fplinux-bluealsa", "fplinux-bluez-libs", "fplinux-sbc"]
-        )
     if packages != expected_packages:
         fail(f"profile {profile} rootfs packages must match the system content policy")
+    if system_card:
+        packages = sorted(set(packages).union(platform["rootfs"].get("card_packages", ())))
     runtime = exact_table(
         config["runtime"], {"transport", "runnable"}, f"profile {profile} runtime"
     )
     if runtime != {"transport": "usb-ncm", "runnable": True}:
         fail("boot profiles require runnable usb-ncm transport")
-    bootstrap = _profile_bootstrap(config["bootstrap"], microsd.get("bootstrap"), platform)
-    uboot = _profile_uboot(profile, config["uboot"], platform)
-    layout = (
-        _profile_layout(
-            config["layout"], f"profile {profile} layout", platform["bootstrap"]["layout"]
-        )
-        if "layout" in config
+    card: CardBoot | None = (
+        manifest.resolve_card_boot(profile, board, platform, root=source_root)
+        if system_card
         else None
     )
-    storage = (
-        _profile_storage(config["storage"], f"profile {profile} storage")
-        if "storage" in config
-        else None
+    layout = card.layout if card is not None else None
+    fit = _profile_fit(
+        config["fit"],
+        f"profile {profile} fit",
+        layout,
+        kernel_compression=card.kernel_compression if card is not None else "none",
     )
-    fit = _profile_fit(config["fit"], f"profile {profile} fit", layout)
-    uboot_boot = profile == "microsd-uboot"
-    if (
-        (bootstrap["kind"] == "uboot-stage0") != uboot_boot
-        or (uboot["kind"] == "full") != uboot_boot
-        or (fit["kind"] == "sha256") != uboot_boot
-    ):
-        fail(f"profile {profile} boot components do not match its root filesystem")
+    storage = None
     image: dict[str, Any] = {"kind": "none"}
-    if storage is not None:
+    if system_card:
+        storage = _profile_storage(config["storage"], f"profile {profile} storage")
         root = {**root, "partuuid": storage["partuuid"]}
         image = {
             "kind": "ext4-root",
@@ -411,16 +266,15 @@ def load_profile(
             "size": storage["root_size"],
             "block_size": storage["block_size"],
             "inode_size": storage["inode_size"],
-        }
-        if uboot_boot:
             # Reserve group descriptors through the last 512-byte DOS sector.
-            image["online_resize_bytes"] = 1 << 41
+            "online_resize_bytes": 1 << 41,
+        }
     return {
         "name": profile,
         "linux": {"root": root},
         "rootfs": {"packages": packages, "applications": applications},
-        "bootstrap": bootstrap,
-        "uboot": uboot,
+        "bootstrap": card.bootstrap if card is not None else {"kind": "linux"},
+        "uboot": card.uboot if card is not None else {"kind": "none"},
         "fit": fit,
         "layout": layout,
         "storage": storage,

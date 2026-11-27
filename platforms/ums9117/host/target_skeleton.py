@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# ruff: noqa: INP001
 """UMS9117 template and placeholder values for ./fplinux target new."""
 
 from __future__ import annotations

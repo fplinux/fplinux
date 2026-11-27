@@ -41,6 +41,7 @@ class LinuxContext:
 
     target: str
     profile: str
+    platform: str
     source: dict[str, Any]
     inputs: tuple[LinuxInput, ...]
 
@@ -70,18 +71,20 @@ def linux_contexts(selected: frozenset[str]) -> tuple[LinuxContext, ...]:
                 source = source_lock_entry(sources, platform["linux"]["source_lock"])
                 if source["algorithm"] != "sha256":
                     fail("Linux source requires a SHA-256 pin")
-                contexts.append(LinuxContext(target, profile, source, inputs))
+                contexts.append(LinuxContext(target, profile, config["platform"], source, inputs))
     if selected - found:
         fail("not a declared Linux patch: " + ", ".join(sorted(selected - found)))
     return tuple(contexts)
 
 
 def read_base(
-    archive: Path, source_lock: dict[str, Any], paths: set[str]
+    archive: Path, source_lock: dict[str, Any], paths: set[str], *, platform: str
 ) -> dict[str, WorkspaceFile]:
     """Read affected upstream originals from the shared extracted source slot."""
     try:
-        base = linux_state.ensure_linux_base(inputs_build.CACHE, source_lock, archive=archive)
+        base = linux_state.ensure_linux_base(
+            inputs_build.CACHE, source_lock, platform=platform, archive=archive
+        )
         result = linux_state.read_originals(base, paths | {".clang-format"})
     except linux_state.LinuxStateError as error:
         fail(str(error))
@@ -249,14 +252,19 @@ def format_linux_patches(selected: frozenset[str], archives: Path) -> None:
     """Update only selected patches after every consuming context succeeds."""
     contexts = linux_contexts(selected)
     outputs: dict[str, bytes] = {}
-    for digest in sorted({context.source["checksum"] for context in contexts}):
-        matching = [context for context in contexts if context.source["checksum"] == digest]
+    slots = {(context.platform, context.source["checksum"]) for context in contexts}
+    for platform, digest in sorted(slots):
+        matching = [
+            context
+            for context in contexts
+            if context.platform == platform and context.source["checksum"] == digest
+        ]
         source = matching[0].source
         paths = {
             name for context in matching for step in context.inputs for name in step.destinations()
         }
         archive = archives / Path(source["destination"]).relative_to("downloads")
-        base = read_base(archive, source, paths)
+        base = read_base(archive, source, paths, platform=platform)
         for context in matching:
             print(f"Linux patch context: {context.target}/{context.profile}")
             for name, contents in format_context(base, context.inputs, selected).items():
@@ -272,10 +280,12 @@ def check_linux_changes(
     archive: Path,
     source_lock: dict[str, Any],
     config_diff: Path,
+    *,
+    platform: str,
 ) -> tuple[Path, ...]:
     """Check patch C/H and expose copy/append Kbuild edits in destination context."""
     paths = {name for step in inputs for name in step.destinations()}
-    base = read_base(archive, source_lock, paths)
+    base = read_base(archive, source_lock, paths, platform=platform)
     config_changes = []
     lint_patches = []
     with tempfile.TemporaryDirectory(prefix="fplinux-kernel-style-") as temporary:

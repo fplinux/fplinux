@@ -11,7 +11,6 @@ import importlib.util
 import struct
 import sys
 from functools import partial
-from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -82,8 +81,26 @@ def _raw_page(first: bytes, second: bytes, first_parity: bytes, second_parity: b
 
 def _nand(raw: bytes, module: ModuleType, tools: Path) -> PhysicalNand:
     return PhysicalNand(
-        raw, 2176, partial(module.decode_main, host_tools=tools), module.CORRECTION_BITS
+        raw,
+        2176,
+        partial(module.decode_main, tool=tools / "ums9117-nand-ecc"),
+        module.CORRECTION_BITS,
     )
+
+
+def test_decoder_executes_the_caller_selected_tool_path(
+    ecc_module: ModuleType, correction_process: Path
+) -> None:
+    tool = correction_process / "selected-corrector"
+    (correction_process / "ums9117-nand-ecc").rename(tool)
+    raw = _raw_page(b"A" * 1024, b"B" * 1024, b"1" * 21, b"2" * 21)
+    _child_response(
+        correction_process,
+        records=b"A" * 1024 + b"1" * 21,
+        corrected=b"a" * 1024,
+    )
+
+    assert ecc_module.decode_main(raw, 2176, 0, 4, tool=tool) == b"aaaa"
 
 
 def test_vbm_discovery_corrects_page_headers_without_decoding_unrelated_sectors(
@@ -173,9 +190,9 @@ def test_compact_pages_keep_erased_sectors_and_remove_native_padding(
         records=b"\xff" * 1024 + erased_parity + b"B" * 512 + bytes(512) + parity,
         corrected=b"\xff" * 1024 + b"fixed" + b"b" * 507 + bytes(512),
     )
-    assert ecc_module.decode_main(raw, 1088, 1022, 7, host_tools=correction_process) == (
-        b"\xff\xfffixed"
-    )
+    assert ecc_module.decode_main(
+        raw, 1088, 1022, 7, tool=correction_process / "ums9117-nand-ecc"
+    ) == (b"\xff\xfffixed")
 
 
 def test_compact_page_rejects_corrections_outside_the_physical_sector(
@@ -189,7 +206,7 @@ def test_compact_page_rejects_corrections_outside_the_physical_sector(
         corrected=b"A" * 512 + b"\x01" + bytes(511),
     )
     with pytest.raises(ValueError, match="codeword padding at 0x0"):
-        ecc_module.decode_main(raw, 1088, 0, 4, host_tools=correction_process)
+        ecc_module.decode_main(raw, 1088, 0, 4, tool=correction_process / "ums9117-nand-ecc")
 
 
 def test_read_inside_one_sector_excludes_a_corrupt_sector_on_the_same_page(
@@ -269,11 +286,11 @@ def test_short_native_output_cannot_be_returned_as_a_complete_projection(
 
 
 def test_windows_executable_name_returns_the_controlled_corrected_slice(
-    ecc_module: ModuleType, correction_process: Path, monkeypatch: pytest.MonkeyPatch
+    ecc_module: ModuleType, correction_process: Path
 ) -> None:
-    """Select the Windows basename while executing a controlled child on the host."""
-    (correction_process / "ums9117-nand-ecc").rename(correction_process / "ums9117-nand-ecc.exe")
-    monkeypatch.setattr(ecc_module, "os", SimpleNamespace(name="nt"))
+    """Run the delivered Windows-named executable path at the process boundary."""
+    tool = correction_process / "ums9117-nand-ecc.exe"
+    (correction_process / "ums9117-nand-ecc").rename(tool)
     raw = _raw_page(b"A" * 1024, b"B" * 1024, b"1" * 21, b"2" * 21)
     _child_response(
         correction_process,
@@ -281,4 +298,7 @@ def test_windows_executable_name_returns_the_controlled_corrected_slice(
         corrected=b"b" * 100 + b"selected" + b"b" * 916,
     )
 
-    assert _nand(raw, ecc_module, correction_process).main_bytes(1124, 8) == b"selected"
+    decoder = partial(ecc_module.decode_main, tool=tool)
+    assert PhysicalNand(raw, 2176, decoder, ecc_module.CORRECTION_BITS).main_bytes(1124, 8) == (
+        b"selected"
+    )

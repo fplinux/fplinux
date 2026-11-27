@@ -11,7 +11,9 @@ from unittest import mock
 
 import pytest
 from fplinux_cli.runtime import bundle as bundle_runtime
+from fplinux_cli.runtime.phone_data import _phone_data_tools
 
+from tests import ROOT
 from tests.fixtures.runtime_manifest import runtime_manifest
 
 RUNNER = bundle_runtime
@@ -114,11 +116,8 @@ def test_admits_parallel_nand_runtime(
         pytest.param(
             {"oob_bytes": 128}, "raw_page_bytes must equal page_main_bytes", id="page-total"
         ),
-        pytest.param(
-            {"page_main_bytes": 960, "oob_bytes": 128},
-            "page_main_bytes disagrees with its ums9117-bch12 format",
-            id="ecc-layout",
-        ),
+        pytest.param({"ecc_format": []}, "ecc_format must be a non-empty string", id="ecc-type"),
+        pytest.param({"ecc_format": ""}, "ecc_format must be a non-empty string", id="ecc-empty"),
     ],
 )
 def test_rejects_inconsistent_runtime_nand_declaration(
@@ -132,6 +131,76 @@ def test_rejects_inconsistent_runtime_nand_declaration(
 
     with pytest.raises(SystemExit, match=message):
         load_manifest(runtime_manifest_path, manifest)
+
+
+@pytest.mark.parametrize(
+    ("changed_fields", "message"),
+    [
+        (
+            {"page_main_bytes": 960, "oob_bytes": 128},
+            "page_main_bytes disagrees with its ums9117-bch12 format",
+        ),
+        ({"ecc_format": "other"}, "ECC requires ums9117-bch12"),
+        (
+            {"raw_page_bytes": 2112, "page_main_bytes": 2048, "oob_bytes": 64},
+            "1088- or 2176-byte UMS9117 pages",
+        ),
+    ],
+)
+def test_selected_adapter_rejects_unsupported_nand_ecc(
+    runtime_manifest_path: Path,
+    parallel_nand: dict[str, Any],
+    changed_fields: dict[str, object],
+    message: str,
+) -> None:
+    manifest = runtime_manifest()
+    manifest["nand"] = {**parallel_nand, **changed_fields}
+    runtime = load_manifest(runtime_manifest_path, manifest)
+
+    with pytest.raises(SystemExit, match=message):
+        RUNNER.validate_admitted_adapter(ROOT, runtime)
+
+
+@pytest.mark.parametrize("missing", ["module", "tool"])
+def test_runtime_rejects_nand_preparation_without_its_selected_corrector(
+    runtime_manifest_path: Path, parallel_nand: dict[str, Any], missing: str
+) -> None:
+    manifest = runtime_manifest()
+    manifest["nand"] = parallel_nand
+    module = "platforms/ums9117/host/nand_ecc.py"
+    manifest["device_data"] = {
+        "parser": None,
+        "originals_parser": None,
+        "ecc_module": module if missing != "module" else None,
+        "groups": {"audio": [{"source": "audio.bin", "destination": "audio.bin"}]},
+        "required_groups": ["audio"],
+        "audio_policy": {
+            "speaker_vibration": False,
+            "speaker_from_headphones": False,
+            "headfree_headphones_only": False,
+        },
+        "preparation_recipe": "b" * 64,
+        "fitted": False,
+    }
+    manifest["sha256"][module] = "c" * 64
+    if missing != "tool":
+        manifest["host_tools"]["nand_ecc"] = "host/corrector"
+        manifest["sha256"]["host/corrector"] = "d" * 64
+
+    with pytest.raises(SystemExit, match="requires its declared ECC module and host tool"):
+        load_manifest(runtime_manifest_path, manifest)
+
+
+def test_runtime_preparation_uses_the_declared_corrector_path(tmp_path: Path) -> None:
+    admitted = RUNNER.ValidatedBundle(
+        root=tmp_path,
+        runtime={"host_tools": {"nand_ecc": "host/selected-corrector.exe"}, "emmc": None},
+        generation="a" * 64,
+        device_identity="b" * 64,
+        windows=None,
+    )
+
+    assert _phone_data_tools(admitted).nand_ecc == tmp_path / "host/selected-corrector.exe"
 
 
 def test_rejects_runtime_parallel_reader_without_its_full_layout(
@@ -157,6 +226,7 @@ def emmc_manifest() -> dict[str, Any]:
         "compatible": "sprd,sc9820e",
         "display_name": "Unisoc SC9820E",
     }
+    manifest["adapter_dependencies"] = ["scripts/fplinux_cli/fdt.py"]
     manifest["emmc"] = {
         "raw_device": "/dev/mmcblk1",
         "files": [
@@ -179,6 +249,7 @@ def emmc_manifest() -> dict[str, Any]:
             "headfree_headphones_only": False,
         },
         "preparation_recipe": "b" * 64,
+        "fitted": False,
     }
     for relative in (
         "platforms/sc9820e/host/adapter.py",
@@ -260,16 +331,20 @@ def test_emmc_manifest_uses_the_shared_original_location_admission(
     runtime_manifest_path: Path, emmc_manifest: dict[str, Any]
 ) -> None:
     emmc_manifest["emmc"]["files"][0]["locations"] = [["system", "/etc/../private"]]
+    runtime = load_manifest(runtime_manifest_path, emmc_manifest)
     with pytest.raises(SystemExit, match="unsafe source location"):
-        load_manifest(runtime_manifest_path, emmc_manifest)
+        RUNNER.validate_admitted_adapter(ROOT, runtime)
 
 
 def test_emmc_manifest_rejects_a_reader_for_another_platform(
     runtime_manifest_path: Path, emmc_manifest: dict[str, Any]
 ) -> None:
     emmc_manifest["identity"]["platform"]["name"] = "ums9117"
+    emmc_manifest["device_data"] = None
+    emmc_manifest["adapter_dependencies"] = []
+    runtime = load_manifest(runtime_manifest_path, emmc_manifest)
     with pytest.raises(SystemExit, match="does not support the runtime eMMC reader"):
-        load_manifest(runtime_manifest_path, emmc_manifest)
+        RUNNER.validate_admitted_adapter(ROOT, runtime)
 
 
 class RuntimeManifestTests:

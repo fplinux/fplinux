@@ -6,16 +6,14 @@
 #endif
 
 #include "ums9117-sdio-slot.h"
+#include "ums9117-sd-slot.h"
+#include "fplinux-sc2720-sd.h"
 
 #define UMS9117_SDIO_SLOT_GATE_MASK 0x00000080U
 #define UMS9117_SDIO_SLOT_RESET_MASK 0x00000800U
 #define UMS9117_SDIO_SLOT_SELECTOR_MASK 0x00000007U
 #define UMS9117_SDIO_SLOT_SELECTOR_SOURCE 0x00000004U
 #define UMS9117_SDIO_SLOT_PIN_ADMISSIBLE_MASK 0x00000030U
-#define UMS9117_SDIO_SLOT_PD_MASK 0x0001U
-#define UMS9117_SDIO_SLOT_CORE_VOLTAGE 0x0050U
-#define UMS9117_SDIO_SLOT_IO_VOLTAGE 0x006fU
-#define UMS9117_SDIO_SLOT_RAIL_DELAY_MS 300U
 #define UMS9117_SDIO_EIC_CARD_DETECT_BIT 0x00000001U
 /* Settling interval used for the polled EIC input. */
 #define UMS9117_SDIO_EIC_CARD_DETECT_SETTLE_MS 3U
@@ -28,8 +26,8 @@ struct ums9117_sdio_slot_pin {
 
 static const struct ums9117_sdio_resource
 	ums9117_sdio_slot_controller_resources[UMS9117_SDIO_REG_COUNT] = {
-		[UMS9117_SDIO_REG_BLOCK_COUNT] = { "block-count", 0x20300000U,
-						   4U },
+		[UMS9117_SDIO_REG_BLOCK_COUNT] = { "block-count",
+						   UMS9117_SD_HOST_PHYS, 4U },
 		[UMS9117_SDIO_REG_BLOCK_SIZE] = { "block-size", 0x20300004U,
 						  4U },
 		[UMS9117_SDIO_REG_ARGUMENT] = { "argument", 0x20300008U, 4U },
@@ -80,53 +78,99 @@ static const struct ums9117_sdio_resource
 		[UMS9117_SDIO_SLOT_REG_RESET_CLEAR] = { "ap-reset-clear",
 							0x20e02004U, 4U },
 		[UMS9117_SDIO_SLOT_REG_CLOCK_SELECTOR] = { "ap-clock-selector",
-							   0x2150006cU, 4U },
+							   UMS9117_SD_CLOCK_PHYS,
+							   4U },
 		[UMS9117_SDIO_SLOT_REG_PWR_PAD_CTL] = { "pwr-pad-ctl",
 							0x402a0000U, 4U },
-		[UMS9117_SDIO_SLOT_REG_CMD_MUX] = { "cmd-mux", 0x402a0128U,
+		[UMS9117_SDIO_SLOT_REG_CMD_MUX] = { "cmd-mux",
+						    UMS9117_SD_MUX_PHYS +
+							    UMS9117_SD_CMD_OFFSET,
 						    4U },
-		[UMS9117_SDIO_SLOT_REG_CMD_PAD] = { "cmd-pad", 0x402a0528U,
+		[UMS9117_SDIO_SLOT_REG_CMD_PAD] = { "cmd-pad",
+						    UMS9117_SD_PAD_PHYS +
+							    UMS9117_SD_CMD_OFFSET,
 						    4U },
-		[UMS9117_SDIO_SLOT_REG_D0_MUX] = { "d0-mux", 0x402a012cU, 4U },
-		[UMS9117_SDIO_SLOT_REG_D0_PAD] = { "d0-pad", 0x402a052cU, 4U },
-		[UMS9117_SDIO_SLOT_REG_CLK_MUX] = { "clk-mux", 0x402a0134U,
+		[UMS9117_SDIO_SLOT_REG_D0_MUX] = { "d0-mux",
+						   UMS9117_SD_MUX_PHYS +
+							   UMS9117_SD_D0_OFFSET,
+						   4U },
+		[UMS9117_SDIO_SLOT_REG_D0_PAD] = { "d0-pad",
+						   UMS9117_SD_PAD_PHYS +
+							   UMS9117_SD_D0_OFFSET,
+						   4U },
+		[UMS9117_SDIO_SLOT_REG_CLK_MUX] = { "clk-mux",
+						    UMS9117_SD_MUX_PHYS +
+							    UMS9117_SD_CLK_OFFSET,
 						    4U },
-		[UMS9117_SDIO_SLOT_REG_CLK_PAD] = { "clk-pad", 0x402a0534U,
+		[UMS9117_SDIO_SLOT_REG_CLK_PAD] = { "clk-pad",
+						    UMS9117_SD_PAD_PHYS +
+							    UMS9117_SD_CLK_OFFSET,
 						    4U },
-		[UMS9117_SDIO_SLOT_REG_D3_MUX] = { "d3-mux", 0x402a0120U, 4U },
-		[UMS9117_SDIO_SLOT_REG_D3_PAD] = { "d3-pad", 0x402a0520U, 4U },
-		[UMS9117_SDIO_SLOT_REG_D2_MUX] = { "d2-mux", 0x402a0124U, 4U },
-		[UMS9117_SDIO_SLOT_REG_D2_PAD] = { "d2-pad", 0x402a0524U, 4U },
-		[UMS9117_SDIO_SLOT_REG_D1_MUX] = { "d1-mux", 0x402a0130U, 4U },
-		[UMS9117_SDIO_SLOT_REG_D1_PAD] = { "d1-pad", 0x402a0530U, 4U },
+		[UMS9117_SDIO_SLOT_REG_D3_MUX] = { "d3-mux",
+						   UMS9117_SD_MUX_PHYS +
+							   UMS9117_SD_D3_OFFSET,
+						   4U },
+		[UMS9117_SDIO_SLOT_REG_D3_PAD] = { "d3-pad",
+						   UMS9117_SD_PAD_PHYS +
+							   UMS9117_SD_D3_OFFSET,
+						   4U },
+		[UMS9117_SDIO_SLOT_REG_D2_MUX] = { "d2-mux",
+						   UMS9117_SD_MUX_PHYS +
+							   UMS9117_SD_D2_OFFSET,
+						   4U },
+		[UMS9117_SDIO_SLOT_REG_D2_PAD] = { "d2-pad",
+						   UMS9117_SD_PAD_PHYS +
+							   UMS9117_SD_D2_OFFSET,
+						   4U },
+		[UMS9117_SDIO_SLOT_REG_D1_MUX] = { "d1-mux",
+						   UMS9117_SD_MUX_PHYS +
+							   UMS9117_SD_D1_OFFSET,
+						   4U },
+		[UMS9117_SDIO_SLOT_REG_D1_PAD] = { "d1-pad",
+						   UMS9117_SD_PAD_PHYS +
+							   UMS9117_SD_D1_OFFSET,
+						   4U },
 		[UMS9117_SDIO_SLOT_REG_CARD_DETECT_DATA] = { "card-detect-data",
-							     0x402c0000U, 4U },
+							     UMS9117_SD_EIC_PHYS,
+							     4U },
 		[UMS9117_SDIO_SLOT_REG_CARD_DETECT_MASK] = { "card-detect-mask",
-							     0x402c0004U, 4U },
+							     UMS9117_SD_EIC_PHYS +
+								     4U,
+							     4U },
 	};
 
 static const struct ums9117_sdio_slot_pin
 	ums9117_sdio_slot_pins[UMS9117_SDIO_SLOT_PIN_COUNT] = {
-		{ UMS9117_SDIO_SLOT_REG_CMD_MUX, 0x00000000U, true },
-		{ UMS9117_SDIO_SLOT_REG_CMD_PAD, 0x00182084U, false },
-		{ UMS9117_SDIO_SLOT_REG_D0_MUX, 0x00000000U, true },
-		{ UMS9117_SDIO_SLOT_REG_D0_PAD, 0x00182084U, false },
-		{ UMS9117_SDIO_SLOT_REG_CLK_MUX, 0x00000000U, true },
-		{ UMS9117_SDIO_SLOT_REG_CLK_PAD, 0x00302001U, false },
-		{ UMS9117_SDIO_SLOT_REG_D3_MUX, 0x00000000U, true },
-		{ UMS9117_SDIO_SLOT_REG_D3_PAD, 0x00182084U, false },
-		{ UMS9117_SDIO_SLOT_REG_D2_MUX, 0x00000000U, true },
-		{ UMS9117_SDIO_SLOT_REG_D2_PAD, 0x00182084U, false },
-		{ UMS9117_SDIO_SLOT_REG_D1_MUX, 0x00000000U, true },
-		{ UMS9117_SDIO_SLOT_REG_D1_PAD, 0x00182084U, false },
+		{ UMS9117_SDIO_SLOT_REG_CMD_MUX, UMS9117_SD_MUX_VALUE, true },
+		{ UMS9117_SDIO_SLOT_REG_CMD_PAD, UMS9117_SD_DATA_PAD_VALUE,
+		  false },
+		{ UMS9117_SDIO_SLOT_REG_D0_MUX, UMS9117_SD_MUX_VALUE, true },
+		{ UMS9117_SDIO_SLOT_REG_D0_PAD, UMS9117_SD_DATA_PAD_VALUE,
+		  false },
+		{ UMS9117_SDIO_SLOT_REG_CLK_MUX, UMS9117_SD_MUX_VALUE, true },
+		{ UMS9117_SDIO_SLOT_REG_CLK_PAD, UMS9117_SD_CLK_PAD_VALUE,
+		  false },
+		{ UMS9117_SDIO_SLOT_REG_D3_MUX, UMS9117_SD_MUX_VALUE, true },
+		{ UMS9117_SDIO_SLOT_REG_D3_PAD, UMS9117_SD_DATA_PAD_VALUE,
+		  false },
+		{ UMS9117_SDIO_SLOT_REG_D2_MUX, UMS9117_SD_MUX_VALUE, true },
+		{ UMS9117_SDIO_SLOT_REG_D2_PAD, UMS9117_SD_DATA_PAD_VALUE,
+		  false },
+		{ UMS9117_SDIO_SLOT_REG_D1_MUX, UMS9117_SD_MUX_VALUE, true },
+		{ UMS9117_SDIO_SLOT_REG_D1_PAD, UMS9117_SD_DATA_PAD_VALUE,
+		  false },
 	};
 
 static const u32
 	ums9117_sdio_slot_analog_addresses[UMS9117_SDIO_SLOT_ANALOG_COUNT] = {
-		[UMS9117_SDIO_SLOT_ANALOG_CORE_PD] = 0x40608d00U,
-		[UMS9117_SDIO_SLOT_ANALOG_CORE_VOLT] = 0x40608d04U,
-		[UMS9117_SDIO_SLOT_ANALOG_IO_PD] = 0x40608d0cU,
-		[UMS9117_SDIO_SLOT_ANALOG_IO_VOLT] = 0x40608d10U,
+		[UMS9117_SDIO_SLOT_ANALOG_CORE_PD] =
+			0x40608000U + SC2720_LDO_SDCORE_PD,
+		[UMS9117_SDIO_SLOT_ANALOG_CORE_VOLT] =
+			0x40608000U + SC2720_LDO_SDCORE_VOL,
+		[UMS9117_SDIO_SLOT_ANALOG_IO_PD] =
+			0x40608000U + SC2720_LDO_SDIO_PD,
+		[UMS9117_SDIO_SLOT_ANALOG_IO_VOLT] =
+			0x40608000U + SC2720_LDO_SDIO_VOL,
 	};
 
 static const struct ums9117_sdio_resource ums9117_sdio_slot_adi = {
@@ -139,10 +183,10 @@ static const struct ums9117_sdio_resource ums9117_sdio_slot_analog = {
 
 static const u32
 	ums9117_sdio_slot_analog_offsets[UMS9117_SDIO_SLOT_ANALOG_COUNT] = {
-		[UMS9117_SDIO_SLOT_ANALOG_CORE_PD] = 0x0d00U,
-		[UMS9117_SDIO_SLOT_ANALOG_CORE_VOLT] = 0x0d04U,
-		[UMS9117_SDIO_SLOT_ANALOG_IO_PD] = 0x0d0cU,
-		[UMS9117_SDIO_SLOT_ANALOG_IO_VOLT] = 0x0d10U,
+		[UMS9117_SDIO_SLOT_ANALOG_CORE_PD] = SC2720_LDO_SDCORE_PD,
+		[UMS9117_SDIO_SLOT_ANALOG_CORE_VOLT] = SC2720_LDO_SDCORE_VOL,
+		[UMS9117_SDIO_SLOT_ANALOG_IO_PD] = SC2720_LDO_SDIO_PD,
+		[UMS9117_SDIO_SLOT_ANALOG_IO_VOLT] = SC2720_LDO_SDIO_VOL,
 	};
 
 const struct ums9117_sdio_resource *
@@ -219,8 +263,8 @@ static int ums9117_sdio_slot_set_rails(const struct ums9117_sdio_slot_io *io,
 		ret = io->adi_read(io->context, order[index], &current);
 		if (ret)
 			break;
-		target = enable ? current & ~UMS9117_SDIO_SLOT_PD_MASK :
-				  current | UMS9117_SDIO_SLOT_PD_MASK;
+		target = enable ? current & ~SC2720_LDO_PD_MASK :
+				  current | SC2720_LDO_PD_MASK;
 		if (target == current)
 			continue;
 		ret = io->adi_write(io->context, order[index], target);
@@ -234,8 +278,7 @@ static int ums9117_sdio_slot_set_rails(const struct ums9117_sdio_slot_io *io,
 	if (!ret) {
 		state->rails_on = enable;
 		if (changed)
-			io->sleep_ms(io->context,
-				     UMS9117_SDIO_SLOT_RAIL_DELAY_MS);
+			io->sleep_ms(io->context, SC2720_SD_RAIL_DELAY_MS);
 	}
 	return ret;
 }
@@ -273,9 +316,9 @@ ums9117_sdio_slot_restore_rails(const struct ums9117_sdio_slot_io *io,
 				first_error = ret;
 			continue;
 		}
-		target = (current & ~UMS9117_SDIO_SLOT_PD_MASK) |
+		target = (current & ~SC2720_LDO_PD_MASK) |
 			 (state->analog_snapshot[order[index]] &
-			  UMS9117_SDIO_SLOT_PD_MASK);
+			  SC2720_LDO_PD_MASK);
 		if (target == current)
 			continue;
 		ret = io->adi_write(io->context, order[index], target);
@@ -366,9 +409,9 @@ int ums9117_sdio_slot_snapshot(const struct ums9117_sdio_slot_io *io,
 	if (ret)
 		return ret;
 	if (state->analog_snapshot[UMS9117_SDIO_SLOT_ANALOG_CORE_VOLT] !=
-		    UMS9117_SDIO_SLOT_CORE_VOLTAGE ||
+		    SC2720_LDO_SDCORE_3000MV ||
 	    state->analog_snapshot[UMS9117_SDIO_SLOT_ANALOG_IO_VOLT] !=
-		    UMS9117_SDIO_SLOT_IO_VOLTAGE)
+		    SC2720_LDO_SDIO_3000MV)
 		return -ERANGE;
 	state->snapshots_valid = true;
 	return 0;

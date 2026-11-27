@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from fplinux_cli.common import ROOT, load_toml, read_json_object
 from fplinux_cli.manifests.paths import discover_platforms
 from fplinux_cli.manifests.source_catalog import resolve_source_record
-from fplinux_cli.manifests.values import nonempty_string, sha256_value
+from fplinux_cli.manifests.values import TARGET_NAME, nonempty_string, sha256_value
 
 from .model import InventoryEntry
 from .paths import SOURCE_SHA256, WORKSPACE_NAMESPACES, tree_size
@@ -61,28 +61,29 @@ def host_tool_entries(cache: Path) -> list[InventoryEntry]:
         logical, allocated = tree_size(path) if disposable else (None, None)
         entries.append(
             InventoryEntry(
-                f"host-tools/{path.name}",
+                path.relative_to(cache),
                 "candidate" if disposable else "protected",
                 reason,
                 logical,
                 allocated,
+                owner_root=root.relative_to(cache) if disposable else None,
             )
         )
     return entries
 
 
-def _current_linux_sources() -> frozenset[str] | None:
+def _current_linux_sources() -> frozenset[tuple[str, str]] | None:
     """Read pinned Linux archives without requiring unrelated firmware or build inputs."""
     try:
         sources = load_toml(ROOT / "sources.lock.toml")
-        current: set[str] = set()
+        current: set[tuple[str, str]] = set()
         for platform in discover_platforms():
             config = load_toml(ROOT / "platforms" / platform / "platform.toml")
             source_lock = nonempty_string(
                 config["linux"]["source_lock"], f"platform {platform} Linux source lock"
             )
             source = resolve_source_record(source_lock, sources[source_lock])
-            current.add(sha256_value(source.checksum, source_lock))
+            current.add((platform, sha256_value(source.checksum, source_lock)))
     except KeyError, OSError, TypeError, ValueError, SystemExit:
         return None
     return frozenset(current)
@@ -100,7 +101,7 @@ def _linux_source_marker_matches(path: Path) -> bool:
 
 
 def linux_cache_entries(cache: Path) -> list[InventoryEntry]:
-    """Retain current shared Linux sources and remove managed retired or staging slots."""
+    """Retain current platform Linux sources and retire managed old or staging slots."""
     linux = cache / "linux"
     if not linux.is_dir() or linux.is_symlink():
         return []
@@ -110,37 +111,64 @@ def linux_cache_entries(cache: Path) -> list[InventoryEntry]:
         root = linux / namespace
         if not root.is_dir() or root.is_symlink():
             continue
-        for path in sorted(root.iterdir(), key=lambda item: item.name):
-            identity = f"linux/{namespace}/{path.name}"
-            disposable = False
+        for platform in sorted(root.iterdir(), key=lambda item: item.name):
             if (
-                path.is_symlink()
-                or not path.is_dir()
-                or SOURCE_SHA256.fullmatch(path.name) is None
-                or (namespace != "staging" and not _linux_source_marker_matches(path))
+                platform.is_symlink()
+                or not platform.is_dir()
+                or TARGET_NAME.fullmatch(platform.name) is None
+                or SOURCE_SHA256.fullmatch(platform.name) is not None
             ):
-                reason = "not a managed Linux source cache directory"
-            elif namespace == "staging":
-                reason = "disposable prepared Linux staging slot"
-                disposable = True
-            elif current is None:
-                reason = "current Linux source declarations are unavailable"
-            elif path.name in current:
-                reason = "current shared Linux source archive"
-            else:
-                reason = "retired shared Linux source archive"
-                disposable = True
-            logical, allocated = tree_size(path) if disposable else (None, None)
-            entries.append(
-                InventoryEntry(
-                    identity,
-                    "candidate" if disposable else "protected",
-                    reason,
-                    logical,
-                    allocated,
+                entries.append(
+                    InventoryEntry(
+                        platform.relative_to(cache),
+                        "protected",
+                        "not a managed Linux platform directory",
+                        None,
+                        None,
+                    )
                 )
+                continue
+            entries.extend(
+                _linux_slot_entry(cache, namespace, platform.name, path, current)
+                for path in sorted(platform.iterdir(), key=lambda item: item.name)
             )
     return entries
+
+
+def _linux_slot_entry(
+    cache: Path,
+    namespace: str,
+    platform: str,
+    path: Path,
+    current: frozenset[tuple[str, str]] | None,
+) -> InventoryEntry:
+    disposable = False
+    if (
+        path.is_symlink()
+        or not path.is_dir()
+        or SOURCE_SHA256.fullmatch(path.name) is None
+        or (namespace != "staging" and not _linux_source_marker_matches(path))
+    ):
+        reason = "not a managed Linux source cache directory"
+    elif namespace == "staging":
+        reason = "disposable prepared Linux staging slot"
+        disposable = True
+    elif current is None:
+        reason = "current Linux source declarations are unavailable"
+    elif (platform, path.name) in current:
+        reason = "current platform Linux source archive"
+    else:
+        reason = "retired platform Linux source archive"
+        disposable = True
+    logical, allocated = tree_size(path) if disposable else (None, None)
+    return InventoryEntry(
+        path.relative_to(cache),
+        "candidate" if disposable else "protected",
+        reason,
+        logical,
+        allocated,
+        owner_root=path.parent.relative_to(cache) if disposable else None,
+    )
 
 
 def workspace_entries(cache: Path) -> list[InventoryEntry]:
@@ -154,7 +182,7 @@ def workspace_entries(cache: Path) -> list[InventoryEntry]:
             if not path.is_dir() or path.is_symlink():
                 entries.append(
                     InventoryEntry(
-                        f"{namespace}/{path.name}",
+                        path.relative_to(cache),
                         "protected",
                         "not a disposable workspace directory",
                         None,
@@ -165,11 +193,12 @@ def workspace_entries(cache: Path) -> list[InventoryEntry]:
             logical, allocated = tree_size(path)
             entries.append(
                 InventoryEntry(
-                    f"{namespace}/{path.name}",
+                    path.relative_to(cache),
                     "candidate",
                     "disposable staged workspace",
                     logical,
                     allocated,
+                    owner_root=root.relative_to(cache),
                 )
             )
     return entries

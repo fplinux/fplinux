@@ -3,18 +3,21 @@
 
 from __future__ import annotations
 
+import tomllib
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 import pytest
 from fplinux_cli import common
+from fplinux_cli.artifacts.release_identity import ReleaseContext
 from fplinux_cli.build.inputs import selected_build_sources
 from fplinux_cli.build.runtime import runtime_source_files
 from fplinux_cli.device_data.inputs import capture_snapshot_device_data
 from fplinux_cli.manifests.assets import load_asset_sources
+from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
 from fplinux_cli.workspace import build_inputs, staging
-from fplinux_cli.workspace.capture import snapshot_from_inventory
+from fplinux_cli.workspace.capture import workspace_snapshot
 
 from tests import ROOT
 from tests.small.device_data.firmware_fixtures import (
@@ -28,7 +31,7 @@ from tests.small.workspace.workspace_fixtures import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Iterator
     from pathlib import Path
 
     from fplinux_cli.workspace.capture import WorkspaceSnapshot
@@ -128,17 +131,61 @@ def declaration_checkout(tmp_path: Path) -> Iterator[SourceDeclarationCheckout]:
     for relative in (
         "platforms/demo/kernel/defconfig",
         "platforms/demo/kernel/release.config",
+        "platforms/demo/build/boot.py",
+        "platforms/demo/build/manifest.py",
         "profiles/default/profile.toml",
         "alpine/ramroot-init.sh",
         *selected_build_sources(target_config),
     ):
         write(relative)
+    adapter = "platforms/demo/host/adapter.py"
+    write(
+        adapter,
+        "def runtime_dependencies(groups, *, fitted):\n"
+        "    return {'runtime': (), 'preparation': ()}\n",
+    )
     for source in runtime_source_files("phone-a", target_config, root=root).values():
-        write(source.relative_to(root).as_posix())
+        if source.relative_to(root).as_posix() != adapter:
+            write(source.relative_to(root).as_posix())
 
     def load_target(target: str, *_args: object, **_kwargs: object) -> dict[str, Any]:
         bootstrap = {**target_config["bootstrap"], "source": f"targets/{target}/bootstrap"}
         return {**target_config, "bootstrap": bootstrap}
+
+    producers = {
+        name: load_platform_module(platform_module_path(ROOT, name, "boot"))
+        for name in ("ums9117", "sc9820e")
+    }
+
+    def boot_sources(
+        target: str, config: dict[str, Any], platform: dict[str, Any]
+    ) -> tuple[str, ...]:
+        paths = [config["bootstrap"]["source"]]
+        if platform["bootstrap"]["backend"] == "sc9820e":
+            paths.extend(("platforms/demo/bootstrap", f"targets/{target}/loader"))
+        else:
+            paths.append("platforms/demo/loader/assets.lock.toml")
+            paths.extend(
+                f"platforms/demo/loader/{patch}"
+                for asset in config.get("loader_assets", ())
+                for patch in asset.get("patches", ())
+            )
+        return tuple(paths)
+
+    def boot_declarations(
+        sources: dict[str, Any],
+        target: dict[str, Any],
+        platform: dict[str, Any],
+        assets: dict[str, Any] | None,
+        profile: str | None,
+    ) -> tuple[set[str], list[dict[str, Any]]]:
+        producer = producers[platform["bootstrap"]["backend"]]
+        result: tuple[set[str], list[dict[str, Any]]] = producer.source_declarations(
+            sources, target, platform, assets, profile
+        )
+        return result
+
+    boot = mock.Mock(source_paths=boot_sources, source_declarations=boot_declarations)
 
     # Build implementation content is irrelevant to these controlled source-input cases.
     # Peer Linux discovery and package selection are separate component boundaries.
@@ -151,6 +198,7 @@ def declaration_checkout(tmp_path: Path) -> Iterator[SourceDeclarationCheckout]:
         ),
         mock.patch.object(build_inputs, "load_target", side_effect=load_target),
         mock.patch.object(build_inputs, "load_platform", return_value=platform_config),
+        mock.patch.object(build_inputs, "load_boot_producer", return_value=boot),
         mock.patch.object(build_inputs, "discover_linux_targets", return_value=()),
     ):
         yield checkout
@@ -205,7 +253,7 @@ def sc_declaration_checkout(
     return declaration_checkout
 
 
-def test_sc_snapshot_stages_loader_sources_without_unrelated_cache_bytes(
+def test_supplied_sc_sources_stage_without_unrelated_cache_bytes(
     sc_declaration_checkout: SourceDeclarationCheckout,
 ) -> None:
     """A RAM build captures its entry and loader source while excluding unrelated local bytes."""
@@ -246,7 +294,7 @@ def test_sc_snapshot_stages_loader_sources_without_unrelated_cache_bytes(
 @pytest.mark.parametrize(
     "include_device_data", [True, False], ids=["ordinary", "without-device-data"]
 )
-def test_sc_source_change_misses_while_staging_keeps_captured_bytes(
+def test_supplied_sc_source_change_misses_and_staging_keeps_captured_bytes(
     sc_declaration_checkout: SourceDeclarationCheckout,
     relative: str,
     original: bytes,
@@ -263,6 +311,110 @@ def test_sc_source_change_misses_while_staging_keeps_captured_bytes(
 
     assert after.recipe != before.recipe
     assert (previous_workspace / relative).read_bytes() == original
+
+
+def test_qin_entry_change_misses_and_preserves_captured_workspace(tmp_path: Path) -> None:
+    """Capture a real Qin checkout, then exercise its producer in an isolated source view."""
+    target = "xiaomi-qin-1s-plus"
+    cache = tmp_path / "data"
+    original = build_inputs.target_workspace_snapshot(
+        target, include_device_data=False, selected_data_root=cache
+    )
+    checkout = staging.stage_workspace_snapshot(original, selected_data_root=cache)
+    with workspace_root(checkout), mock.patch.object(common, "ROOT", checkout):
+        before = build_inputs.target_workspace_snapshot(
+            target,
+            include_device_data=False,
+            release_context=original.release_context,
+            selected_data_root=cache,
+        )
+        entry = checkout / "platforms/sc9820e/bootstrap/entry.s.in"
+        captured = entry.read_bytes()
+        (checkout / "unrelated-input.txt").write_bytes(b"unrelated\n")
+        unchanged = build_inputs.target_workspace_snapshot(
+            target,
+            include_device_data=False,
+            release_context=original.release_context,
+            selected_data_root=cache,
+        )
+        entry.write_bytes(captured + b"\n/* changed entry */\n")
+        changed = build_inputs.target_workspace_snapshot(
+            target,
+            include_device_data=False,
+            release_context=original.release_context,
+            selected_data_root=cache,
+        )
+        staged = staging.stage_workspace_snapshot(
+            before, selected_data_root=tmp_path / "staged-data"
+        )
+
+    assert unchanged.recipe == before.recipe
+    assert changed.recipe != before.recipe
+    assert (staged / "platforms/sc9820e/bootstrap/entry.s.in").read_bytes() == captured
+
+
+@pytest.mark.parametrize("source_id", ["python_ext4", "python_cachetools", "python_crcmod"])
+@pytest.mark.parametrize(
+    ("target", "profile", "selected"),
+    [
+        pytest.param("xiaomi-qin-1s-plus", None, True, id="qin-ram"),
+        pytest.param("xiaomi-qin-1s-plus", "microsd-uboot", False, id="qin-card"),
+        pytest.param("nokia-ta1618", None, False, id="nokia-ram"),
+    ],
+)
+def test_phone_reader_pins_affect_only_the_consuming_build(
+    tmp_path: Path, target: str, profile: str | None, *, selected: bool, source_id: str
+) -> None:
+    """The RAM eMMC bundle tracks reader originals, while unrelated builds keep their hit."""
+    release = ReleaseContext("012345abcdef", "1.0.0", None, "012345abcdef" + "0" * 52)
+    cache = tmp_path / "data"
+    original = build_inputs.target_workspace_snapshot(
+        target,
+        profile,
+        include_device_data=False,
+        selected_data_root=cache,
+        release_context=release,
+    )
+    checkout = staging.stage_workspace_snapshot(original, selected_data_root=cache)
+    with workspace_root(checkout), mock.patch.object(common, "ROOT", checkout):
+
+        def snapshot() -> WorkspaceSnapshot:
+            return build_inputs.target_workspace_snapshot(
+                target,
+                profile,
+                include_device_data=False,
+                release_context=release,
+                selected_data_root=cache,
+            )
+
+        baseline = snapshot()
+        lock = checkout / "sources.lock.toml"
+        contents = lock.read_text(encoding="utf-8")
+        records = tomllib.loads(contents)
+        unrelated_checksum = records["pytest_xdist"]["checksum"]
+        lock.write_text(contents.replace(unrelated_checksum, "f" * 64), encoding="utf-8")
+        assert snapshot().recipe == baseline.recipe
+
+        checksum = records[source_id]["checksum"]
+        lock.write_text(contents.replace(checksum, "f" * 64), encoding="utf-8")
+        changed = snapshot()
+        assert (changed.recipe != baseline.recipe) is selected
+        assert snapshot().recipe == changed.recipe
+
+        if selected:
+            lock.write_text(contents, encoding="utf-8")
+
+            def capture_then_change(files: list[tuple[str, Path]]) -> WorkspaceSnapshot:
+                captured = workspace_snapshot(files)
+                lock.write_text(contents.replace(checksum, "f" * 64), encoding="utf-8")
+                return captured
+
+            with mock.patch.object(
+                build_inputs, "workspace_snapshot", side_effect=capture_then_change
+            ):
+                before_edit = snapshot()
+            assert before_edit.recipe == baseline.recipe
+            assert snapshot().recipe == changed.recipe
 
 
 @pytest.mark.parametrize("digest", ["d" * 64, "e" * 64, "f" * 64], ids=["fdl1", "fdl2", "sml"])
@@ -429,15 +581,15 @@ def test_unused_host_tool_patch_keeps_runtime_recipe_but_changes_explicit_tool_s
     """An ordinary build stays reusable while an explicit tool captures its own changed bytes."""
     checkout = auxiliary_host_checkout
     before = checkout.snapshot()
-    explicit_before = snapshot_from_inventory(
-        lambda: build_inputs.target_build_source_files("phone-a", host_tools=(tool,))
+    explicit_before = workspace_snapshot(
+        build_inputs.target_build_source_files("phone-a", host_tools=(tool,))
     )
     patch = checkout.root / f"platforms/demo/host/{tool}.patch"
     patch.write_bytes(b"changed tool patch\n")
 
     after = checkout.snapshot()
-    explicit_after = snapshot_from_inventory(
-        lambda: build_inputs.target_build_source_files("phone-a", host_tools=(tool,))
+    explicit_after = workspace_snapshot(
+        build_inputs.target_build_source_files("phone-a", host_tools=(tool,))
     )
 
     assert after.recipe == before.recipe
@@ -454,6 +606,14 @@ def test_selected_runtime_ecc_patch_invalidates_the_build_recipe(
     checkout.target_config["nand"] = {"ecc_format": "ums9117-bch12"}
     checkout.target_config["device_data"] = {"groups": {"audio-profile": []}}
     checkout.target_config["audio_policy"] = {}
+    checkout.platform_config["host"]["runtime_tools"]["nand_ecc"] = "ums9117-nand-ecc"
+    manifest = checkout.root / "platforms/demo/platform.toml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace(
+            'loader = "loader"', 'loader = "loader"\nnand_ecc = "ums9117-nand-ecc"'
+        ),
+        encoding="utf-8",
+    )
     sources = runtime_source_files("phone-a", checkout.target_config, root=checkout.root)
     for source in sources.values():
         if not source.exists():
@@ -524,14 +684,12 @@ def test_fdl1_catalog_resolution_uses_captured_bytes_after_live_catalog_edit(
     lock = checkout.root / "sources.lock.toml"
     original = lock.read_text()
 
-    def capture_then_edit(
-        inventory_function: Callable[[], list[tuple[str, Path]]],
-    ) -> WorkspaceSnapshot:
-        snapshot = snapshot_from_inventory(inventory_function)
+    def capture_then_edit(files: list[tuple[str, Path]]) -> WorkspaceSnapshot:
+        snapshot = workspace_snapshot(files)
         lock.write_text(original.replace("5" * 64, "b" * 64))
         return snapshot
 
-    with mock.patch.object(build_inputs, "snapshot_from_inventory", side_effect=capture_then_edit):
+    with mock.patch.object(build_inputs, "workspace_snapshot", side_effect=capture_then_edit):
         captured = checkout.snapshot()
     assert captured.recipe == baseline.recipe
     assert checkout.snapshot().recipe != baseline.recipe

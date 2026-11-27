@@ -23,6 +23,7 @@ from fplinux_cli.build import inputs as inputs_build
 from fplinux_cli.build.identity import runtime_identity
 from fplinux_cli.build.phone_data import acquisition_recipe, preparation_recipe
 from fplinux_cli.build.runtime import (
+    adapter_dependencies,
     device_data_descriptor,
     fitted_parser,
     runtime_host_tools,
@@ -152,6 +153,9 @@ def runtime_manifest(  # noqa: PLR0913 -- each published artifact role stays exp
     adapter = dict(runtime["adapter"])
     if payload_regions is not None:
         adapter["regions"] = payload_regions
+    dependencies = adapter_dependencies(
+        target_config, root=common.ROOT, preparation=device_data is not None
+    )
     return {
         **current_release_context().fields(),
         "target": target,
@@ -172,6 +176,7 @@ def runtime_manifest(  # noqa: PLR0913 -- each published artifact role stays exp
         "personalization": personalization,
         "assets": declared_assets,
         "adapter": adapter,
+        "adapter_dependencies": [*dependencies["runtime"], *dependencies["preparation"]],
         "host_tools": runtime_tools,
         "nand": nand,
         "emmc": emmc,

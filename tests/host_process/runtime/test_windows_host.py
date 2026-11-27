@@ -1658,7 +1658,7 @@ def test_two_boots_retain_one_ready_session_and_failed_next_boot_preserves_its_k
 
 @dataclass(frozen=True)
 class Sc9820eWindowsBoot:
-    """Own one admitted RAM archive and its explicitly controlled Windows boundaries."""
+    """Own one admitted SC9820E archive and its explicitly controlled Windows boundaries."""
 
     bundle: windows_bundle.WindowsBundle
     capsule: Path
@@ -1669,12 +1669,13 @@ class Sc9820eWindowsBoot:
     progress: Callable[[str], None]
 
 
-@pytest.fixture
-def sc9820e_windows_boot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sc9820eWindowsBoot:
+def prepare_sc9820e_windows_boot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, card_boot: bool
+) -> Sc9820eWindowsBoot:
     """Run session, upload and SSH processes; substitute unavailable PnP and ACL APIs."""
     archive = tmp_path / "Windows архив with spaces"
     archive.mkdir()
-    archive_files(archive, platform="sc9820e")
+    archive_files(archive, platform="sc9820e", card_boot=card_boot)
     windows_path = archive / "windows-host.json"
     windows = json.loads(windows_path.read_text())
     for role, source in {
@@ -1751,6 +1752,12 @@ def sc9820e_windows_boot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sc9
         for relative in (bundle.runtime["image"], *bundle.runtime["assets"].values())
     }
     return Sc9820eWindowsBoot(bundle, capsule, trace, canonical, snapshot, events, host.progress)
+
+
+@pytest.fixture
+def sc9820e_windows_boot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sc9820eWindowsBoot:
+    """Prepare the default RAM boot with supplemental phone data."""
+    return prepare_sc9820e_windows_boot(tmp_path, monkeypatch, card_boot=False)
 
 
 def test_sc9820e_windows_boot_uploads_the_ordered_ram_chain_and_authenticates(
@@ -1873,6 +1880,55 @@ def test_sc9820e_windows_boot_uploads_the_ordered_ram_chain_and_authenticates(
     assert case.capsule.read_bytes() == capsule
     for relative, contents in case.canonical.items():
         assert (root / relative).read_bytes() == contents
+
+
+def test_qin_windows_card_boot_uploads_entry_and_session_then_authenticates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise the card boot through child processes with controlled Windows USB and ACLs."""
+    case = prepare_sc9820e_windows_boot(tmp_path, monkeypatch, card_boot=True)
+    root = case.bundle.root
+
+    _, session = windows_boot.boot_archive(
+        case.bundle,
+        None,
+        session_root=root / "data/session",
+        events=case.progress,
+        log=root / "logs/run.log",
+    )
+
+    observed = json.loads(case.trace.read_text())
+    uploads = {name: bytes.fromhex(contents) for name, contents in observed["files"].items()}
+    assert set(uploads) == {"fdl1.bin", "sml.bin", "fdl2.bin", "entry.bin", "session.bin"}
+    assert uploads["entry.bin"] == b"entry123"
+    record = uploads["session.bin"]
+    assert len(record) == 512
+    assert record[:8] == b"FPLSESS\0"
+    assert record[16:48].hex() == session["session_id"]
+    assert b"transport=rndis\n" in record[180:436]
+    argv = observed["argv"]
+    assert argv[argv.index("sml.bin") + 1 :] == [
+        "write_data",
+        "0x854c0000",
+        "0",
+        "512",
+        "session.bin",
+        "write_data",
+        "0x80002060",
+        "0",
+        "8",
+        "entry.bin",
+        "timeout",
+        "60000",
+        "fdl_exec",
+        "fdl2.bin",
+        "0x9efffe00",
+    ]
+    assert session["status"] == "ready"
+    assert session["prepared_data_sha256"] is None
+    assert case.events[-1] == "ssh-ready"
+    assert "bootstrap-handoff" not in case.events
+    assert not (Path(session["directory"]) / "uploads").exists()
 
 
 @pytest.mark.parametrize(

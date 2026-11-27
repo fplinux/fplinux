@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <dt-bindings/mfd/fplinux-sc2720-sd.h>
 
 &adi {
 	sc2720_pmic: pmic@0 {
@@ -112,14 +113,14 @@
 			};
 
 			vmmc: LDO_SDCORE {
-				regulator-max-microvolt = <3000000>;
-				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <SC2720_SD_VOLTAGE_UV>;
+				regulator-min-microvolt = <SC2720_SD_VOLTAGE_UV>;
 				regulator-name = "sc2720-sdcore";
 			};
 
 			vqmmc: LDO_SDIO {
-				regulator-max-microvolt = <3000000>;
-				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <SC2720_SD_VOLTAGE_UV>;
+				regulator-min-microvolt = <SC2720_SD_VOLTAGE_UV>;
 				regulator-name = "sc2720-sdio";
 			};
 		};

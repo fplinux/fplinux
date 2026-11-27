@@ -6,23 +6,11 @@
 
 #include "boot-session.h"
 #include "bootstrap.h"
+#include "fplinux-boot-session.h"
 
-#define FPLINUX_SESSION_BYTES 512U
-#define FPLINUX_SESSION_MAGIC_OFFSET 0x000U
-#define FPLINUX_SESSION_HEADER_RESERVED_OFFSET 0x008U
-#define FPLINUX_SESSION_HEADER_RESERVED_BYTES 4U
-#define FPLINUX_SESSION_SIZE_OFFSET 0x00cU
-#define FPLINUX_SESSION_ID_OFFSET 0x010U
-#define FPLINUX_SESSION_ID_BYTES 32U
-#define FPLINUX_SESSION_SEED_OFFSET 0x030U
-#define FPLINUX_SESSION_SEED_BYTES 64U
-#define FPLINUX_SESSION_CLIENT_KEY_OFFSET 0x070U
-#define FPLINUX_SESSION_CLIENT_KEY_BYTES 68U
-#define FPLINUX_SESSION_USB_CONFIG_OFFSET 0x0b4U
-#define FPLINUX_SESSION_USB_CONFIG_BYTES 256U
-#define FPLINUX_SESSION_RESERVED_OFFSET 0x1b4U
-#define FPLINUX_SESSION_RESERVED_BYTES 72U
-#define FPLINUX_SESSION_CRC_OFFSET 0x1fcU
+#if FPLINUX_SESSION_ID_BYTES != FPLINUX_HANDOFF_SESSION_ID_BYTES
+#error "Bootstrap session and handoff identifier lengths must match"
+#endif
 
 #define FPLINUX_DTB_RNG_SEED_MARKER 0xa1U
 #define FPLINUX_DTB_CLIENT_KEY_MARKER 0xb2U
@@ -37,16 +25,6 @@
 
 extern unsigned char fplinux_session_start[];
 extern unsigned char fplinux_session_end[];
-
-static const unsigned char fplinux_session_magic[8] = {
-	'F', 'P', 'L', 'S', 'E', 'S', 'S', '\0',
-};
-
-static uint32_t read_le32(const unsigned char *source)
-{
-	return (uint32_t)source[0] | ((uint32_t)source[1] << 8) |
-	       ((uint32_t)source[2] << 16) | ((uint32_t)source[3] << 24);
-}
 
 static void write_be32(unsigned char *destination, uint32_t value)
 {
@@ -65,87 +43,6 @@ static int bytes_are_zero(const unsigned char *bytes, size_t count)
 			return 0;
 	}
 	return 1;
-}
-
-static uint32_t crc32_ieee(const unsigned char *bytes, size_t count)
-{
-	uint32_t crc = 0xffffffffU;
-	size_t index;
-	unsigned bit;
-
-	for (index = 0; index < count; ++index) {
-		crc ^= bytes[index];
-		for (bit = 0; bit < 8; ++bit)
-			crc = (crc >> 1) ^ (crc & 1U ? 0xedb88320U : 0U);
-	}
-	return crc ^ 0xffffffffU;
-}
-
-static int base64_value(unsigned char character)
-{
-	if (character >= 'A' && character <= 'Z')
-		return character - 'A';
-	if (character >= 'a' && character <= 'z')
-		return character - 'a' + 26;
-	if (character >= '0' && character <= '9')
-		return character - '0' + 52;
-	if (character == '+')
-		return 62;
-	if (character == '/')
-		return 63;
-	return -1;
-}
-
-static int valid_ssh_client_key(const unsigned char *encoded)
-{
-	static const unsigned char prefix[] = {
-		0x00, 0x00, 0x00, 0x0b, 's', 's',  'h',	 '-',  'e',  'd',
-		'2',  '5',  '5',  '1',	'9', 0x00, 0x00, 0x00, 0x20,
-	};
-	unsigned char decoded[51];
-	size_t input;
-	size_t output = 0;
-	int first;
-	int second;
-	int third;
-	int fourth;
-
-	for (input = 0; input < FPLINUX_SESSION_CLIENT_KEY_BYTES; input += 4) {
-		first = base64_value(encoded[input]);
-		second = base64_value(encoded[input + 1]);
-		third = base64_value(encoded[input + 2]);
-		fourth = base64_value(encoded[input + 3]);
-		if (first < 0 || second < 0 || third < 0 || fourth < 0)
-			return 0;
-		decoded[output++] =
-			(unsigned char)((first << 2) | (second >> 4));
-		decoded[output++] =
-			(unsigned char)((second << 4) | (third >> 2));
-		decoded[output++] = (unsigned char)((third << 6) | fourth);
-	}
-	return output == sizeof(decoded) &&
-	       memcmp(decoded, prefix, sizeof(prefix)) == 0 &&
-	       !bytes_are_zero(decoded + sizeof(prefix),
-			       sizeof(decoded) - sizeof(prefix));
-}
-
-static int valid_usb_config(const unsigned char *config)
-{
-	size_t end = 0;
-	size_t index;
-
-	while (end < FPLINUX_SESSION_USB_CONFIG_BYTES && config[end] != 0)
-		++end;
-	if (end == 0 || end == FPLINUX_SESSION_USB_CONFIG_BYTES ||
-	    config[end - 1] != '\n')
-		return 0;
-	for (index = 0; index < end; ++index) {
-		if (config[index] != '\n' &&
-		    (config[index] < 0x20U || config[index] > 0x7eU))
-			return 0;
-	}
-	return bytes_are_zero(config + end,
-			      FPLINUX_SESSION_USB_CONFIG_BYTES - end);
 }
 
 static int find_run_once(unsigned char *bytes, size_t count,
@@ -357,33 +254,30 @@ enum ums9117_bootstrap_session_status ums9117_boot_session_copy_to_dtb(
 
 	if (session_id == NULL)
 		return UMS9117_BOOTSTRAP_SESSION_OUTPUT;
-	if (((uintptr_t)record & 63U) != 0 ||
-	    record_bytes != FPLINUX_SESSION_BYTES)
+	if (((uintptr_t)record & 63U) != 0)
 		return UMS9117_BOOTSTRAP_SESSION_LAYOUT;
-	if (memcmp(record + FPLINUX_SESSION_MAGIC_OFFSET, fplinux_session_magic,
-		   sizeof(fplinux_session_magic)) != 0)
+	switch (fplinux_session_validate(record, record_bytes)) {
+	case FPLINUX_SESSION_OK:
+		break;
+	case FPLINUX_SESSION_BAD_EXTENT:
+		return UMS9117_BOOTSTRAP_SESSION_LAYOUT;
+	case FPLINUX_SESSION_BAD_MAGIC:
 		return UMS9117_BOOTSTRAP_SESSION_MAGIC;
-	if (read_le32(record + FPLINUX_SESSION_SIZE_OFFSET) !=
-	    FPLINUX_SESSION_BYTES)
+	case FPLINUX_SESSION_BAD_SIZE:
 		return UMS9117_BOOTSTRAP_SESSION_SIZE;
-	if (read_le32(record + FPLINUX_SESSION_CRC_OFFSET) !=
-	    crc32_ieee(record, FPLINUX_SESSION_CRC_OFFSET))
+	case FPLINUX_SESSION_BAD_CRC:
 		return UMS9117_BOOTSTRAP_SESSION_CRC;
-	if (!bytes_are_zero(record + FPLINUX_SESSION_HEADER_RESERVED_OFFSET,
-			    FPLINUX_SESSION_HEADER_RESERVED_BYTES) ||
-	    !bytes_are_zero(record + FPLINUX_SESSION_RESERVED_OFFSET,
-			    FPLINUX_SESSION_RESERVED_BYTES))
+	case FPLINUX_SESSION_BAD_RESERVED:
 		return UMS9117_BOOTSTRAP_SESSION_RESERVED;
-	if (bytes_are_zero(record + FPLINUX_SESSION_ID_OFFSET,
-			   FPLINUX_SESSION_ID_BYTES))
+	case FPLINUX_SESSION_BAD_ID:
 		return UMS9117_BOOTSTRAP_SESSION_ID;
-	if (bytes_are_zero(record + FPLINUX_SESSION_SEED_OFFSET,
-			   FPLINUX_SESSION_SEED_BYTES))
+	case FPLINUX_SESSION_BAD_SEED:
 		return UMS9117_BOOTSTRAP_SESSION_SEED;
-	if (!valid_ssh_client_key(record + FPLINUX_SESSION_CLIENT_KEY_OFFSET))
+	case FPLINUX_SESSION_BAD_CLIENT_KEY:
 		return UMS9117_BOOTSTRAP_SESSION_CLIENT_KEY;
-	if (!valid_usb_config(record + FPLINUX_SESSION_USB_CONFIG_OFFSET))
+	case FPLINUX_SESSION_BAD_USB_CONFIG:
 		return UMS9117_BOOTSTRAP_SESSION_USB_CONFIG;
+	}
 
 	if (!find_run_once(tree, tree_bytes, FPLINUX_DTB_RNG_SEED_MARKER,
 			   FPLINUX_SESSION_SEED_BYTES, &seed_marker) ||

@@ -4,13 +4,8 @@
 #include "ums9117-marlin2-sdio.dtsi"
 
 / {
-	itel_radio_pins: syscon@402a0000 {
-		compatible = "fplinux,itel-neo-r60-radio-pins", "syscon";
-		reg = <0x402a0000 0x800>;
-	};
-
 	radio {
-		compatible = "fplinux,itel-neo-r60-marlin2";
+		compatible = "fplinux,ums9117-marlin2-radio";
 		bluetooth-config-name = "ums9117/itel-neo-r60-plus-wcn-bluetooth.bin";
 		enable-gpios = <&ap_gpio 14 GPIO_ACTIVE_HIGH>;
 		mac-address-name = "ums9117/itel-neo-r60-plus-wcn-mac.bin";
@@ -19,28 +14,19 @@
 		wcn-supply = <&itel_radio_wcn>;
 		wifipa-supply = <&itel_radio_wifipa>;
 		fplinux,bluetooth-start;
+		fplinux,boot-timeout-ms = <120000>;
 		fplinux,radio-pad-0464 = <0x2001>;
-		fplinux,radio-pins = <&itel_radio_pins>;
+		fplinux,radio-pins = <&radio_pins>;
+		fplinux,require-get-info;
+		fplinux,reset-after-enable;
+		fplinux,wifipa-first;
 		sprd,aon-apb = <&aon_apb>;
 	};
 };
 
-&radio_sdio1_clk {
-	clock-frequency = <192000000>;
-};
 
 &radio_sdio1 {
-	bus-width = <4>;
-	keep-power-in-suspend;
-	max-frequency = <48000000>;
-	no-1-8-v;
-	no-mmc;
-	no-sd;
-	non-removable;
-
 	radio@1 {
-		compatible = "sprd,marlin2-sdio";
-		reg = <1>;
 		calibration-name = "ums9117/itel-neo-r60-plus-wcn-calibration.bin";
 		firmware-name = "ums9117/itel-neo-r60-plus-wcn.bin";
 	};

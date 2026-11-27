@@ -40,6 +40,7 @@ def device_data_peer(tmp_path_factory: pytest.TempPathFactory) -> Path:
             "-Werror",
             "-ffunction-sections",
             f"-I{bootstrap}",
+            f"-I{ROOT / 'platforms/shared/bootstrap'}",
             f"-I{ROOT / 'include/fplinux'}",
             f"-I{includes}",
             str(ROOT / "tests/host_tool/ums9117/bootstrap/device-data.c"),

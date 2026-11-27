@@ -6,9 +6,8 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from contextlib import nullcontext, suppress
+from contextlib import nullcontext
 from dataclasses import dataclass
-from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from . import boot
@@ -23,6 +22,7 @@ from .ssh import session as ssh_session
 from .ssh import transport as ssh_transport
 from .state import exclusive_lock, private_directory
 from .workflow import (
+    RemoteExit,
     cancellation_signals,
     interactive_shell,
     report_runtime_error,
@@ -207,34 +207,11 @@ def _show_running_build(
     )
 
 
-class _CardMountpoint(StrEnum):
-    SLOT_ROOT = "/run/fplinux-card"
-    DIRECT_ROOT = "/"
-
-
-def _shutdown_mountpoint(admitted: ValidatedBundle | None) -> _CardMountpoint:
-    if admitted is not None:
-        if boots_system_card(admitted.runtime):
-            return _CardMountpoint.SLOT_ROOT
-        if admitted.runtime.get("profile") == "microsd-root":
-            return _CardMountpoint.DIRECT_ROOT
-    return fail("Shutdown requires a selected microSD system build")
-
-
-def _decode_readonly_mountpoint(output: str) -> _CardMountpoint | None:
-    status, separator, mountpoint = output.strip().partition(" ")
-    if status == "readonly" and separator:
-        with suppress(ValueError):
-            return _CardMountpoint(mountpoint)
-    return None
-
-
-def _shutdown_card(
-    connection: tuple[Any, dict[str, Any]], log: RunLog, *, mountpoint: _CardMountpoint
-) -> None:
+def _shutdown_card(connection: tuple[Any, dict[str, Any]], log: RunLog) -> None:
     """Require a complete read-only receipt before sending a separate power-off request."""
     transport, session = connection
     helper = "/usr/libexec/fplinux/microsd-grow"
+    mountpoint = "/run/fplinux-card"
     log.message("Preparing system-card shutdown. Keep USB connected.")
     prepared = transport.run_remote(
         session, f"{helper} prepare-poweroff", capture_output=True, shared=True, timeout=60
@@ -244,7 +221,7 @@ def _shutdown_card(
         log.record(detail)
     if prepared.returncode:
         fail(detail or f"Could not prepare system-card shutdown (exit {prepared.returncode})")
-    if _decode_readonly_mountpoint(prepared.stdout) != mountpoint:
+    if prepared.stdout.strip() != f"readonly {mountpoint}":
         fail("The phone did not confirm a synchronized, read-only system card")
     log.message(f"System card synchronized and confirmed read-only at {mountpoint}.")
 
@@ -311,7 +288,8 @@ def console_connection(  # noqa: PLR0913 -- selected session and action policies
                 fail("Verification requires a selected build and no remote action")
             if shutdown and (remote_action or phone_data is not None):
                 fail("Shutdown requires a selected microSD system and no other console action")
-            mountpoint = _shutdown_mountpoint(admitted) if shutdown else None
+            if shutdown and (admitted is None or not boots_system_card(admitted.runtime)):
+                fail("Shutdown requires a selected microSD system build")
             if transfer is not None and not file_transfer_available():
                 fail("File transfer is available from a Linux host")
             if admitted is None:
@@ -377,12 +355,12 @@ def console_connection(  # noqa: PLR0913 -- selected session and action policies
             _show_running_build(str(session["target"]), observed, log)
             if verify_only:
                 log.message("The running phone matches the selected build.")
-            elif mountpoint is not None:
-                _shutdown_card(connection, log, mountpoint=mountpoint)
+            elif shutdown:
+                _shutdown_card(connection, log)
             elif exec_command is not None:
                 result = transport.run_remote(session, exec_command)
                 if result.returncode:
-                    raise SystemExit(result.returncode)  # noqa: TRY301 -- preserve remote status.
+                    raise RemoteExit(result.returncode)
             elif transfer is not None:
                 if transfer.direction == "upload":
                     transport.upload(session, str(transfer.local), transfer.remote)

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from fplinux_cli.runtime import boot, workflow
 from fplinux_cli.runtime.bundle import ValidatedBundle
+from fplinux_cli.runtime.operations import RunRequest
 from fplinux_cli.runtime.ssh import commands as ssh_commands
 from fplinux_cli.runtime.ssh import transport as ssh_transport
 
@@ -114,11 +115,11 @@ def test_fresh_boot_reports_clock_result_and_reconnect_preserves_clock(  # noqa:
     data = tmp_path / "data"
     logs = tmp_path / "logs"
 
-    assert workflow.run_phone(tmp_path, data, logs) == 0
+    assert workflow.run_phone(RunRequest(), tmp_path, data, logs) == 0
     fresh_output = capfd.readouterr()
     assert fresh_output.out.count(expected) == 1
     assert fresh_output.err == ""
-    assert workflow.run_phone(tmp_path, data, logs) == 0
+    assert workflow.run_phone(RunRequest(), tmp_path, data, logs) == 0
 
     output = capfd.readouterr()
     assert "Connecting to the running phone..." in output.out

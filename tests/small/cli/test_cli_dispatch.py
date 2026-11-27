@@ -1058,23 +1058,21 @@ class CliCacheLockTests:
         ("arguments", "callback_name", "expected_call"),
         [
             (
-                ["run", "nokia-ta1618", "--boot", "microsd"],
+                ["run", "nokia-ta1618", "--profile", "microsd-uboot"],
                 "fplinux_cli.runtime.runner.run_target",
                 mock.call(
-                    "nokia-ta1618", profile=None, boot="microsd", build_type="release", events=None
+                    "nokia-ta1618", profile="microsd-uboot", build_type="release", events=None
                 ),
             ),
             (
-                ["run", "target", "--boot", "microsd"],
+                ["run", "target", "--profile", "microsd-uboot"],
                 "fplinux_cli.runtime.runner.run_target",
-                mock.call(
-                    "target", profile=None, boot="microsd", build_type="release", events=None
-                ),
+                mock.call("target", profile="microsd-uboot", build_type="release", events=None),
             ),
         ],
         ids=[
-            "run-nokia-ta1618---boot-microsd",
-            "run-target---boot-microsd",
+            "run-nokia-ta1618-profile",
+            "run-target-profile",
         ],
     )
     def test_microsd_boot_selector_locks_the_single_selected_context(
@@ -1100,10 +1098,8 @@ class CliCacheLockTests:
         )
         assert (callback.call_args) == (expected_call)
 
-    def test_boot_selector_and_profile_are_rejected_together_before_locking(
-        self, dispatch_root: Path
-    ) -> None:
-        """One run selects a boot mode or a profile before taking the cache lock."""
+    def test_removed_boot_selector_is_rejected_before_locking(self, dispatch_root: Path) -> None:
+        """The removed selector cannot acquire the cache lock."""
         with (
             mock.patch.object(
                 sys,
@@ -1115,7 +1111,7 @@ class CliCacheLockTests:
             mock.patch.object(
                 lifecycle,
                 "cache_lock",
-                side_effect=AssertionError("conflicting selectors must not lock"),
+                side_effect=AssertionError("removed selector must not lock"),
             ) as lock,
             contextlib.redirect_stderr(io.StringIO()) as diagnostic,
             pytest.raises(SystemExit) as stopped,
@@ -1123,7 +1119,7 @@ class CliCacheLockTests:
             cli.main()
 
         assert (stopped.value.code) == (2)
-        assert "--profile: not allowed with argument --boot" in diagnostic.getvalue()
+        assert "unrecognized arguments: --boot microsd" in diagnostic.getvalue()
         lock.assert_not_called()
         assert not ((dispatch_root / ".data").exists())
 
@@ -1131,10 +1127,11 @@ class CliCacheLockTests:
         ("command", "callback"),
         [
             ("build", "fplinux_cli.build.workflow.build"),
+            ("run", "fplinux_cli.runtime.runner.run_target"),
             ("console", "fplinux_cli.cli.runtime.console_target"),
             ("verify", "fplinux_cli.cli.runtime.verify_booted"),
         ],
-        ids=["build", "console", "verify"],
+        ids=["build", "run", "console", "verify"],
     )
     def test_explicit_default_reuses_the_implicit_context(
         self, dispatch_root: Path, command: str, callback: str
@@ -1164,14 +1161,11 @@ class CliCacheLockTests:
             test_workers=None,
         )
 
-    @pytest.mark.parametrize("selection", [("--profile", "microsd-uboot"), ("--boot", "microsd")])
-    def test_verify_forwards_the_selected_profile(
-        self, dispatch_root: Path, selection: tuple[str, str]
-    ) -> None:
+    def test_verify_forwards_the_selected_profile(self, dispatch_root: Path) -> None:
         """A microSD verification cannot silently resolve the default bundle."""
         events, verify = run_dispatch(
             dispatch_root,
-            ["verify", "target", *selection],
+            ["verify", "target", "--profile", "microsd-uboot"],
             "fplinux_cli.cli.runtime.verify_booted",
         )
         assert (events) == (

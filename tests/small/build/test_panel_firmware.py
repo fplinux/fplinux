@@ -30,7 +30,10 @@ if TYPE_CHECKING:
 def panel_linux_source(tmp_path: Path, mipi_dbi_display: dict[str, Any]) -> Path:
     """Stage the panel files emitted by the ordinary prepared-Linux producer."""
     source = tmp_path / "linux"
-    for relative, contents in render_linux_display_files("demo", mipi_dbi_display).items():
+    files = render_linux_display_files(
+        "demo", mipi_dbi_display, platform="sc9820e", dts_directory="dts"
+    )
+    for relative, contents in files.items():
         path = source / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(contents)
@@ -113,7 +116,7 @@ def test_ram_kernel_rejects_additional_firmware_beside_the_generated_panel(
     config = tmp_path / ".config"
     config.write_text(
         'CONFIG_EXTRA_FIRMWARE="demo-panel.bin phone-profile.bin"\n'
-        f'CONFIG_EXTRA_FIRMWARE_DIR="{tmp_path / "firmware"}"\n',
+        f'CONFIG_EXTRA_FIRMWARE_DIR="{tmp_path / "builtin-firmware"}"\n',
         encoding="ascii",
     )
     selected = prepare_builtin_firmware(
@@ -121,8 +124,10 @@ def test_ram_kernel_rejects_additional_firmware_beside_the_generated_panel(
         source=panel_linux_source,
         work=tmp_path,
     )
+    vmlinux = tmp_path / "vmlinux"
+    vmlinux.write_bytes(b"prefixMIPI DBI\0\0\0\0\0\0\0\1\x11\0\0\1\x78\x3a\1\x55\x29\0suffix")
     with pytest.raises(SystemExit, match="configuration lost"):
-        selected.verify(config, tmp_path / "unused-vmlinux")
+        selected.verify(config, vmlinux)
 
 
 def test_ums9117_panel_does_not_add_builtin_firmware(

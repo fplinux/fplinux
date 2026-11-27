@@ -22,6 +22,7 @@ from fplinux_cli.cli.parser import create_parser
 from fplinux_cli.device_data import cache, inputs, nand_backup
 from fplinux_cli.runtime import boot, card, card_access, live, phone_data, workflow
 from fplinux_cli.runtime.bundle import ValidatedBundle
+from fplinux_cli.runtime.operations import CardRequest
 from fplinux_cli.runtime.ssh import commands
 
 if TYPE_CHECKING:
@@ -52,7 +53,6 @@ def bundle(tmp_path: Path) -> Path:
         "root_size": MIB,
         "boot_prefix_size": 2 * MIB,
         "boot_sha256": "a" * 64,
-        "boot_file_sha256": "c" * 64,
         "root_sha256": "b" * 64,
         "fit_filename": "FPLINUX.ITB",
         "fit_ramdisk_offset": 64,
@@ -106,7 +106,7 @@ def test_card_kit_damage_fails_before_opening_reader(
     monkeypatch.setattr(card, "run_phone", lambda *_args, **_kwargs: pytest.fail("started reader"))
 
     with pytest.raises(SystemExit, match="differs from its build manifest") as captured:
-        card.run_card(bundle, bundle / "data", bundle / "logs", erase_card=CID)
+        card.run_card(CardRequest(erase_card=CID), bundle, bundle / "data", bundle / "logs")
     assert str(captured.value).endswith(asset)
 
 
@@ -137,7 +137,9 @@ def test_checkout_card_inspect_builds_and_resolves_only_the_ram_profile(
     def build(target: str, jobs: int, *, profile: str | None = None, **options: object) -> None:
         assert profile is None, "card inspect requested a system-card build"
         assert (target, jobs) == (TARGET, 2)
-        assert options == {"build_type": "debug", "include_device_data": False}
+        assert options["build_type"] == "debug"
+        assert options["include_device_data"] is False
+        assert options.get("release_context") is None
         calls.append("build")
 
     def resolve(
@@ -147,20 +149,27 @@ def test_checkout_card_inspect_builds_and_resolves_only_the_ram_profile(
         calls.append("resolve")
         return SimpleNamespace(path=ram), {}
 
-    def inspect(bundle: Path, data: Path, logs: Path, **options: object) -> int:
+    def inspect(
+        request: CardRequest, bundle: Path, data: Path, logs: Path, **options: object
+    ) -> int:
         assert bundle == ram
         assert data.is_relative_to(tmp_path)
         assert logs == tmp_path / "logs/run" / TARGET
-        assert options["action"] == "inspect"
-        assert options["warm_restart"] is warm_restart
-        assert options["card_cid"] == (CID if warm_restart else None)
+        assert request.action == "inspect"
+        assert request.warm_restart is warm_restart
+        assert request.card_cid == (CID if warm_restart else None)
         assert options.get("card_bundle") is None
-        assert options["from_dump"] == tmp_path / "nand.bin"
-        assert options["phone_data"] == tmp_path / "phone"
+        assert request.from_dump == tmp_path / "nand.bin"
+        assert request.phone_data == tmp_path / "phone"
         calls.append("inspect")
         return 0
 
     monkeypatch.setattr(checkout_card, "data_root", lambda _root: tmp_path)
+    monkeypatch.setattr(
+        checkout_card,
+        "current_release_context",
+        lambda *_args, **_kwargs: pytest.fail("card inspect requested an exact release"),
+    )
     monkeypatch.setattr(checkout_card, "build", build)
     monkeypatch.setattr(checkout_card, "resolve_target_bundle", resolve)
     monkeypatch.setattr(card, "run_card", inspect)
@@ -271,13 +280,12 @@ def test_card_inspect_warm_restarts_only_the_authenticated_direct_sd_boot(
     monkeypatch.setattr(boot, "reconnect_live_bundle", reconnect)
 
     status = card.run_card(
+        CardRequest(
+            phone_data=tmp_path / "phone-data", action="inspect", card_cid=CID, warm_restart=True
+        ),
         tmp_path,
         data,
         tmp_path / "logs",
-        phone_data=tmp_path / "phone-data",
-        action="inspect",
-        card_cid=CID,
-        warm_restart=True,
     )
 
     output = capsys.readouterr()
@@ -337,11 +345,13 @@ def test_card_actions_report_capacity_and_only_install_calls_writer(
     monkeypatch.setattr(card, "_write_card", write)
     monkeypatch.setattr(card, "run_phone", start_reader)
     result = card.run_card(
+        CardRequest(
+            action="inspect" if inspect_only else "install",
+            erase_card=None if inspect_only else CID,
+        ),
         bundle,
         bundle / "data",
         bundle / "logs",
-        action="inspect" if inspect_only else "install",
-        erase_card=None if inspect_only else CID,
     )
 
     assert result == 0
@@ -423,7 +433,9 @@ def test_card_inspect_requires_the_retained_authenticated_reader(
         phone_data, "finish_reader", lambda *_args, **_kwargs: pytest.fail("finished reader")
     )
 
-    status = card.run_card(ram, data, tmp_path / "logs", action="inspect", phone_data=store)
+    status = card.run_card(
+        CardRequest(action="inspect", phone_data=store), ram, data, tmp_path / "logs"
+    )
 
     output = capsys.readouterr()
     if reader_present:
@@ -489,7 +501,11 @@ def test_card_install_rejects_before_sending_or_writing_to_the_card(
 
     with pytest.raises(SystemExit, match=expected_error):
         card.run_card(
-            bundle, bundle / "data", bundle / "logs", erase_card=erase_card, confirm=confirm
+            CardRequest(erase_card=erase_card),
+            bundle,
+            bundle / "data",
+            bundle / "logs",
+            confirm=confirm,
         )
 
     assert confirmations == ([CID] if expected_error == "Card installation cancelled" else [])
@@ -563,19 +579,18 @@ def test_card_writer_streams_the_repository_and_preserves_the_bound_ssh_keys(
         arguments = shlex.split(command)
         assert arguments[:2] == ["sh", f"{remote_staging}/install-card.sh"]
         assert arguments[2:5] == ["/dev/mmcblk0", CID, remote_staging]
-        assert arguments[5:15] == [
+        assert arguments[5:14] == [
             "1",
             "2",
             "3",
             "1",
             "2",
             "a" * 64,
-            "c" * 64,
             "b" * 64,
             TARGET,
             RELEASE,
         ]
-        assert arguments[15:-1] == [
+        assert arguments[14:-1] == [
             hashlib.sha256(uploaded[f"{remote_staging}/{name}"]).hexdigest()
             for name in (
                 "board.tar",
@@ -665,12 +680,15 @@ def test_card_writer_streams_the_repository_and_preserves_the_bound_ssh_keys(
     monkeypatch.setattr(card, "run_phone", start_reader)
     if outcome == "invalid-host-key":
         with pytest.raises(SystemExit, match="valid card SSH host key"):
-            card.run_card(bundle, bundle / "data", bundle / "logs", erase_card=CID)
+            card.run_card(CardRequest(erase_card=CID), bundle, bundle / "data", bundle / "logs")
     elif outcome == "interrupted":
         with pytest.raises(KeyboardInterrupt):
-            card.run_card(bundle, bundle / "data", bundle / "logs", erase_card=CID)
+            card.run_card(CardRequest(erase_card=CID), bundle, bundle / "data", bundle / "logs")
     else:
-        assert card.run_card(bundle, bundle / "data", bundle / "logs", erase_card=CID) == 0
+        assert (
+            card.run_card(CardRequest(erase_card=CID), bundle, bundle / "data", bundle / "logs")
+            == 0
+        )
 
     assert f"{remote_staging}/fit.itb" in uploaded
     assert writer_started == (outcome != "invalid-host-key")

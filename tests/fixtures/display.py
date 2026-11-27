@@ -18,16 +18,22 @@ if TYPE_CHECKING:
 @pytest.fixture
 def panel_root(tmp_path: Path) -> Path:
     """Supply owned panel data, without ambient target or build state."""
-    path = tmp_path / "targets/demo/display/panel.toml"
+    path = tmp_path / "platforms/demo/panels/test-panel.toml"
     path.parent.mkdir(parents=True)
     shutil.copyfile(ROOT / "tests/fixtures/display/panel.toml", path)
+    adapter = tmp_path / "platforms/ums9117/build/display.py"
+    adapter.parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / "platforms/ums9117/build/display.py", adapter)
     return tmp_path
 
 
 @pytest.fixture(name="panel_display")
 def panel_profile(panel_root: Path) -> dict[str, Any]:
     return load_display(
-        "demo", {"panel": "display/panel.toml", "boot_font": "7x14"}, root=panel_root
+        "demo",
+        {"panel": "platforms/demo/panels/test-panel.toml", "boot_font": "7x14"},
+        platform="ums9117",
+        root=panel_root,
     )
 
 
@@ -41,6 +47,6 @@ def mipi_dbi_source() -> bytes:
 def mipi_dbi_display(mipi_dbi_source: bytes) -> dict[str, Any]:
     return load_display(
         "demo",
-        {"panel": "display/panel.toml", "boot_font": "6x8"},
-        captured={"targets/demo/display/panel.toml": mipi_dbi_source},
+        {"panel": "platforms/demo/panels/test-panel.toml", "boot_font": "6x8"},
+        captured={"platforms/demo/panels/test-panel.toml": mipi_dbi_source},
     )

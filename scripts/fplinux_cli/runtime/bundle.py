@@ -11,6 +11,7 @@ import re
 import stat
 import sys
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, NoReturn
 
@@ -29,7 +30,6 @@ IDENTITY_PATH = "scripts/fplinux_cli/manifests/identity.py"
 SSH_HELPER_PATH = "scripts/fplinux_cli/runtime/ssh/transport.py"
 EVENTS_HELPER_PATH = "scripts/fplinux_cli/runtime/events.py"
 SUPPORTED_PYTHON = ((3, 14), (3, 15))
-MICROSD_BOOT_MODE = "microsd"
 MICROSD_BOOT_PROFILE = "microsd-uboot"
 
 
@@ -67,7 +67,7 @@ def adapter_path(runtime: dict[str, Any]) -> str:
 
 
 def boots_system_card(runtime: dict[str, Any]) -> bool:
-    """Identify the Stage0 runtime that loads the system already on a microSD."""
+    """Identify the boot runtime that loads the system installed on a microSD."""
     return runtime.get("profile") == MICROSD_BOOT_PROFILE
 
 
@@ -118,7 +118,10 @@ def require_optional_profile(value: object) -> str | None:
     """Validate the selected profile identity without inventing a default."""
     if value is None:
         return None
-    return require_string(value, "runtime profile")
+    profile = require_string(value, "runtime profile")
+    if profile != "microsd-uboot":
+        fail(f"unsupported runtime profile: {profile}")
+    return profile
 
 
 def relative_name(value: object, name: str) -> str:
@@ -203,6 +206,7 @@ def load_runtime_manifest(path: Path) -> dict[str, Any]:
             "usb",
             "assets",
             "adapter",
+            "adapter_dependencies",
             "host_tools",
             "nand",
             "emmc",
@@ -284,17 +288,22 @@ def load_runtime_manifest(path: Path) -> dict[str, Any]:
     if not isinstance(root.get("adapter"), dict):
         fail("runtime adapter must be an object")
     selected_adapter = adapter_path(root)
-    platform = root["identity"]["platform"]["name"]
-    root["nand"] = validate_nand(root["nand"], platform=platform)
-    root["emmc"] = validate_emmc(root["emmc"], platform=platform)
+    root["nand"] = validate_nand(root["nand"])
+    root["emmc"] = validate_emmc(root["emmc"])
     if root["nand"] is not None and root["emmc"] is not None:
         fail("runtime must select one physical phone-data reader")
 
     root["device_data"] = validate_device_data(root["device_data"])
     if root["device_data"] is not None and root["nand"] is None and root["emmc"] is None:
         fail("runtime preparation requires a declared physical reader")
-    if boots_system_card(root) and (platform != "ums9117" or root["device_data"] is not None):
-        fail("The system-card runtime must use UMS9117 Stage0 without RAM phone-data preparation")
+    if boots_system_card(root) and root["device_data"] is not None:
+        fail("The system-card runtime must read its phone data from the card")
+    if root["device_data"] is not None and root["nand"] is not None:
+        has_ecc = "ecc_format" in root["nand"]
+        has_module = root["device_data"]["ecc_module"] is not None
+        has_tool = "nand_ecc" in root["host_tools"]
+        if has_ecc != has_module or has_ecc != has_tool:
+            fail("runtime NAND preparation requires its declared ECC module and host tool")
     expected_paths = {
         root["image"],
         "fplinux.py",
@@ -313,8 +322,14 @@ def load_runtime_manifest(path: Path) -> dict[str, Any]:
             for name in ("cli", "workflow", "bundle", "boot", "phone_data")
         ),
     }
-    if platform == "sc9820e":
-        expected_paths.add("scripts/fplinux_cli/fdt.py")
+    dependencies = root["adapter_dependencies"]
+    if not isinstance(dependencies, list):
+        fail("runtime adapter dependencies must be a list")
+    dependencies = [relative_name(path, "runtime adapter dependency") for path in dependencies]
+    if len(set(dependencies)) != len(dependencies):
+        fail("runtime adapter dependencies must be unique")
+    root["adapter_dependencies"] = dependencies
+    expected_paths.update(dependencies)
     if root["device_data"] is not None:
         for field in ("parser", "originals_parser", "ecc_module"):
             if root["device_data"][field] is not None:
@@ -366,13 +381,18 @@ def validate_device_data(value: object) -> dict[str, Any] | None:
             "audio_policy",
             "ecc_module",
             "preparation_recipe",
+            "fitted",
         },
         "device data",
     )
     require_recipe(descriptor["preparation_recipe"], "device data preparation_recipe")
+    if type(descriptor["fitted"]) is not bool:
+        fail("device data fitted must be a boolean")
     for field in ("parser", "originals_parser", "ecc_module"):
         if descriptor[field] is not None:
             descriptor[field] = relative_name(descriptor[field], f"device data {field}")
+    if descriptor["fitted"] and descriptor["parser"] is None:
+        fail("fitted device data requires a parser")
     descriptor["audio_policy"] = validate_audio_policy(descriptor["audio_policy"])
     if not isinstance(descriptor["groups"], dict) or not descriptor["groups"]:
         fail("device data groups must be a non-empty object")
@@ -398,46 +418,60 @@ def validate_device_data(value: object) -> dict[str, Any] | None:
     return descriptor
 
 
-def validate_emmc(value: object, *, platform: str) -> dict[str, Any] | None:
+def validate_emmc(value: object) -> dict[str, Any] | None:
     """Admit one whole internal MMC card and the shared selected-original contract."""
     if value is None:
         return None
-    from fplinux_cli.device_data.emmc import (  # noqa: PLC0415
-        EmmcError,
-        validate_file_selections,
-    )
-
     reader = require_object(value, {"raw_device", "files", "acquisition_recipe"}, "runtime eMMC")
-    if platform != "sc9820e":
-        fail("this platform does not support the runtime eMMC reader")
     if (
         not isinstance(reader["raw_device"], str)
         or re.fullmatch(r"/dev/mmcblk[0-9]+", reader["raw_device"]) is None
     ):
         fail("runtime eMMC raw_device must name a whole /dev/mmcblkN card")
     require_recipe(reader["acquisition_recipe"], "runtime eMMC acquisition_recipe")
-    try:
-        validate_file_selections(reader["files"])
-    except EmmcError as error:
-        fail(str(error))
     return reader
 
 
-def validate_nand(value: object, *, platform: str) -> dict[str, Any] | None:
+def validate_nand(value: object) -> dict[str, Any] | None:
     """Admit the read-only reader contract even when no preparation is required."""
     if value is None:
         return None
     if not isinstance(value, dict):
         fail("runtime NAND reader must be an object")
     require_recipe(value.get("acquisition_recipe"), "runtime NAND acquisition_recipe")
-    if platform != "ums9117":
-        fail("this platform does not support the runtime NAND reader")
     declaration = {key: member for key, member in value.items() if key != "acquisition_recipe"}
     try:
-        validate_nand_declaration(declaration, platform=platform, name="runtime NAND")
+        validate_nand_declaration(declaration, name="runtime NAND")
     except ValueError as error:
         fail(str(error))
     return value
+
+
+def validate_admitted_adapter(bundle: Path, runtime: dict[str, Any]) -> None:
+    """Check the sealed adapter's dependencies and reader support before host operations."""
+    adapter = load_adapter(bundle / adapter_path(runtime))
+    dependencies = getattr(adapter, "runtime_dependencies", None)
+    validate_reader = getattr(adapter, "validate_runtime_reader", None)
+    if not callable(dependencies) or not callable(validate_reader):
+        fail("platform adapter does not declare runtime dependencies and reader support")
+    descriptor = runtime["device_data"]
+    groups = descriptor["groups"].keys() if descriptor is not None else ()
+    fitted = descriptor["fitted"] if descriptor is not None else False
+    declared = dependencies(groups, fitted=fitted)
+    if not isinstance(declared, dict) or set(declared) != {"runtime", "preparation"}:
+        fail("platform adapter has an invalid runtime dependency declaration")
+    if not all(isinstance(declared[role], tuple) for role in ("runtime", "preparation")):
+        fail("platform adapter has an invalid runtime dependency declaration")
+    paths = (*declared["runtime"], *declared["preparation"])
+    if sorted(paths) != sorted(runtime["adapter_dependencies"]):
+        fail("runtime adapter dependencies differ from the platform declaration")
+    validate_reader(runtime)
+    if runtime["emmc"] is not None:
+        emmc = import_module("fplinux_cli.device_data.emmc")
+        try:
+            emmc.validate_file_selections(runtime["emmc"]["files"])
+        except emmc.EmmcError as error:
+            fail(str(error))
 
 
 def require_recipe(value: object, name: str) -> str:
@@ -482,6 +516,7 @@ def admit_bundle(bundle: Path) -> ValidatedBundle:
     runtime = validate_runtime_identity(runtime)
     identity = bundle_identity(bundle, runtime)
     device_identity = build_manifest_device_identity(bundle)
+    validate_admitted_adapter(bundle, runtime)
     windows = None
     if windows_archive:
         from fplinux_cli.runtime.windows.bundle import validate_archive  # noqa: PLC0415

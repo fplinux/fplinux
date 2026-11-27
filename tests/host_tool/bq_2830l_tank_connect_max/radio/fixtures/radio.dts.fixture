@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&gic>;
+
+	aon_apb: aon-apb {};
+	sc2720_regulators: regulators {};
+
+	ap_gpio: gpio {
+		#gpio-cells = <2>;
+		gpio-controller;
+	};
+
+	apahb_gate: clock {
+		#clock-cells = <1>;
+	};
+
+	apahb_reset: reset {
+		#reset-cells = <1>;
+	};
+
+	gic: interrupt-controller {
+		#address-cells = <0>;
+		#interrupt-cells = <3>;
+		interrupt-controller;
+	};
+};
+
+#include RADIO_DTSI

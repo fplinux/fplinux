@@ -25,7 +25,6 @@ import pytest
 from fplinux_cli import common
 from fplinux_cli.artifacts.bundles import bundle_pointer, publish_current_bundle
 from fplinux_cli.cli import lifecycle
-from fplinux_cli.dependencies.inputs import DependencyInput
 from fplinux_cli.environment import definition, runtime
 from fplinux_cli.environment.state import EnvironmentState
 from fplinux_cli.manifests import releases, targets
@@ -181,7 +180,7 @@ class BuildLifecycleTests:
             "e" * 64,
             "a" * 64,
             command_bundle.signing_key,
-            command_bundle.release_context,
+            command_bundle.release_context.release_version,
         )
         with mock.patch.object(common, "ROOT", command_bundle.root):
             source = command_bundle.bundle_path / relative
@@ -206,7 +205,7 @@ class BuildLifecycleTests:
             "e" * 64,
             "a" * 64,
             command_bundle.signing_key,
-            command_bundle.release_context,
+            command_bundle.release_context.release_version,
         )
         with mock.patch.object(common, "ROOT", command_bundle.root):
             matched = bundles_commands.matching_target_bundle(
@@ -221,26 +220,55 @@ class BuildLifecycleTests:
         assert (bundle) == (command_bundle.bundle)
         assert (manifest) == (json.loads(command_bundle.bundle.manifest_bytes))
 
-    def test_new_release_rejects_bundle_with_unchanged_target_inputs(
+    def test_local_build_reuses_selected_inputs_but_release_export_requires_exact_source(
         self, command_bundle: CommandBundleContext
     ) -> None:
-        """A global release change must not return the image's previous stamped BUILD_ID."""
-        identity = bundles_commands.BuildIdentity(
-            command_bundle.snapshot.recipe,
-            "e" * 64,
-            "a" * 64,
-            command_bundle.signing_key,
-            replace(
-                command_bundle.release_context,
-                release_id="abcdef012345",
-                source_snapshot="abcdef012345" + "0" * 52,
-            ),
+        """Foreign source changes preserve local reuse, not the release archive identity."""
+        new_release = replace(
+            command_bundle.release_context,
+            release_id="abcdef012345",
+            source_snapshot="abcdef012345" + "0" * 52,
         )
-        with mock.patch.object(common, "ROOT", command_bundle.root):
-            assert (
-                bundles_commands.matching_target_bundle("phone", identity, "image/ramboot.bin")
-                is None
+        selected = replace(command_bundle.snapshot, release_context=new_release)
+        with (
+            mock.patch.object(common, "ROOT", command_bundle.root),
+            mock.patch.object(output, "ROOT", command_bundle.root),
+            mock.patch.object(releases, "load_release", return_value=command_bundle.release),
+            mock.patch.object(
+                workspace_inputs, "target_workspace_snapshot", return_value=selected
+            ) as capture,
+            mock.patch.object(
+                definition, "load_environment_lock", return_value=command_bundle.lock
+            ),
+            mock.patch.object(definition, "environment_recipe_digest", return_value="e" * 64),
+            mock.patch.object(prune_operations, "discard_obsolete_rootfs"),
+            mock.patch.object(prune_operations, "discard_obsolete_apks"),
+            mock.patch.object(
+                build_commands, "_build_missing_bundle", side_effect=RuntimeError("build required")
+            ),
+        ):
+            bundle, manifest = build_commands.build("phone", 1)
+            assert bundle == command_bundle.bundle
+            assert manifest["release_id"] == "012345abcdef"
+
+            capture.return_value = command_bundle.snapshot
+            exact, _manifest = build_commands.build(
+                "phone",
+                1,
+                include_device_data=False,
+                release_context=command_bundle.release_context,
             )
+            assert exact == command_bundle.bundle
+
+            capture.return_value = selected
+            with pytest.raises(RuntimeError, match="build required"):
+                build_commands.build(
+                    "phone", 1, include_device_data=False, release_context=new_release
+                )
+
+            capture.return_value = replace(selected, recipe="d" * 64)
+            with pytest.raises(RuntimeError, match="build required"):
+                build_commands.build("phone", 1)
 
     @pytest.mark.parametrize(
         ("field", "changed"),
@@ -249,6 +277,7 @@ class BuildLifecycleTests:
             pytest.param("environment_recipe", "f" * 64, id="environment-recipe"),
             pytest.param("environment_content", "b" * 64, id="environment-content"),
             pytest.param("apk_signing_key", "8" * 64, id="signing-key"),
+            pytest.param("release_version", "2.0.0", id="release-version"),
         ],
     )
     def test_each_build_identity_mismatch_is_a_cache_miss(
@@ -260,7 +289,9 @@ class BuildLifecycleTests:
             changed if field == "environment_recipe" else "e" * 64,
             changed if field == "environment_content" else "a" * 64,
             changed if field == "apk_signing_key" else command_bundle.signing_key,
-            command_bundle.release_context,
+            changed
+            if field == "release_version"
+            else command_bundle.release_context.release_version,
         )
         with mock.patch.object(common, "ROOT", command_bundle.root):
             assert (
@@ -275,6 +306,7 @@ class BuildLifecycleTests:
         """Container exit zero is insufficient without an exact published generation."""
         workspace = command_bundle.root / ".data/workspaces/current"
         workspace.mkdir(parents=True)
+        command_bundle.prepare_build_workspace(workspace)
         old = command_bundle.create_generation("b" * 64, profile=profile)
         command_bundle.clear_current_bundle()
         with (
@@ -308,7 +340,6 @@ class BuildLifecycleTests:
                 "stage_workspace_snapshot",
                 return_value=workspace,
             ),
-            mock.patch.object(build_commands, "captured_build_inputs", return_value=[]),
             mock.patch.object(workspace_staging, "discard_staged_workspace_snapshot") as discard,
             mock.patch.object(prune_operations, "discard_obsolete_rootfs") as rootfs_gc,
             mock.patch.object(prune_operations, "discard_obsolete_apks") as apks_gc,
@@ -355,6 +386,7 @@ class BuildLifecycleTests:
         command_bundle.clear_current_bundle()
         workspace = command_bundle.cache / "workspace"
         workspace.mkdir()
+        command_bundle.prepare_build_workspace(workspace)
         reporter = output.RunReporter(
             "build", command_bundle.cache / "test-logs", "test", verbose=False
         )
@@ -391,7 +423,6 @@ class BuildLifecycleTests:
             mock.patch.object(
                 workspace_staging, "stage_workspace_snapshot", return_value=workspace
             ),
-            mock.patch.object(build_commands, "captured_build_inputs", return_value=[]),
             mock.patch.object(workspace_staging, "discard_staged_workspace_snapshot") as discard,
             mock.patch.object(output.Stage, "run", autospec=True, side_effect=fail_workload),
             pytest.raises(SystemExit) as raised,
@@ -427,6 +458,7 @@ class BuildLifecycleTests:
         """Retain old generations until the container result validates on the host."""
         workspace = command_bundle.root / ".data/workspaces/current"
         workspace.mkdir(parents=True)
+        command_bundle.prepare_build_workspace(workspace)
         old = command_bundle.create_generation("b" * 64, build_type=build_type)
         command_bundle.clear_current_bundle()
         result_bundle = command_bundle.bundle_path
@@ -470,7 +502,6 @@ class BuildLifecycleTests:
                 "stage_workspace_snapshot",
                 return_value=workspace,
             ),
-            mock.patch.object(build_commands, "captured_build_inputs", return_value=[]),
             mock.patch.object(workspace_staging, "discard_staged_workspace_snapshot") as discard,
             mock.patch.object(prune_operations, "discard_obsolete_rootfs") as rootfs_gc,
             mock.patch.object(prune_operations, "discard_obsolete_apks") as apks_gc,
@@ -548,18 +579,11 @@ class BuildLifecycleTests:
         command_bundle.clear_current_bundle()
         workspace = command_bundle.cache / "workspace"
         workspace.mkdir()
-        original = command_bundle.cache / "downloads/sources/example/archive.tar.gz"
+        original = command_bundle.prepare_build_workspace(workspace)
         if original_state == "mismatched":
-            original.parent.mkdir(parents=True)
             original.write_bytes(b"bad")
-        selected = DependencyInput(
-            key="source:example",
-            url="https://example.invalid/archive.tar.gz",
-            sha256="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            size=3,
-            destination="downloads/sources/example/archive.tar.gz",
-            purpose="source-original",
-        )
+        else:
+            original.unlink()
         with (
             mock.patch.object(common, "ROOT", command_bundle.root),
             mock.patch.object(output, "ROOT", command_bundle.root),
@@ -583,7 +607,6 @@ class BuildLifecycleTests:
             mock.patch.object(
                 workspace_staging, "stage_workspace_snapshot", return_value=workspace
             ),
-            mock.patch.object(build_commands, "captured_build_inputs", return_value=[selected]),
             mock.patch.object(workspace_staging, "discard_staged_workspace_snapshot"),
             mock.patch.object(output.Stage, "run", side_effect=AssertionError("container")),
             mock.patch("urllib.request.urlopen", side_effect=AssertionError("network")),
@@ -592,11 +615,14 @@ class BuildLifecycleTests:
             output.run_entrypoint(lambda: build_commands.build("phone", 4))
         assert raised.value.code == 1
         error = capsys.readouterr().err
-        assert "archive.tar.gz" in error
+        assert "offline locked input is missing or mismatched:" in error
+        assert "<source-root>/.data/downloads/sources/example/archive.tar.gz" in error
         assert "run ./fplinux setup phone" in error
         assert not bundle_pointer(command_bundle.output, "phone").exists()
         if original_state == "mismatched":
             assert original.read_bytes() == b"bad"
+        else:
+            assert not original.exists()
 
     def test_build_argv_has_explicit_memory_budget_and_narrow_mounts(
         self, command_bundle: CommandBundleContext

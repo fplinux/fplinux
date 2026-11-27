@@ -56,7 +56,6 @@ HARDWARE_STUB(int, request_firmware_direct,
 	      (const struct firmware **firmware, const char *name,
 	       struct device *dev))
 HARDWARE_STUB(void, release_firmware, (const struct firmware *firmware))
-HARDWARE_STUB(void, sha256, (const u8 *data, size_t bytes, u8 *digest))
 HARDWARE_STUB(bool, of_device_is_compatible, (void *node, const char *name))
 HARDWARE_STUB(int, dev_err_probe,
 	      (struct device * dev, int error, const char *format, ...))
@@ -85,8 +84,8 @@ HARDWARE_STUB(u8, sdio_f0_readb,
 HARDWARE_STUB(void, sdio_f0_writeb,
 	      (struct sdio_func * func, u8 value, unsigned int address,
 	       int *error))
-HARDWARE_STUB(const struct marlin2_radio_board *, marlin2_radio_get_board,
-	      (struct sdio_func * func))
+HARDWARE_STUB(const struct marlin2_radio_boot_config *,
+	      marlin2_radio_get_boot_config, (struct sdio_func * func))
 HARDWARE_STUB(bool, marlin2_radio_runtime_requested, (struct sdio_func * func))
 HARDWARE_STUB(unsigned long, marlin2_radio_deadline, (struct sdio_func * func))
 HARDWARE_STUB(struct gpio_desc *, marlin2_radio_rx_request,

@@ -42,7 +42,7 @@ class ProfileAndToolCliHelpWorkflowTests:
         assert (result.returncode) == (0), result.stderr
         assert ("--build-type {release,debug}") in (result.stdout)
         if command[0] in {"run", "console", "verify"}:
-            assert "--boot {microsd}" in result.stdout
+            assert "--boot" not in result.stdout
             assert "--profile NAME" in result.stdout
             assert ("--events PATH" in result.stdout) == (command[0] == "run")
             assert ("--card CID" in result.stdout) == (command[0] != "run")
@@ -61,8 +61,8 @@ class ProfileAndToolCliHelpWorkflowTests:
                 str(ROOT / "fplinux"),
                 command,
                 "nokia-ta1618",
-                "--boot",
-                "microsd",
+                "--profile",
+                "microsd-uboot",
                 "--phone-data",
                 "another-phone",
             ],
@@ -74,6 +74,24 @@ class ProfileAndToolCliHelpWorkflowTests:
 
         assert result.returncode == 2
         assert "system microSD boot uses the phone data already on the card" in result.stderr
+        assert not data.exists()
+
+    @pytest.mark.parametrize("command", ["run", "console", "verify"])
+    def test_removed_boot_selector_is_rejected_before_creating_state(
+        self, tmp_path: Path, command: str
+    ) -> None:
+        """Reject the removed option without creating the selected data directory."""
+        data = tmp_path / "checkout store"
+        result = run_process(
+            [str(ROOT / "fplinux"), command, "nokia-ta1618", "--boot", "microsd"],
+            name="removed boot selector",
+            timeout=_PUBLIC_HELP_TIMEOUT_SECONDS,
+            cwd=ROOT,
+            env={**os.environ, "FPLINUX_DATA_DIR": str(data)},
+        )
+
+        assert result.returncode == 2
+        assert "unrecognized arguments: --boot microsd" in result.stderr
         assert not data.exists()
 
     @pytest.mark.parametrize(
@@ -110,6 +128,7 @@ class ProfileAndToolCliHelpWorkflowTests:
     def test_console_rejects_host_keyboard_forwarding_before_creating_state(
         self, tmp_path: Path
     ) -> None:
+        """The removed console option fails before creating the selected data store."""
         data = tmp_path / "checkout store"
         result = run_process(
             [str(ROOT / "fplinux"), "console", "nokia-ta1618", "--keyboard", "/dev/input/event0"],

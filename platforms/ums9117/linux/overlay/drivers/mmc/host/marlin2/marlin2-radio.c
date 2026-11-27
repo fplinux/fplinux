@@ -31,26 +31,46 @@
 #include "marlin2-transport.h"
 #include "marlin2-wlan.h"
 
-#if IS_ENABLED(CONFIG_MACH_BQ_2830L_TANK_CONNECT_MAX)
-#include "bq2830l-marlin2.h"
-#endif
-#if IS_ENABLED(CONFIG_MACH_ITEL_NEO_R60_PLUS)
-#include "itel-neo-r60-marlin2.h"
-#endif
-
 #define MARLIN2_AUX0_GATE_REG 0x4
 #define MARLIN2_AUX0_GATE_SET 0x1004
 #define MARLIN2_AUX0_GATE_CLEAR 0x2004
 #define MARLIN2_AUX0_GATE BIT(2)
+#define MARLIN2_WCN_VOLTAGE_UV 1587500
+#define MARLIN2_PAD_VARIANT_REG 0x464
 
-struct marlin2_radio_pin_state {
-	u32 saved;
+static const struct {
+	u32 offset;
 	u32 value;
+} radio_pads[] = {
+	{ .offset = 0x054, .value = 0x30 },
+	{ .offset = 0x454, .value = 0x82046 },
+	{ .offset = 0x1b0, .value = 0 },
+	{ .offset = 0x5b0, .value = 0x80001 },
+	{ .offset = 0x058, .value = 0x30 },
+	{ .offset = 0x458, .value = 0x82001 },
+	{ .offset = 0x064, .value = 0x30 },
+	{ .offset = MARLIN2_PAD_VARIANT_REG },
+	{ .offset = 0x1c4, .value = 0 },
+	{ .offset = 0x1c8, .value = 0 },
+	{ .offset = 0x1cc, .value = 0 },
+	{ .offset = 0x1d0, .value = 0 },
+	{ .offset = 0x1d4, .value = 0 },
+	{ .offset = 0x1d8, .value = 0 },
+	{ .offset = 0x5c4, .value = 0x102004 },
+	{ .offset = 0x5c8, .value = 0x102088 },
+	{ .offset = 0x5cc, .value = 0x102088 },
+	{ .offset = 0x5d0, .value = 0x102088 },
+	{ .offset = 0x5d4, .value = 0x102088 },
+	{ .offset = 0x5d8, .value = 0x102088 },
 };
 
 struct marlin2_radio {
 	struct device *dev;
-	const struct marlin2_radio_board *board;
+	struct marlin2_radio_boot_config boot_config;
+	u32 pad_variant;
+	u32 boot_timeout_ms;
+	bool wifipa_first;
+	bool reset_after_enable;
 	struct regmap *aon;
 	struct regmap *pins;
 	struct regulator *wcn;
@@ -104,7 +124,7 @@ struct marlin2_radio {
 	bool cleanup_done;
 	bool restored;
 	bool active;
-	struct marlin2_radio_pin_state pin_state[];
+	u32 saved_pads[ARRAY_SIZE(radio_pads)];
 };
 
 static struct platform_driver marlin2_radio_driver;
@@ -190,20 +210,23 @@ static int save_gpio_state(struct marlin2_radio *radio)
 
 static int apply_radio_pins(struct marlin2_radio *radio)
 {
-	const struct marlin2_radio_board *board = radio->board;
 	size_t index;
 	int ret;
 
-	for (index = 0; index < board->num_pins; index++) {
-		ret = regmap_read(radio->pins, board->pins[index].offset,
-				  &radio->pin_state[index].saved);
+	for (index = 0; index < ARRAY_SIZE(radio_pads); index++) {
+		ret = regmap_read(radio->pins, radio_pads[index].offset,
+				  &radio->saved_pads[index]);
 		if (ret)
 			return ret;
 	}
 	radio->pins_saved = true;
-	for (index = 0; index < board->num_pins; index++) {
-		ret = regmap_write(radio->pins, board->pins[index].offset,
-				   radio->pin_state[index].value);
+	for (index = 0; index < ARRAY_SIZE(radio_pads); index++) {
+		u32 offset = radio_pads[index].offset;
+		u32 value = radio_pads[index].value;
+
+		if (offset == MARLIN2_PAD_VARIANT_REG)
+			value = radio->pad_variant;
+		ret = regmap_write(radio->pins, offset, value);
 		if (ret)
 			return ret;
 	}
@@ -271,10 +294,10 @@ static void cleanup_radio(struct marlin2_radio *radio)
 		radio->gpio_saved = false;
 	}
 	if (radio->pins_saved) {
-		for (index = 0; index < radio->board->num_pins; index++) {
+		for (index = 0; index < ARRAY_SIZE(radio_pads); index++) {
 			ret = regmap_write(radio->pins,
-					   radio->board->pins[index].offset,
-					   radio->pin_state[index].saved);
+					   radio_pads[index].offset,
+					   radio->saved_pads[index]);
 			record_cleanup_error(radio, ret);
 		}
 		radio->pins_saved = false;
@@ -299,12 +322,12 @@ static struct marlin2_radio *radio_from_func(struct sdio_func *func)
 	return dev_get_drvdata(parent);
 }
 
-const struct marlin2_radio_board *
-marlin2_radio_get_board(struct sdio_func *func)
+const struct marlin2_radio_boot_config *
+marlin2_radio_get_boot_config(struct sdio_func *func)
 {
 	struct marlin2_radio *radio = radio_from_func(func);
 
-	return radio ? radio->board : NULL;
+	return radio ? &radio->boot_config : NULL;
 }
 
 bool marlin2_radio_runtime_requested(struct sdio_func *func)
@@ -555,9 +578,40 @@ static void remove_radio_group(void *context)
 	device_remove_group(dev, &marlin2_radio_group);
 }
 
+static int enable_controls(struct marlin2_radio *radio)
+{
+	int ret;
+
+	if (!radio->reset_after_enable) {
+		ret = gpiod_direction_output(radio->reset, 1);
+		if (ret)
+			return ret;
+	}
+	ret = gpiod_direction_output(radio->enable, 0);
+	if (ret)
+		return ret;
+	msleep(100);
+	gpiod_set_value_cansleep(radio->enable, 1);
+	if (radio->reset_after_enable) {
+		ret = gpiod_direction_output(radio->reset, 1);
+		if (ret) {
+			gpiod_set_value_cansleep(radio->enable, 0);
+			return ret;
+		}
+	} else {
+		fsleep(2000);
+		gpiod_set_value_cansleep(radio->reset, 1);
+	}
+	fsleep(2000);
+	gpiod_set_value_cansleep(radio->reset, 0);
+	fsleep(2000);
+	if (radio->reset_after_enable)
+		msleep(20);
+	return 0;
+}
+
 static int power_on_radio(struct marlin2_radio *radio)
 {
-	const struct marlin2_radio_board *board = radio->board;
 	int ret;
 
 	ret = gpiod_direction_input(radio->rx_request);
@@ -566,7 +620,7 @@ static int power_on_radio(struct marlin2_radio *radio)
 	ret = apply_radio_pins(radio);
 	if (ret)
 		return ret;
-	if (board->wifipa_first) {
+	if (radio->wifipa_first) {
 		ret = regulator_enable(radio->wifipa);
 		if (ret)
 			return ret;
@@ -577,22 +631,22 @@ static int power_on_radio(struct marlin2_radio *radio)
 		return ret;
 	radio->clock_enabled = true;
 	radio->voltage_owned = true;
-	ret = regulator_set_voltage(radio->wcn, board->wcn_voltage_uv,
-				    board->wcn_voltage_uv);
+	ret = regulator_set_voltage(radio->wcn, MARLIN2_WCN_VOLTAGE_UV,
+				    MARLIN2_WCN_VOLTAGE_UV);
 	if (ret)
 		return ret;
 	ret = regulator_enable(radio->wcn);
 	if (ret)
 		return ret;
 	radio->rail_enabled = true;
-	if (!board->wifipa_first) {
+	if (!radio->wifipa_first) {
 		ret = regulator_enable(radio->wifipa);
 		if (ret)
 			return ret;
 		radio->wifipa_enabled = true;
 	}
 
-	ret = board->enable_controls(radio->enable, radio->reset);
+	ret = enable_controls(radio);
 	if (ret)
 		return ret;
 	radio->controls_ready = true;
@@ -608,7 +662,7 @@ static int start_radio_locked(struct marlin2_radio *radio)
 	if (radio->active)
 		return -EBUSY;
 	radio->active = true;
-	radio->deadline = jiffies + msecs_to_jiffies(radio->board->timeout_ms);
+	radio->deadline = jiffies + msecs_to_jiffies(radio->boot_timeout_ms);
 	spin_lock_irqsave(&radio->result_lock, flags);
 	memset(&radio->boot, 0, sizeof(radio->boot));
 	radio->vendor = 0;
@@ -843,23 +897,49 @@ static void unregister_consumers(void *context)
 	radio->transport = NULL;
 }
 
+static int read_radio_config(struct marlin2_radio *radio)
+{
+	struct device *dev = radio->dev;
+	int ret;
+
+	ret = device_property_read_u32(dev, "fplinux,radio-pad-0464",
+				       &radio->pad_variant);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "radio pad setting unavailable\n");
+	if (radio->pad_variant != 0x2001 && radio->pad_variant != 0x102001)
+		return dev_err_probe(dev, -EINVAL,
+				     "unsupported radio pad setting\n");
+	ret = device_property_read_u32(dev, "fplinux,boot-timeout-ms",
+				       &radio->boot_timeout_ms);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "radio boot timeout unavailable\n");
+	if (radio->boot_timeout_ms != 60000 && radio->boot_timeout_ms != 120000)
+		return dev_err_probe(dev, -EINVAL,
+				     "unsupported radio boot timeout\n");
+	radio->wifipa_first =
+		device_property_read_bool(dev, "fplinux,wifipa-first");
+	radio->reset_after_enable =
+		device_property_read_bool(dev, "fplinux,reset-after-enable");
+	radio->boot_config.require_get_info =
+		device_property_read_bool(dev, "fplinux,require-get-info");
+	return 0;
+}
+
 static int marlin2_radio_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	const struct marlin2_radio_board *board = device_get_match_data(dev);
 	struct marlin2_radio *radio;
-	size_t index;
 	int ret;
 
-	if (!board)
-		return -ENODEV;
-	radio = devm_kzalloc(dev,
-			     struct_size(radio, pin_state, board->num_pins),
-			     GFP_KERNEL);
+	radio = devm_kzalloc(dev, sizeof(*radio), GFP_KERNEL);
 	if (!radio)
 		return -ENOMEM;
 	radio->dev = dev;
-	radio->board = board;
+	ret = read_radio_config(radio);
+	if (ret)
+		return ret;
 	radio->status = -EAGAIN;
 	radio->cleanup_done = true;
 	mutex_init(&radio->cleanup_lock);
@@ -874,22 +954,10 @@ static int marlin2_radio_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(radio->aon),
 				     "AON registers unavailable\n");
 	radio->pins = syscon_regmap_lookup_by_phandle(dev->of_node,
-						      board->pins_phandle);
+						      "fplinux,radio-pins");
 	if (IS_ERR(radio->pins))
 		return dev_err_probe(dev, PTR_ERR(radio->pins),
 				     "pin registers unavailable\n");
-	for (index = 0; index < board->num_pins; index++) {
-		const struct marlin2_radio_pin *pin = &board->pins[index];
-		u32 *value = &radio->pin_state[index].value;
-
-		*value = pin->value;
-		if (!pin->value_property)
-			continue;
-		ret = device_property_read_u32(dev, pin->value_property, value);
-		if (ret)
-			return dev_err_probe(dev, ret,
-					     "radio pad setting unavailable\n");
-	}
 	radio->enable = devm_gpiod_get(dev, "enable", GPIOD_ASIS);
 	if (IS_ERR(radio->enable))
 		return dev_err_probe(dev, PTR_ERR(radio->enable),
@@ -940,7 +1008,7 @@ static int marlin2_radio_probe(struct platform_device *pdev)
 	}
 #endif
 #if IS_ENABLED(CONFIG_MARLIN2_FM)
-	if (board->fm) {
+	if (device_property_read_bool(dev, "fplinux,fm")) {
 		radio->fm = marlin2_fm_register(dev, radio->transport);
 		if (IS_ERR(radio->fm)) {
 			ret = PTR_ERR(radio->fm);
@@ -967,12 +1035,7 @@ static void marlin2_radio_shutdown(struct platform_device *pdev)
 }
 
 static const struct of_device_id marlin2_radio_of_match[] = {
-#if IS_ENABLED(CONFIG_MACH_BQ_2830L_TANK_CONNECT_MAX)
-	BQ2830L_MARLIN2_MATCH,
-#endif
-#if IS_ENABLED(CONFIG_MACH_ITEL_NEO_R60_PLUS)
-	ITEL_NEO_R60_MARLIN2_MATCH,
-#endif
+	{ .compatible = "fplinux,ums9117-marlin2-radio" },
 	{},
 };
 MODULE_DEVICE_TABLE(of, marlin2_radio_of_match);

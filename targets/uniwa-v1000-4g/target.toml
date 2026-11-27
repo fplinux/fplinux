@@ -8,49 +8,26 @@ hardware_codes = []
 compatible = "uniwa,v1000-4g"
 
 [nand]
-raw_device = "/dev/ums9117-nand-raw"
 id = 0x61cd
 raw_page_bytes = 2112
 
 [display]
-panel = "display/panel.toml"
+panel = "platforms/ums9117/panels/id9342-spi-320x240.toml"
 boot_font = "7x14"
-
-[display_brightness]
-backlight = "uniwa-v1000-backlight"
-levels = [0, 3, 7, 10, 14, 17, 20, 24, 27, 31, 34]
 
 [rootfs]
 packages = ["fplinux-font-terminus-8x16"]
-
-[bundle]
-packages = []
 
 [linux]
 memory = { base = 0x80200000, size = 0x03c00000 }
 dtb = "unisoc/ums9117-uniwa-v1000-4g.dtb"
 debug_dtb = "ums9117-uniwa-v1000-4g.dtb"
-patches = []
-additional_forbidden_dtb_markers = []
-additional_forbidden_config = []
+nand_expected_id = "declared"
 overlay = "linux/overlay"
-copies = []
-
-[[linux.appends]]
-source = "linux/fragments/arch/arm/mach-ums9117/Kconfig"
-destination = "arch/arm/mach-ums9117/Kconfig"
 
 [[linux.appends]]
 source = "linux/fragments/dts/unisoc.Makefile"
 destination = "arch/arm/boot/dts/unisoc/Makefile"
-
-[[linux.appends]]
-source = "linux/fragments/drivers/gpu/drm/ums9117/drm.Kconfig"
-destination = "drivers/gpu/drm/Kconfig"
-
-[[linux.appends]]
-source = "linux/fragments/drivers/gpu/drm/ums9117/drm.Makefile"
-destination = "drivers/gpu/drm/ums9117/Makefile"
 
 [bootstrap]
 lcd_config = "bootstrap/lcd_config.h"
@@ -63,7 +40,6 @@ record_prefix = "UNIWA_V1000_4G"
 spi_mode = 3
 backlight_channels = "w"
 backlight_level = 0x22
-exec_distance = 0
 session_name = "uniwa-v1000-4g-linux"
 boot_instructions = "Power the phone off, hold D-pad Up, then connect USB while keeping the key pressed."
 

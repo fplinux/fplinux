@@ -8,17 +8,19 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from fplinux_cli import common
 from fplinux_cli.alpine import rootfs_state as alpine_state
 from fplinux_cli.build import inputs as inputs_build
 from fplinux_cli.build import process as process_build
+from fplinux_cli.build.bootstrap.stage import load_boot_producer
 from fplinux_cli.build.device_tree import (
     DeviceTreeError,
     verify_dtb_kconfig,
-    verify_profile_dtb_layout,
     verify_root_bootargs,
     verify_target_identity,
     write_boot_dtb,
 )
+from fplinux_cli.build.display import display_adapter_source
 from fplinux_cli.common import canonical_json_bytes, fail, sha256_bytes, sha256_file
 from fplinux_cli.manifests.kernel import kconfig_values
 from fplinux_cli.manifests.values import sha256_value
@@ -107,6 +109,16 @@ def build_kernel(  # noqa: PLR0913 -- build inputs and causal receipts stay expl
         builtin_firmware = prepare_builtin_firmware(target_config, source=linux_source, work=work)
         implementation = inputs_build.kernel_implementation_sources()
         implementation.extend(builtin_firmware.implementation())
+        module_loader = "scripts/fplinux_cli/manifests/platform_code.py"
+        implementation.append(
+            (module_loader, inputs_build.require_file(inputs_build.root_source(module_loader)))
+        )
+        panel = target_config["display"]["panel"]
+        if panel is not None and panel["renderer"] == target_config["platform"]:
+            relative = display_adapter_source(target_config["platform"])
+            implementation.append(
+                (relative, inputs_build.require_file(inputs_build.root_source(relative)))
+            )
         environment_recipe = os.environ["FPLINUX_ENVIRONMENT_ARTIFACT_RECIPE"]
         implementation_recipe = kbuild_state.implementation_identity(implementation)
         board_recipe = device_kernel_identity(
@@ -225,9 +237,10 @@ def build_kernel(  # noqa: PLR0913 -- build inputs and causal receipts stay expl
                 ),
             )
             verify_root_bootargs(dtb, root_contract)
-            layout = target_config.get("layout")
-            if isinstance(layout, dict):
-                verify_profile_dtb_layout(dtb, layout, target_config["linux"]["memory"])
+            boot = load_boot_producer(common.ROOT, target_config["platform"])
+            validator = getattr(boot, "verify_boot_dtb", None)
+            if validator is not None:
+                validator(dtb, target_config)
         except DeviceTreeError as error:
             fail(str(error))
         assert_build_type_kconfig(

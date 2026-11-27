@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fplinux_cli.build.runtime import device_data_descriptor
+from fplinux_cli.runtime.bundle import validate_device_data
 
 if TYPE_CHECKING:
     from typing import Any
@@ -47,6 +48,7 @@ def test_ram_phone_descriptor_records_required_data_and_audio_policy(
             ]
         },
         "required_groups": ["audio-profile"],
+        "fitted": False,
         "audio_policy": {
             "speaker_vibration": False,
             "speaker_from_headphones": True,
@@ -54,6 +56,24 @@ def test_ram_phone_descriptor_records_required_data_and_audio_policy(
         },
         "ecc_module": None,
     }
+
+
+@pytest.mark.parametrize("fitted", [False, True])
+def test_descriptor_records_fitted_policy_required_by_runtime(
+    ram_phone: dict[str, Any], *, fitted: bool
+) -> None:
+    if fitted:
+        ram_phone["device_data"]["fitted_prefix"] = "example"
+    descriptor = device_data_descriptor("example-phone", ram_phone)
+    assert descriptor is not None
+    descriptor["preparation_recipe"] = "a" * 64
+
+    validated = validate_device_data(descriptor)
+    assert validated is not None
+    assert validated["fitted"] is fitted
+    del descriptor["fitted"]
+    with pytest.raises(SystemExit, match="device data must contain exactly"):
+        validate_device_data(descriptor)
 
 
 @pytest.mark.parametrize(

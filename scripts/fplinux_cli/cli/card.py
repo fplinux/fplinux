@@ -7,6 +7,7 @@ import sys
 from functools import partial
 from typing import TYPE_CHECKING
 
+from fplinux_cli.artifacts.release import current_release_context
 from fplinux_cli.build.workflow import build
 from fplinux_cli.common import ROOT, fail
 from fplinux_cli.data_paths import data_root
@@ -44,7 +45,19 @@ def run_target_card(
     )
     if error is not None:
         fail(error)
-    build(target, jobs, build_type=build_type, include_device_data=False)
+    cache = data_root(ROOT)
+    release = (
+        None
+        if request.action == "inspect"
+        else current_release_context(ROOT, selected_data_root=cache)
+    )
+    build(
+        target,
+        jobs,
+        build_type=build_type,
+        include_device_data=False,
+        release_context=release,
+    )
     if request.action != "inspect":
         build(
             target,
@@ -52,13 +65,13 @@ def run_target_card(
             profile=MICROSD_BOOT_PROFILE,
             build_type=build_type,
             include_device_data=False,
+            release_context=release,
         )
     bundle, _ = resolve_target_bundle(target, build_type=build_type)
     card_bundle_path = None
     if request.action != "inspect":
         card_bundle, _ = resolve_target_bundle(target, MICROSD_BOOT_PROFILE, build_type=build_type)
         card_bundle_path = card_bundle.path
-    cache = data_root(ROOT)
     status = execute_operation(
         request,
         BundlePaths(

@@ -19,6 +19,7 @@ from fplinux_cli.alpine.selection import (
 )
 from fplinux_cli.alpine.signing import signing_key_identity
 from fplinux_cli.artifacts.release import current_release_context
+from fplinux_cli.build.kernel.display import display_brightness_recipe
 from fplinux_cli.device_data import inputs as firmware_inputs
 from fplinux_cli.environment.definition import (
     environment_artifact_recipe_digest,
@@ -63,6 +64,7 @@ def _current_rootfs_recipes(cache: Path) -> frozenset[str] | None:
         )
         recipes: set[str] = set()
         for target, target_config, platform in _current_targets():
+            brightness_recipe = display_brightness_recipe(target, target_config)
             device_data_groups = target_config["device_data"]["groups"]
             device_data = firmware_inputs.capture_external_device_data(
                 target,
@@ -107,6 +109,7 @@ def _current_rootfs_recipes(cache: Path) -> frozenset[str] | None:
                         packages,
                         release=release,
                         display_brightness=target_config.get("display_brightness"),
+                        display_brightness_recipe=brightness_recipe,
                         root_kind="external",
                         card_profile=card_profile,
                     )
@@ -121,6 +124,7 @@ def _current_rootfs_recipes(cache: Path) -> frozenset[str] | None:
                     applications=applications,
                     firmware_inputs=selected_firmware,
                     display_brightness=target_config.get("display_brightness"),
+                    display_brightness_recipe=brightness_recipe,
                     root_kind=root_kind,
                     card_profile=card_profile,
                 )
@@ -136,7 +140,7 @@ def rootfs_entries(cache: Path) -> list[InventoryEntry]:
     if rootfs.is_symlink():
         return [
             InventoryEntry(
-                "rootfs",
+                rootfs.relative_to(cache),
                 "protected",
                 "rootfs cache root is a symlink",
                 None,
@@ -148,7 +152,7 @@ def rootfs_entries(cache: Path) -> list[InventoryEntry]:
     current = _current_rootfs_recipes(cache)
     entries: list[InventoryEntry] = []
     for path in sorted(rootfs.iterdir(), key=lambda item: item.name):
-        identity = f"rootfs/{path.name}"
+        identity = path.relative_to(cache)
         if not path.is_dir() or path.is_symlink():
             entries.append(
                 InventoryEntry(identity, "protected", "not a rootfs directory", None, None)
@@ -176,6 +180,7 @@ def rootfs_entries(cache: Path) -> list[InventoryEntry]:
                     "superseded Alpine rootfs",
                     logical,
                     allocated,
+                    owner_root=rootfs.relative_to(cache),
                 )
             )
     return entries
@@ -206,7 +211,7 @@ def apk_entries(cache: Path) -> list[InventoryEntry]:
     if apks.is_symlink():
         return [
             InventoryEntry(
-                PACKAGE_CACHE_DIRECTORY,
+                apks.relative_to(cache),
                 "protected",
                 "APK cache root is a symlink",
                 None,
@@ -218,7 +223,7 @@ def apk_entries(cache: Path) -> list[InventoryEntry]:
     current = _current_apk_packages()
     entries: list[InventoryEntry] = []
     for path in sorted(apks.iterdir(), key=lambda item: item.name):
-        identity = f"{PACKAGE_CACHE_DIRECTORY}/{path.name}"
+        identity = path.relative_to(cache)
         if path.is_symlink() or not path.is_dir() or PACKAGE_ID.fullmatch(path.name) is None:
             entries.append(
                 InventoryEntry(
@@ -258,6 +263,7 @@ def apk_entries(cache: Path) -> list[InventoryEntry]:
                     "superseded Alpine package cache",
                     logical,
                     allocated,
+                    owner_root=apks.relative_to(cache),
                 )
             )
     return entries

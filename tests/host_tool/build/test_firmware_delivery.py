@@ -12,19 +12,17 @@ from unittest import mock
 
 import pytest
 from fplinux_cli import common
+from fplinux_cli.artifacts.release_identity import ReleaseContext
 from fplinux_cli.build import __main__ as build_stages
 from fplinux_cli.build import inputs as build_source_inputs
 from fplinux_cli.build import process as build_process
+from fplinux_cli.manifests.platforms import load_platform
+from fplinux_cli.manifests.targets import load_target
 from fplinux_cli.reporting.run import RunReporter
 from fplinux_cli.workspace import build_inputs, staging
 
 from tests.small.device_data.firmware_fixtures import (
     qin_firmware as qin_firmware,  # noqa: PLC0414 -- pytest fixture export.
-)
-from tests.small.workspace.workspace_fixtures import (
-    empty_package_graph,
-    write_registration_source,
-    write_source_declarations,
 )
 
 if TYPE_CHECKING:
@@ -38,61 +36,40 @@ class RootfsBoundaryReachedError(Exception):
 
 
 @pytest.fixture
-def firmware_workspace(
-    qin_firmware: QinFirmwareContext, platform: str, profile: str | None, root_kind: str
-) -> Path:
-    """Capture with the case's delivery policy and controlled source declarations."""
-    root = qin_firmware.root
-    inventory = [
-        write_registration_source(root),
-        *(
-            (relative.replace("platforms/demo/", f"platforms/{platform}/"), source)
-            for relative, source in write_source_declarations(root, qin_firmware.target)
-        ),
-    ]
-    target = {
-        "platform": platform,
-        "profile": profile,
-        "linux": {"root": {"kind": root_kind}},
-        "uboot": {"kind": "none"},
-        "device_data": {"groups": qin_firmware.groups},
-    }
-    with (
-        mock.patch.object(build_inputs, "ROOT", root),
-        mock.patch.object(staging, "ROOT", root),
-        mock.patch.object(build_inputs, "load_target", return_value=target),
-        mock.patch.object(build_inputs, "load_platform", return_value={}),
-        mock.patch.object(build_inputs, "target_build_source_files", return_value=inventory),
-        mock.patch.object(
-            build_inputs,
-            "shared_linux_source_files",
-            return_value=build_inputs.SharedLinuxSources(),
-        ),
-        empty_package_graph(),
-    ):
-        snapshot = build_inputs.target_workspace_snapshot(qin_firmware.target, profile)
-        workspace = staging.stage_workspace_snapshot(snapshot)
+def firmware_workspace(qin_firmware: QinFirmwareContext, profile: str | None) -> Path:
+    """Capture the real target and boot provider with controlled personal data."""
+    target = load_target(qin_firmware.target, profile)
+    assert target["platform"] == "sc9820e"
+    target["device_data"]["groups"] = qin_firmware.groups
+    release = ReleaseContext("012345abcdef", "1.0.0", None, "012345abcdef" + "0" * 52)
+    data_root = qin_firmware.root / "managed"
+    with mock.patch.object(build_inputs, "load_target", return_value=target):
+        snapshot = build_inputs.target_workspace_snapshot(
+            qin_firmware.target,
+            profile,
+            release_context=release,
+            selected_data_root=data_root,
+        )
+        workspace = staging.stage_workspace_snapshot(snapshot, selected_data_root=data_root)
     # A later valid selection must not alter an already staged build's inputs.
     qin_firmware.publish(system_calibration=b"system calibration B\x00")
     return workspace
 
 
 @pytest.mark.parametrize(
-    ("platform", "profile", "root_kind", "rootfs_delivery"),
+    ("profile", "root_kind"),
     [
-        pytest.param("sc9820e", None, "initramfs", False, id="qin-ram-runtime-data"),
-        pytest.param("sc9820e", "microsd-root", "external", True, id="qin-external-rootfs"),
+        pytest.param(None, "initramfs", id="qin-ram-runtime-data"),
+        pytest.param("microsd-uboot", "external", id="qin-system-card-rootfs"),
     ],
 )
-def test_build_stage_delivers_snapshot_bytes_at_the_selected_loader_boundary(  # noqa: PLR0913 -- owned fixtures and explicit delivery policies.
+def test_build_stage_delivers_snapshot_bytes_at_the_selected_loader_boundary(
     qin_firmware: QinFirmwareContext,
     firmware_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
-    platform: str,
     profile: str | None,
     *,
     root_kind: str,
-    rootfs_delivery: bool,
 ) -> None:
     """Execute configuration and snapshot recapture, stopping at Alpine execution."""
     cpio = shutil.which("cpio")
@@ -108,7 +85,7 @@ def test_build_stage_delivers_snapshot_bytes_at_the_selected_loader_boundary(  #
     snapshot_firmware = firmware_workspace / (
         f".fplinux-inputs/device-data/{qin_firmware.target}/groups/wcn-firmware"
     )
-    if rootfs_delivery:
+    if root_kind == "external":
         captured = {
             path.relative_to(snapshot_firmware).as_posix(): path.read_bytes()
             for path in snapshot_firmware.rglob("*")
@@ -124,26 +101,11 @@ def test_build_stage_delivers_snapshot_bytes_at_the_selected_loader_boundary(  #
         / "phone/groups/wcn-firmware/system-cali.bin"
     )
     assert current_calibration.read_bytes() == b"system calibration B\x00"
-    target = {
-        "platform": platform,
-        "profile": profile,
-        "device_data": {"groups": qin_firmware.groups},
-        "linux": {"root": {"kind": root_kind}},
-        "image": (
-            {
-                "kind": "ext4-root",
-                "filename": "root.ext4",
-                "partuuid": "12345678-02",
-                "label": "test-root",
-                "uuid": "11111111-2222-4333-8444-555555555555",
-                "size": 67108864,
-                "block_size": 4096,
-                "inode_size": 256,
-            }
-            if root_kind == "external"
-            else {"kind": "none"}
-        ),
-    }
+    target = load_target(qin_firmware.target, profile)
+    assert target["platform"] == "sc9820e"
+    assert target["linux"]["root"]["kind"] == root_kind
+    target["device_data"]["groups"] = qin_firmware.groups
+    selected_platform = load_platform("sc9820e")
     monkeypatch.setenv("FPLINUX_ENVIRONMENT_RECIPE", "a" * 64)
     monkeypatch.setenv("FPLINUX_ENVIRONMENT_CONTENT", "b" * 64)
     # main() sets the combined image identity; keep that mutation within this case.
@@ -159,15 +121,13 @@ def test_build_stage_delivers_snapshot_bytes_at_the_selected_loader_boundary(  #
         mock.patch.object(build_process, "lower_build_priority"),
         mock.patch.object(RunReporter, "from_environment", return_value=None),
         mock.patch.object(build_stages, "load_target", return_value=target),
-        mock.patch.object(
-            build_stages, "load_platform", return_value={"linux": {"source_lock": "linux"}}
-        ),
+        mock.patch.object(build_stages, "load_platform", return_value=selected_platform),
         mock.patch.object(build_stages, "selected_base_packages", return_value=()),
         mock.patch.object(build_stages, "bundle_packages", return_value=()),
-        mock.patch.object(build_stages, "load_release", return_value={}),
+        mock.patch.object(build_stages, "resolve_release", return_value={}),
         mock.patch.object(build_stages, "prepare_linux", return_value=(None, None)),
         mock.patch.object(
-            build_stages, "build_rootfs", side_effect=RootfsBoundaryReachedError
+            build_stages, "build_rootfs", autospec=True, side_effect=RootfsBoundaryReachedError
         ) as rootfs,
         pytest.raises(RootfsBoundaryReachedError),
     ):
@@ -175,24 +135,12 @@ def test_build_stage_delivers_snapshot_bytes_at_the_selected_loader_boundary(  #
 
     firmware = rootfs.call_args.kwargs["firmware"]
     delivered = {item.destination: item.contents for item in firmware}
-    assert delivered == (expected if rootfs_delivery else {})
-    assert len(firmware) == (5 if rootfs_delivery else 0)
+    assert delivered == (expected if root_kind == "external" else {})
+    assert len(firmware) == (5 if root_kind == "external" else 0)
     capsules = list((qin_firmware.root / "out").rglob("device-data.cpio"))
     if root_kind == "external":
-        assert rootfs.call_args.kwargs["external_image"] == {
-            "kind": "ext4-root",
-            "filename": "root.ext4",
-            "partuuid": "12345678-02",
-            "label": "test-root",
-            "uuid": "11111111-2222-4333-8444-555555555555",
-            "size": 67108864,
-            "block_size": 4096,
-            "inode_size": 256,
-        }
-        assert rootfs.call_args.kwargs["external_output"] == (
-            qin_firmware.root
-            / "out/xiaomi-qin-1s-plus/profiles/microsd-root/builds/release/work/rootfs-image"
-        )
+        assert rootfs.call_args.kwargs["root_kind"] == "external"
+        assert rootfs.call_args.kwargs["card_profile"] == "microsd-uboot"
         assert capsules == []
         return
     assert len(capsules) == 1

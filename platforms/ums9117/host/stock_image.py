@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# ruff: noqa: INP001
 """Extract a UMS9117 board report from a phone's stock firmware.
 
 The input is the phone's own complete NAND backup. The stock application image

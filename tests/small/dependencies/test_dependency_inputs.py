@@ -9,6 +9,7 @@ import json
 import shutil
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import tomlkit
@@ -25,6 +26,11 @@ from fplinux_cli.dependencies.inputs import (
 )
 from fplinux_cli.dependencies.snapshots import require_checkout
 from fplinux_cli.environment import setup as env_setup
+
+from tests import ROOT
+
+if TYPE_CHECKING:
+    from typing import Any
 
 _FIXTURES = Path(__file__).parents[2] / "fixtures/dependencies"
 
@@ -63,6 +69,8 @@ def dependency_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Depe
     )
     shutil.copytree(_FIXTURES / "checkout", tmp_path, dirs_exist_ok=True)
     (tmp_path / "sources.lock.toml.fixture").rename(tmp_path / "sources.lock.toml")
+    (tmp_path / "platforms/test-platform/linux/overlay").mkdir(parents=True)
+    (tmp_path / "targets/test-phone/linux/overlay").mkdir(parents=True)
     checkout = DependencyCheckout(tmp_path)
     checkout.write(
         "package-lock.json",
@@ -90,6 +98,7 @@ def dependency_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Depe
         "fplinux-font-terminus",
         "fplinux-icons",
         "fplinux-debug-tools",
+        "fplinux-soundfont-lite",
     ):
         checkout.write(
             f"alpine/aports/{package}/APKBUILD",
@@ -180,6 +189,8 @@ def test_target_setup_unions_profile_debug_and_bundle_originals_only(
     def selected_target(_target: str, profile: str, *, build_type: str) -> dict[str, object]:
         card = profile == "microsd-uboot"
         return {
+            "platform": "test-platform",
+            "profile": None if profile == "default" else profile,
             "build_type": build_type,
             "rootfs": {
                 "base_packages": ["fplinux-bash"],
@@ -187,7 +198,7 @@ def test_target_setup_unions_profile_debug_and_bundle_originals_only(
             },
             "bundle": {"packages": ["fplinux-bundle"]},
             "linux": {"root": {"kind": "external" if card else "initramfs"}},
-            "uboot": {"kind": "full" if card else "none"},
+            "uboot": {"kind": "full", "source": "uboot.lock.toml"} if card else {"kind": "none"},
             "loader_assets": [{"source_id": "loader"}],
         }
 
@@ -215,6 +226,79 @@ def test_target_setup_unions_profile_debug_and_bundle_originals_only(
     assert len(keys) == len(selected)
 
 
+def test_complete_inventory_covers_target_setup_for_both_platforms_and_hosts() -> None:
+    complete, _context = dependency_selection(ROOT)
+    complete_inputs = {item.key: item for item in complete}
+
+    for target in ("nokia-ta1618", "xiaomi-qin-1s-plus"):
+        for host in ("linux", "windows"):
+            selected = env_setup.target_setup_inputs(target, host=host)
+            assert all(complete_inputs.get(item.key) == item for item in selected)
+    assert "source:aport_bluez_alsa_5_0_0_tar_gz" in complete_inputs
+    assert "source:aport_sbc_2_2_tar_xz" in complete_inputs
+
+
+def test_inventory_normalizes_target_from_selected_checkout(
+    dependency_checkout: DependencyCheckout,
+) -> None:
+    checkout = dependency_checkout
+    assert checkout.root != common.ROOT
+    checkout.source("checkout_only", filename="checkout-only.tar.gz", checksum="9" * 128)
+    checkout.write(
+        "alpine/aports/fplinux-checkout-only/APKBUILD",
+        'pkgname=fplinux-checkout-only\nsource="@source:checkout_only@"\n',
+    )
+    target = checkout.root / "targets/test-phone/target.toml"
+    target.write_text(
+        target.read_text().replace(
+            'packages = ["fplinux-bash", "fplinux-libtsm"]',
+            'packages = ["fplinux-checkout-only"]',
+        )
+    )
+
+    inputs, context = dependency_selection(checkout.root)
+
+    assert "source:checkout_only" in {item.key for item in inputs}
+    producers = context["producers"]
+    assert isinstance(producers, list)
+    assert "fplinux-checkout-only" in producers
+
+
+def test_selected_boot_asset_is_shared_by_build_and_complete_inventory(
+    dependency_checkout: DependencyCheckout,
+) -> None:
+    checkout = dependency_checkout
+    with (checkout.root / "sources.lock.toml").open("a") as sources:
+        sources.write(
+            '\n[replacement]\nversion = "1.0"\nname = "replacement.bin"\n'
+            'url = "https://example.invalid/replacement.bin"\nalgorithm = "sha256"\n'
+            f'checksum = "{"6" * 64}"\nlicense = "MIT"\n'
+        )
+    lock = checkout.root / "platforms/test-platform/loader/assets.lock.toml"
+    lock.write_text('[fdl1]\nsource = "replacement"\npath = "loader.bin"\n')
+    platform = common.load_toml(checkout.root / "platforms/test-platform/platform.toml")
+    platform["host"]["runtime_tools"] = {"loader": "loader"}
+    config: dict[str, Any] = {
+        "platform": "test-platform",
+        "profile": None,
+        "rootfs": {"base_packages": [], "packages": []},
+        "bundle": {"packages": []},
+        "linux": {"root": {"kind": "initramfs"}},
+        "device_data": {"groups": {}},
+        "uboot": {"kind": "none"},
+    }
+
+    selected = build_source_inputs(checkout.root, platform, config)
+    complete, context = dependency_selection(checkout.root)
+
+    assert "source:replacement" in {item.key for item in selected}
+    assert "source:replacement" in {item.key for item in complete}
+    assert "source:loader" not in {item.key for item in selected}
+    assets = context["assets"]
+    assert isinstance(assets, dict)
+    assert assets["test-phone"][0]["source_id"] == "replacement"
+
+
 def test_runtime_source_selection_keeps_report_original_restorable_offline(
     dependency_checkout: DependencyCheckout,
 ) -> None:
@@ -227,12 +311,16 @@ def test_runtime_source_selection_keeps_report_original_restorable_offline(
     path = checkout.root / "platforms/test-platform/platform.toml"
     with path.open("a") as manifest:
         manifest.write(
-            '\n[host.runtime_tools]\nloader = "loader"\n'
             '\n[[host.tools]]\ntype = "make-archive"\nname = "report"\n'
-            'source_lock = "board_report"\narchive_prefix = "report/"\nmembers = []\n'
+            'source_lock = "board_report"\narchive_prefix = "report/"\n'
+            'source_directory = "report"\nbinary = "report"\nlink = "static-libusb"\n'
+            'members = [{path = "report.c", digest_key = "report"}]\n'
+            "copies = []\npatches = []\nself_test = false\n"
         )
     platform = tomlkit.parse(path.read_text()).unwrap()
-    config = {
+    config: dict[str, Any] = {
+        "platform": "test-platform",
+        "profile": None,
         "rootfs": {"base_packages": [], "packages": []},
         "bundle": {"packages": []},
         "linux": {"root": {"kind": "initramfs"}},
@@ -306,9 +394,11 @@ def test_environment_and_package_share_one_native_original(
     producers = context["producers"]
     assert isinstance(producers, list)
     assert package not in producers
-    dependency_checkout.write(
-        "targets/test-phone/target.toml",
-        f'platform="test-platform"\n[rootfs]\npackages=["{package}"]\n[bundle]\npackages=[]\n',
+    target = dependency_checkout.root / "targets/test-phone/target.toml"
+    target.write_text(
+        target.read_text().replace(
+            'packages = ["fplinux-bash", "fplinux-libtsm"]', f'packages = ["{package}"]'
+        )
     )
     selected, context = dependency_selection(dependency_checkout.root)
     selected_producers = context["producers"]

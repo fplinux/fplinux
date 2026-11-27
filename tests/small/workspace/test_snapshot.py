@@ -17,6 +17,7 @@ from fplinux_cli import common
 from fplinux_cli.build.runtime import runtime_source_files
 from fplinux_cli.manifests.linux import discover_linux_targets
 
+from tests import ROOT
 from tests.fixtures import linux_inputs
 from tests.small.workspace.workspace_fixtures import (
     empty_package_graph,
@@ -29,6 +30,14 @@ from tests.small.workspace.workspace_fixtures import (
 if TYPE_CHECKING:
     from pathlib import Path
     from typing import Any
+
+
+def fixture_boot_producer(*paths: str) -> mock.Mock:
+    """Replace platform boot selection in tests of unrelated workspace inputs."""
+    return mock.Mock(
+        source_paths=mock.Mock(return_value=paths),
+        source_declarations=mock.Mock(return_value=({"bootstrap", "loader_fdl1"}, [])),
+    )
 
 
 class WorkspaceSnapshotTests:
@@ -91,6 +100,9 @@ class WorkspaceSnapshotTests:
         dependencies: dict[str, tuple[str, ...]] = {}
         with (
             workspace_root(root),
+            mock.patch.object(
+                workspace_inputs, "load_boot_producer", return_value=fixture_boot_producer()
+            ),
             mock.patch.object(workspace_inputs, "load_target", return_value=target),
             mock.patch.object(workspace_inputs, "load_platform", return_value=platform),
             mock.patch.object(
@@ -142,6 +154,9 @@ class WorkspaceSnapshotTests:
         with (
             workspace_root(root),
             empty_package_graph(),
+            mock.patch.object(
+                workspace_inputs, "load_boot_producer", return_value=fixture_boot_producer()
+            ),
             mock.patch.object(workspace_inputs, "load_platform", return_value={}),
             mock.patch.object(
                 workspace_inputs,
@@ -185,6 +200,9 @@ class WorkspaceSnapshotTests:
         with (
             workspace_root(root),
             empty_package_graph(),
+            mock.patch.object(
+                workspace_inputs, "load_boot_producer", return_value=fixture_boot_producer()
+            ),
             mock.patch.object(workspace_inputs, "load_platform", return_value={}),
             mock.patch.object(
                 workspace_inputs,
@@ -244,7 +262,7 @@ class WorkspaceSnapshotTests:
         host_input = write("tools/local-input.h")
         host_patch = write("tools/local.patch")
         loader_events = write("scripts/fplinux_cli/runtime/events.py")
-        panel = write("targets/phone/display/panel.toml")
+        panel = write("platforms/demo/panels/test-panel.toml")
         write("alpine/ramroot-init.sh", b"#!/bin/sh\nexit 0\n")
         unrelated = write("unselected.txt")
 
@@ -258,6 +276,8 @@ class WorkspaceSnapshotTests:
             "targets/phone/bootstrap/main.c",
             "targets/phone/kernel/append.cfg",
             "platforms/demo/platform.toml",
+            "platforms/demo/build/boot.py",
+            "platforms/demo/build/manifest.py",
             "shared/platform-copy.c",
             "shared/platform-append.cfg",
             "shared/bootstrap/main.c",
@@ -270,7 +290,7 @@ class WorkspaceSnapshotTests:
         target: dict[str, Any] = {
             "build_type": "release",
             "platform": "demo",
-            "display": {"source": "display/panel.toml"},
+            "display": {"source": "platforms/demo/panels/test-panel.toml"},
             "device_data": {"groups": {}},
             "bundle": {"packages": ["package-b"]},
             "linux": {
@@ -318,8 +338,15 @@ class WorkspaceSnapshotTests:
             },
         }
 
+        adapter = "platforms/demo/host/adapter.py"
+        write(
+            adapter,
+            b"def runtime_dependencies(groups, *, fitted):\n"
+            b"    return {'runtime': (), 'preparation': ()}\n",
+        )
         for source in runtime_source_files("phone", target, root=root).values():
-            write(source.relative_to(root).as_posix())
+            if source.relative_to(root).as_posix() != adapter:
+                write(source.relative_to(root).as_posix())
 
         def shared_sources(package: str, root: Path) -> tuple[Path, ...]:
             del root
@@ -327,6 +354,16 @@ class WorkspaceSnapshotTests:
 
         with (
             workspace_root(root),
+            mock.patch.object(
+                workspace_inputs,
+                "load_boot_producer",
+                return_value=fixture_boot_producer(
+                    "targets/phone/bootstrap",
+                    "shared/bootstrap",
+                    "patches/bootstrap.patch",
+                    "platforms/demo/loader/assets.lock.toml",
+                ),
+            ),
             mock.patch.object(
                 workspace_inputs,
                 "shared_linux_source_files",
@@ -414,9 +451,8 @@ class WorkspaceSnapshotTests:
                 '[host.runtime_tools]\nloader = "loader"\n'
                 '[[host.tools]]\nname = "loader"\ntype = "make-archive"\nsource_lock = "host"\n'
             )
-        linux_inputs.platform(root, "other", source_lock="linux", arch="riscv")
         selected = linux_inputs.target(root, "phone-a", platform_name="demo")
-        peer_manifest = linux_inputs.target(root, "phone-b", platform_name="other", arch="riscv")
+        peer_manifest = linux_inputs.target(root, "phone-b", platform_name="demo")
         peer_manifest.write_text(
             peer_manifest.read_text(encoding="utf-8")
             .replace("patches = []", 'patches = ["linux/shared.patch"]', 1)
@@ -425,6 +461,15 @@ class WorkspaceSnapshotTests:
                 'appends = [{source = "linux/shared.Kconfig", destination = "drivers/Kconfig"}]',
             ),
             encoding="utf-8",
+        )
+        with peer_manifest.open("a", encoding="utf-8") as output:
+            output.write(
+                '\n[display]\npanel = "platforms/demo/panels/peer.toml"\nboot_font = "6x8"\n'
+            )
+        peer_panel = linux_inputs.write(
+            root,
+            "platforms/demo/panels/peer.toml",
+            (ROOT / "tests/fixtures/display/mipi-dbi-panel.toml").read_text(encoding="utf-8"),
         )
         peer_patch = linux_inputs.write(
             root,
@@ -471,26 +516,33 @@ class WorkspaceSnapshotTests:
             mock.patch.object(
                 workspace_inputs, "target_build_source_files", return_value=causal_sources
             ),
+            mock.patch.object(
+                workspace_inputs,
+                "load_boot_producer",
+                return_value=fixture_boot_producer(),
+            ),
         ):
             before = workspace_inputs.target_workspace_snapshot("phone-a")
             before_path = workspace_staging.stage_workspace_snapshot(before)
-            peer_driver = root / "targets/phone-b/linux/overlay/drivers/other/phone-b.c"
+            peer_driver = root / "targets/phone-b/linux/overlay/drivers/demo/phone-b.c"
             peer_dts = root / "targets/phone-b/linux/board.dts"
             peer_driver.write_bytes(b"changed peer driver\n")
             peer_driver.chmod(0o640)
             peer_dts.write_bytes(b"changed peer device tree\n")
             peer_overlay.write_bytes(b"int overlay_peer = 2;\n")
             peer_overlay.chmod(0o640)
+            peer_panel.write_text(
+                peer_panel.read_text(encoding="utf-8").replace("width = 240", "width = 241"),
+                encoding="utf-8",
+            )
             changed = workspace_inputs.target_workspace_snapshot("phone-a")
             changed_path = workspace_staging.stage_workspace_snapshot(changed)
             assert (before.recipe) == (changed.recipe)
             assert (before_path) != (changed_path)
             assert (
-                (
-                    before_path / "targets/phone-b/linux/overlay/drivers/other/phone-b.c"
-                ).read_bytes()
+                (before_path / "targets/phone-b/linux/overlay/drivers/demo/phone-b.c").read_bytes()
             ) == (b"phone-b driver\n")
-            staged_peer = changed_path / "targets/phone-b/linux/overlay/drivers/other/phone-b.c"
+            staged_peer = changed_path / "targets/phone-b/linux/overlay/drivers/demo/phone-b.c"
             assert (staged_peer.read_bytes()) == (b"changed peer driver\n")
             assert (staged_peer.stat().st_mode & 0o777) == (0o640)
             assert ((changed_path / "targets/phone-b/linux/board.dts").read_bytes()) == (
@@ -500,9 +552,13 @@ class WorkspaceSnapshotTests:
             assert staged_overlay.read_bytes() == b"int overlay_peer = 2;\n"
             assert staged_overlay.stat().st_mode & 0o777 == 0o640
             staged_targets = discover_linux_targets(
-                changed_path, common.load_toml(changed_path / "sources.lock.toml"), "1" * 64
+                changed_path,
+                common.load_toml(changed_path / "sources.lock.toml"),
+                "1" * 64,
+                platform="demo",
             )
             assert ([target.name for target in staged_targets]) == (["phone-a", "phone-b"])
+            assert staged_targets[1].config["display"]["width"] == 241
 
             added_overlay = linux_inputs.write(
                 root,
@@ -532,11 +588,7 @@ class WorkspaceSnapshotTests:
             shared_change = workspace_inputs.target_workspace_snapshot("phone-a")
             assert (changed.recipe) != (shared_change.recipe)
             common_driver.write_bytes(b"common driver\n")
-            for shared in (
-                peer_patch,
-                peer_append,
-                root / "platforms/other/linux/overlay/drivers/other/common.c",
-            ):
+            for shared in (peer_patch, peer_append):
                 original = shared.read_bytes()
                 shared.write_bytes(original + b"changed\n")
                 assert (workspace_inputs.target_workspace_snapshot("phone-a").recipe) != (

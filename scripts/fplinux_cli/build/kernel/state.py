@@ -15,7 +15,7 @@ from fplinux_cli.build import inputs as inputs_build
 from fplinux_cli.build.storage import layout as profile_layout
 from fplinux_cli.common import canonical_json_bytes, replace_file_atomically
 from fplinux_cli.manifests.source_catalog import acquire_source
-from fplinux_cli.manifests.values import relative_value
+from fplinux_cli.manifests.values import TARGET_NAME, relative_value
 from fplinux_cli.workspace.capture import WorkspaceFile
 
 if TYPE_CHECKING:
@@ -72,8 +72,14 @@ def _ensure_real_directory(path: Path, field: str) -> Path:
     return _require_directory(path, field)
 
 
+def _platform_name(platform: str) -> str:
+    if not isinstance(platform, str) or TARGET_NAME.fullmatch(platform) is None:
+        raise LinuxStateError(f"invalid Linux platform name: {platform!r}")
+    return platform
+
+
 def ensure_sources_directory(cache: Path) -> Path:
-    """Create and return the fixed shared-Linux cache directory."""
+    """Create and return the fixed Linux sources cache directory."""
     if not cache.exists():
         cache.mkdir(parents=True)
     _require_directory(cache, "prepared Linux cache root")
@@ -82,9 +88,10 @@ def ensure_sources_directory(cache: Path) -> Path:
 
 
 def ensure_linux_base(
-    cache: Path, source_lock: dict[str, Any], *, archive: Path | None = None
+    cache: Path, source_lock: dict[str, Any], *, platform: str, archive: Path | None = None
 ) -> LinuxBase:
-    """Extract one complete tree per upstream digest, shared by every Linux consumer."""
+    """Extract one complete tree per platform and upstream digest."""
+    platform = _platform_name(platform)
     digest = _require_digest(source_lock.get("checksum"), "Linux source")
     if source_lock.get("algorithm") != "sha256":
         message = "Linux source requires a SHA-256 pin"
@@ -93,16 +100,20 @@ def ensure_linux_base(
     if not isinstance(version, str) or not version:
         message = "Linux source version must be a non-empty string"
         raise LinuxStateError(message)
-    existing = inspect_linux_base(cache, digest)
+    existing = inspect_linux_base(cache, digest, platform=platform)
     if existing is not None:
         return existing
-    source = cache / "linux/sources" / digest
-    originals = cache / "linux/originals" / digest
-
-    parent = ensure_sources_directory(cache)
-    linux = parent.parent
+    sources_parent = ensure_sources_directory(cache)
+    linux = sources_parent.parent
     originals_parent = _ensure_real_directory(linux / "originals", "Linux originals directory")
     staging_parent = _ensure_real_directory(linux / "staging", "Linux staging directory")
+    sources_parent = _ensure_real_directory(sources_parent / platform, "Linux platform sources")
+    originals_parent = _ensure_real_directory(
+        originals_parent / platform, "Linux platform originals"
+    )
+    staging_parent = _ensure_real_directory(staging_parent / platform, "Linux platform staging")
+    source = sources_parent / digest
+    originals = originals_parent / digest
     staging = staging_parent / digest
     if staging.exists() or staging.is_symlink():
         _require_directory(staging, "Linux extraction staging")
@@ -131,12 +142,22 @@ def ensure_linux_base(
     return LinuxBase(source, originals)
 
 
-def inspect_linux_base(cache: Path, source_sha256: str) -> LinuxBase | None:
+def inspect_linux_base(cache: Path, source_sha256: str, *, platform: str) -> LinuxBase | None:
     """Find an already extracted source without touching its archive or writing files."""
     digest = _require_digest(source_sha256, "Linux source")
-    source = cache / "linux/sources" / digest
-    originals = cache / "linux/originals" / digest
+    platform = _platform_name(platform)
+    source = cache / "linux/sources" / platform / digest
+    originals = cache / "linux/originals" / platform / digest
     try:
+        for parent in (
+            cache,
+            cache / "linux",
+            source.parent.parent,
+            source.parent,
+            originals.parent.parent,
+            originals.parent,
+        ):
+            _require_directory(parent, "Linux cache directory")
         _require_directory(source, "shared Linux source")
         _require_directory(originals, "Linux originals")
         if (source / BASE_NAME).read_text() != f"{digest}\n":

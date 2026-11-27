@@ -292,7 +292,6 @@ struct storage_mount {
 struct card_mounts {
 	bool root_on_card;
 	bool system_slot;
-	bool system_direct;
 	bool system_backing;
 	bool system_data;
 	bool other;
@@ -304,7 +303,6 @@ struct card_mounts {
 
 enum system_card_profile {
 	SYSTEM_CARD_UNDECLARED,
-	SYSTEM_CARD_DIRECT,
 	SYSTEM_CARD_SLOTTED,
 	SYSTEM_CARD_INVALID,
 };
@@ -331,8 +329,6 @@ static enum system_card_profile read_card_profile(const char *path)
 		if (profile != SYSTEM_CARD_UNDECLARED ||
 		    strlen(line) != (size_t)length)
 			profile = SYSTEM_CARD_INVALID;
-		else if (!strcmp(value, "microsd-root"))
-			profile = SYSTEM_CARD_DIRECT;
 		else if (!strcmp(value, "microsd-uboot"))
 			profile = SYSTEM_CARD_SLOTTED;
 		else
@@ -396,7 +392,6 @@ static void inspect_card_mount(const struct fplinux_session_storage *storage,
 			card->system_slot =
 				!strcmp(mount->root, "/system/a/root") ||
 				!strcmp(mount->root, "/system/b/root");
-			card->system_direct = !strcmp(mount->root, "/");
 		}
 	} else if (system_ext4 && !strcmp(mount->path, "/run/fplinux-card") &&
 		   !strcmp(mount->root, "/")) {
@@ -539,14 +534,11 @@ static int inspect_mounts(struct fplinux_session_storage *storage,
 	profile = read_card_profile(storage->os_release);
 	for (size_t i = 0; i < count; ++i) {
 		struct card_mounts *card = &cards[i];
-		bool shared_system_files =
-			root_mounts == 1 &&
-			((card->system_slot && card->system_backing &&
-			  system_backing_mounts == 1 &&
-			  (profile == SYSTEM_CARD_SLOTTED ||
-			   profile == SYSTEM_CARD_UNDECLARED)) ||
-			 (card->system_direct && !system_backing_mounts &&
-			  profile == SYSTEM_CARD_DIRECT));
+		bool shared_system_files = root_mounts == 1 &&
+					   card->system_slot &&
+					   card->system_backing &&
+					   system_backing_mounts == 1 &&
+					   profile == SYSTEM_CARD_SLOTTED;
 
 		if (card->backing_id &&
 		    !private_path_valid(storage->shared_card_path))

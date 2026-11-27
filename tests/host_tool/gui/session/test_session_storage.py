@@ -112,6 +112,7 @@ def write_profiles(tree: Path, *profiles: str) -> None:
 
 def add_system_card(tree: Path, root: str = "slot") -> None:
     add_card(tree, label="FPLDATA" if root == "direct" else "FPLBOOT")
+    write_profiles(tree, "microsd-uboot")
     disk = tree / "sys/mmcblk0"
     first, second = disk / "mmcblk0p1", disk / "mmcblk0p2"
     (tree / "sys/mmcblk0p1").rename(first)
@@ -319,19 +320,10 @@ def test_other_mounted_partition_blocks_connect_and_eject(
     assert effects(storage_tree) == []
 
 
-@pytest.mark.parametrize(
-    ("root", "profiles"),
-    [
-        pytest.param("slot", (), id="unmarked-slot"),
-        pytest.param("slot", ("microsd-uboot",), id="slotted-profile"),
-        pytest.param("direct", ("microsd-root",), id="direct-profile"),
-    ],
-)
 def test_system_card_connect_exposes_only_shared_and_keeps_fat_private(
-    storage_peer: Path, storage_tree: Path, root: str, profiles: tuple[str, ...]
+    storage_peer: Path, storage_tree: Path
 ) -> None:
-    add_system_card(storage_tree, root)
-    write_profiles(storage_tree, *profiles)
+    add_system_card(storage_tree)
     initial, mounted, busy, _, ejected = invoke(
         storage_peer, storage_tree, "refresh", "connect", "busy-eject", "unbusy", "eject"
     )
@@ -354,7 +346,10 @@ def test_system_card_connect_exposes_only_shared_and_keeps_fat_private(
     assert (storage_tree / "private").stat().st_mode & 0o777 == 0o700
     assert (storage_tree / "private/fat/Shared").is_dir()
     assert effects(storage_tree) == [
-        f"mount {storage_tree}/dev/mmcblk0p1 vfat rw uid=1000,gid=1000,dmask=0022,fmask=0133,utf8=1",
+        (
+            f"mount {storage_tree}/dev/mmcblk0p1 vfat rw "
+            "uid=1000,gid=1000,dmask=0022,fmask=0133,utf8=1"
+        ),
         "bind Shared",
         "sync shared",
         "unmount bind",
@@ -396,7 +391,9 @@ def test_system_root_with_unverified_layout_keeps_first_partition_protected(
     ("root", "profiles"),
     [
         pytest.param("direct", (), id="unmarked-direct-root"),
+        pytest.param("direct", ("microsd-root",), id="obsolete-direct-profile"),
         pytest.param("direct", ("microsd-uboot",), id="slotted-profile-with-direct-root"),
+        pytest.param("slot", (), id="unmarked-slot"),
         pytest.param("slot", ("microsd-root",), id="direct-profile-with-slotted-root"),
         pytest.param("slot", ("invalid",), id="unknown-profile"),
         pytest.param("slot", ('"microsd-uboot"',), id="quoted-profile"),
@@ -436,7 +433,8 @@ def test_system_files_refuse_active_swap_and_foreign_mounts(
     elif in_use == "foreign-ext4-bind":
         with (storage_tree / "mountinfo").open("a") as stream:
             stream.write(
-                "25 20 179:2 /data/var/lib/fplinux/root-ssh /unexpected rw - ext4 /dev/mmcblk0p2 rw\n"
+                "25 20 179:2 /data/var/lib/fplinux/root-ssh "
+                "/unexpected rw - ext4 /dev/mmcblk0p2 rw\n"
             )
     else:
         root = "/Shared" if in_use == "orphan-bind" else "/"

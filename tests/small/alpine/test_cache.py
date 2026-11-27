@@ -569,7 +569,7 @@ class AlpineCacheTests:
     ) -> None:
         """RAM reuse follows bootstrap and boot archive bytes; external roots stay reusable."""
         ram_recipe = alpine_source.recipe()
-        external_recipe = alpine_source.recipe(root_kind="external")
+        external_recipe = alpine_source.recipe(root_kind="external", card_profile="microsd-uboot")
         cache = alpine_source.directory / "cache"
         ram_output = alpine_rootfs_state.rootfs_output(cache, ram_recipe)
         external_output = alpine_rootfs_state.rootfs_output(cache, external_recipe)
@@ -582,7 +582,8 @@ class AlpineCacheTests:
         alpine_rootfs_state.write_receipt(external_output, external_recipe)
         assert alpine_rootfs_state.receipt_matches(ram_output, alpine_source.recipe())
         assert alpine_rootfs_state.receipt_matches(
-            external_output, alpine_source.recipe(root_kind="external")
+            external_output,
+            alpine_source.recipe(root_kind="external", card_profile="microsd-uboot"),
         )
         initramfs.write_bytes(b"boot archivf\n")
         assert not (alpine_rootfs_state.receipt_matches(ram_output, ram_recipe))
@@ -594,7 +595,8 @@ class AlpineCacheTests:
         changed = alpine_source.recipe()
         assert not (alpine_rootfs_state.receipt_matches(ram_output, changed))
         assert alpine_rootfs_state.receipt_matches(
-            external_output, alpine_source.recipe(root_kind="external")
+            external_output,
+            alpine_source.recipe(root_kind="external", card_profile="microsd-uboot"),
         )
         rebuilt = alpine_rootfs_state.rootfs_output(cache, changed)
         rebuilt.mkdir(parents=True)
@@ -606,22 +608,15 @@ class AlpineCacheTests:
             alpine_rootfs_state.trusted_receipt_identity(rebuilt, changed)
         )
 
-    def test_system_card_profile_change_invalidates_external_root_receipt(
-        self, alpine_source: AlpineSourceContext
+    @pytest.mark.parametrize(
+        "card_profile", [None, "microsd-root"], ids=["unmarked", "direct-root"]
+    )
+    def test_external_root_requires_the_uboot_profile(
+        self, alpine_source: AlpineSourceContext, card_profile: str | None
     ) -> None:
-        direct = alpine_source.recipe(root_kind="external", card_profile="microsd-root")
-        cache = alpine_source.directory / "cache"
-        output = alpine_rootfs_state.rootfs_output(cache, direct)
-        output.mkdir(parents=True)
-        (output / "rootfs.cpio").write_bytes(b"composed direct system root\n")
-        alpine_rootfs_state.write_receipt(output, direct)
-
-        assert alpine_rootfs_state.receipt_matches(
-            output, alpine_source.recipe(root_kind="external", card_profile="microsd-root")
-        )
-        assert not alpine_rootfs_state.receipt_matches(
-            output, alpine_source.recipe(root_kind="external", card_profile="microsd-uboot")
-        )
+        """Build and prune must not identify an unsupported Alpine external root."""
+        with pytest.raises(SystemExit, match="external Alpine root requires the microsd-uboot"):
+            alpine_source.recipe(root_kind="external", card_profile=card_profile)
 
     def test_receipt_matches_only_exact_rootfs_bytes(
         self, alpine_source: AlpineSourceContext

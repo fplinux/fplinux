@@ -91,24 +91,6 @@ def uboot_board_dtsi(target_identity: dict[str, Any], platform_identity: dict[st
     ).encode("ascii")
 
 
-def linux_audio_policy_dtsi_name(target: str) -> str:
-    """Keep the target-owned audio policy distinct in a shared Linux tree."""
-    return f"fplinux-{target}-audio-policy.dtsi"
-
-
-def linux_audio_policy_dtsi(policy: dict[str, bool]) -> bytes:
-    """Project the three existing audio topology choices into DT properties."""
-    fields = (
-        ("headfree_headphones_only", "fplinux,headfree-headphones-only"),
-        ("speaker_from_headphones", "fplinux,headphone-fed-speaker"),
-        ("speaker_vibration", "fplinux,speaker-vibration"),
-    )
-    properties = "".join(
-        f"\t{property_name};\n" for field, property_name in fields if policy[field]
-    )
-    return (f"// {_SPDX_TAG}: GPL-2.0-only\n" + "&audio {\n" + properties + "};\n").encode("ascii")
-
-
 def linux_platform_identity_header(platform_identity: dict[str, Any]) -> bytes:
     """Generate the ARM machine descriptor's platform identity constants."""
     return (

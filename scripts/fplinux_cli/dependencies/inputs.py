@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 from fplinux_cli.alpine import lock as alpine_lock
 from fplinux_cli.alpine import selection as alpine_selection
 from fplinux_cli.alpine.sources import aport_declaration, aport_sources
+from fplinux_cli.build.bootstrap.stage import load_boot_producer
 from fplinux_cli.build.host_tools.phone_data import preparation_sources
 from fplinux_cli.build.runtime import (
     runtime_host_tools,
@@ -29,11 +30,10 @@ from fplinux_cli.environment.definition import (
     spreadtrum_flash_environment_source,
 )
 from fplinux_cli.environment.downloads import download_locked_file
-from fplinux_cli.manifests.assets import load_asset_sources
 from fplinux_cli.manifests.identity import BUILD_TYPES
-from fplinux_cli.manifests.loaders import loader_sources
 from fplinux_cli.manifests.paths import declared_boot_profiles
 from fplinux_cli.manifests.source_catalog import ResolvedSource, load_host_sources, resolve_source
+from fplinux_cli.manifests.targets import load_target
 from fplinux_cli.manifests.values import sha256_value
 from fplinux_cli.reporting.run import current_stage
 
@@ -171,32 +171,24 @@ def _selected_declarations(
         selected_profiles = declared_boot_profiles(target)
         profile_context = {}
         for profile in selected_profiles:
-            declaration = load_toml(root / "profiles" / profile / "profile.toml")
             for build_type in BUILD_TYPES:
-                selected = {
-                    **target,
-                    "build_type": build_type,
-                    "applications": declaration["rootfs"].get("applications", []),
-                    "rootfs": {
-                        "base_packages": target["rootfs"]["packages"],
-                        "packages": declaration["rootfs"]["packages"],
-                    },
-                }
+                selected = load_target(path.parent.name, profile, build_type=build_type, root=root)
                 rootfs_packages = alpine_selection.selected_packages(platform, selected, root)
                 packages.update(rootfs_packages)
                 packages.update(
                     alpine_selection.bundle_packages(platform, selected, rootfs_packages, root)
                 )
             profile_context[profile] = {
-                "packages": sorted(declaration["rootfs"]["packages"]),
-                "applications": sorted(declaration["rootfs"].get("applications", [])),
-                "bootstrap": declaration["bootstrap"]["kind"],
-                "uboot": declaration["uboot"]["kind"],
+                "packages": sorted(selected["rootfs"]["packages"]),
+                "applications": sorted(selected["applications"]),
+                "uboot_source": (
+                    selected["uboot"]["source"] if selected["uboot"]["kind"] == "full" else None
+                ),
             }
         targets[path.parent.name] = {
             "platform": platform_name,
-            "rootfs": sorted(target["rootfs"]["packages"]),
-            "bundle": sorted(target["bundle"]["packages"]),
+            "rootfs": sorted(selected["rootfs"]["base_packages"]),
+            "bundle": sorted(selected["bundle"]["packages"]),
             "profiles": profile_context,
         }
     if not targets:
@@ -296,6 +288,26 @@ def captured_build_inputs(root: Path, source_declarations: bytes) -> list[Depend
     return [selected[key] for key in sorted(selected)]
 
 
+def boot_source_declarations(
+    root: Path,
+    platform_name: str,
+    target: dict[str, Any],
+    platform: dict[str, Any],
+    *,
+    profile: str | None,
+) -> tuple[set[str], list[dict[str, Any]]]:
+    """Resolve the selected platform's boot originals and their delivery records."""
+    asset_path = root / "platforms" / platform_name / "loader/assets.lock.toml"
+    if asset_path.is_symlink():
+        fail(f"asset lock is missing or invalid: {asset_path}")
+    asset_lock = load_toml(asset_path) if asset_path.exists() else None
+    boot = load_boot_producer(root, platform_name)
+    source_ids, records = boot.source_declarations(
+        load_toml(root / "sources.lock.toml"), target, platform, asset_lock, profile
+    )
+    return source_ids, records
+
+
 def build_source_inputs(
     root: Path, platform: dict[str, Any], config: dict[str, Any]
 ) -> list[DependencyInput]:
@@ -308,24 +320,16 @@ def build_source_inputs(
     source_ids = {platform["linux"]["source_lock"]}
     if config.get("emmc") is not None:
         source_ids.update(source.id for source in preparation_sources(root))
-    bootstrap = platform["bootstrap"]
-    if bootstrap["backend"] == "ums9117":
-        source_ids.add(bootstrap["vendor_source_lock"])
+    boot_ids, _records = boot_source_declarations(
+        root, config["platform"], config, platform, profile=config.get("profile")
+    )
+    source_ids.update(boot_ids)
     host_tools = runtime_host_tools(platform, nand_ecc=runtime_needs_nand_ecc(config))
     source_ids.update(
         tool["source_lock"] for tool in selected_host_tool_recipes(platform, host_tools.values())
     )
     if config["uboot"]["kind"] == "full":
-        source_ids.add(load_toml(root / platform["uboot"]["source"])["source"])
-    if bootstrap["backend"] == "sc9820e":
-        source_ids.update(
-            source.source_lock
-            for source in loader_sources(
-                config["loader"]["build"], load_toml(root / "sources.lock.toml")
-            )
-        )
-    else:
-        source_ids.update(source["source_id"] for source in config["loader_assets"])
+        source_ids.add(load_toml(root / config["uboot"]["source"])["source"])
     for source_id in sorted(source_ids):
         item = source_input(resolve_source(root, source_id))
         selected[item.key] = item
@@ -467,10 +471,6 @@ def _inventory(root: Path) -> tuple[dict[str, object], list[DependencyInput]]:
         inputs.append(source_input(resolve_source(root, source_name)))
         active_sources[source_name] = source
         bootstrap = platform["bootstrap"]
-        if bootstrap["backend"] == "ums9117":
-            source_name = bootstrap["vendor_source_lock"]
-            inputs.append(source_input(resolve_source(root, source_name)))
-            active_sources[source_name] = sources[source_name]
         host_context = []
         for tool in platform["host"]["tools"]:
             source_name = tool["source_lock"]
@@ -489,36 +489,34 @@ def _inventory(root: Path) -> tuple[dict[str, object], list[DependencyInput]]:
             "bootstrap_backend": bootstrap["backend"],
             "host": host_context,
         }
-        if bootstrap["backend"] == "ums9117":
-            platform_context[name]["bootstrap_source"] = bootstrap["vendor_source_lock"]
-        if any(
-            selection["profiles"].get("microsd-uboot", {}).get("uboot") == "full"
-            for selection in targets.values()
-            if selection["platform"] == name
-        ):
-            lock = load_toml(root / platform["uboot"]["source"])
-            inputs.append(source_input(resolve_source(root, lock["source"])))
-            platform_context[name]["uboot"] = lock
     asset_context = {}
     for target, selection in targets.items():
         if raw_targets[target].get("emmc") is not None:
             for source in preparation_sources(root):
                 active_sources[source.id] = sources[source.id]
                 inputs.append(source_input(source))
-        if platforms[selection["platform"]]["bootstrap"]["backend"] == "sc9820e":
-            selected_loaders = loader_sources(raw_targets[target]["loader"]["build"], sources)
-            asset_context[target] = [asdict(source) for source in selected_loaders]
-            for source in selected_loaders:
-                active_sources[source.source_lock] = sources[source.source_lock]
-                inputs.append(source_input(resolve_source(root, source.source_lock)))
-            continue
-        assets = load_asset_sources(
-            root / "platforms" / selection["platform"] / "loader/assets.lock.toml",
-            source_root=root,
-        )
+        platform_name = selection["platform"]
+        assets: list[dict[str, Any]] = []
+        for profile, profile_context in selection["profiles"].items():
+            uboot_source = profile_context["uboot_source"]
+            if uboot_source is not None:
+                lock = load_toml(root / uboot_source)
+                inputs.append(source_input(resolve_source(root, lock["source"])))
+                active_sources[lock["source"]] = sources[lock["source"]]
+            boot_ids, records = boot_source_declarations(
+                root,
+                platform_name,
+                raw_targets[target],
+                platforms[platform_name],
+                profile=None if profile == "default" else profile,
+            )
+            for record in records:
+                if record not in assets:
+                    assets.append(record)
+            for source_id in boot_ids:
+                active_sources[source_id] = sources[source_id]
+                inputs.append(source_input(resolve_source(root, source_id)))
         asset_context[target] = assets
-        for asset in assets:
-            inputs.append(source_input(resolve_source(root, asset["source_id"])))
     aport_context = {}
     producers = sorted(alpine_selection.aport_build_order(sorted(packages)))
     for producer in producers:

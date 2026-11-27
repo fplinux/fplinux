@@ -63,17 +63,13 @@ def session_record() -> bytes:
 
 
 def session_tree(
-    *, seed_path: str = "chosen", duplicate: bool = False, external_root: bool = False
+    *, seed_path: str = "chosen", duplicate: bool = False, with_initrd: bool = True
 ) -> bytes:
     """Encode exact property markers with same-byte decoys outside those properties."""
     chosen = [
         ("rng-seed", b"\xa1" * 64),
     ]
-    if external_root:
-        chosen.append(
-            ("bootargs", b"root=PARTUUID=46504c52-02 rootfstype=ext4 rw init=/sbin/init\0")
-        )
-    else:
+    if with_initrd:
         chosen.extend(
             [
                 ("linux,initrd-start", bytes.fromhex("85500000")),
@@ -101,7 +97,7 @@ def session_tree(
 
 
 def prepare_runtime(
-    root: Path, *, external_root: bool = False
+    root: Path, *, card_boot: bool = False
 ) -> tuple[dict[str, Any], dict[str, Any], Path]:
     """Create one owned bundle, loader assets and personalized compact image."""
     assets = root / "assets"
@@ -113,20 +109,26 @@ def prepare_runtime(
     record = session_record()
     image = bytearray()
     regions = {}
-    parts = [
-        ("entry", b"entry123", 0x80002060),
-        ("kernel", b"kernel123", 0x81008000),
-        ("dtb", session_tree(external_root=external_root), 0x85400000),
-    ]
-    if not external_root:
-        parts.append(("initramfs", b"root123", 0x85500000))
+    parts = [("entry", b"entry123", 0x80002060)]
+    if not card_boot:
+        parts.extend(
+            (
+                ("kernel", b"kernel123", 0x81008000),
+                ("dtb", session_tree(), 0x85400000),
+                ("initramfs", b"root123", 0x85500000),
+            )
+        )
     for role, data, address in parts:
         image.extend(bytes(-len(image) % 64))
         regions[role] = {"offset": len(image), "size": len(data), "load_address": address}
         image.extend(data)
     image.extend(bytes(-len(image) % 64))
+    if card_boot:
+        image.extend(bytes(512 - len(image)))
     offset = len(image)
     image.extend(record)
+    if card_boot:
+        regions["session"] = {"offset": offset, "size": len(record), "load_address": 0x854C0000}
     (root / "ramboot.bin").write_bytes(image)
     session = {
         "image": str(root / "ramboot.bin"),
@@ -137,6 +139,7 @@ def prepare_runtime(
         "wait_seconds": 1,
     }
     runtime = {
+        "profile": "microsd-uboot" if card_boot else None,
         "identity": {"platform": {"name": "sc9820e"}, "target": {"display_name": "Test phone"}},
         "transport": "usb-ncm",
         "assets": {"fdl1": "assets/fdl1.bin", "sml": "assets/sml.bin", "fdl2": "assets/fdl2.bin"},

@@ -68,7 +68,14 @@ class LinuxSourceContext:
         digest = self.sources["linux"]["checksum"]
         selected = next(
             target
-            for target in discover_linux_targets(self.root, self.sources, digest)
+            for target in discover_linux_targets(
+                self.root,
+                self.sources,
+                digest,
+                platform=common.load_toml(self.root / "targets" / name / "target.toml")[
+                    "platform"
+                ],
+            )
             if target.name == name
         )
         config = copy.deepcopy(selected.config)

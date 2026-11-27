@@ -18,12 +18,6 @@ applications = [
   "fplinux-terminal",
 ]
 
-[bootstrap]
-kind = "linux"
-
-[uboot]
-kind = "none"
-
 [fit]
 kind = "none"
 

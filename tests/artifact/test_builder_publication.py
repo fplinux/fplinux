@@ -250,6 +250,11 @@ def publication_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Publi
             "runtime_tools": {"loader": "loader"},
         },
     }
+    write(
+        "platforms/demo/host/adapter.py",
+        b"def runtime_dependencies(groups, *, fitted):\n"
+        b"    return {'runtime': (), 'preparation': ()}\n",
+    )
     runtime_sources = runtime_source_files("demo", target_config, root=root)
     for source in runtime_sources.values():
         if not source.exists():

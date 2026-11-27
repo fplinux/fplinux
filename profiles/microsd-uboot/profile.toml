@@ -8,12 +8,9 @@ wait_seconds = 10
 
 [rootfs]
 packages = [
-  "fplinux-bluealsa",
-  "fplinux-bluez-libs",
   "fplinux-microsd-root",
   "fplinux-ncurses-curses",
   "fplinux-resize2fs",
-  "fplinux-sbc",
   "fplinux-soundfont",
 ]
 applications = [
@@ -30,25 +27,9 @@ applications = [
   "fplinux-terminal",
 ]
 
-[bootstrap]
-kind = "uboot-stage0"
-
-[uboot]
-kind = "full"
-
 [fit]
 kind = "sha256"
 filename = "FPLINUX.ITB"
-
-[layout]
-resident_start = 0x80100000
-resident_limit = 0x81000000
-uboot_load = 0x81000000
-uboot_size = 0x00100000
-uboot_stack = 0x80f00000
-fit_load = 0x83200000
-fit_size = 0x00c00000
-fdt_pad = 0x00003000
 
 [storage]
 filename = "FPLINUX.img"

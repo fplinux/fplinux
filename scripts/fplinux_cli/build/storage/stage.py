@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import gzip
 import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -11,12 +13,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fplinux_cli import common
-from fplinux_cli.alpine import rootfs_state as alpine_state
 from fplinux_cli.build import inputs as inputs_build
 from fplinux_cli.build import process as process_build
 from fplinux_cli.build.device_tree import DeviceTreeError
 from fplinux_cli.build.identity import uboot_board_dtsi
-from fplinux_cli.common import fail
+from fplinux_cli.common import canonical_json_bytes, fail, sha256_bytes, sha256_file
 from fplinux_cli.manifests.platforms import load_platform
 from fplinux_cli.manifests.source_catalog import resolve_source
 from fplinux_cli.manifests.values import sha256_value
@@ -108,37 +109,6 @@ def build_profile_uboot(
     return uboot
 
 
-def profile_ext4_artifact(
-    target_config: dict[str, Any],
-    output: Path,
-    rootfs_output: Path,
-    rootfs_recipe: str,
-) -> Path | None:
-    """Recheck and return the selected ext4 artifact."""
-    config = target_config["image"]
-    if config["kind"] == "none":
-        return None
-    if config["kind"] != "ext4-root":
-        fail(f"unsupported profile image kind: {config['kind']}")
-    from . import ext4 as ext4_root  # noqa: PLC0415 -- profile-only source.
-
-    try:
-        rootfs_receipt = alpine_state.trusted_receipt_identity(rootfs_output, rootfs_recipe)
-        plan = ext4_root.create_plan(
-            config,
-            rootfs_recipe,
-            rootfs_receipt,
-            sha256_value(
-                os.environ.get("FPLINUX_ENVIRONMENT_ARTIFACT_RECIPE"),
-                "environment recipe",
-            ),
-        )
-        ext4_root.receipt_identity(output, plan)
-    except (OSError, ext4_root.Ext4RootError) as error:
-        fail(str(error))
-    return inputs_build.require_file(output / config["filename"])
-
-
 def build_profile_fit(  # noqa: PLR0913 -- target selection and artifact paths stay explicit.
     target: str,
     target_config: dict[str, Any],
@@ -153,30 +123,36 @@ def build_profile_fit(  # noqa: PLR0913 -- target selection and artifact paths s
     config = target_config["fit"]
     if config["kind"] == "none":
         return None
-    if config["kind"] != "sha256" or uboot is None or ramdisk is None:
-        fail("SHA-256 FIT requires verified U-Boot tools and an initramfs")
+    if config["kind"] != "sha256" or ramdisk is None:
+        fail("SHA-256 FIT requires a selected initramfs")
     from . import fit as fit_image  # noqa: PLC0415 -- profile-only source.
 
     try:
-        plan = fit_image.create_plan(
-            target,
-            target_config["identity"]["display_name"],
-            config,
-            zimage=zimage,
-            dtb=dtb,
-            ramdisk=ramdisk,
-            tools_receipt=uboot.receipt,
-        )
         output = work / "fit"
-        fit = fit_image.build(
-            mkimage=uboot.mkimage,
-            dumpimage=uboot.dumpimage,
-            zimage=zimage,
-            dtb=dtb,
-            ramdisk=ramdisk,
-            output=output,
-            plan=plan,
-        )
+        mkimage, dumpimage, tools = _fit_tools(target_config["uboot"]["kind"], uboot)
+        with tempfile.TemporaryDirectory(dir=work, prefix=".fit-kernel.") as name:
+            kernel = zimage
+            if config["kernel_compression"] == "gzip":
+                kernel = Path(name) / "Image.gz"
+                kernel.write_bytes(gzip.compress(zimage.read_bytes(), mtime=0))
+            plan = fit_image.create_plan(
+                target,
+                target_config["identity"]["display_name"],
+                config,
+                zimage=kernel,
+                dtb=dtb,
+                ramdisk=ramdisk,
+                tools_receipt=tools,
+            )
+            fit = fit_image.build(
+                mkimage=mkimage,
+                dumpimage=dumpimage,
+                zimage=kernel,
+                dtb=dtb,
+                ramdisk=ramdisk,
+                output=output,
+                plan=plan,
+            )
         fit_image.receipt_identity(output, plan)
         layout = target_config["layout"]
         if fit.stat().st_size > layout["fit_size"]:
@@ -193,19 +169,44 @@ def build_profile_fit(  # noqa: PLR0913 -- target selection and artifact paths s
     return inputs_build.require_file(fit)
 
 
+def _fit_tools(kind: str, uboot: UbootBuild | None) -> tuple[Path, Path, dict[str, str]]:
+    """Use the selected full U-Boot tools or the pinned environment's FIT tools."""
+    if uboot is not None:
+        return uboot.mkimage, uboot.dumpimage, uboot.receipt
+    if kind != "fdl2":
+        fail("SHA-256 FIT requires the selected U-Boot implementation")
+    tool_paths = []
+    for name in ("mkimage", "dumpimage"):
+        path = shutil.which(name)
+        if path is None:
+            fail(f"the pinned environment has no {name}")
+        tool_paths.append(inputs_build.require_file(Path(path)))
+    mkimage, dumpimage = tool_paths
+    return (
+        mkimage,
+        dumpimage,
+        {
+            "recipe": sha256_value(
+                os.environ.get("FPLINUX_ENVIRONMENT_ARTIFACT_RECIPE"), "environment recipe"
+            ),
+            "sha256": sha256_bytes(
+                canonical_json_bytes({path.name: sha256_file(path) for path in tool_paths})
+            ),
+        },
+    )
+
+
 def build_profile_sd_image(
     target_config: dict[str, Any],
     work: Path,
-    ext4: Path | None,
+    ext4: Path,
     *,
     cold_boot: ColdSdBootstrap | None,
-    fit: Path | None,
-) -> Path | None:
+    fit: Path,
+) -> Path:
     """Assemble the selected whole-card image from verified profile artifacts."""
     image_config = target_config["image"]
-    if image_config["kind"] == "none":
-        return None
-    if image_config["kind"] != "ext4-root" or ext4 is None:
+    if image_config["kind"] != "ext4-root":
         fail("whole-card image requires an ext4 root artifact")
     storage = target_config["storage"]
     if not isinstance(storage, dict):

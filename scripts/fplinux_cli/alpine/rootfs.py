@@ -7,12 +7,11 @@ import fcntl
 import os
 import shutil
 import stat
-import subprocess
 import tarfile
 import tempfile
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO, cast
 
 from fplinux_cli.artifacts.release import current_release_context
 from fplinux_cli.build import process as process_build
@@ -163,8 +162,9 @@ def _rootfs_remove_command(
 def shared_ram_packages(
     platform: Mapping[str, object], target: dict[str, Any]
 ) -> tuple[str, ...] | None:
-    """Select the common and platform packages for every UMS9117 RAM root."""
-    if target.get("platform") != "ums9117":
+    """Select the common and platform packages for a shared RAM root."""
+    rootfs = cast("Mapping[str, object]", platform["rootfs"])
+    if not rootfs.get("shared_ram", False):
         return None
     return selected_base_packages(
         platform,
@@ -178,8 +178,8 @@ def shared_ram_packages(
 def shared_card_packages(
     platform: Mapping[str, object], target: dict[str, Any]
 ) -> tuple[str, ...] | None:
-    """Select the packages shared by the UMS9117 microSD system cards."""
-    if target.get("platform") != "ums9117" or target.get("profile") != "microsd-uboot":
+    """Select the common, platform and profile packages for a microSD system card."""
+    if target.get("profile") != "microsd-uboot":
         return None
     return selected_base_packages(
         platform,
@@ -221,7 +221,7 @@ def build_apk_catalogue(rootfs: Path, apks: Mapping[str, Path], output: Path) ->
     return {f"apks/{index.name}": index, f"apks/{public_key.name}": public_key}
 
 
-def build_rootfs(  # noqa: PLR0913 -- rootfs content and optional image output stay explicit.
+def build_rootfs(  # noqa: PLR0913 -- the selected rootfs inputs stay explicit.
     jobs: int,
     packages: tuple[str, ...],
     bundle_packages: tuple[str, ...] = (),
@@ -229,13 +229,14 @@ def build_rootfs(  # noqa: PLR0913 -- rootfs content and optional image output s
     applications: tuple[str, ...] = (),
     firmware: Sequence[firmware_inputs.FirmwareInput] = (),
     display_brightness: dict[str, Any] | None = None,
+    display_brightness_recipe: str | None = None,
     root_kind: Literal["initramfs", "external"] = "initramfs",
     card_profile: str | None = None,
-    external_image: dict[str, Any] | None = None,
-    external_output: Path | None = None,
     ram_base_packages: tuple[str, ...] | None = None,
 ) -> tuple[Path, Path, str, dict[str, Path]]:
-    """Build a rootfs and its APKs, caching any ext4 image without an explicit output."""
+    """Build the selected root filesystem and its APKs."""
+    if display_brightness_recipe is not None and display_brightness is None:
+        fail("display brightness recipe requires a projected board policy")
     environment_recipe = os.environ.get("FPLINUX_ENVIRONMENT_ARTIFACT_RECIPE", "")
     release = current_release_context()
     signing_private_key, signing_public_key, signing_key_identity = _ensure_apk_signing_key()
@@ -254,6 +255,7 @@ def build_rootfs(  # noqa: PLR0913 -- rootfs content and optional image output s
         applications=applications,
         firmware_inputs=firmware,
         display_brightness=display_brightness,
+        display_brightness_recipe=display_brightness_recipe,
         root_kind=root_kind,
         card_profile=card_profile,
     )
@@ -272,37 +274,12 @@ def build_rootfs(  # noqa: PLR0913 -- rootfs content and optional image output s
     build_packages = aport_build_order((*runtime_names, *bundle_packages))
     rootfs_directory = _ensure_rootfs_directory(CACHE)
     output = rootfs_state.rootfs_output(CACHE, recipe)
-    ext4_root: Any | None = None
-    ext4_plan: Any | None = None
-    ext4_hit = external_image is None
-    if external_image is None and external_output is not None:
-        fail("external root output requires an image specification")
-    if external_image is not None and root_kind != "external":
-        fail("ext4 image requires an external root filesystem")
-    cached_ext4 = external_image is not None and external_output is None
-    if cached_ext4:
-        external_output = output / rootfs_state.EXT4_IMAGE_DIRECTORY
 
     with _open_rootfs_build_lock(rootfs_directory) as lock_stream:
         fcntl.flock(lock_stream.fileno(), fcntl.LOCK_EX)
         lock = alpine_lock.load_alpine_lock()
         records = alpine_lock.package_records(lock)
         rootfs_hit = rootfs_state.receipt_matches(output, recipe)
-        if external_image is not None and external_output is not None and rootfs_hit:
-            from fplinux_cli.build.storage import ext4 as ext4_root_module  # noqa: PLC0415
-
-            ext4_root = ext4_root_module
-            try:
-                rootfs_receipt = rootfs_state.trusted_receipt_identity(output, recipe)
-                ext4_plan = ext4_root.create_plan(
-                    external_image,
-                    recipe,
-                    rootfs_receipt,
-                    environment_recipe,
-                )
-                ext4_hit = ext4_root.cache_hit(external_output, ext4_plan)
-            except ext4_root.Ext4RootError as error:
-                fail(str(error))
         cached_outputs: dict[str, Path] = {}
         for name in build_packages:
             outputs = _cached_aport_packages(name, environment_recipe, signing_key_identity)
@@ -310,7 +287,7 @@ def build_rootfs(  # noqa: PLR0913 -- rootfs content and optional image output s
                 cached_outputs = {}
                 break
             cached_outputs.update(outputs)
-        if rootfs_hit and cached_outputs and ext4_hit:
+        if rootfs_hit and cached_outputs:
             bundle_outputs = _bundle_apk_outputs(
                 lock, records, packages, bundle_packages, cached_outputs
             )
@@ -361,7 +338,7 @@ def build_rootfs(  # noqa: PLR0913 -- rootfs content and optional image output s
             bundle_outputs = _bundle_apk_outputs(
                 lock, records, packages, bundle_packages, local_packages
             )
-            if rootfs_hit and ext4_hit:
+            if rootfs_hit:
                 _require_cached_bundle_packages_installable(
                     output / rootfs_state.ROOTFS_NAME,
                     tuple(bundle_outputs.values()),
@@ -422,7 +399,10 @@ def build_rootfs(  # noqa: PLR0913 -- rootfs content and optional image output s
                     )
                 catalogue_index = package_work / APK_INDEX_NAME
                 write_apk_index(
-                    bundle_outputs, catalogue_index, keys=composition_keys, signing_key=private_key
+                    bundle_outputs,
+                    catalogue_index,
+                    keys=composition_keys,
+                    signing_key=private_key,
                 )
                 for application in applications:
                     other_apps = (f"!{name}" for name in applications if name != application)
@@ -462,41 +442,18 @@ def build_rootfs(  # noqa: PLR0913 -- rootfs content and optional image output s
                 display_brightness=display_brightness,
             )
             _normalize_rootfs(root)
-            if not rootfs_hit:
-                _write_rootfs_cpio(root, staging / rootfs_state.ROOTFS_NAME)
-                if root_kind == "initramfs":
-                    _write_ramroot_initramfs(root, staging, base_initramfs=ram_base_initramfs)
-                rootfs_state.write_receipt(staging, recipe)
-                rootfs_receipt = rootfs_state.trusted_receipt_identity(staging, recipe)
-            else:
-                rootfs_receipt = rootfs_state.trusted_receipt_identity(output, recipe)
-            if external_image is not None and external_output is not None:
-                if ext4_root is None:
-                    from fplinux_cli.build.storage import ext4 as ext4_root_module  # noqa: PLC0415
-
-                    ext4_root = ext4_root_module
-                try:
-                    ext4_plan = ext4_root.create_plan(
-                        external_image,
-                        recipe,
-                        rootfs_receipt,
-                        environment_recipe,
-                    )
-                    image_output = external_output
-                    if cached_ext4 and not rootfs_hit:
-                        image_output = staging / rootfs_state.EXT4_IMAGE_DIRECTORY
-                    ext4_root.build(root, image_output, ext4_plan)
-                except (OSError, subprocess.SubprocessError, ext4_root.Ext4RootError) as error:
-                    fail(str(error))
+            _write_rootfs_cpio(root, staging / rootfs_state.ROOTFS_NAME)
+            if root_kind == "initramfs":
+                _write_ramroot_initramfs(root, staging, base_initramfs=ram_base_initramfs)
+            rootfs_state.write_receipt(staging, recipe)
             shutil.rmtree(sysroot)
             shutil.rmtree(package_work)
             shutil.rmtree(root)
 
-            if not rootfs_hit:
-                if output.exists():
-                    shutil.rmtree(output)
-                staging.replace(output)
-                staging = Path()
+            if output.exists():
+                shutil.rmtree(output)
+            staging.replace(output)
+            staging = Path()
         finally:
             if staging != Path() and staging.exists():
                 shutil.rmtree(staging)

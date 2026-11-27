@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import gzip
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -137,6 +138,7 @@ def fit_inputs(tmp_path: Path, installed_fit_tools: tuple[Path, Path]) -> FitInp
         "filename": "FPLINUX.ITB",
         "kernel_load": 0x82000000,
         "kernel_entry": 0x82000000,
+        "kernel_compression": "none",
         "fdt_load": 0x83E00000,
     }
     tools_receipt = {"recipe": "a" * 64, "sha256": "b" * 64}
@@ -145,6 +147,16 @@ def fit_inputs(tmp_path: Path, installed_fit_tools: tuple[Path, Path]) -> FitInp
 
 class FitImageTests:
     """Build and reuse a FIT with the quality image's pinned U-Boot tools."""
+
+    def test_gzip_kernel_is_delivered_as_the_compressed_fit_payload(
+        self, fit_inputs: FitInputs
+    ) -> None:
+        """The native image describes gzip, but the decoded kernel bytes stay intact."""
+        fit_inputs.spec["kernel_compression"] = "gzip"
+        fit_inputs.zimage.write_bytes(gzip.compress(ZIMAGE, mtime=0))
+        fit = fit_inputs.build()
+        assert fit_inputs.read_fit(fit, "/images/kernel", "compression", "s") == "gzip"
+        assert gzip.decompress(fit_inputs.fit_payload(fit, "/images/kernel")) == ZIMAGE
 
     def test_builds_a_fit_with_the_declared_payloads_and_addresses(
         self, fit_inputs: FitInputs

@@ -21,6 +21,8 @@ from fplinux_cli.build.host_tools.windows import (
 )
 from fplinux_cli.manifests.source_catalog import acquire_source
 
+from platforms.ums9117.host.adapter import windows_nand_ecc_command
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -104,9 +106,63 @@ def test_native_windows_selection_rejects_an_absent_required_decoder() -> None:
     }
     with (
         mock.patch("fplinux_cli.build.host_tools.windows.load_platform", return_value=config),
-        pytest.raises(SystemExit, match="host tools are not declared: ums9117-nand-ecc"),
+        pytest.raises(SystemExit, match="runtime tools do not declare the NAND ECC role"),
     ):
         _native_tool_recipes("selected", nand_ecc=True)
+
+
+def test_native_windows_selection_uses_declared_decoder_role() -> None:
+    config = {
+        "host": {
+            "runtime_tools": {"loader": "upload", "nand_ecc": "corrector"},
+            "tools": [{"name": "upload"}, {"name": "corrector"}],
+        }
+    }
+    with mock.patch("fplinux_cli.build.host_tools.windows.load_platform", return_value=config):
+        recipes = _native_tool_recipes("selected", nand_ecc=True)
+
+    assert [recipe["name"] for recipe in recipes] == ["upload", "corrector"]
+
+
+def test_windows_nand_corrector_recipe_delivers_license_and_rebuild_command(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "COPYING").write_bytes(b"license")
+    output = tmp_path / "tools" / "ums9117-nand-ecc.exe"
+    compiler = tmp_path / "bin" / "x86_64-w64-mingw32-gcc"
+    package = tmp_path / "package"
+
+    command = windows_nand_ecc_command(compiler, source, output, package)
+
+    assert command == [
+        str(compiler),
+        "-s",
+        "-O2",
+        "-g0",
+        "-Wall",
+        "-Wextra",
+        "-std=c11",
+        "-pedantic",
+        "-fno-ident",
+        "-Wl,--no-insert-timestamp",
+        "-o",
+        str(output),
+        "ums9117-nand-ecc.c",
+        "bch.c",
+        "fplinux-cli.c",
+        "-lws2_32",
+    ]
+    assert (package / "licenses/windows-host/ums9117-nand-ecc-COPYING.txt").read_bytes() == (
+        b"license"
+    )
+    assert (source / "BUILD-WINDOWS.txt").read_text(encoding="utf-8") == (
+        "Build with the x86-64 LLVM-MinGW UCRT compiler:\n"
+        "x86_64-w64-mingw32-gcc -s -O2 -g0 -Wall -Wextra -std=c11 -pedantic "
+        "-fno-ident -Wl,--no-insert-timestamp -o ums9117-nand-ecc.exe "
+        "ums9117-nand-ecc.c bch.c fplinux-cli.c -lws2_32\n"
+    )
 
 
 def test_openssh_projection_keeps_selected_client_and_notice(tmp_path: Path) -> None:

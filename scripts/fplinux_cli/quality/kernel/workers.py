@@ -43,7 +43,11 @@ class _ContextWorker:
 
 
 def _context_worker_command(
-    target: str, profile: str | None, *, build_type: str = "release"
+    target: str,
+    profile: str | None,
+    *,
+    build_type: str = "release",
+    sparse_peers: tuple[str, ...] | None = None,
 ) -> list[str]:
     """Return the internal command that checks exactly one context."""
     command = [
@@ -60,6 +64,12 @@ def _context_worker_command(
     ]
     if profile is not None:
         command.extend(("--profile", profile))
+    if sparse_peers is not None:
+        if sparse_peers:
+            for peer in sparse_peers:
+                command.extend(("--sparse-peer", peer))
+        else:
+            command.append("--skip-sparse")
     return command
 
 

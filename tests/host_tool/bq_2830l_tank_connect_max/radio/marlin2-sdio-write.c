@@ -5,8 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "bq2830l-marlin2.h"
-#include "itel-neo-r60-marlin2.h"
+#include "marlin2-radio.h"
 
 struct sdio_device {
 	u8 system_address[4];
@@ -26,6 +25,10 @@ struct sdio_device {
 	int downloaded_bytes;
 	unsigned int firmware_requests;
 	bool itel_image;
+	bool corrupt_readback;
+	bool short_image;
+	bool invalid_calibration;
+	size_t image_written;
 	unsigned int chip_reads;
 	u32 chip_id;
 	bool chip_id_changes;
@@ -47,23 +50,14 @@ struct sdio_device {
 };
 
 static struct sdio_device device;
-static const struct marlin2_radio_board *boot_board = &bq2830l_marlin2;
+static const u8 image_data[592896] = { [0] = 0x53, [592895] = 0xa4 };
+static const u8 itel_image_data[592896] = { [0] = 0x12, [512] = 0x67 };
+static const struct marlin2_radio_boot_config bq_config = {};
+static const struct marlin2_radio_boot_config itel_config = {
+	.require_get_info = true,
+};
+static const struct marlin2_radio_boot_config *boot_config = &bq_config;
 unsigned long jiffies;
-
-void fsleep(unsigned long delay)
-{
-	abort();
-}
-
-int gpiod_direction_output(struct gpio_desc *gpio, int value)
-{
-	abort();
-}
-
-void gpiod_set_value_cansleep(struct gpio_desc *gpio, int value)
-{
-	abort();
-}
 
 static u32 selected_address(void)
 {
@@ -132,6 +126,14 @@ int sdio_memcpy_toio(struct sdio_func *func, unsigned int address, void *source,
 	assert(bytes > 0 && bytes <= 512);
 	if (device.transfer_error)
 		return device.transfer_error;
+	if (selected_address() < sizeof(image_data)) {
+		const u8 *expected = device.itel_image ? itel_image_data :
+							 image_data;
+
+		assert(selected_address() == device.image_written);
+		assert(!memcmp(source, expected + device.image_written, bytes));
+		device.image_written += bytes;
+	}
 	memcpy(device.downloaded, source, bytes);
 	device.downloaded_bytes = bytes;
 	device.downloaded_address = selected_address();
@@ -189,7 +191,7 @@ static void check_rejected_operations(struct sdio_func *func,
 }
 
 /*
- * Cleanup cases link the complete driver. Firmware, hashing, time, the board
+ * Cleanup cases link the complete driver. Firmware, time, the board
  * owner and the SDIO device are controlled doubles; no firmware executes.
  */
 void msleep(unsigned int milliseconds)
@@ -229,8 +231,6 @@ int device_property_read_string(struct device *dev, const char *property,
 int request_firmware_direct(const struct firmware **firmware, const char *name,
 			    struct device *dev)
 {
-	static const u8 image_data[592896];
-	static const u8 itel_image_data[592896] = { 1 };
 	static const u8 calibration_data[3908] = {
 		[0] = 2,
 		[616] = 2,
@@ -244,16 +244,29 @@ int request_firmware_direct(const struct firmware **firmware, const char *name,
 		.data = itel_image_data,
 		.size = sizeof(itel_image_data),
 	};
+	static const struct firmware short_image = {
+		.data = image_data,
+		.size = sizeof(image_data) - 1,
+	};
 	static const struct firmware calibration = {
 		.data = calibration_data,
 		.size = sizeof(calibration_data),
 	};
+	static const u8 invalid_calibration_data[3908] = {};
+	static const struct firmware invalid_calibration = {
+		.data = invalid_calibration_data,
+		.size = sizeof(invalid_calibration_data),
+	};
 
 	device.firmware_requests++;
-	if (!strcmp(name, "image"))
-		*firmware = device.itel_image ? &itel_image : &image;
-	else if (!strcmp(name, "calibration"))
-		*firmware = &calibration;
+	if (!strcmp(name, "image")) {
+		if (device.short_image)
+			*firmware = &short_image;
+		else
+			*firmware = device.itel_image ? &itel_image : &image;
+	} else if (!strcmp(name, "calibration"))
+		*firmware = device.invalid_calibration ? &invalid_calibration :
+							 &calibration;
 	else
 		return -ENOENT;
 	return 0;
@@ -261,26 +274,6 @@ int request_firmware_direct(const struct firmware **firmware, const char *name,
 
 void release_firmware(const struct firmware *firmware)
 {
-}
-
-void sha256(const u8 *data, size_t bytes, u8 *digest)
-{
-	static const u8 accepted_digest[32] = {
-		0x5f, 0xdd, 0x81, 0xda, 0x4e, 0x8e, 0xf9, 0xa5,
-		0x20, 0xdc, 0xb1, 0xd6, 0x15, 0x43, 0xb0, 0xe6,
-		0x2c, 0xb2, 0x58, 0xbe, 0x8b, 0x7a, 0x89, 0x66,
-		0xff, 0xd6, 0x48, 0xbc, 0xcc, 0x3d, 0x56, 0x90,
-	};
-	static const u8 itel_digest[32] = {
-		0x45, 0x3f, 0x52, 0xe2, 0x04, 0xaa, 0x12, 0x11,
-		0xc9, 0x9e, 0xf8, 0x1e, 0xc6, 0x65, 0x34, 0x0c,
-		0xff, 0xff, 0x91, 0x7a, 0x0d, 0xa7, 0xea, 0x84,
-		0xf4, 0x6a, 0x18, 0xf6, 0xd8, 0xb0, 0x26, 0x1e,
-	};
-
-	assert(bytes == 592896);
-	memcpy(digest, data[0] ? itel_digest : accepted_digest,
-	       sizeof(accepted_digest));
 }
 
 bool of_device_is_compatible(void *node, const char *name)
@@ -354,6 +347,8 @@ int sdio_memcpy_fromio(struct sdio_func *func, void *destination,
 	assert(bytes == device.downloaded_bytes);
 	assert(selected_address() == device.downloaded_address);
 	memcpy(destination, device.downloaded, bytes);
+	if (device.corrupt_readback)
+		((u8 *)destination)[0] ^= 1;
 	return 0;
 }
 
@@ -410,10 +405,10 @@ u8 sdio_f0_readb(struct sdio_func *func, unsigned int address, int *error)
 	}
 }
 
-const struct marlin2_radio_board *
-marlin2_radio_get_board(struct sdio_func *func)
+const struct marlin2_radio_boot_config *
+marlin2_radio_get_boot_config(struct sdio_func *func)
 {
-	return boot_board;
+	return boot_config;
 }
 
 bool marlin2_radio_runtime_requested(struct sdio_func *func)
@@ -535,16 +530,39 @@ static void check_itel_rejects_chip_id(struct sdio_func *func, bool id_changes)
 	assert(func->card->quirks == 0x20);
 }
 
-static void check_itel_rejects_bq_image(struct sdio_func *func)
+static void check_same_size_images_and_readback(struct sdio_func *func)
 {
 	prepare_boot(func);
 	device.persistent = true;
+	assert(!marlin2_sdio_driver.probe(func, NULL));
+	assert(device.image_written == sizeof(image_data));
+	assert(device.reported_boot.image_verified);
+	marlin2_sdio_driver.remove(func);
+
+	prepare_boot(func);
+	device.itel_image = true;
+	device.persistent = true;
+	assert(!marlin2_sdio_driver.probe(func, NULL));
+	assert(device.image_written == sizeof(itel_image_data));
+	assert(device.reported_boot.image_verified);
+	marlin2_sdio_driver.remove(func);
+
+	prepare_boot(func);
+	device.corrupt_readback = true;
 	assert(marlin2_sdio_driver.probe(func, NULL) == -EBADMSG);
 	assert(device.reported_error == -EBADMSG);
-	assert(device.reported_boot.phase == MARLIN2_BOOT_FIRMWARE_REQUEST);
+	assert(device.reported_boot.phase == MARLIN2_BOOT_IMAGE_DOWNLOAD);
+	assert(!device.reported_boot.image_verified && !device.word_writes);
+
+	prepare_boot(func);
+	device.short_image = true;
+	assert(marlin2_sdio_driver.probe(func, NULL) == -EINVAL);
 	assert(device.firmware_requests == 1 && !device.chip_reads);
-	assert(!device.downloaded_bytes && !device.word_writes);
-	assert(!device.enabled && !device.disables && !device.claimed);
+
+	prepare_boot(func);
+	device.invalid_calibration = true;
+	assert(marlin2_sdio_driver.probe(func, NULL) == -EINVAL);
+	assert(device.firmware_requests == 2 && !device.chip_reads);
 }
 
 static void check_itel_firmware_diagnostic(struct sdio_func *func,
@@ -589,6 +607,9 @@ static void check_completed_probe_cleanup_error(struct sdio_func *func)
 	prepare_boot(func);
 	assert(!marlin2_sdio_driver.probe(func, NULL));
 	assert(!device.reported_error && !device.reported_boot.cleanup_error);
+	assert(device.reported_boot.phase == MARLIN2_BOOT_COMPLETE);
+	assert(device.reported_boot.packet_attempted);
+	assert(device.reported_boot.packet_error == -EOPNOTSUPP);
 	assert(device.public_interrupts == 0x80);
 	assert(device.direct_interrupts == 0x40);
 	assert(!device.enabled && device.disables == 1);
@@ -674,8 +695,8 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (argc == 2 && !strcmp(argv[1], "itel-boot")) {
-		boot_board = &itel_neo_r60_marlin2;
-		check_itel_rejects_bq_image(&func);
+		boot_config = &itel_config;
+		check_same_size_images_and_readback(&func);
 		check_itel_rejects_chip_id(&func, false);
 		check_itel_rejects_chip_id(&func, true);
 		check_itel_firmware_diagnostic(&func, 0);

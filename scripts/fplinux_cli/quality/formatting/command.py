@@ -314,9 +314,12 @@ def format_sources(values: Sequence[str]) -> None:
     fetched: set[str] = set()
     for context in contexts:
         source = resolve_source_record(context.source["source_id"], context.source)
-        if source.checksum not in fetched and inspect_linux_base(cache, source.checksum) is None:
+        if (
+            source.destination not in fetched
+            and inspect_linux_base(cache, source.checksum, platform=context.platform) is None
+        ):
             source.acquire(cache, offline=True)
-            fetched.add(source.checksum)
+            fetched.add(source.destination)
     if patches:
         if linux_cache.is_symlink() or (linux_cache.exists() and not linux_cache.is_dir()):
             fail(f"invalid Linux cache directory: {linux_cache}")

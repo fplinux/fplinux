@@ -6,7 +6,7 @@ product = "Phone"
 hardware_codes = []
 
 [display]
-panel = "panel.toml"
+panel = "platforms/engine/panels/test-panel.toml"
 
 [rootfs]
 packages = []

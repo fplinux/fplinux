@@ -8,15 +8,20 @@ from typing import TYPE_CHECKING
 
 import pytest
 from fplinux_cli import common
-from fplinux_cli.build import assets, inputs
+from fplinux_cli.build import inputs
 from fplinux_cli.manifests.assets import (
     asset_bundle_paths,
     load_asset_sources,
     resolve_asset_sources,
 )
+from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
+
+from tests import ROOT
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+ASSETS = load_platform_module(platform_module_path(ROOT, "ums9117", "loader"))
 
 
 @pytest.fixture
@@ -50,7 +55,7 @@ def test_build_assets_delivers_local_bytes_and_a_self_contained_lock(
     lock.unlink()
     effective = tmp_path / "delivered.lock.toml"
     output = tmp_path / "assets"
-    result = assets.build_assets(resolved, output, loader_root=root, jobs=1, lock_output=effective)
+    result = ASSETS.build_assets(resolved, output, loader_root=root, jobs=1, lock_output=effective)
     assert tomllib.loads(effective.read_text()) == {
         "source": [
             {
@@ -91,7 +96,7 @@ def test_mismatched_loader_bytes_cannot_publish_an_output_or_lock(
     effective = tmp_path / "delivered.lock.toml"
     output = tmp_path / "assets"
     with pytest.raises(SystemExit, match="offline locked input is missing or mismatched"):
-        assets.build_assets(resolved, output, loader_root=root, jobs=1, lock_output=effective)
+        ASSETS.build_assets(resolved, output, loader_root=root, jobs=1, lock_output=effective)
     assert not (output / "loader.bin").exists()
     assert not effective.exists()
 

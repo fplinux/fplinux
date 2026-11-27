@@ -43,6 +43,8 @@ def target_checkout() -> Iterator[TargetCheckout]:
         (platform / "host").mkdir(parents=True)
         (platform / "linux/overlay").mkdir(parents=True)
         shutil.copy2(REPOSITORY / "platforms/ums9117/platform.toml", platform)
+        (platform / "build").mkdir()
+        shutil.copy2(REPOSITORY / "platforms/ums9117/build/manifest.py", platform / "build")
         shutil.copy2(REPOSITORY / "platforms/ums9117/host/target_skeleton.py", platform / "host")
         shutil.copytree(
             REPOSITORY / "platforms/ums9117/target-template", platform / "target-template"

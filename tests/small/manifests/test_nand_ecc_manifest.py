@@ -19,7 +19,7 @@ def test_declared_bch12_format_preserves_the_chip_expectation() -> None:
         "raw_page_bytes": 2176,
         "ecc_format": "ums9117-bch12",
     }
-    raw["nand"] = expected.copy()
+    raw["nand"] = {key: value for key, value in expected.items() if key != "raw_device"}
     with mock.patch.object(targets, "load_toml", return_value=raw):
         config = targets.load_target("nokia-ta1618")
     assert config["nand"] == expected
@@ -43,7 +43,7 @@ def test_nand_parser_can_make_its_data_optional_for_ram_boot(*, fitted: bool) ->
     [
         (
             {"ecc_format": "ums9117-bch12"},
-            "ecc_format also requires the declared chip",
+            "requires both id and raw_page_bytes for a declared chip",
         ),
         (
             {"id": 0x81C8, "raw_page_bytes": 2112, "ecc_format": "ums9117-bch12"},
@@ -51,7 +51,7 @@ def test_nand_parser_can_make_its_data_optional_for_ram_boot(*, fitted: bool) ->
         ),
         (
             {"id": 0x81C8, "raw_page_bytes": 2176, "ecc_format": "unknown"},
-            "ECC format must be ums9117-bch12",
+            "ECC requires ums9117-bch12 with 1088- or 2176-byte UMS9117 pages",
         ),
     ],
     ids=["missing-chip", "other-geometry", "unknown-format"],
@@ -59,7 +59,7 @@ def test_nand_parser_can_make_its_data_optional_for_ram_boot(*, fitted: bool) ->
 def test_unsupported_nand_correction_is_rejected(fields: dict[str, object], message: str) -> None:
     """Unknown formats and incomplete geometry cannot select a correction path."""
     raw = common.load_toml(common.ROOT / "targets/nokia-ta1618/target.toml")
-    raw["nand"] = {"raw_device": "/dev/ums9117-nand-raw", **fields}
+    raw["nand"] = fields
     with (
         mock.patch.object(targets, "load_toml", return_value=raw),
         pytest.raises(SystemExit, match=message),

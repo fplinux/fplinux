@@ -38,11 +38,11 @@ def test_composed_rootfs_stamps_version_and_build_id(tmp_path: Path) -> None:
     release.write_bytes(b'NAME=FPLinux\nVERSION_ID=1\nBUILD_ID="old"\n')
     first = ReleaseContext("012345abcdef", "1.0.0", None, "012345abcdef" + "0" * 52)
     alpine_rootfs_files._stamp_release(  # noqa: SLF001 -- inspect composed image bytes.
-        tmp_path, first, card_profile="microsd-root"
+        tmp_path, first, card_profile="microsd-uboot"
     )
     assert release.read_bytes() == (
         b"NAME=FPLinux\nVERSION_ID=1.0.0\nBUILD_ID=012345abcdef\n"
-        b"FPLINUX_SYSTEM_CARD_PROFILE=microsd-root\n"
+        b"FPLINUX_SYSTEM_CARD_PROFILE=microsd-uboot\n"
     )
     next_release = ReleaseContext("abcdef012345", "1.0.1", None, "abcdef012345" + "0" * 52)
     alpine_rootfs_files._stamp_release(  # noqa: SLF001 -- compose the next release.
@@ -130,6 +130,7 @@ class AlpineRootfsTests:
     def test_rootfs_requires_doas_and_its_rule_to_have_secure_modes(
         self, alpine_source: AlpineSourceContext, path: str, mode: int
     ) -> None:
+        """Reject root files whose modes violate the privilege boundary."""
         root = verified_rootfs(alpine_source)
         packages = ("fplinux-base",)
         write_world(root, packages)

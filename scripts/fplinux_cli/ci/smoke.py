@@ -222,7 +222,7 @@ def _smoke_target(root: Path, host: str, catalog: ReleaseCatalog, target: str) -
     if "card/layout.json" in catalog.targets[target].files:
         _launch_to_invitation(root, host, scope, target, attempt=3, action=("card", "inspect"))
         _launch_to_invitation(
-            root, host, scope, target, attempt=4, action=("run", "--boot", "microsd")
+            root, host, scope, target, attempt=4, action=("run", "--profile", "microsd-uboot")
         )
 
 

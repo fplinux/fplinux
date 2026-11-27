@@ -32,9 +32,10 @@ allOf:
     else:
       properties:
         no-sd: false
-        non-removable: false
+        cd-gpios: false
       required:
         - no-mmc
+        - non-removable
         - vqmmc-supply
 
 properties:

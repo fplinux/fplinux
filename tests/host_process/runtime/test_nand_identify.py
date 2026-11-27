@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 import pytest
 from fplinux_cli.runtime import boot, nand_identify, workflow
 from fplinux_cli.runtime.bundle import ValidatedBundle
+from fplinux_cli.runtime.operations import NandRequest
 from fplinux_cli.runtime.ssh import transport as ssh_transport
 
 from tests import ROOT
@@ -53,7 +54,7 @@ def test_identify_records_geometry_and_audit_without_consuming_raw_bytes(
         stderr=subprocess.PIPE,
     )
     try:
-        result = workflow.run_phone(tmp_path, data, logs, nand_action="identify")
+        result = workflow.run_phone(NandRequest(action="identify"), tmp_path, data, logs)
         stdout, stderr = writer.communicate(b"reader exited\n", timeout=5)
         assert writer.returncode == 0, (stdout, stderr)
     finally:
@@ -92,7 +93,7 @@ def test_identify_retains_both_audits_when_reader_open_fails(
     )
     assert original.returncode != 0
     data, logs, calls = _local_identification(tmp_path, monkeypatch, raw)
-    result = workflow.run_phone(tmp_path, data, logs, nand_action="identify")
+    result = workflow.run_phone(NandRequest(action="identify"), tmp_path, data, logs)
 
     assert result == 1
     assert calls == ["authenticated stream"]

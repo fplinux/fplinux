@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import hashlib
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 from fplinux_cli.artifacts.bundles import (
@@ -13,14 +13,12 @@ from fplinux_cli.artifacts.bundles import (
     publish_current_bundle,
 )
 from fplinux_cli.artifacts.release_identity import ReleaseContext
+from fplinux_cli.build.sources import source_lock_entry
 from fplinux_cli.common import canonical_json_bytes
 from fplinux_cli.environment.state import EnvironmentState, publish_environment_state
 from fplinux_cli.workspace.capture import WorkspaceSnapshot
 
 from tests.bundle_support import file_record
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 class CommandBundleContext:
@@ -41,10 +39,55 @@ class CommandBundleContext:
         self.release_context = ReleaseContext(
             "012345abcdef", "1.0.0", "0" * 40, "012345abcdef" + "0" * 52
         )
-        self.snapshot = WorkspaceSnapshot((), "c" * 64, release_context=self.release_context)
+        source = {
+            "version": "1",
+            "name": "archive.tar.gz",
+            "url": "https://example.invalid/archive.tar.gz",
+            "algorithm": "sha256",
+            "checksum": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "bytes": 3,
+        }
+        declarations = canonical_json_bytes(
+            {
+                "sources": {
+                    "mode": 0o644,
+                    "records": {"example": source_lock_entry({"example": source}, "example")},
+                },
+                "assets": {"records": []},
+            }
+        )
+        self.snapshot = WorkspaceSnapshot(
+            (),
+            "c" * 64,
+            recipe_inputs=(("source_declarations", declarations),),
+            release_context=self.release_context,
+        )
         publish_environment_state(self.cache, EnvironmentState("e" * 64, "b" * 64, "a" * 64))
         self.bundle_path = self.create_generation("a" * 64)
         self.bundle = publish_current_bundle(self.output, "phone", self.bundle_path)
+
+    def prepare_build_workspace(self, workspace: Path) -> Path:
+        """Provide a staged lock and matching cached originals for build lifecycle tests."""
+        fixture = Path(__file__).parents[1] / "fixtures/dependencies/checkout/alpine.lock.toml"
+        alpine_lock = (
+            fixture.read_text()
+            .replace('"alpine_target"', '"example"')
+            .replace("3" * 64, hashlib.sha256(b"abc").hexdigest())
+        )
+        (workspace / "alpine.lock.toml").write_text(alpine_lock)
+        (workspace / "sources.lock.toml").write_text(
+            '[example]\nversion = "1"\nname = "archive.tar.gz"\n'
+            'url = "https://example.invalid/archive.tar.gz"\nalgorithm = "sha256"\n'
+            'checksum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"\n'
+            "bytes = 3\n"
+        )
+        original = self.cache / "downloads/sources/example/archive.tar.gz"
+        original.parent.mkdir(parents=True, exist_ok=True)
+        original.write_bytes(b"abc")
+        package = self.cache / "downloads/alpine/packages/runtime-1-r0.apk"
+        package.parent.mkdir(parents=True, exist_ok=True)
+        package.write_bytes(b"abc")
+        return original
 
     def manifest(
         self,

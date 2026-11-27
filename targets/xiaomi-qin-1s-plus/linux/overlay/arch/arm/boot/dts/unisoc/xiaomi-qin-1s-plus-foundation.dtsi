@@ -121,12 +121,12 @@
 
 &sdio0 {
 	bus-width = <4>;
-	cd-gpios = <&ap_gpio 78 GPIO_ACTIVE_LOW>;
 	disable-wp;
 	max-frequency = <13000000>;
 	no-1-8-v;
 	no-mmc;
 	no-sdio;
+	non-removable;
 	vmmc-supply = <&vddsdcore>;
 	voltage-ranges = <3000 3000>;
 	vqmmc-supply = <&vddsdio>;

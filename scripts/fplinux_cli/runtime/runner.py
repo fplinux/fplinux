@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from fplinux_cli.common import fail
 from fplinux_cli.manifests import targets
+from fplinux_cli.manifests.paths import normalize_profile
 from fplinux_cli.runtime import bundle_session
 
 if TYPE_CHECKING:
@@ -23,10 +24,9 @@ def _runnable_target_bundle(
     *,
     profile: str | None = None,
     build_type: str = "release",
-    boot: str | None = None,
 ) -> tuple[CurrentBundle, str | None]:
     """Resolve one runnable generation without rebuilding or changing its runtime."""
-    selected_profile = bundle_session.selected_context_profile(target, profile=profile, boot=boot)
+    selected_profile = normalize_profile(profile)
     if selected_profile is not None:
         target_config = targets.load_target(target, selected_profile, build_type=build_type)
         if not target_config["runtime"]["runnable"]:
@@ -46,7 +46,6 @@ def run_target(  # noqa: PLR0913 -- build selectors and runtime inputs are indep
     *,
     profile: str | None = None,
     build_type: str = "release",
-    boot: str | None = None,
     from_dump: Path | None = None,
     events: Path | None = None,
     loader_trace: bool = False,
@@ -55,7 +54,7 @@ def run_target(  # noqa: PLR0913 -- build selectors and runtime inputs are indep
 ) -> None:
     """Replace the selector with the selected generation's isolated runtime."""
     bundle, selected_profile = _runnable_target_bundle(
-        target, profile=profile, boot=boot, build_type=build_type
+        target, profile=profile, build_type=build_type
     )
     arguments = bundle_session.bundle_runtime_command(
         bundle, "run", target=target, profile=selected_profile

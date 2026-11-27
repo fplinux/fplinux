@@ -566,7 +566,9 @@ class WindowsHost:
                 if on_usb_ready is None:
                     status = process.wait(timeout=timeout)
                 else:
-                    assert process.stdout is not None
+                    if process.stdout is None:
+                        message = "USB loader stdout pipe was not created"
+                        raise RuntimeError(message)
                     readiness = reader.submit(process.stdout.readline, _USB_READY_READ_BYTES)
                     status = _wait_usb_loader(
                         process,

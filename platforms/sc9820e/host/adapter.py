@@ -15,18 +15,32 @@ import subprocess
 import tempfile
 import time
 import zlib
+from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from fplinux_cli.fdt import FdtError, parse_fdt
+from fplinux_cli.runtime.bundle import MICROSD_BOOT_PROFILE
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Collection
     from typing import TextIO
 
 USB_DEVICES = Path("/sys/bus/usb/devices")
 USB_NODES = Path("/dev/bus/usb")
 ROLES = ("entry", "kernel", "dtb", "initramfs")
+CARD_ROLES = ("entry", "session")
+
+
+def runtime_dependencies(groups: Collection[str], *, fitted: bool) -> dict[str, tuple[str, ...]]:
+    """Declare the parser required to personalize the delivered device tree."""
+    del groups, fitted
+    return {"runtime": ("scripts/fplinux_cli/fdt.py",), "preparation": ()}
+
+
+def validate_runtime_reader(runtime: dict[str, Any]) -> None:
+    """Only the eMMC reader is supported by this platform."""
+    if runtime["nand"] is not None:
+        fail("this platform does not support the runtime NAND reader")
 
 
 def fail(message: str) -> NoReturn:
@@ -60,11 +74,8 @@ def adapter_config(value: object) -> dict[str, Any]:
     _integer(value, "handoff_wait_seconds", minimum=1, maximum=3600)
     _integer(value, "usb_release_wait_seconds", minimum=1, maximum=300)
     regions = value["regions"]
-    if not isinstance(regions, dict) or set(regions) not in (
-        {"entry", "kernel", "dtb"},
-        set(ROLES),
-    ):
-        fail("SC9820E requires entry, kernel, dtb and optional initramfs regions")
+    if not isinstance(regions, dict) or set(regions) not in (set(ROLES), set(CARD_ROLES)):
+        fail("SC9820E regions do not describe a RAM or microSD boot")
     for role, region in regions.items():
         if not isinstance(region, dict) or set(region) != {"offset", "size", "load_address"}:
             fail(f"SC9820E {role} region is invalid")
@@ -99,7 +110,23 @@ def validate_runtime(runtime: dict[str, Any]) -> dict[str, Any]:
         "fdl2": "assets/fdl2.bin",
     } or set(runtime["host_tools"]) != {"loader"}:
         fail("SC9820E runtime assets or host tools do not match the fixed RAM chain")
+    card = runtime.get("profile") == MICROSD_BOOT_PROFILE
+    if set(config["regions"]) != set(CARD_ROLES if card else ROLES):
+        fail("SC9820E upload regions do not match the selected profile")
     return config
+
+
+def validate_windows_runtime(runtime: dict[str, Any], *, image: Path) -> set[str]:
+    """Admit the compact upload layout for the selected profile and its native loader."""
+    del image
+    validate_runtime(runtime)
+    return {"loader"}
+
+
+def validate_linux_runtime(runtime: dict[str, Any], *, image: Path) -> None:
+    """Admit the upload layout before preparing a Linux host session."""
+    del image
+    validate_runtime(runtime)
 
 
 def _session_record(image: bytes, runtime: dict[str, Any], session: dict[str, Any]) -> bytes:
@@ -142,14 +169,15 @@ def _session_record(image: bytes, runtime: dict[str, Any], session: dict[str, An
 def personalize_dtb(
     tree: bytes,
     record: bytes,
-    initrd: dict[str, int] | None,
+    initrd: dict[str, int],
     *,
     initramfs_bytes: int | None = None,
 ) -> bytes:
     """Replace four session properties while preserving the selected root handoff."""
+    fdt = import_module("fplinux_cli.fdt")
     try:
-        properties = parse_fdt(tree, allow_structure_padding=False).property_ranges
-    except FdtError as error:
+        properties = fdt.parse_fdt(tree, allow_structure_padding=False).property_ranges
+    except fdt.FdtError as error:
         fail(f"SC9820E DTB {error}")
 
     replacements = (
@@ -166,23 +194,16 @@ def personalize_dtb(
         changes.append((location, replacement))
 
     chosen = properties.get("/chosen", {})
-    if initrd is None:
-        if "linux,initrd-start" in chosen or "linux,initrd-end" in chosen:
-            fail("SC9820E external root DTB must not contain initramfs properties")
-    else:
-        for name, expected in (
-            ("linux,initrd-start", initrd["load_address"]),
-            ("linux,initrd-end", initrd["load_address"] + initrd["size"]),
-        ):
-            location = chosen.get(name)
-            if location is None or tree[location] != struct.pack(">I", expected):
-                fail(f"SC9820E DTB {name} differs from the uploaded initramfs")
+    for name, expected in (
+        ("linux,initrd-start", initrd["load_address"]),
+        ("linux,initrd-end", initrd["load_address"] + initrd["size"]),
+    ):
+        location = chosen.get(name)
+        if location is None or tree[location] != struct.pack(">I", expected):
+            fail(f"SC9820E DTB {name} differs from the uploaded initramfs")
 
     if initramfs_bytes is not None:
-        if (
-            initrd is None
-            or not initrd["size"] <= initramfs_bytes <= 0xFFFFFFFF - initrd["load_address"]
-        ):
+        if not initrd["size"] <= initramfs_bytes <= 0xFFFFFFFF - initrd["load_address"]:
             fail("SC9820E supplemental initramfs has invalid RAM bounds")
         end = struct.pack(">I", initrd["load_address"] + initramfs_bytes)
         changes.append((chosen["linux,initrd-end"], end))
@@ -228,11 +249,12 @@ def prepare_uploads(
     image = Path(session["image"]).read_bytes()
     record = _session_record(image, runtime, session)
     regions = config["regions"]
-    roles = tuple(role for role in ROLES if role in regions)
+    card = runtime.get("profile") == MICROSD_BOOT_PROFILE
+    roles = CARD_ROLES if card else ROLES
     capsule = b""
     if device_data is not None:
-        if "initramfs" not in regions:
-            fail("SC9820E external root does not accept a supplemental initramfs")
+        if card:
+            fail("SC9820E microSD boot does not upload a supplemental initramfs")
         if device_data.is_symlink() or not device_data.is_file():
             fail("SC9820E supplemental initramfs is missing or is not a regular file")
         capsule = device_data.read_bytes()
@@ -255,7 +277,11 @@ def prepare_uploads(
         start, end = region["offset"], region["offset"] + region["size"]
         if start % 64 or end > len(image) or region["load_address"] + region["size"] > 0x100000000:
             fail(f"SC9820E {role} region has invalid image or RAM bounds")
-        intervals.append((role, start, end))
+        if role == "session":
+            if start != runtime["personalization"]["offset"] or region["size"] != len(record):
+                fail("SC9820E session upload must cover the canonical session record")
+        else:
+            intervals.append((role, start, end))
         uploaded_size = (
             initramfs_bytes
             if role == "initramfs" and initramfs_bytes is not None
@@ -293,7 +319,7 @@ def prepare_uploads(
         data = image[region["offset"] : region["offset"] + region["size"]]
         if role == "dtb":
             data = personalize_dtb(
-                data, record, regions.get("initramfs"), initramfs_bytes=initramfs_bytes
+                data, record, regions["initramfs"], initramfs_bytes=initramfs_bytes
             )
         elif role == "initramfs" and capsule:
             data += bytes(-len(data) % 4) + capsule
@@ -404,7 +430,7 @@ def loader_arguments(  # noqa: PLR0913 -- payload, USB selection and tracing rem
         ("sml", firmware["sml_load"]),
         *(
             (role, config["regions"][role]["load_address"])
-            for role in ("kernel", "dtb", "initramfs", "entry")
+            for role in ("kernel", "dtb", "initramfs", "session", "entry")
             if role in config["regions"]
         ),
     ):
@@ -504,7 +530,12 @@ def run(  # noqa: PLR0913 -- shared runner inputs retain their standalone delive
                 bundle, runtime, session, Path(temporary), device_data=device_data
             )
             bootrom = runtime["usb"]["bootrom"]
-            print(f"{identity['target']['display_name']} console RAM boot", flush=True)
+            label = (
+                "microSD boot"
+                if runtime.get("profile") == MICROSD_BOOT_PROFILE
+                else "console RAM boot"
+            )
+            print(f"{identity['target']['display_name']} {label}", flush=True)
             print(config["boot_instructions"], flush=True)
             print(
                 f"Waiting up to {bootrom['wait_seconds']} seconds for BootROM USB "

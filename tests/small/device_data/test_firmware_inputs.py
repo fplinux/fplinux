@@ -16,13 +16,14 @@ from fplinux_cli.alpine import rootfs_state as alpine_state
 from fplinux_cli.artifacts.release_identity import ReleaseContext
 from fplinux_cli.device_data import inputs as firmware_inputs
 from fplinux_cli.manifests import values
+from fplinux_cli.manifests.targets import load_target
 from fplinux_cli.workspace import build_inputs as workspace_module
 from fplinux_cli.workspace import staging as workspace_staging
 
-from tests.small.workspace.workspace_fixtures import empty_package_graph, write_source_declarations
-
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from fplinux_cli.workspace.capture import WorkspaceSnapshot
 
 
 def _declaration(
@@ -171,90 +172,70 @@ class FirmwareInputTests:
         assert (old / "controller.bin").read_bytes() == b"firmware"
 
     @pytest.mark.parametrize(
-        ("platform", "root_kind", "personal_data_is_build_input"),
+        ("target", "profile", "personal_data_is_build_input"),
         [
-            pytest.param("ums9117", "initramfs", False, id="ums-ram-runtime-data"),
-            pytest.param("ums9117", "external", True, id="ums-external-build-data"),
-            pytest.param("sc9820e", "initramfs", False, id="sc9820e-ram-runtime-data"),
-            pytest.param("sc9820e", "external", True, id="sc9820e-external-build-data"),
+            pytest.param("nokia-ta1618", None, False, id="ums-ram-runtime-data"),
+            pytest.param("nokia-ta1618", "microsd-uboot", True, id="ums-external-build-data"),
+            pytest.param("xiaomi-qin-1s-plus", None, False, id="sc9820e-ram-runtime-data"),
+            pytest.param(
+                "xiaomi-qin-1s-plus", "microsd-uboot", True, id="sc9820e-external-build-data"
+            ),
         ],
     )
     def test_profile_bytes_affect_only_builds_that_deliver_personal_data(
         self,
         firmware_generation: FirmwareInputs,
-        platform: str,
-        root_kind: str,
+        target: str,
+        profile: str | None,
         *,
         personal_data_is_build_input: bool,
     ) -> None:
         """Runtime capsules leave build identity fixed; rootfs delivery captures private inputs."""
         firmware_generation.write_group("bluetooth", {"controller.bin": b"firmware"})
         audio = firmware_generation.write_group("audio-profile", {"profile.bin": b"profile"})
-        target_config = {
-            "platform": platform,
-            "uboot": {"kind": "none"},
-            "linux": {"root": {"kind": root_kind}},
-            "device_data": {"groups": firmware_generation.groups},
-        }
-        base = firmware_generation.root / "base-source"
-        base.write_bytes(b"base")
-        registration = firmware_generation.root / "scripts/fplinux_cli/alpine/registration.py"
-        registration.parent.mkdir(parents=True)
-        registration.write_bytes(b"# empty package declarations\n")
-        source_locks = [
-            (relative.replace("platforms/demo/", f"platforms/{platform}/"), source)
-            for relative, source in write_source_declarations(
-                firmware_generation.root, firmware_generation.target
-            )
-        ]
+        target_config = load_target(target, profile)
+        target_config["device_data"]["groups"] = firmware_generation.groups
+        release = ReleaseContext("012345abcdef", "1.0.0", None, "012345abcdef" + "0" * 52)
+        selected_data_root = firmware_generation.root / "managed"
 
-        with (
-            mock.patch.object(workspace_module, "ROOT", firmware_generation.root),
-            mock.patch.object(workspace_staging, "ROOT", firmware_generation.root),
-            mock.patch.object(workspace_module, "load_target", return_value=target_config),
-            mock.patch.object(workspace_module, "load_platform", return_value={}),
-            empty_package_graph(),
-            mock.patch.object(
-                workspace_module,
-                "shared_linux_source_files",
-                return_value=workspace_module.SharedLinuxSources(),
-            ),
-            mock.patch.object(
-                workspace_module,
-                "target_build_source_files",
-                return_value=[
-                    ("base-source", base),
-                    ("scripts/fplinux_cli/alpine/registration.py", registration),
-                    *source_locks,
-                ],
-            ),
-        ):
-            first = workspace_module.target_workspace_snapshot(firmware_generation.target)
+        def snapshot(phone_data: Path) -> WorkspaceSnapshot:
+            return workspace_module.target_workspace_snapshot(
+                target,
+                profile,
+                phone_data=phone_data,
+                release_context=release,
+                selected_data_root=selected_data_root,
+            )
+
+        with mock.patch.object(workspace_module, "load_target", return_value=target_config):
+            first = snapshot(firmware_generation.phone.parent)
             (audio / "unrelated.bin").write_bytes(b"ignored")
-            unrelated = workspace_module.target_workspace_snapshot(firmware_generation.target)
+            unrelated = snapshot(firmware_generation.phone.parent)
             (audio / "profile.bin").write_bytes(b"changed")
-            changed = workspace_module.target_workspace_snapshot(firmware_generation.target)
-            staged = workspace_staging.stage_workspace_snapshot(first)
+            changed = snapshot(firmware_generation.phone.parent)
+            staged = workspace_staging.stage_workspace_snapshot(
+                first, selected_data_root=selected_data_root
+            )
             other_store = firmware_generation.root / "other-phone"
             shutil.copytree(firmware_generation.phone.parent, other_store)
             (other_store / "phone/groups/audio-profile/profile.bin").write_bytes(b"custom!")
-            other_phone = workspace_module.target_workspace_snapshot(
-                firmware_generation.target, phone_data=other_store
+            other_phone = snapshot(other_store)
+            staged_other = workspace_staging.stage_workspace_snapshot(
+                other_phone, selected_data_root=selected_data_root
             )
-            staged_other = workspace_staging.stage_workspace_snapshot(other_phone)
 
         assert (first.recipe) == (unrelated.recipe)
         assert (first.recipe != changed.recipe) is personal_data_is_build_input
         assert (changed.recipe != other_phone.recipe) is personal_data_is_build_input
         staged_profile = staged / (
-            ".fplinux-inputs/device-data/demo/groups/audio-profile/fplinux/profile.bin"
+            f".fplinux-inputs/device-data/{target}/groups/audio-profile/fplinux/profile.bin"
         )
         if personal_data_is_build_input:
             assert (staged_profile.read_bytes()) == (b"profile")
             assert (staged_profile.stat().st_mode & 0o777) == (0o600)
             assert (
                 staged_other
-                / ".fplinux-inputs/device-data/demo/groups/audio-profile/fplinux/profile.bin"
+                / f".fplinux-inputs/device-data/{target}/groups/audio-profile/fplinux/profile.bin"
             ).read_bytes() == b"custom!"
         else:
             assert not staged_profile.exists()

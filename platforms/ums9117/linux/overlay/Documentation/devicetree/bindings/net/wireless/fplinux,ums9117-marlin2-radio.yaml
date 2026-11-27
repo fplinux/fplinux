@@ -14,26 +14,9 @@ description:
   creates the child SDIO controller after powering the radio. Radio firmware,
   configuration and addresses are supplied through the firmware loader.
 
-allOf:
-  - if:
-      properties:
-        compatible:
-          const: bq,2830l-radio
-    then:
-      required:
-        - bq,pins
-    else:
-      required:
-        - bluetooth-config-name
-        - fplinux,radio-pad-0464
-        - fplinux,radio-pins
-        - mac-address-name
-
 properties:
   compatible:
-    enum:
-      - bq,2830l-radio
-      - fplinux,itel-neo-r60-marlin2
+    const: fplinux,ums9117-marlin2-radio
 
   "#address-cells":
     const: 1
@@ -69,21 +52,42 @@ properties:
   wifipa-supply:
     description: Radio power-amplifier supply.
 
-  bq,pins:
-    description: Phandle to the board pin-control registers.
-    $ref: /schemas/types.yaml#/definitions/phandle
-
   fplinux,bluetooth-start:
     description: The platform device provides the Bluetooth start control.
+    type: boolean
+
+  fplinux,boot-timeout-ms:
+    description: Time limit for the complete radio power-on and firmware boot.
+    enum: [60000, 120000]
+
+  fplinux,fm:
+    description: The fitted radio exposes the supported FM interface.
     type: boolean
 
   fplinux,radio-pad-0464:
     description: Board pad-control value for register offset 0x464.
     $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [0x2001, 0x102001]
 
   fplinux,radio-pins:
     description: Phandle to the board pin-control registers.
     $ref: /schemas/types.yaml#/definitions/phandle
+
+  fplinux,require-get-info:
+    description: A successful GetInfo response is required during diagnostic boot.
+    type: boolean
+
+  fplinux,reset-after-enable:
+    description:
+      Assert reset by configuring its GPIO after raising enable and add 20 ms
+      to the delay after releasing reset. When absent, set the reset GPIO to
+      asserted output before configuring enable and repeat the assertion 2 ms
+      after raising enable.
+    type: boolean
+
+  fplinux,wifipa-first:
+    description: Enable WIFIPA before starting the clock and enabling WCN.
+    type: boolean
 
   sprd,aon-apb:
     description: Phandle to the always-on APB registers.
@@ -98,11 +102,16 @@ required:
   - "#address-cells"
   - "#size-cells"
   - ranges
+  - bluetooth-config-name
   - enable-gpios
+  - mac-address-name
   - reset-gpios
   - rx-request-gpios
   - wcn-supply
   - wifipa-supply
+  - fplinux,boot-timeout-ms
+  - fplinux,radio-pad-0464
+  - fplinux,radio-pins
   - sprd,aon-apb
 
 additionalProperties: false
@@ -116,18 +125,22 @@ examples:
     #include <dt-bindings/reset/sprd,ums9117-reset.h>
 
     radio {
-        compatible = "bq,2830l-radio";
+        compatible = "fplinux,ums9117-marlin2-radio";
         #address-cells = <1>;
         #size-cells = <1>;
         ranges;
-        bluetooth-config-name = "ums9117/bq-2830l-tank-connect-max-wcn-bluetooth.bin";
+        bluetooth-config-name = "ums9117/example-wcn-bluetooth.bin";
         enable-gpios = <&ap_gpio 14 GPIO_ACTIVE_HIGH>;
-        mac-address-name = "ums9117/bq-2830l-tank-connect-max-wcn-mac.bin";
+        mac-address-name = "ums9117/example-wcn-mac.bin";
         reset-gpios = <&ap_gpio 17 GPIO_ACTIVE_LOW>;
         rx-request-gpios = <&ap_gpio 13 GPIO_ACTIVE_HIGH>;
         wcn-supply = <&radio_wcn>;
         wifipa-supply = <&radio_wifipa>;
-        bq,pins = <&radio_pins>;
+        fplinux,bluetooth-start;
+        fplinux,boot-timeout-ms = <60000>;
+        fplinux,fm;
+        fplinux,radio-pad-0464 = <0x102001>;
+        fplinux,radio-pins = <&radio_pins>;
         sprd,aon-apb = <&aon_apb>;
 
         mmc@20400000 {
@@ -152,8 +165,8 @@ examples:
             radio@1 {
                 compatible = "sprd,marlin2-sdio";
                 reg = <1>;
-                calibration-name = "ums9117/bq-2830l-tank-connect-max-wcn-calibration.bin";
-                firmware-name = "ums9117/bq-2830l-tank-connect-max-wcn.bin";
+                calibration-name = "ums9117/example-wcn-calibration.bin";
+                firmware-name = "ums9117/example-wcn.bin";
             };
         };
     };

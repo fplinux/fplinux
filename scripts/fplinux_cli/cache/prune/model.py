@@ -4,18 +4,27 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 @dataclass(frozen=True)
 class InventoryEntry:
-    """One workspace retention decision."""
+    """One retention decision and, for candidates, its discovered owner directory."""
 
-    path: str
+    relative_path: Path
     action: Literal["candidate", "protected"]
     reason: str
     logical_bytes: int | None
     allocated_bytes: int | None
+    owner_root: Path | None = None
+
+    @property
+    def path(self) -> str:
+        """Report the path that was discovered, relative to the managed root."""
+        return self.relative_path.as_posix()
 
 
 @dataclass(frozen=True)

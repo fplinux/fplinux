@@ -34,6 +34,15 @@ dt_config_checks = []
 toolchain = "arm-none-eabi"
 backend = "sc9820e"
 
+[bootstrap.card_layout]
+fit_load = 0x83000000
+fit_size = 0x00c00000
+fdt_size = 0x00040000
+fdt_pad = 0x00001000
+dma_load = 0x85480000
+session_load = 0x854c0000
+initramfs_size = 0x00800000
+
 [runtime.adapter]
 handoff_wait_seconds = 60
 usb_release_wait_seconds = 10

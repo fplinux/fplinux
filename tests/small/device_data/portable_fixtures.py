@@ -34,7 +34,14 @@ class SharedExtraction:
     def prepare(self) -> Path:
         """Run the canonical shared extractor directly through its maintained interface."""
         return prepare_from_nand(
-            self.spec, self.backup, self.phone, DeviceDataTools(host_tools=self.tools)
+            self.spec,
+            self.backup,
+            self.phone,
+            DeviceDataTools(
+                nand_ecc=self.tools / "ums9117-nand-ecc"
+                if self.spec.ecc_module is not None
+                else None
+            ),
         )
 
 

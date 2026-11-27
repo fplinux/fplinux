@@ -42,7 +42,6 @@ if TYPE_CHECKING:
     from fplinux_cli.device_data.inputs import FirmwareInput
     from fplinux_cli.device_data.nand_geometry import NandGeometry
 
-NAND_ECC_TOOL = "ums9117-nand-ecc"
 NAND_ECC_MODULE = "host/nand_ecc.py"
 
 
@@ -75,6 +74,7 @@ class DeviceDataTools:
     """Prepared native tools and the host's private-directory policy."""
 
     host_tools: Path | None = None
+    nand_ecc: Path | None = None
     protect_private: Callable[[Path], object] | None = None
     python_modules: Path | None = None
 
@@ -166,7 +166,7 @@ def _load_originals_parser(target: str, path: Path) -> ModuleType:
 def _nand_main_decoder(
     path: Path,
     *,
-    host_tools: Path,
+    tool: Path,
 ) -> tuple[Callable[[bytes, int, int, int], bytes], int]:
     """Bind the selected platform ECC module to the prepared native tool."""
     provider = _load_source_module(path, "fplinux_selected_nand_ecc", "NAND ECC module")
@@ -176,7 +176,7 @@ def _nand_main_decoder(
     if not isinstance(correction_bits, int) or correction_bits <= 0:
         fail("NAND ECC module does not expose a positive CORRECTION_BITS bound")
     decode: Callable[[bytes, int, int, int], bytes] = functools.partial(
-        provider.decode_main, host_tools=host_tools
+        provider.decode_main, tool=tool
     )
     return decode, correction_bits
 
@@ -196,11 +196,9 @@ def read_physical_nand(spec: DeviceDataSpec, backup: Path, tools: DeviceDataTool
     main_decoder = None
     correction_bits = 0
     if spec.nand is not None and "ecc_format" in spec.nand:
-        if spec.ecc_module is None or tools.host_tools is None:
+        if spec.ecc_module is None or tools.nand_ecc is None:
             fail("device-data extraction requires the declared NAND ECC module and host tool")
-        main_decoder, correction_bits = _nand_main_decoder(
-            spec.ecc_module, host_tools=tools.host_tools
-        )
+        main_decoder, correction_bits = _nand_main_decoder(spec.ecc_module, tool=tools.nand_ecc)
     try:
         return PhysicalNand.from_dump(
             raw,
@@ -364,10 +362,11 @@ def _extract_original_groups(
 
 def _extract_groups(spec: DeviceDataSpec, nand: PhysicalNand) -> dict[str, PreparedGroup]:
     """Run only the target's declared runtime-data parser."""
-    if spec.fitted_prefix is not None:
-        from .fitted import prepare_fitted_data  # noqa: PLC0415 -- selected fitted parser.
-
-        extract = functools.partial(prepare_fitted_data, prefix=spec.fitted_prefix)
+    if spec.fitted_prefix is not None and spec.parser is not None:
+        fitted = _load_source_module(spec.parser, "fplinux_selected_fitted", "fitted parser")
+        if not callable(getattr(fitted, "prepare_fitted_data", None)):
+            fail("fitted parser does not expose prepare_fitted_data(nand, prefix=..., audio=...)")
+        extract = functools.partial(fitted.prepare_fitted_data, prefix=spec.fitted_prefix)
     elif spec.parser is not None:
         extract = _load_device_data_parser(spec.target, spec.parser).prepare_device_data
     else:

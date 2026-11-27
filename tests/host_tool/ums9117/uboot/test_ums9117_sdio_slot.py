@@ -35,6 +35,8 @@ class Ums9117SdioSlotTests:
                     "-Werror",
                     f"-I{COMPAT}",
                     f"-I{UBOOT}",
+                    f"-I{ROOT / 'platforms/ums9117/common'}",
+                    f"-I{ROOT / 'platforms/ums9117/linux/overlay/include/dt-bindings/mfd'}",
                     str(HARNESS),
                     str(UBOOT / "ums9117-sdio-slot.c"),
                     str(UBOOT / "ums9117-sdio-core.c"),

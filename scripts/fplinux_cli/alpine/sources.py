@@ -8,14 +8,14 @@ import hashlib
 import json
 import re
 import shutil
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
-from fplinux_cli.common import fail
-from fplinux_cli.manifests.source_catalog import ResolvedSource, resolve_source
+from fplinux_cli.common import fail, load_toml, relative_name
+from fplinux_cli.manifests.source_catalog import ResolvedSource, resolve_source_record
 
 from .lock import PACKAGE_ID
-from .selection import aport_producer
+from .registration import aport_producer
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -39,6 +39,23 @@ def aport_source_ids(template: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(match[2] for match in _REFERENCE.finditer(template)))
 
 
+def aport_project_sources(
+    root: Path, package: str, *, template: str | None = None
+) -> tuple[str, ...]:
+    """Read checkout paths explicitly copied into a native aport stage."""
+    if template is None:
+        template = _template(root, package)
+    marker = "# fplinux-source:"
+    paths = []
+    for line in template.splitlines():
+        if line.startswith(marker):
+            path = relative_name(line[len(marker) :].strip(), field="Alpine project source")
+            if path == ".":
+                fail("Alpine project source must name a file or directory")
+            paths.append(path)
+    return tuple(paths)
+
+
 def _reference_value(source: ResolvedSource, kind: str) -> str:
     if kind == "source":
         return source.name
@@ -51,12 +68,7 @@ def _reference_value(source: ResolvedSource, kind: str) -> str:
 
 def aport_sources(root: Path, package: str) -> tuple[ResolvedSource, ...]:
     """Resolve original references in their declared native source order."""
-    aport_declaration(root, package)
-    return tuple(
-        resolve_source(root, match[2])
-        for match in _REFERENCE.finditer(_template(root, package))
-        if match[1] == "source"
-    )
+    return _parse_declaration(root, package, _template(root, package)).sources
 
 
 def _expand(value: str, variables: dict[str, str], *, package: str) -> str:
@@ -124,10 +136,19 @@ def aport_runtime_dependencies(root: Path, package: str) -> tuple[str, ...]:
     )
 
 
-def aport_declaration(root: Path, package: str) -> dict[str, Any]:
-    """Bind the package template to only the source records it actually consumes."""
-    text = _template(root, package)
-    selected = {source_id: resolve_source(root, source_id) for source_id in aport_source_ids(text)}
+@dataclass(frozen=True)
+class _AportDeclaration:
+    context: dict[str, Any]
+    sources: tuple[ResolvedSource, ...]
+    native: str
+
+
+def _parse_declaration(root: Path, package: str, text: str) -> _AportDeclaration:
+    ids = aport_source_ids(text)
+    catalog = load_toml(root / "sources.lock.toml") if ids else {}
+    selected = {
+        source_id: resolve_source_record(source_id, catalog.get(source_id)) for source_id in ids
+    }
     native = _REFERENCE.sub(lambda match: _reference_value(selected[match[2]], match[1]), text)
     if "@source:" in native or "@version:" in native:
         fail(f"unresolved Alpine source reference: {package}")
@@ -153,15 +174,29 @@ def aport_declaration(root: Path, package: str) -> dict[str, Any]:
     ):
         value = _expand(variables.get(name, ""), variables, package=package)
         context[name] = value if name in {"pkgname", "pkgver", "pkgrel"} else sorted(value.split())
-    return context
+    sources = tuple(
+        selected[match[2]] for match in _REFERENCE.finditer(text) if match[1] == "source"
+    )
+    return _AportDeclaration(context, sources, native)
+
+
+def aport_declaration(root: Path, package: str) -> dict[str, Any]:
+    """Bind the package template to only the source records it actually consumes."""
+    return _parse_declaration(root, package, _template(root, package)).context
 
 
 def font_source_manifest(root: Path) -> dict[str, Any]:
     """Bind the standalone font compiler to selected originals and the npm owner."""
     npm = json.loads((root / "package-lock.json").read_text())
+    return _font_source_manifest(npm, aport_sources(root, "fplinux-ui"))
+
+
+def _font_source_manifest(
+    npm: dict[str, Any], sources: tuple[ResolvedSource, ...]
+) -> dict[str, Any]:
     return {
         "converter_version": npm["packages"]["node_modules/lv_font_conv"]["version"],
-        "sources": {source.name: asdict(source) for source in aport_sources(root, "fplinux-ui")},
+        "sources": {source.name: asdict(source) for source in sources},
     }
 
 
@@ -219,9 +254,10 @@ def materialize_source_metadata(
     canonical = apkbuild.read_bytes()
     checksum_metadata = checksum_block(canonical, path=apkbuild)
     local_checksums = checksum_metadata[2] if checksum_metadata is not None else {}
-    resolved = aport_sources(root, package)
+    declaration = _parse_declaration(root, package, canonical.decode("utf-8"))
+    resolved = declaration.sources
     external_names = {source.name for source in resolved}
-    source_names = aport_declaration(root, package)["sources"]
+    source_names = declaration.context["sources"]
     local_names = set(source_names) - external_names
     if not resolved and not local_names and checksum_metadata is None:
         return
@@ -246,19 +282,14 @@ def materialize_source_metadata(
         with original.open("rb") as stream:
             external_checksums[source.name] = hashlib.file_digest(stream, "sha512").hexdigest()
 
-    def expand(match: re.Match[str]) -> str:
-        source = resolve_source(root, match[2])
-        return _reference_value(source, match[1])
-
-    native = _REFERENCE.sub(expand, canonical.decode()).encode()
-    if b"@source:" in native or b"@version:" in native:
-        fail(f"unresolved Alpine source reference: {package}")
+    native = declaration.native.encode("utf-8")
     checksums = {**external_checksums, **local_checksums}
     # Checksum regeneration admits newly declared local files before abuild pins them.
     ordered_checksums = {name: checksums[name] for name in source_names if name in checksums}
     if aport_producer(package) == "fplinux-ui":
         manifest_path = directory / "fplinux-font-sources.json"
-        manifest = (json.dumps(font_source_manifest(root)) + "\n").encode()
+        npm = json.loads((root / "package-lock.json").read_text())
+        manifest = (json.dumps(_font_source_manifest(npm, resolved)) + "\n").encode()
         manifest_path.write_bytes(manifest)
         native = native.replace(b'source="\n', b'source="\n\tfplinux-font-sources.json\n', 1)
         ordered_checksums = {

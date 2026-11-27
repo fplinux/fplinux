@@ -20,11 +20,18 @@ from fplinux_cli.build import workflow
 from fplinux_cli.build.host_tools import linux_host, windows_driver
 from fplinux_cli.build.host_tools import windows as windows_build
 from fplinux_cli.build.identity import runtime_identity
-from fplinux_cli.build.runtime import device_data_descriptor, fitted_parser, runtime_source_files
+from fplinux_cli.build.runtime import (
+    adapter_dependencies,
+    device_data_descriptor,
+    fitted_parser,
+    runtime_host_tools,
+    runtime_needs_nand_ecc,
+    runtime_source_files,
+)
 from fplinux_cli.common import canonical_json_bytes
 from fplinux_cli.manifests import platforms, releases, targets
 from fplinux_cli.packaging import archive as package
-from fplinux_cli.packaging import distribution
+from fplinux_cli.packaging import autonomous, distribution
 from fplinux_cli.packaging import sources as package_sources
 from fplinux_cli.workspace.capture import WorkspaceFile
 
@@ -128,6 +135,7 @@ def build_archive_inputs(
         "common/60-fplinux.rules",
         "include/fplinux/fplinux-cli.h",
         "lib/fplinux-shared/fplinux-cli.c",
+        f"platforms/{config['platform']}/host/adapter.py",
     ]
     if config["platform"] == "ums9117":
         source_files.extend(
@@ -154,6 +162,10 @@ def build_archive_inputs(
     )
     for name in ("alpine.lock.toml", "sources.lock.toml"):
         write_archive_file(tmp_path, name, (source / "tests/fixtures/alpine" / name).read_bytes())
+    with (tmp_path / "sources.lock.toml").open("a") as source_lock:
+        source_lock.write(
+            '\n[spreadtrum_flash]\nlicense = "Unlicense"\n[fpdoom_host]\nlicense = "Unlicense"\n'
+        )
     shutil.copytree(source / "scripts/fplinux_cli", tmp_path / "scripts/fplinux_cli")
     shutil.copytree(source / "alpine/aports", tmp_path / "alpine/aports")
     windows_scripts = {}
@@ -215,6 +227,10 @@ def build_archive_inputs(
         write_archive_file(bundle, relative, contents)
     image = b"DHTB synthetic built RAM payload\n"
     runtime = runtime_manifest()
+    dependencies = adapter_dependencies(
+        config, root=source, preparation=device_data_descriptor(target, config) is not None
+    )
+    runtime["adapter_dependencies"] = [*dependencies["runtime"], *dependencies["preparation"]]
     if config["platform"] == "sc9820e":
         sc9820e_root = tmp_path / "sc9820e-runtime"
         sc9820e_root.mkdir()
@@ -249,7 +265,10 @@ def build_archive_inputs(
     runtime["assets"] = dict(config["runtime"]["assets"])
     runtime["target"] = target
     runtime["host_tools"] = {
-        role: f"host/{name}" for role, name in platform["host"]["runtime_tools"].items()
+        role: f"host/{name}"
+        for role, name in runtime_host_tools(
+            platform, nand_ecc=runtime_needs_nand_ecc(config)
+        ).items()
     }
     runtime["device_data"] = device_data_descriptor(target, config)
     if runtime["device_data"] is not None:
@@ -430,6 +449,7 @@ def build_archive_inputs(
     monkeypatch.setattr(targets, "load_target", lambda *_args, **_kwargs: config)
     monkeypatch.setattr(releases, "load_release", lambda *_args, **_kwargs: release)
     monkeypatch.setattr(platforms, "load_platform", lambda *_args: platform)
+    monkeypatch.setattr(autonomous, "load_platform", lambda *_args: platform)
     monkeypatch.setattr(windows_build, "prepare_windows_host", prepared_native)
     monkeypatch.setattr(windows_driver, "prepare_windows_driver", prepared_driver)
     monkeypatch.setattr(linux_host, "prepare_linux_host", prepared_linux)

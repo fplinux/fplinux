@@ -186,8 +186,6 @@ def build(  # noqa: PLR0913 -- each selected source and artifact stay explicit.
     """Produce boot, system and APK files for the installed system card."""
     if shared_ext4 is None or fit is None or ramdisk is None:
         fail("release card requires a verified ext4 root and FIT")
-    if cold_boot is None:
-        fail("release card requires a verified autonomous bootstrap")
     if set(apk_catalogue) != {CARD_APK_INDEX, CARD_APK_KEY}:
         fail("release card requires the signed APK catalogue")
     output.mkdir(parents=True, exist_ok=True)
@@ -222,7 +220,6 @@ def build(  # noqa: PLR0913 -- each selected source and artifact stay explicit.
                 "disk_signature": storage["disk_signature"],
                 "boot_prefix_size": boot.size,
                 "boot_sha256": boot.sha256,
-                "boot_file_sha256": sha256_file(cold_boot.stage0),
                 "root_sha256": root_digest,
                 "fit_filename": target_config["fit"]["filename"],
                 "fit_ramdisk_offset": ramdisk_offset,

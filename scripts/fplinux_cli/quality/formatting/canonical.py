@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 
 from fplinux_cli.common import fail
 
+from .canonical_json import normalize_json
+from .canonical_text import normalize_text
 from .source_formats import SourceFormats, source_format_kind
 
 if TYPE_CHECKING:
@@ -150,7 +152,7 @@ def formatter_commands(
 
 
 def normalize_source(relative: str, contents: bytes) -> bytes:
-    """Apply the source's ordering rules without importing quality tools on host paths."""
+    """Apply the source's ordering rules, loading environment-only dependencies on demand."""
     kind = source_format_kind(relative)
     if kind == "toml":
         from .canonical_toml import normalize_toml  # noqa: PLC0415 -- container-only dependency.
@@ -161,12 +163,8 @@ def normalize_source(relative: str, contents: bytes) -> bytes:
 
         return normalize_yaml(relative, contents)
     if kind == "json":
-        from .canonical_json import normalize_json  # noqa: PLC0415 -- container-only dependency.
-
         return normalize_json(relative, contents)
     if kind in {"devicetree", "text"}:
-        from .canonical_text import normalize_text  # noqa: PLC0415 -- format-specific import.
-
         return normalize_text(relative, contents)
     return contents
 

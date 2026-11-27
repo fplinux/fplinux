@@ -6,12 +6,12 @@ from __future__ import annotations
 import os
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from fplinux_cli.common import fail
 
-from .bundle import MICROSD_BOOT_MODE
+from .bundle import MICROSD_BOOT_PROFILE
 from .card_access import CARD_CID
 
 if TYPE_CHECKING:
@@ -37,7 +37,7 @@ class RunRequest(_PhoneInputs):
     """Start the selected model in RAM or from an existing system card."""
 
     target: str | None = None
-    boot: str | None = None
+    profile: str | None = None
     warm_restart: bool = False
 
 
@@ -55,7 +55,7 @@ class LiveRequest:
     """Verify or use the selected authenticated live session."""
 
     target: str | None = None
-    boot: str | None = None
+    profile: str | None = None
     card_cid: str | None = None
     phone_data: Path | None = None
     verify_only: bool = False
@@ -127,25 +127,23 @@ def file_transfer_available() -> bool:
     return os.name != "nt"
 
 
-def session_selection_error(
-    request: RunRequest | LiveRequest, *, system_card_profile: bool = False
-) -> str | None:
+def session_selection_error(request: RunRequest | LiveRequest) -> str | None:
     """Validate the selection before a frontend acquires state or a USB session."""
     if isinstance(request, RunRequest) and request.warm_restart:
         if sys.platform not in {"linux", "win32"}:
             return "--warm-restart requires a Linux or Windows host"
-        if request.boot is not None or system_card_profile or request.from_dump is not None:
+        if request.profile not in {None, "default"} or request.from_dump is not None:
             return "--warm-restart requires the existing RAM session and prepared phone data"
         return None
     if isinstance(request, LiveRequest) and (error := _console_action_error(request)):
         return error
     card_cid = request.card_cid if isinstance(request, LiveRequest) else None
-    if (request.boot == MICROSD_BOOT_MODE or system_card_profile or card_cid is not None) and (
+    if (request.profile == MICROSD_BOOT_PROFILE or card_cid is not None) and (
         request.phone_data is not None
         or (isinstance(request, RunRequest) and request.from_dump is not None)
     ):
         return "system microSD boot uses the phone data already on the card"
-    return _enrolled_card_selection_error(request.target, card_cid)
+    return _enrolled_card_selection_error(request)
 
 
 def _console_action_error(request: LiveRequest) -> str | None:
@@ -159,22 +157,33 @@ def _console_action_error(request: LiveRequest) -> str | None:
         return "Select one console action"
     if request.shutdown and (request.allow_other_build or request.phone_data is not None):
         return "--shutdown cannot be combined with --allow-other-build or --phone-data"
-    if request.allow_other_build and (request.boot is not None or request.phone_data is not None):
-        return "--allow-other-build cannot be combined with --boot or --phone-data"
+    if request.allow_other_build and (
+        request.profile is not None or request.phone_data is not None
+    ):
+        return "--allow-other-build cannot be combined with --profile or --phone-data"
     return None
 
 
-def _enrolled_card_selection_error(target: str | None, cid: str | None) -> str | None:
-    if cid is None:
+def _enrolled_card_selection_error(request: RunRequest | LiveRequest) -> str | None:
+    if not isinstance(request, LiveRequest):
         return None
-    if target is None:
-        return "--card requires an explicit TARGET"
-    if CARD_CID.fullmatch(cid) is None:
-        return "--card must be a 32-digit lowercase SD card CID"
+    if request.card_cid is not None:
+        if request.target is None:
+            return "--card requires an explicit TARGET"
+        if CARD_CID.fullmatch(request.card_cid) is None:
+            return "--card must be a 32-digit lowercase SD card CID"
+        if request.profile is not None and request.profile != MICROSD_BOOT_PROFILE:
+            return "--card selects the microsd-uboot profile"
+    if (
+        request.shutdown
+        and request.profile is not None
+        and request.profile != MICROSD_BOOT_PROFILE
+    ):
+        return "--shutdown requires the microsd-uboot profile"
     return None
 
 
-def card_selection_error(
+def card_selection_error(  # noqa: PLR0913, PLR0911 -- inputs and ordered errors stay explicit.
     action: CardAction,
     erase_card: str | None,
     card_cid: str | None,
@@ -267,41 +276,29 @@ def execute_operation(
         from .card import run_card  # noqa: PLC0415 -- selected runtime action.
 
         return run_card(
+            replace(
+                request,
+                phone_data=_absolute(request.phone_data),
+                from_dump=_absolute(request.from_dump),
+            ),
             paths.bundle,
             paths.data,
             paths.logs,
             card_bundle=paths.card_bundle,
-            action=request.action,
-            erase_card=request.erase_card,
-            card_cid=request.card_cid,
-            build_id=request.build_id,
             confirm=confirm_card,
-            phone_data=_absolute(request.phone_data),
-            from_dump=_absolute(request.from_dump),
-            events=request.events,
-            loader_trace=request.loader_trace,
-            warm_restart=request.warm_restart,
         )
     from .workflow import run_phone  # noqa: PLC0415 -- selected runtime action.
 
     if isinstance(request, NandRequest):
-        return run_phone(
-            paths.bundle,
-            paths.data,
-            paths.logs,
+        request = replace(
+            request,
             phone_data=_absolute(request.phone_data),
-            nand_action=request.action,
-            nand_output=_absolute(request.output),
+            output=_absolute(request.output),
         )
-    return run_phone(
-        paths.bundle,
-        paths.data,
-        paths.logs,
-        phone_data=_absolute(request.phone_data),
-        from_dump=_absolute(request.from_dump),
-        prepare_only=isinstance(request, PrepareRequest),
-        replace=isinstance(request, PrepareRequest) and request.replace,
-        events=request.events,
-        loader_trace=request.loader_trace,
-        warm_restart=isinstance(request, RunRequest) and request.warm_restart,
-    )
+    else:
+        request = replace(
+            request,
+            phone_data=_absolute(request.phone_data),
+            from_dump=_absolute(request.from_dump),
+        )
+    return run_phone(request, paths.bundle, paths.data, paths.logs)

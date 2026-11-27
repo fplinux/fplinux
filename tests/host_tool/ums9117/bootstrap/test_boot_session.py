@@ -94,6 +94,7 @@ class BootSessionHostTests:
                     "-Werror",
                     "-ffunction-sections",
                     f"-I{BOOTSTRAP}",
+                    f"-I{ROOT / 'platforms/shared/bootstrap'}",
                     f"-I{ROOT / 'include/fplinux'}",
                     f"-I{includes}",
                     str(HARNESS),
@@ -170,6 +171,18 @@ class BootSessionHostTests:
             SESSION_ID,
         )
 
+    def test_client_key_with_only_high_payload_bits_is_copied(self, executable: Path) -> None:
+        """Accept a nonzero key when its only set bits share a digit with the SSH header."""
+        client_key = base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x20\xf0" + bytes(31))
+        record = bytearray(_record())
+        record[112:180] = client_key
+
+        status, tree, session_id = self.copy_session(executable, _seal_record(record), _tree())
+
+        assert status == 0
+        assert tree[384:452] == client_key
+        assert session_id == SESSION_ID
+
     @pytest.mark.parametrize(
         ("mode", "record_bytes", "tree_bytes", "status"),
         [
@@ -243,6 +256,12 @@ class BootSessionHostTests:
                 base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x1f" + SESSION_ID),
                 8,
                 id="key-wrong-length",
+            ),
+            pytest.param(
+                112,
+                base64.b64encode(b"\0\0\0\x0bssh-ed25519\0\0\0\x21" + SESSION_ID),
+                8,
+                id="key-wrong-length-in-shared-digit",
             ),
             pytest.param(180, b"\0" * 256, 9, id="usb-empty"),
             pytest.param(180, b"A" * 255 + b"\n", 9, id="usb-unterminated"),

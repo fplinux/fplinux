@@ -124,6 +124,7 @@ class FPLinuxBrightnessServiceTests:
     def test_invalid_packets_do_not_apply_or_persist_brightness(
         self, brightness: BrightnessProcesses, packet: bytes
     ) -> None:
+        """Reject malformed client packets without changing the device or saved level."""
         brightness.start_daemon()
         client = brightness.client()
         assert brightness.exchange(client, packet) == b"\x08\x16\x00\x00\x00"

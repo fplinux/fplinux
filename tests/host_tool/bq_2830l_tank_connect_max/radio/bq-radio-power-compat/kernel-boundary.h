@@ -42,8 +42,6 @@ typedef pthread_mutex_t spinlock_t;
 	__atomic_store_n((pointer), (data), __ATOMIC_RELEASE)
 #define WARN_ON(condition) (!!(condition))
 #define IS_ENABLED(option) option
-#define struct_size(pointer, member, count) \
-	(sizeof(*(pointer)) + sizeof((pointer)->member[0]) * (count))
 #define CONFIG_MARLIN2_WLAN 1
 #define CONFIG_MARLIN2_BLUETOOTH 1
 #define CONFIG_MARLIN2_FM 1
@@ -81,7 +79,6 @@ struct platform_device {
 };
 struct of_device_id {
 	const char *compatible;
-	const void *data;
 };
 struct device_driver {
 	const char *name;
@@ -298,11 +295,8 @@ static inline int gpiod_direction_output_raw(struct gpio_desc *gpio, int value)
 	gpio->value = value;
 	return 0;
 }
-#define gpiod_direction_output gpiod_direction_output_raw
-static inline void gpiod_set_value_cansleep(struct gpio_desc *gpio, int value)
-{
-	gpio->value = value;
-}
+int gpiod_direction_output(struct gpio_desc *, int);
+void gpiod_set_value_cansleep(struct gpio_desc *, int);
 
 void *devm_kzalloc(struct device *, size_t, int);
 int devm_add_action_or_reset(struct device *, void (*)(void *), void *);
@@ -330,13 +324,13 @@ int of_platform_populate(struct device_node *, const void *, const void *,
 			 struct device *);
 void of_platform_depopulate(struct device *);
 bool of_device_is_compatible(struct device_node *, const char *);
-const void *device_get_match_data(const struct device *);
 bool mod_delayed_work(struct workqueue_struct *, struct delayed_work *,
 		      unsigned long);
 int device_add_group(struct device *, const struct attribute_group *);
 void device_remove_group(struct device *, const struct attribute_group *);
 int device_property_read_string(struct device *, const char *, const char **);
 int device_property_read_u32(struct device *, const char *, u32 *);
+bool device_property_read_bool(struct device *, const char *);
 int request_firmware_direct(const struct firmware **, const char *,
 			    struct device *);
 void release_firmware(const struct firmware *);

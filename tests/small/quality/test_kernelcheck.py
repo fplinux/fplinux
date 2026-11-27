@@ -22,13 +22,14 @@ from fplinux_cli.quality.kernel import contexts as kernel_contexts
 from fplinux_cli.quality.kernel import runtime as kernel_runtime
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 
 def skip_linux_source_tools(
-    _inputs: object, _archive: Path, _source: dict[str, Any], output: Path
+    _inputs: object, _archive: Path, _source: dict[str, Any], output: Path, *, platform: str
 ) -> tuple[Path, ...]:
     """Replace patch/LLVM subprocesses in analyzer work-isolation scenarios."""
+    assert platform == "test-platform"
     output.write_text("")
     return ()
 
@@ -95,7 +96,13 @@ class AnalyzerContext:
     platform: dict[str, Any]
     target: str = "test-target"
 
-    def run_check(self, target_config: dict[str, Any], profile: str | None = None) -> None:
+    def run_check(
+        self,
+        target_config: dict[str, Any],
+        profile: str | None = None,
+        *,
+        skip_sparse: bool = False,
+    ) -> None:
         """Run one context check with Kconfig, analyzer and validator command stand-ins."""
         with (
             mock.patch.object(kernel_analysis, "CACHE", self.cache),
@@ -117,7 +124,7 @@ class AnalyzerContext:
             mock.patch.object(
                 kernel_contexts,
                 "discover_profiles",
-                return_value=("default", "microsd-uboot", "microsd-root"),
+                return_value=("default", "microsd-uboot"),
             ),
             mock.patch.object(
                 kernel_analysis,
@@ -153,10 +160,26 @@ class AnalyzerContext:
                 "check_linux_changes",
                 side_effect=skip_linux_source_tools,
             ),
-            mock.patch.object(kernel_analysis, "run_dtbs_check", return_value=""),
-            mock.patch.object(kernel_analysis, "verify_target_identity"),
+            mock.patch.object(kernel_analysis, "run_dtbs_check", return_value="") as dtbs,
+            mock.patch.object(kernel_analysis, "verify_target_identity") as identity,
+            mock.patch.object(kernel_analysis, "verify_dtb_kconfig") as dt_kconfig,
+            mock.patch.object(kernel_analysis, "verify_root_bootargs") as bootargs,
+            mock.patch.object(kernel_analysis, "load_boot_producer") as load_boot,
         ):
-            kernel_runtime.check_contexts(None, profile)
+            if skip_sparse:
+                with mock.patch.object(
+                    kernel_analysis, "sparse_build_targets", side_effect=AssertionError
+                ):
+                    kernel_analysis.check_one_context(
+                        None, kernel_contexts.load_sources(), self.target, profile, sparse_peers=()
+                    )
+                dtbs.assert_called_once()
+                identity.assert_called_once()
+                dt_kconfig.assert_called_once()
+                bootargs.assert_called_once()
+                load_boot.return_value.verify_boot_dtb.assert_called_once()
+            else:
+                kernel_runtime.check_contexts(None, profile)
 
     def cache_path(self, name: str) -> Path:
         """Return one path inside this test's fixed Sparse cache directory."""
@@ -180,6 +203,7 @@ def analyzer_context() -> Iterator[AnalyzerContext]:
         projected = root / "driver.c"
         projected.write_text("int test_driver;\n")
         target_config: dict[str, Any] = {
+            "platform": "test-platform",
             "bootstrap": {"initramfs_delivery": "embedded"},
             "display": {"boot_font": "6x8"},
             "identity": {
@@ -192,6 +216,7 @@ def analyzer_context() -> Iterator[AnalyzerContext]:
                 "copies": [],
                 "appends": [],
                 "root": {"kind": "initramfs"},
+                "dt_config_checks": [],
             },
         }
         platform: dict[str, Any] = {
@@ -223,15 +248,11 @@ def analyzer_context() -> Iterator[AnalyzerContext]:
 class KernelAnalyzerWorkIsolationTests:
     """Check disposable analyzer work while replacing external commands with stubs."""
 
-    @pytest.mark.parametrize(
-        ("boot_font", "font_symbol"),
-        [("6x8", "CONFIG_FONT_6x8"), ("7x14", "CONFIG_FONT_7x14")],
-    )
-    def test_target_boot_font_selects_the_analyzed_console_font(
-        self, analyzer_context: AnalyzerContext, boot_font: str, font_symbol: str
+    def test_analyzer_uses_platform_font_configuration(
+        self, analyzer_context: AnalyzerContext
     ) -> None:
-        """The analyzer receives the same target-owned font as the kernel builder."""
-        analyzer_context.target_config["display"]["boot_font"] = boot_font
+        """The analyzer takes available fonts from the platform configuration."""
+        analyzer_context.defconfig.write_text("CONFIG_FONTS=y\nCONFIG_FONT_7x14=y\n")
         analyzer_context.run_check(analyzer_context.target_config)
 
         config = kconfig_values((analyzer_context.cache_path("work") / ".config").read_text())
@@ -240,7 +261,7 @@ class KernelAnalyzerWorkIsolationTests:
             symbol
             for symbol, value in config.items()
             if symbol.startswith("CONFIG_FONT_") and value == "y"
-        } == {font_symbol}
+        } == {"CONFIG_FONT_7x14"}
 
     def test_each_invocation_discards_stale_analyzer_work(
         self, analyzer_context: AnalyzerContext
@@ -264,6 +285,14 @@ class KernelAnalyzerWorkIsolationTests:
             analyzer_context.cache_path("work") / "include/generated/fplinux/fplinux-root.dtsi"
         )
         assert ("init=/init rdinit=/init") in (root_include.read_text())
+
+    def test_skipping_shared_sparse_retains_board_dtb_checks(
+        self, analyzer_context: AnalyzerContext
+    ) -> None:
+        """A peer still validates its own DTB when its C objects are checked elsewhere."""
+        analyzer_context.target_config["layout"] = {"fixture": True}
+        analyzer_context.target_config["linux"]["memory"] = {"fixture": True}
+        analyzer_context.run_check(analyzer_context.target_config, skip_sparse=True)
 
 
 class KernelProfileSelectionTests:
@@ -312,6 +341,117 @@ class KernelContextDispatchTests:
             pytest.raises(SystemExit, match="jobs must be positive"),
         ):
             kernel_runtime.check_contexts(None, jobs=0)
+
+    def test_shared_configuration_checks_union_once_and_keeps_each_board(
+        self, tmp_path: Path
+    ) -> None:
+        """Include board-specific objects while keeping different configs apart."""
+        common = tmp_path / "common"
+        common.write_text("CONFIG_TEST=y\n")
+        different = tmp_path / "different"
+        different.write_text("CONFIG_TEST=m\n")
+        configs: dict[str, dict[str, Any]] = {
+            "first": {"platform": "soc", "config": common, "object": "drivers/common.c"},
+            "second": {"platform": "soc", "config": common, "object": "drivers/board.c"},
+            "third": {"platform": "soc", "config": different, "object": "drivers/other.c"},
+        }
+        for config in configs.values():
+            config["linux"] = {
+                "patches": [],
+                "copies": [{"destination": config["object"]}],
+                "appends": [],
+            }
+        platform = {
+            "bootstrap": {"backend": "ums9117"},
+            "linux": {
+                "source_lock": "linux",
+                "arch": "arm",
+                "analysis_cross_compile": "arm-",
+                "patches": [],
+                "copies": [],
+                "appends": [],
+            },
+        }
+        checked: list[tuple[str, tuple[str, ...], list[str]]] = []
+
+        def load_config(target: str, _profile: str | None, *, build_type: str) -> dict[str, Any]:
+            assert build_type == "debug"
+            return configs[target]
+
+        def check_context(
+            _reporter: object,
+            _sources: object,
+            target: str,
+            profile: str | None,
+            *,
+            build_type: str,
+            sparse_peers: tuple[str, ...],
+        ) -> int:
+            objects = kernel_analysis.sparse_group_targets(
+                sparse_peers, profile, build_type=build_type
+            )
+            checked.append((target, sparse_peers, objects))
+            return len(objects)
+
+        with (
+            mock.patch.object(
+                kernel_runtime,
+                "target_profiles",
+                return_value=(("first", None), ("second", None), ("third", None)),
+            ),
+            mock.patch.object(kernel_runtime, "load_sources", return_value={}),
+            mock.patch.object(kernel_runtime, "load_target", side_effect=load_config),
+            mock.patch.object(kernel_analysis, "load_target", side_effect=load_config),
+            mock.patch.object(kernel_runtime, "load_platform", return_value=platform),
+            mock.patch.object(kernel_analysis, "load_platform", return_value=platform),
+            mock.patch.object(
+                kernel_analysis,
+                "kernel_config_paths",
+                side_effect=lambda _target, config, _platform: (config["config"],),
+            ),
+            mock.patch.object(kernel_runtime, "check_one_context", side_effect=check_context),
+        ):
+            kernel_runtime.check_contexts(None, build_type="debug")
+
+        assert checked == [
+            ("first", ("first", "second"), ["drivers/common.o", "drivers/board.o"]),
+            ("second", (), []),
+            ("third", ("third",), ["drivers/other.o"]),
+        ]
+
+    def test_parallel_workers_receive_shared_sparse_assignment(self) -> None:
+        """Parallel dispatch checks both boards but only the owner runs their C union."""
+        contexts = (("first", "microsd-uboot"), ("second", "microsd-uboot"))
+        commands: dict[str, list[str]] = {}
+
+        def run_workers(
+            selected: tuple[tuple[str, str | None], ...],
+            jobs: int,
+            *,
+            command_for: Callable[[str, str | None], list[str]],
+        ) -> None:
+            assert selected == contexts
+            assert jobs == 2
+            for target, profile in selected:
+                commands[target] = command_for(target, profile)
+
+        with (
+            mock.patch.object(kernel_runtime, "target_profiles", return_value=contexts),
+            mock.patch.object(
+                kernel_runtime,
+                "sparse_groups",
+                return_value={"first": ("first", "second"), "second": ()},
+            ),
+            mock.patch.object(kernel_runtime, "_run_context_processes", side_effect=run_workers),
+            mock.patch.object(kernel_runtime, "context_object_count", return_value=2) as count,
+        ):
+            kernel_runtime.check_contexts(None, "microsd-uboot", jobs=2)
+
+        assert commands["first"][-4:] == ["--sparse-peer", "first", "--sparse-peer", "second"]
+        assert commands["second"][-1] == "--skip-sparse"
+        count.assert_called_once_with(
+            "first", "microsd-uboot", build_type="release", sparse_peers=("first", "second")
+        )
 
 
 class KernelBindingDiagnosticsTests:

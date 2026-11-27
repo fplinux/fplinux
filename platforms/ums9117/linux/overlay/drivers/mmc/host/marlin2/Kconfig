@@ -5,7 +5,6 @@ config MARLIN2_SDIO
 	depends on REGULATOR_SC2731
 	select REGULATOR_SC2720_WCN
 	select REGULATOR_SC2720_WIFIPA
-	select CRYPTO_LIB_SHA256
 	help
 	  Provide an on-demand, bounded RAM firmware boot for the board's
 	  external radio through SDIO1. Load the board's firmware and

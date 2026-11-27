@@ -7,17 +7,15 @@ import shutil
 from typing import TYPE_CHECKING
 
 import pytest
-from fplinux_cli.build.bootstrap.recipe import (
-    bootstrap_display,
-    bootstrap_display_header,
-    bootstrap_settings,
-)
+from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
 
 from tests import ROOT
 from tests.process import run_process
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+RECIPE = load_platform_module(platform_module_path(ROOT, "ums9117", "recipe"))
 
 
 @pytest.mark.parametrize(("kind", "mode"), [("linux", "linux"), ("uboot-stage0", "uboot")])
@@ -35,7 +33,7 @@ def test_make_consumer_receives_selected_names_and_mode(
         },
         "display": {"width": 240, "height": 320},
     }
-    (tmp_path / "settings.make").write_bytes(bootstrap_settings(target))
+    (tmp_path / "settings.make").write_bytes(RECIPE.bootstrap_settings(target))
     consumer = tmp_path / "consumer.make"
     shutil.copyfile(
         ROOT / "tests/host_process/build/fixtures/bootstrap-projection/consumer.make", consumer
@@ -71,8 +69,8 @@ def test_ram_main_passes_selected_geometry_to_the_boot_runtime(
     generated = tmp_path / "generated"
     generated.mkdir()
     (generated / "fplinux-bootstrap-display.h").write_bytes(
-        bootstrap_display_header(
-            bootstrap_display(
+        RECIPE.bootstrap_display_header(
+            RECIPE.bootstrap_display(
                 {
                     "adapter": {"spi_mode": 1} if loader_display else {},
                     "display": {"width": width, "height": height},

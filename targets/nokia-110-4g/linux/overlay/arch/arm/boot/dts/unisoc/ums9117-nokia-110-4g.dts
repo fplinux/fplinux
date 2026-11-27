@@ -5,11 +5,12 @@
 #include "ums9117.dtsi"
 #include "ums9117-sc2720.dtsi"
 #include "fplinux-nokia-110-4g-identity.dtsi"
-#include "ums9117-nand-readonly.dtsi"
+#include "fplinux-nokia-110-4g-nand.dtsi"
 #include "nokia-110-4g-foundation.dtsi"
 #include "nokia-110-4g-display.dtsi"
 #include "nokia-110-4g-audio.dtsi"
-#include "nokia-110-4g-bluetooth.dtsi"
+#include "ums9117-bluetooth.dtsi"
+#include "fplinux-nokia-110-4g-bluetooth.dtsi"
 #include "nokia-110-4g-camera.dtsi"
 
 / {

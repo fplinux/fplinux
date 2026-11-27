@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Characterize slot ownership and power policy with fake MMIO/ADI. Settling
- * durations are board policy; only their presence is checked.
+ * Characterize slot ownership and power policy with fake MMIO/ADI.
  */
 #include <errno.h>
 #include <stdbool.h>
@@ -13,6 +12,9 @@ struct fake_slot {
 	u32 regs[UMS9117_SDIO_SLOT_REG_COUNT];
 	u32 controller[UMS9117_SDIO_REG_COUNT];
 	u16 analog[UMS9117_SDIO_SLOT_ANALOG_COUNT];
+	enum ums9117_sdio_slot_reg pin_writes[UMS9117_SDIO_SLOT_PIN_COUNT];
+	u32 pin_values[UMS9117_SDIO_SLOT_PIN_COUNT];
+	unsigned int pin_write_count;
 	unsigned int writes;
 	u32 sleep_ms;
 	u64 time_us;
@@ -30,8 +32,20 @@ static void fake_write(void *context, enum ums9117_sdio_slot_reg reg, u32 value)
 	struct fake_slot *fake = context;
 
 	fake->regs[reg] = value;
+	if (reg == UMS9117_SDIO_SLOT_REG_GATE_SET)
+		fake->regs[UMS9117_SDIO_SLOT_REG_GATE_STATE] |= value;
 	if (reg == UMS9117_SDIO_SLOT_REG_GATE_CLEAR)
 		fake->regs[UMS9117_SDIO_SLOT_REG_GATE_STATE] &= ~value;
+	if (reg == UMS9117_SDIO_SLOT_REG_RESET_SET)
+		fake->regs[UMS9117_SDIO_SLOT_REG_RESET_STATE] |= value;
+	if (reg == UMS9117_SDIO_SLOT_REG_RESET_CLEAR)
+		fake->regs[UMS9117_SDIO_SLOT_REG_RESET_STATE] &= ~value;
+	if (reg >= UMS9117_SDIO_SLOT_REG_CMD_MUX &&
+	    reg <= UMS9117_SDIO_SLOT_REG_D1_PAD &&
+	    fake->pin_write_count < UMS9117_SDIO_SLOT_PIN_COUNT) {
+		fake->pin_writes[fake->pin_write_count] = reg;
+		fake->pin_values[fake->pin_write_count++] = value;
+	}
 	fake->writes++;
 }
 
@@ -190,6 +204,75 @@ static int test_voltage_admission(void)
 	return failed;
 }
 
+static int test_slot_activation_pins(void)
+{
+	static const struct {
+		enum ums9117_sdio_slot_reg reg;
+		u32 address;
+		u32 value;
+	} pins[] = {
+		{ UMS9117_SDIO_SLOT_REG_CMD_MUX, 0x402a0128, 0 },
+		{ UMS9117_SDIO_SLOT_REG_CMD_PAD, 0x402a0528, 0x00182084 },
+		{ UMS9117_SDIO_SLOT_REG_D0_MUX, 0x402a012c, 0 },
+		{ UMS9117_SDIO_SLOT_REG_D0_PAD, 0x402a052c, 0x00182084 },
+		{ UMS9117_SDIO_SLOT_REG_CLK_MUX, 0x402a0134, 0 },
+		{ UMS9117_SDIO_SLOT_REG_CLK_PAD, 0x402a0534, 0x00302001 },
+		{ UMS9117_SDIO_SLOT_REG_D3_MUX, 0x402a0120, 0 },
+		{ UMS9117_SDIO_SLOT_REG_D3_PAD, 0x402a0520, 0x00182084 },
+		{ UMS9117_SDIO_SLOT_REG_D2_MUX, 0x402a0124, 0 },
+		{ UMS9117_SDIO_SLOT_REG_D2_PAD, 0x402a0524, 0x00182084 },
+		{ UMS9117_SDIO_SLOT_REG_D1_MUX, 0x402a0130, 0 },
+		{ UMS9117_SDIO_SLOT_REG_D1_PAD, 0x402a0530, 0x00182084 },
+	};
+	static const struct {
+		enum ums9117_sdio_slot_analog_reg reg;
+		u32 address;
+		u32 offset;
+	} analog[] = {
+		{ UMS9117_SDIO_SLOT_ANALOG_CORE_PD, 0x40608d00, 0xd00 },
+		{ UMS9117_SDIO_SLOT_ANALOG_CORE_VOLT, 0x40608d04, 0xd04 },
+		{ UMS9117_SDIO_SLOT_ANALOG_IO_PD, 0x40608d0c, 0xd0c },
+		{ UMS9117_SDIO_SLOT_ANALOG_IO_VOLT, 0x40608d10, 0xd10 },
+	};
+	struct fake_slot fake = { 0 };
+	struct ums9117_sdio_slot_io io = fake_io(&fake);
+	struct ums9117_sdio_slot_state state = { 0 };
+	unsigned int i;
+	int failed = 0;
+
+	for (i = 0; i < sizeof(analog) / sizeof(analog[0]); ++i)
+		failed |= expect(
+			ums9117_sdio_slot_analog_address(analog[i].reg) ==
+					analog[i].address &&
+				ums9117_sdio_slot_analog_offset(
+					analog[i].reg) == analog[i].offset,
+			"SD regulator addresses changed");
+	fake.analog[UMS9117_SDIO_SLOT_ANALOG_CORE_VOLT] = 0x50;
+	fake.analog[UMS9117_SDIO_SLOT_ANALOG_IO_VOLT] = 0x6f;
+	fake.controller[UMS9117_SDIO_REG_HOST_VERSION] = 0x00040000;
+	failed |= expect(!ums9117_sdio_slot_snapshot(&io, &state),
+			 "slot snapshot failed");
+	failed |= expect(!ums9117_sdio_slot_activate(&io, &state),
+			 "slot activation failed");
+	failed |= expect(fake.pin_write_count == 12,
+			 "slot activation did not write all pins");
+	for (i = 0; i < sizeof(pins) / sizeof(pins[0]); ++i) {
+		const struct ums9117_sdio_resource *resource =
+			ums9117_sdio_slot_resource(pins[i].reg);
+
+		failed |= expect(resource &&
+					 resource->address == pins[i].address &&
+					 resource->size == 4,
+				 "slot pin resource changed");
+		failed |= expect(fake.pin_writes[i] == pins[i].reg &&
+					 fake.pin_values[i] == pins[i].value,
+				 "slot pin write order or value changed");
+	}
+	failed |= expect(fake.sleep_ms == 600,
+			 "slot power cycle did not settle both transitions");
+	return failed;
+}
+
 static int test_card_detect_ownership(void)
 {
 	struct fake_slot fake = { 0 };
@@ -255,7 +338,7 @@ static int test_power_preserves_voltage_and_other_pmic_bits(void)
 		fake.analog[UMS9117_SDIO_SLOT_ANALOG_CORE_PD] == 0x2220U &&
 			fake.analog[UMS9117_SDIO_SLOT_ANALOG_IO_PD] ==
 				0x4440U &&
-			state.rails_on && fake.sleep_ms > 0,
+			state.rails_on && fake.sleep_ms == 300,
 		"power-on changed other PMIC bits or skipped settling");
 	settled_ms = fake.sleep_ms;
 	failed |= expect(!ums9117_sdio_slot_set_slot_power(&io, &state, true) &&
@@ -267,7 +350,7 @@ static int test_power_preserves_voltage_and_other_pmic_bits(void)
 		fake.analog[UMS9117_SDIO_SLOT_ANALOG_CORE_PD] == 0x2221U &&
 			fake.analog[UMS9117_SDIO_SLOT_ANALOG_IO_PD] ==
 				0x4441U &&
-			!state.rails_on && fake.sleep_ms > settled_ms,
+			!state.rails_on && fake.sleep_ms == settled_ms + 300,
 		"power-off changed other PMIC bits or skipped settling");
 	failed |= expect(
 		fake.analog[UMS9117_SDIO_SLOT_ANALOG_CORE_VOLT] == 0x0050U &&
@@ -281,5 +364,5 @@ int main(void)
 {
 	return test_voltage_admission() | test_card_detect_ownership() |
 	       test_power_preserves_voltage_and_other_pmic_bits() |
-	       test_cold_takeover();
+	       test_cold_takeover() | test_slot_activation_pins();
 }

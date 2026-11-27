@@ -22,6 +22,7 @@ from . import phone_data as phone_data_runtime
 from .bundle import admit_bundle, boots_system_card, fail, host_preflight
 from .connection import ConnectionLostError
 from .events import RunLog, record_events
+from .operations import CardRequest, NandRequest, PrepareRequest, RunRequest
 from .state import exclusive_lock, private_directory
 
 if TYPE_CHECKING:
@@ -36,6 +37,10 @@ if TYPE_CHECKING:
     CardInstaller = Callable[
         [tuple[Any, dict[str, Any]], dict[str, tuple[FirmwareInput, ...]], RunLog], None
     ]
+
+
+class RemoteExit(SystemExit):
+    """Preserve an SSH exit status without treating it as a host signal."""
 
 
 @contextmanager
@@ -61,7 +66,9 @@ def cancellation_signals() -> Iterator[None]:
 def report_runtime_error(error: BaseException, log: RunLog | None) -> tuple[str, int]:
     """Report one runtime failure and return its journal status and exit code."""
     if isinstance(error, KeyboardInterrupt) or (
-        isinstance(error, SystemExit) and error.code in (129, 130, 143)
+        isinstance(error, SystemExit)
+        and not isinstance(error, RemoteExit)
+        and error.code in (129, 130, 143)
     ):
         if log is not None:
             log.message("Cancelled. Cancelling does not power the phone off.")
@@ -102,48 +109,43 @@ def interactive_shell(
             log.event("session-resumed", invitation="")
             continue
         if status:
-            raise SystemExit(status)
+            raise RemoteExit(status)
         log.message("SSH terminal closed. Open the same launcher to connect again.")
         return
 
 
-def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve CLI contracts.
+def _run_phone(  # noqa: PLR0913 -- progress and card operations have independent lifetimes.
+    request: RunRequest | PrepareRequest | CardRequest,
     admitted: ValidatedBundle,
     data: Path,
     log: RunLog,
     emit: Callable[[str], None],
     *,
-    phone_data: Path | None,
-    from_dump: Path | None,
-    prepare_only: bool,
-    replace: bool,
-    loader_trace: bool,
-    warm_restart: bool = False,
     inspect_card: CardInspector | None = None,
     install_card: CardInstaller | None = None,
-    restart_card_cid: str | None = None,
 ) -> None:
     bundle, runtime = admitted.root, admitted.runtime
     log.message(f"FPLinux — {runtime['identity']['target']['display_name']}")
     system_card = boots_system_card(runtime)
     spec = phone_data_runtime.device_data_spec(bundle, runtime)
     selected = None
-    card_action = inspect_card is not None or install_card is not None
+    card_action = isinstance(request, CardRequest)
+    prepare_only = isinstance(request, PrepareRequest)
+    warm_restart = isinstance(request, RunRequest) and request.warm_restart
+    restart_card_cid = (
+        request.card_cid if isinstance(request, CardRequest) and request.warm_restart else None
+    )
     restart_supported = (
         sys.platform in {"linux", "win32"}
         and runtime.get("profile") is None
         and "warm-fdl1" in runtime.get("assets", {})
     )
-    if warm_restart and (
-        not restart_supported or from_dump is not None or prepare_only or card_action
-    ):
+    if warm_restart and (not restart_supported or request.from_dump is not None):
         fail("--warm-restart requires a supported RAM build on a Linux or Windows host")
     if restart_card_cid is not None and (
-        not restart_supported
-        or not card_action
-        or runtime["identity"]["platform"]["name"] != "ums9117"
+        not restart_supported or spec is None or spec.nand is None
     ):
-        fail("Warm system-card restart requires a supported UMS9117 RAM reader build")
+        fail("Warm system-card restart requires a supported NAND RAM reader build")
     auto_restart_reader = (
         restart_supported
         and spec is not None
@@ -159,9 +161,12 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
     if spec is not None:
         from fplinux_cli.device_data.store import locked_phone_store  # noqa: PLC0415
 
-        with locked_phone_store(runtime["target"], root=phone_data) as store:
+        with locked_phone_store(runtime["target"], root=request.phone_data) as store:
             if not warm_restart and (
-                spec.required_declarations or prepare_only or from_dump is not None or card_action
+                spec.required_declarations
+                or prepare_only
+                or request.from_dump is not None
+                or card_action
             ):
                 reader_restart = None
                 if restart_card_cid is not None:
@@ -175,9 +180,9 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
                     log,
                     reader_progress if auto_restart_reader else emit,
                     store=store,
-                    from_dump=from_dump,
-                    replace=replace,
-                    loader_trace=loader_trace,
+                    from_dump=request.from_dump,
+                    replace=isinstance(request, PrepareRequest) and request.replace,
+                    loader_trace=request.loader_trace,
                     retain_reader=card_action,
                     defer_reader_finish=auto_restart_reader,
                     restart_from=reader_restart,
@@ -192,7 +197,7 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
                 )
 
                 firmware = capture_phone_data(spec.groups, store / "phone", require_all=False)
-    elif prepare_only or from_dump is not None or card_action:
+    elif prepare_only or request.from_dump is not None or card_action:
         fail("This bundle boots directly and does not require phone-data preparation")
     if card_action:
         with log.capture():
@@ -277,7 +282,7 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
                 restart_progress if from_reader else emit,
                 capsule=capsule,
                 prepared_data_sha256=identity,
-                loader_trace=loader_trace,
+                loader_trace=request.loader_trace,
                 restart_from=restart_from,
             )
         if from_reader:
@@ -296,30 +301,21 @@ def _run_phone(  # noqa: PLR0913 -- runtime actions and explicit paths preserve 
         )
 
 
-def run_phone(  # noqa: PLR0913 -- explicit CLI policies keep preparation and remote actions distinct.
+def run_phone(  # noqa: PLR0913 -- card operations are separate from bundle and log paths.
+    request: RunRequest | PrepareRequest | NandRequest | CardRequest,
     bundle: Path,
     data_root: Path,
     log_root: Path,
     *,
-    phone_data: Path | None = None,
-    from_dump: Path | None = None,
-    prepare_only: bool = False,
-    replace: bool = False,
-    events: Path | None = None,
-    loader_trace: bool = False,
-    warm_restart: bool = False,
-    nand_action: str | None = None,
-    nand_output: Path | None = None,
     inspect_card: CardInspector | None = None,
     install_card: CardInstaller | None = None,
-    restart_card_cid: str | None = None,
 ) -> int:
     """Run the shared workflow with diagnostics and one state lock through SSH exit."""
     log = None
     status = "failed"
     try:
         data = private_directory(data_root)
-        remote_action = nand_action is not None
+        remote_action = isinstance(request, NandRequest)
         lock = (
             nullcontext()
             if remote_action
@@ -341,7 +337,7 @@ def run_phone(  # noqa: PLR0913 -- explicit CLI policies keep preparation and re
             runtime = admitted.runtime
             current_log = log
             with record_events(
-                events,
+                None if isinstance(request, NandRequest) else request.events,
                 target=runtime["target"],
                 profile=runtime["profile"],
                 build_type=runtime["build_type"],
@@ -350,36 +346,37 @@ def run_phone(  # noqa: PLR0913 -- explicit CLI policies keep preparation and re
                 def emit(stage: str) -> None:
                     invitation = (
                         "Waiting for the running phone to restart into BootROM..."
-                        if warm_restart or restart_card_cid is not None
+                        if (
+                            (isinstance(request, RunRequest) and request.warm_restart)
+                            or (
+                                isinstance(request, CardRequest)
+                                and request.warm_restart
+                                and request.card_cid is not None
+                            )
+                        )
                         else runtime["adapter"]["boot_instructions"]
                     )
                     current_log.event(stage, invitation=invitation)
                     loader_events.emit(stage)
 
-                if nand_action is not None:
+                if isinstance(request, NandRequest):
                     phone_data_runtime.run_nand(
                         admitted,
                         data,
                         log,
-                        action=nand_action,
-                        output=nand_output,
-                        phone_data=phone_data,
+                        action=request.action,
+                        output=request.output,
+                        phone_data=request.phone_data,
                     )
                 else:
                     _run_phone(
+                        request,
                         admitted,
                         data,
                         log,
                         emit,
-                        phone_data=phone_data,
-                        from_dump=from_dump,
-                        prepare_only=prepare_only,
-                        replace=replace,
-                        loader_trace=loader_trace,
-                        warm_restart=warm_restart,
                         inspect_card=inspect_card,
                         install_card=install_card,
-                        restart_card_cid=restart_card_cid,
                     )
             status = "success"
             return 0

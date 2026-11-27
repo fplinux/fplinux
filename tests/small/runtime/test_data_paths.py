@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -16,16 +17,22 @@ from fplinux_cli.runtime.data_paths import (
     checkout_runtime_root,
     installation_id,
 )
+from fplinux_cli.runtime.operations import PrepareRequest
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
 
-@pytest.mark.skipif(os.name != "posix", reason="literal canonical POSIX path")
-def test_installation_id_hashes_the_canonical_native_installation_path() -> None:
-    assert installation_id(Path("/opt/fplinux")) == (
-        "f2e57ddb99d9641b49b18ca1d9e31e233bb859a6550c162df0fef4df7af91cc1"
-    )
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlink semantics")
+def test_installation_id_hashes_the_canonical_native_installation_path(tmp_path: Path) -> None:
+    installation = tmp_path / "installation"
+    installation.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(installation, target_is_directory=True)
+    expected = hashlib.sha256(os.fsencode(str(installation.resolve()))).hexdigest()
+
+    assert installation_id(installation) == expected
+    assert installation_id(alias) == expected
 
 
 def test_runtime_scopes_separate_installations_deliveries_and_targets(
@@ -64,7 +71,8 @@ def selected_runtime(
     observed: list[tuple[Path, Path, Path]] = []
     base_args = ["fplinux.py", "prepare", "--bundle", str(options.bundle)]
 
-    def phone(bundle: Path, data: Path, logs: Path, **_options: object) -> int:
+    def phone(request: PrepareRequest, bundle: Path, data: Path, logs: Path) -> int:
+        assert request == PrepareRequest()
         observed.append((bundle, data, logs))
         return 0
 

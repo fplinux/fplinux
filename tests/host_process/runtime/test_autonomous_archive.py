@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pytest
+from fplinux_cli.build.runtime import adapter_dependencies
 
 from tests import ROOT
 from tests.fixtures.portable_archive import (
@@ -793,7 +794,7 @@ def test_noninteractive_launch_keeps_the_ready_session_without_opening_a_shell(
 
 @pytest.fixture
 def sc9820e_archive(autonomous_archive: AutonomousArchive) -> AutonomousArchive:
-    """Deliver a direct RAM archive with no NAND preparation modules or manifest."""
+    """Deliver a direct RAM archive without NAND preparation."""
     archive = autonomous_archive
     root = archive.root
     runtime_path = root / "runtime-manifest.json"
@@ -831,12 +832,16 @@ def sc9820e_archive(autonomous_archive: AutonomousArchive) -> AutonomousArchive:
     )
     (root / "platforms/sc9820e/host").mkdir(parents=True)
     shutil.copyfile(
-        root / "platforms/ums9117/host/adapter.py",
+        ROOT / "platforms/sc9820e/host/adapter.py",
         root / "platforms/sc9820e/host/adapter.py",
     )
-    fdt_module = "scripts/fplinux_cli/fdt.py"
-    shutil.copyfile(ROOT / fdt_module, root / fdt_module)
-    runtime["sha256"][fdt_module] = ""
+    dependencies = adapter_dependencies({"platform": "sc9820e"}, root=ROOT, preparation=False)
+    runtime["adapter_dependencies"] = [*dependencies["runtime"], *dependencies["preparation"]]
+    for relative in runtime["adapter_dependencies"]:
+        destination = root / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, destination)
+        runtime["sha256"][relative] = ""
     for relative in runtime["assets"].values():
         runtime["sha256"][relative] = ""
     refresh_archive(root, runtime)

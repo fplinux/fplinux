@@ -8,6 +8,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ from fplinux_cli.runtime import boot, live, nand_backup, phone_data, workflow
 from fplinux_cli.runtime import bundle as bundle_runtime
 from fplinux_cli.runtime.bundle import ValidatedBundle
 from fplinux_cli.runtime.events import RunLog
+from fplinux_cli.runtime.operations import RunRequest
 from fplinux_cli.runtime.state import exclusive_lock, private_directory
 from fplinux_cli.runtime.windows import host as windows_host
 
@@ -344,6 +346,7 @@ def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_p
         "target": "phone",
         "identity": {"target": {"compatible": "test,phone"}},
         "host_tools": {},
+        "adapter_dependencies": [],
         "nand": {
             "id": 0x21E5,
             "raw_page_bytes": 2112,
@@ -544,9 +547,9 @@ def test_first_nand_launch_reboots_the_reader_after_preparation(
     monkeypatch.setattr(
         workflow,
         "sys",
-        SimpleNamespace(platform=platform, stdout=workflow.sys.stdout, stderr=workflow.sys.stderr),
+        SimpleNamespace(platform=platform, stdout=sys.stdout, stderr=sys.stderr),
     )
-    monkeypatch.setattr(workflow.os, "isatty", lambda _fd: False)
+    monkeypatch.setattr(os, "isatty", lambda _fd: False)
     monkeypatch.setattr(phone_data, "device_data_spec", lambda *_args: spec)
     monkeypatch.setattr(phone_data, "prepare_phone_data", prepare)
     monkeypatch.setattr(phone_data, "selected_phone_data", lambda *_args: {})
@@ -554,7 +557,9 @@ def test_first_nand_launch_reboots_the_reader_after_preparation(
     monkeypatch.setattr(boot, "reconnect_live_bundle", reconnect)
     monkeypatch.setattr(boot, "boot_connection", load)
 
-    status = workflow.run_phone(tmp_path, data, tmp_path / "logs", phone_data=store, events=events)
+    status = workflow.run_phone(
+        RunRequest(phone_data=store, events=events), tmp_path, data, tmp_path / "logs"
+    )
     recorded = [json.loads(line)["event"] for line in events.read_text().splitlines()]
     assert storage_checks == [True]
     assert (store / "nand.bin").read_bytes() == b"verified backup"
@@ -716,15 +721,11 @@ def test_windows_direct_boot_reuses_its_transport_capsule_identity(
     try:
         for _ in range(2):
             workflow._run_phone(  # noqa: SLF001 -- real shared launch selection and lifetime.
+                RunRequest(phone_data=store),
                 admitted,
                 data,
                 log,
                 lambda _stage: None,
-                phone_data=store,
-                from_dump=None,
-                prepare_only=False,
-                replace=False,
-                loader_trace=False,
             )
         assert commands == []
         assert not (store / "nand.bin").exists()
@@ -826,7 +827,7 @@ def test_system_card_boot_uses_stage0_and_skips_existing_ram_reader(
     monkeypatch.setattr(boot, "reconnect_live_bundle", reconnect)
     monkeypatch.setattr(boot, "boot_connection", load)
 
-    assert workflow.run_phone(tmp_path, data, tmp_path / "logs") == 0
+    assert workflow.run_phone(RunRequest(), tmp_path, data, tmp_path / "logs") == 0
     assert actions == ["reconnect", "load"]
     assert marker.read_text() == "separate RAM state"
     assert not (data / "phone").exists()

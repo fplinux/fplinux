@@ -1,7 +1,29 @@
 platform = "test-platform"
 
+[identity]
+brand = "Fixture"
+product = "Phone"
+hardware_codes = []
+compatible = "fixture,test-phone"
+
 [rootfs]
 packages = ["fplinux-bash", "fplinux-libtsm"]
 
 [bundle]
 packages = []
+
+[linux]
+memory = { base = 0x80000000, size = 0x04000000 }
+dtb = "fixture.dtb"
+debug_dtb = "fixture-debug.dtb"
+overlay = "linux/overlay"
+appends = []
+
+[bootstrap]
+image = "boot.bin"
+map = "boot.map"
+record_prefix = "TEST"
+
+[adapter]
+session_name = "test"
+boot_instructions = "Connect phone"

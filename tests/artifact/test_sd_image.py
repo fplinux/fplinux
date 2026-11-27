@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Actual-artifact tests for the TA-1618 removable-media image producer."""
+"""Actual-artifact tests for the removable-media image producer."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 from unittest import mock
 
@@ -23,9 +23,9 @@ from fplinux_cli.common import sha256_file
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-BOOT_OFFSET = 1 * 1024 * 1024
+BOOT_OFFSET = 32 * 1024 * 1024
 BOOT_SIZE = 64 * 1024 * 1024
-ROOT_OFFSET = 65 * 1024 * 1024
+ROOT_OFFSET = BOOT_OFFSET + BOOT_SIZE
 ROOT_SIZE = 64 * 1024 * 1024
 MBR_SIGNATURE = 0x46504C58
 STORAGE = {
@@ -53,6 +53,7 @@ class SdInputs:
 
     root: Path
     rootfs: Path
+    fit: Path
     output: Path
 
     def build(self) -> Path:
@@ -61,6 +62,7 @@ class SdInputs:
             self.rootfs,
             self.output,
             storage=STORAGE,
+            fit=self.fit,
         )
 
     def extract_raw(self) -> Path:
@@ -82,10 +84,12 @@ def sd_files() -> Iterator[SdInputs]:
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         rootfs = root / "FPLROOT.ext4"
+        fit = root / "fixture.itb"
+        fit.write_bytes(b"independently supplied FIT for the card\n")
         output = root / "FPLINUX.img.xz"
         with rootfs.open("wb") as stream:
             stream.truncate(ROOT_SIZE)
-        yield SdInputs(root, rootfs, output)
+        yield SdInputs(root, rootfs, fit, output)
 
 
 @pytest.fixture
@@ -117,13 +121,14 @@ def sd_inputs(sd_files: SdInputs) -> SdInputs:
 class SdImageTests:
     """Create and inspect real MBR, FAT and ext4 artifacts without loop devices."""
 
-    @pytest.mark.parametrize("autonomous", [False, True], ids=["pc-only", "with-card-entry"])
-    def test_builds_one_complete_mbr_image(self, sd_inputs: SdInputs, *, autonomous: bool) -> None:
-        """Both profiles retain the exact ext4 bytes and the shared FAT32 directory."""
+    @pytest.mark.parametrize("autonomous", [False, True], ids=["usb-only", "autonomous"])
+    def test_builds_one_slotted_mbr_image(self, sd_inputs: SdInputs, *, autonomous: bool) -> None:
+        """Both boot modes use the same partitions and raw FIT slots."""
         cold_boot = None
-        fit = None
         fit_bytes = b"independently supplied FIT bytes"
-        boot_offset = 32 * 1024**2 if autonomous else BOOT_OFFSET
+        fit = sd_inputs.root / "FPLINUX.ITB"
+        fit.write_bytes(fit_bytes)
+        boot_offset = 32 * 1024**2
         root_offset = boot_offset + BOOT_SIZE
         reader_bytes = bytes(range(256)) * 3
         stage0_bytes = b"independent resident-stage fixture\n"
@@ -132,9 +137,12 @@ class SdImageTests:
             stage0 = sd_inputs.root / "resident.bin"
             reader.write_bytes(reader_bytes)
             stage0.write_bytes(stage0_bytes)
-            cold_boot = ColdSdBootstrap(reader, stage0)
-            fit = sd_inputs.root / "FPLINUX.ITB"
-            fit.write_bytes(fit_bytes)
+            cold_boot = ColdSdBootstrap(
+                reader=reader,
+                stage0=stage0,
+                stage0_fat_path=PurePosixPath("fpbin_t117/fpmain.bin"),
+                reader_limit=1048576,
+            )
         assert (
             sd_image.build(
                 sd_inputs.rootfs,
@@ -155,19 +163,22 @@ class SdImageTests:
             if autonomous:
                 assert mbr[:440] == reader_bytes[:440]
                 assert stream.read(len(reader_bytes) - 512) == reader_bytes[512:]
-                stream.seek(1048576)
-                header = (
-                    b"FPLBOOT1 0000000001 00000032 "
-                    + hashlib.sha256(fit_bytes).hexdigest().encode()
-                    + b"\n"
-                )
-                assert stream.read(512) == (
-                    header + hashlib.sha256(header).hexdigest().encode() + b"\n"
-                ).ljust(512, b"\0")
-                stream.seek(2097152)
-                assert stream.read(512) == bytes(512)
-                stream.seek(4194304)
-                assert stream.read(len(fit_bytes)) == fit_bytes
+            else:
+                assert mbr[:440] == bytes(440)
+                assert stream.read(1048576 - len(mbr)) == bytes(1048576 - len(mbr))
+            stream.seek(1048576)
+            header = (
+                b"FPLBOOT1 0000000001 00000032 "
+                + hashlib.sha256(fit_bytes).hexdigest().encode()
+                + b"\n"
+            )
+            assert stream.read(512) == (
+                header + hashlib.sha256(header).hexdigest().encode() + b"\n"
+            ).ljust(512, b"\0")
+            stream.seek(2097152)
+            assert stream.read(512) == bytes(512)
+            stream.seek(4194304)
+            assert stream.read(len(fit_bytes)) == fit_bytes
             boot = struct.unpack_from("<B3sB3sII", mbr, 446)
             root = struct.unpack_from("<B3sB3sII", mbr, 462)
             assert (boot[0], boot[2], boot[4], boot[5]) == (0, 0x0C, boot_offset // 512, 131072)
@@ -185,8 +196,9 @@ class SdImageTests:
             check=True,
             timeout=120,
         )
-        assert b"fplinux.itb" not in directory.stdout.lower()
-        assert b"::/Shared/\n" in directory.stdout
+        assert set(directory.stdout.splitlines()) == (
+            {b"::/fpbin_t117/", b"::/Shared/"} if autonomous else {b"::/Shared/"}
+        )
         if autonomous:
             extracted_stage0 = sd_inputs.root / "extracted-stage0.bin"
             subprocess.run(
@@ -202,41 +214,32 @@ class SdImageTests:
             )
             assert extracted_stage0.read_bytes() == stage0_bytes
 
-    def test_ram_linux_profile_contains_exact_ext4_root_and_shared_directory(
-        self, sd_inputs: SdInputs
-    ) -> None:
-        """A USB-loaded kernel receives the same card layout without a card boot payload."""
-        result = sd_image.build(sd_inputs.rootfs, sd_inputs.output, storage=STORAGE)
-        assert result == sd_inputs.output
-        raw = sd_inputs.extract_raw()
-        assert raw.stat().st_size == ROOT_OFFSET + ROOT_SIZE
-        with raw.open("rb") as stream:
-            mbr = stream.read(512)
-            assert mbr[510:512] == b"\x55\xaa"
-            assert struct.unpack_from("<I", mbr, 440)[0] == 0x46504C58
-            assert struct.unpack_from("<B3sB3sII", mbr, 462)[4:] == (133120, 131072)
-            stream.seek(ROOT_OFFSET)
-            assert stream.read(ROOT_SIZE) == sd_inputs.rootfs.read_bytes()
-        directory = subprocess.run(
-            ["mdir", "-b", "-i", f"{raw}@@{BOOT_OFFSET}", "::"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=120,
-        )
-        assert directory.stdout == "::/Shared/\n"
-
-    @pytest.mark.parametrize("boot_sectors", [131072, 4194304], ids=["64MiB", "2GiB"])
-    def test_compact_prefix_preserves_fat_geometry_and_boot_file_on_a_used_card(
-        self, sd_inputs: SdInputs, boot_sectors: int
+    @pytest.mark.parametrize(
+        ("boot_sectors", "boot_path"),
+        [
+            pytest.param(131072, None, id="usb-only-64MiB"),
+            pytest.param(131072, "start/phone/entry.bin", id="caller-owned-path-64MiB"),
+            pytest.param(4194304, "fpbin_t117/fpmain.bin", id="autonomous-2GiB"),
+        ],
+    )
+    def test_compact_prefix_preserves_fat_geometry_on_a_used_card(
+        self, sd_inputs: SdInputs, boot_sectors: int, boot_path: str | None
     ) -> None:
         """The installer writes allocated boot bytes and leaves the unused FAT tail alone."""
-        reader = sd_inputs.root / "reader.bin"
-        stage0 = sd_inputs.root / "resident.bin"
+        cold_boot = None
         reader_payload = bytes(range(256)) * 3
         stage0_payload = b"independent card-resident entry\n".ljust(2 * 1024**2, b"\0")
-        reader.write_bytes(reader_payload)
-        stage0.write_bytes(stage0_payload)
+        if boot_path is not None:
+            reader = sd_inputs.root / "reader.bin"
+            stage0 = sd_inputs.root / "resident.bin"
+            reader.write_bytes(reader_payload)
+            stage0.write_bytes(stage0_payload)
+            cold_boot = ColdSdBootstrap(
+                reader=reader,
+                stage0=stage0,
+                stage0_fat_path=PurePosixPath(boot_path),
+                reader_limit=1048576,
+            )
         prefix = sd_inputs.root / "boot.xz"
         boot_start = 65536
         root_start = boot_start + boot_sectors
@@ -249,7 +252,7 @@ class SdImageTests:
                 "boot_size": boot_sectors * 512,
                 "root_offset": root_start * 512,
             },
-            cold_boot=ColdSdBootstrap(reader, stage0),
+            cold_boot=cold_boot,
         )
         raw = sd_inputs.root / "boot.raw"
         with raw.open("wb") as stream:
@@ -259,12 +262,16 @@ class SdImageTests:
         assert boot.sha256 == sha256_file(raw)
         with raw.open("r+b") as stream:
             mbr = stream.read(512)
-            assert mbr[:440] == reader_payload[:440]
+            if boot_path is not None:
+                assert mbr[:440] == reader_payload[:440]
+                assert stream.read(256) == reader_payload[512:]
+            else:
+                assert mbr[:440] == bytes(440)
+                assert stream.read(1048576 - len(mbr)) == bytes(1048576 - len(mbr))
             assert mbr[510:512] == b"\x55\xaa"
             assert struct.unpack_from("<I", mbr, 440)[0] == 0x46504C58
             assert struct.unpack_from("<II", mbr, 454) == (65536, boot_sectors)
             assert struct.unpack_from("<II", mbr, 470) == (root_start, 131072)
-            assert stream.read(256) == reader_payload[512:]
             stream.seek(1048576)
             assert stream.read(512) == bytes(512)
             stream.seek(2097152)
@@ -278,15 +285,44 @@ class SdImageTests:
         directory = subprocess.run(
             ["mdir", "-b", "-i", fat, "::"], capture_output=True, check=True, timeout=120
         )
-        assert b"fplinux.itb" not in directory.stdout.lower()
-        assert b"::/Shared/\n" in directory.stdout
-        extracted = sd_inputs.root / "checked-resident.bin"
-        subprocess.run(
-            ["mcopy", "-i", fat, "::fpbin_t117/fpmain.bin", str(extracted)],
-            check=True,
-            timeout=120,
+        expected_entries = {b"::/Shared/"}
+        if boot_path is not None:
+            expected_entries.add(f"::/{boot_path.split('/')[0]}/".encode())
+            extracted = sd_inputs.root / "checked-resident.bin"
+            subprocess.run(
+                ["mcopy", "-i", fat, f"::{boot_path}", str(extracted)],
+                check=True,
+                timeout=120,
+            )
+            assert extracted.read_bytes() == stage0_payload
+        assert set(directory.stdout.splitlines()) == expected_entries
+
+    def test_reader_exceeding_platform_limit_cannot_replace_image(
+        self, sd_inputs: SdInputs
+    ) -> None:
+        """Reject an oversized reader without replacing the published image."""
+        reader = sd_inputs.root / "reader.bin"
+        stage0 = sd_inputs.root / "resident.bin"
+        reader.write_bytes(b"\xa5" * 1025)
+        stage0.write_bytes(b"independent resident-stage fixture\n")
+        before = b"previous published output\n"
+        sd_inputs.output.write_bytes(before)
+        cold_boot = ColdSdBootstrap(
+            reader=reader,
+            stage0=stage0,
+            stage0_fat_path=PurePosixPath("start/entry.bin"),
+            reader_limit=1024,
         )
-        assert extracted.read_bytes() == stage0_payload
+
+        with pytest.raises(sd_image.SdImageError, match="reader must fit in its reserved card"):
+            sd_image.build(
+                sd_inputs.rootfs,
+                sd_inputs.output,
+                storage=STORAGE,
+                cold_boot=cold_boot,
+                fit=sd_inputs.fit,
+            )
+        assert sd_inputs.output.read_bytes() == before
 
     def test_rebuild_from_unchanged_inputs_is_byte_reproducible(self, sd_inputs: SdInputs) -> None:
         """Rebuilding the same ext4 bytes publishes an identical compressed image."""
@@ -298,6 +334,7 @@ class SdImageTests:
             sd_inputs.rootfs,
             second,
             storage=STORAGE,
+            fit=sd_inputs.fit,
         )
         assert before == sha256_file(second)
 
@@ -314,6 +351,7 @@ class SdImageTests:
                 sd_files.root / "missing.ext4",
                 sd_files.output,
                 storage=STORAGE,
+                fit=sd_files.fit,
             )
         assert sd_files.output.read_bytes() == before
 

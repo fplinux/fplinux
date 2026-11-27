@@ -8,6 +8,7 @@ import re
 import shutil
 import tempfile
 import zipfile
+from itertools import groupby
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, cast
 
@@ -18,6 +19,13 @@ from fplinux_cli.common import canonical_json_bytes, fail, is_sha256
 from fplinux_cli.data_paths import DATA_DIR_NAME, PRIVATE_DIR_NAME, data_root
 from fplinux_cli.manifests import releases, targets
 from fplinux_cli.manifests.paths import discover_targets
+from fplinux_cli.packaging.archive import (
+    _write_archive,
+    finalize_checksums,
+    finalize_runtime,
+    project_bundle,
+    target_archive_file,
+)
 from fplinux_cli.packaging.card_kit import read_card_files, supports_release_card
 from fplinux_cli.packaging.hosts import runtime_hosts
 from fplinux_cli.packaging.universal import HostArchive, release_archive_name
@@ -190,8 +198,6 @@ def _write_distribution(
     identities: dict[tuple[str, str], str],
     sources: SourcePayload,
 ) -> None:
-    from fplinux_cli.packaging.archive import _write_archive, finalize_checksums  # noqa: PLC0415
-
     from .verification import verify_distribution  # noqa: PLC0415
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -262,14 +268,7 @@ def package_release(
     output_directory: Path | None = None,
 ) -> None:
     """Build exact release inputs and deliver one ZIP format for any selection."""
-    from itertools import groupby  # noqa: PLC0415 -- grouping is only needed on the build host.
-
     from fplinux_cli.build.workflow import build  # noqa: PLC0415 -- Linux build backend.
-    from fplinux_cli.packaging.archive import (  # noqa: PLC0415
-        finalize_runtime,
-        project_bundle,
-        target_archive_file,
-    )
     from fplinux_cli.packaging.autonomous import HostPayloads  # noqa: PLC0415
     from fplinux_cli.packaging.sources import (  # noqa: PLC0415
         collect_source_files,

@@ -8,8 +8,8 @@ from functools import partial
 from typing import TYPE_CHECKING, cast
 
 from fplinux_cli.common import fail
+from fplinux_cli.manifests.paths import normalize_profile
 from fplinux_cli.quality.scopes import CHECK_SCOPES
-from fplinux_cli.runtime.bundle_session import selected_context_profile
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -314,9 +314,8 @@ def command_action(
         action = partial(
             run_target,
             args.target,
-            profile=args.profile,
+            profile=normalize_profile(args.profile),
             build_type=args.build_type,
-            boot=args.boot,
             events=args.events,
         )
         if args.loader_trace:
@@ -331,7 +330,7 @@ def command_action(
         action = partial(
             console_target,
             args.target,
-            profile=selected_context_profile(args.target, profile=args.profile, boot=args.boot),
+            profile=normalize_profile(args.profile),
             build_type=args.build_type,
             exec_command=args.exec_command,
             upload=args.upload,
@@ -411,7 +410,7 @@ def command_action(
         action = partial(
             verify_booted,
             args.target,
-            profile=selected_context_profile(args.target, profile=args.profile, boot=args.boot),
+            profile=normalize_profile(args.profile),
             build_type=args.build_type,
         )
     else:

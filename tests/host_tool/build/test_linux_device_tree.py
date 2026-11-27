@@ -16,12 +16,10 @@ from fplinux_cli.build.device_tree import (
     parse_nul_string,
     parse_nul_string_list,
     verify_dtb_kconfig,
-    verify_profile_dtb_layout,
     verify_root_bootargs,
     write_boot_dtb,
 )
 from fplinux_cli.build.identity import (
-    linux_audio_policy_dtsi,
     linux_identity_dtsi,
     linux_identity_dtsi_name,
     linux_machine_binding,
@@ -32,46 +30,69 @@ from fplinux_cli.build.kernel.state import write_profile_root
 from fplinux_cli.build.sources import copy_steps
 from fplinux_cli.cli import target_new
 from fplinux_cli.manifests import platforms, targets
+from fplinux_cli.manifests.linux import discover_linux_targets
+from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
 
 from tests import ROOT
 from tests.fdt import binary_tree
+from tests.fixtures import linux_inputs
 from tests.process import run_process
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
 TREE_FIXTURES = ROOT / "tests/host_tool/build/fixtures/linux-device-tree"
+verify_profile_dtb_layout = load_platform_module(
+    platform_module_path(ROOT, "ums9117", "board_dtb")
+).verify_profile_dtb_layout
 
 
 @pytest.mark.parametrize(
-    ("target_name", "profile"),
+    ("target_name", "profile", "external_root"),
     [
-        pytest.param("itel-neo-r60-plus", None, id="ums9117-ram"),
-        pytest.param("itel-neo-r60-plus", "microsd-uboot", id="ums9117-card"),
-        pytest.param("xiaomi-qin-1s-plus", None, id="sc9820e-ram"),
+        pytest.param("itel-neo-r60-plus", None, False, id="ums9117-ram"),
+        pytest.param("itel-neo-r60-plus", "microsd-uboot", True, id="ums9117-card"),
     ],
 )
 def test_profile_boot_dtb_preserves_board_arguments(
-    tmp_path: Path, target_name: str, profile: str | None
+    tmp_path: Path, target_name: str, profile: str | None, *, external_root: bool
 ) -> None:
-    """Set the profile's root arguments while preserving the board arguments."""
+    """Preserve board arguments and retain initrd markers only for a RAM root."""
     board_dtb = tmp_path / "base" / "itel.dtb"
     board_dtb.parent.mkdir()
     board_args = b"clk_ignore_unused regulator_ignore_unused\0"
-    board_dtb.write_bytes(binary_tree([], [("chosen", [("bootargs", board_args)], [])]))
+    board_dtb.write_bytes(
+        binary_tree(
+            [],
+            [
+                (
+                    "chosen",
+                    [
+                        ("bootargs", board_args),
+                        ("linux,initrd-start", bytes.fromhex("e5e5e5e5")),
+                        ("linux,initrd-end", bytes.fromhex("f6f6f6f6")),
+                    ],
+                    [],
+                )
+            ],
+        )
+    )
     target = targets.load_target(target_name, profile)
-
     # Exercise DTB stamping with fdtput independently of Kbuild.
     dtb = write_boot_dtb(board_dtb, tmp_path, target, "a" * 64)
     verify_root_bootargs(dtb, target["linux"]["root"])
 
     chosen = exact_path_properties(dtb, "/chosen")["/chosen"]
     bootargs = parse_nul_string(chosen["bootargs"], "bootargs").split()
-    if profile is None:
+    if not external_root:
         assert bootargs.count("rdinit=/init") == 1
+        assert chosen["linux,initrd-start"] == bytes.fromhex("e5e5e5e5")
+        assert chosen["linux,initrd-end"] == bytes.fromhex("f6f6f6f6")
     else:
         assert bootargs.count("root=PARTUUID=46504c58-02") == 1
         assert "rdinit=/init" not in bootargs
+        assert "linux,initrd-start" not in chosen
+        assert "linux,initrd-end" not in chosen
     assert "clk_ignore_unused" in bootargs
     assert "regulator_ignore_unused" in bootargs
 
@@ -94,7 +115,11 @@ def test_compiled_audio_policy_contains_only_the_selected_topology_property(
         "headfree_headphones_only": False,
     }
     policy[field] = True
-    (tmp_path / "audio-policy.dtsi").write_bytes(linux_audio_policy_dtsi(policy))
+    target = targets.load_target("nokia-ta1618")
+    target["audio_policy"] = policy
+    generated = generated_linux_files("nokia-ta1618", target, platforms.load_platform("ums9117"))
+    audio_path = "arch/arm/boot/dts/unisoc/fplinux-nokia-ta1618-audio-policy.dtsi"
+    (tmp_path / "audio-policy.dtsi").write_bytes(generated[audio_path])
     source = tmp_path / "audio.dts"
     source.write_bytes((TREE_FIXTURES / "audio.dts.fixture").read_bytes())
     dtb = tmp_path / "audio.dtb"
@@ -112,6 +137,7 @@ def dt_config_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Own two board manifests, with amplifier wiring declared by only one board."""
     for relative, source in (
         ("platforms/sc9820e/platform.toml", "tests/fixtures/sc9820e-manifest/platform.toml"),
+        ("platforms/sc9820e/build/manifest.py", "platforms/sc9820e/build/manifest.py"),
         ("targets/phone/target.toml", "tests/fixtures/sc9820e-manifest/target.toml"),
         ("targets/other/target.toml", "tests/fixtures/sc9820e-manifest/target.toml"),
         ("profiles/default/profile.toml", "profiles/default/profile.toml"),
@@ -337,6 +363,23 @@ def _compile_target_dtb(tmp_path: Path, target: str, *, profile: str | None = No
     return dtb
 
 
+def test_compiled_board_includes_bluetooth_firmware_projection(tmp_path: Path) -> None:
+    """The board DTS links its generated firmware names into the Bluetooth node."""
+    dtb = _compile_target_dtb(tmp_path, "nokia-ta1618")
+    path = "/soc/bluetooth@80000000"
+    properties = exact_path_properties(dtb, path)[path]
+    assert parse_nul_string_list(properties["firmware-name"], "firmware-name") == (
+        "ums9117/ta1618-cm4.bin",
+        "ums9117/ta1618-bt-config.bin",
+        "ums9117/ta1618-bt-sprd.bin",
+        "ums9117/ta1618-bt-rf-config.bin",
+    )
+    assert (
+        parse_nul_string(properties["fplinux,fm-config-name"], "fplinux,fm-config-name")
+        == "fplinux/ta1618-fm-config.bin"
+    )
+
+
 @pytest.mark.parametrize(
     ("target", "compatible", "control", "absent_control"),
     [
@@ -418,6 +461,42 @@ def display_bindings(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 @pytest.mark.parametrize(
+    ("target", "backlight", "levels"),
+    [
+        (
+            "bq-2830l-tank-connect-max",
+            "bq-2830l-backlight",
+            [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50],
+        ),
+        ("inoi-240-modern-4g", "inoi240-backlight", [0, 2, 5, 8, 10, 12, 15, 18, 20, 21, 24]),
+        ("inoi-244-modern-4g", "inoi244-backlight", [0, 2, 5, 8, 10, 12, 15, 18, 20, 21, 24]),
+        (
+            "itel-neo-r60-plus",
+            "itel-neo-r60-plus-backlight",
+            [0, 5, 9, 14, 18, 23, 27, 32, 36, 41, 45],
+        ),
+        (
+            "konrow-senior-280-plus",
+            "konrow-senior-280-plus-backlight",
+            [0, 25, 51, 76, 102, 127, 153, 178, 204, 229, 255],
+        ),
+        ("maxvi-k15n-4g", "maxvi-k15n-4g-backlight", [0, 3, 6, 9, 12, 16, 19, 22, 25, 28, 31]),
+        ("nokia-110-4g", "nokia110-backlight", [0, 1, 3, 4, 6, 7, 8, 10, 11, 13, 14]),
+        ("nokia-ta1618", "ta1618-backlight", [0, 4, 6, 7, 10, 12, 13, 15, 17, 18, 20]),
+        ("uniwa-v1000-4g", "uniwa-v1000-backlight", [0, 3, 7, 10, 14, 17, 20, 24, 27, 31, 34]),
+    ],
+)
+def test_compiled_board_display_supplies_brightness_configuration(
+    tmp_path: Path, target: str, backlight: str, levels: list[int]
+) -> None:
+    from fplinux_cli.build.display import require_display_adapter  # noqa: PLC0415
+
+    dtb = _compile_target_dtb(tmp_path, target)
+    display = require_display_adapter("ums9117")
+    assert display.display_brightness_from_dtb(dtb) == {"backlight": backlight, "levels": levels}
+
+
+@pytest.mark.parametrize(
     ("target", "schema", "property_name", "invalid_values"),
     [
         (
@@ -430,9 +509,10 @@ def display_bindings(tmp_path_factory: pytest.TempPathFactory) -> Path:
         ("nokia-110-4g", "fplinux,ums9117-fb.yaml", "sprd,wled-default-level", ["255"]),
     ],
 )
-def test_compiled_display_applies_the_board_brightness_policy(
+def test_compiled_display_applies_the_board_brightness_policy(  # noqa: PLR0913 -- fixtures and independent board inputs.
     tmp_path: Path,
     display_bindings: Path,
+    *,
     target: str,
     schema: str,
     property_name: str,
@@ -464,26 +544,107 @@ def test_compiled_display_applies_the_board_brightness_policy(
 
 
 @pytest.mark.parametrize(
-    ("target", "expected_id", "expected_page_bytes"),
+    ("target", "kernel_id", "host_id", "host_page_bytes"),
     [
-        ("inoi-244-modern-4g", None, None),
-        ("inoi-240-modern-4g", 0x21E5, 2112),
-        ("nokia-ta1618", 0xB1A1, 2176),
+        ("bq-2830l-tank-connect-max", None, 0x81C8, 2176),
+        ("inoi-240-modern-4g", 0x21E5, 0x21E5, 2112),
+        ("inoi-244-modern-4g", None, None, None),
+        ("itel-neo-r60-plus", None, 0x81C8, 2176),
+        ("maxvi-k15n-4g", 0x61CD, None, None),
+        ("nokia-110-4g", None, 0x61CD, 2112),
+        ("nokia-ta1618", 0xB1A1, 0xB1A1, 2176),
+        ("uniwa-v1000-4g", 0x61CD, 0x61CD, 2112),
     ],
 )
-def test_compiled_nand_policy_keeps_chip_discovery_and_fixed_boards_distinct(
-    tmp_path: Path, target: str, expected_id: int | None, expected_page_bytes: int | None
+def test_compiled_spi_nand_keeps_kernel_chip_checks_and_host_geometry_distinct(
+    tmp_path: Path,
+    target: str,
+    kernel_id: int | None,
+    host_id: int | None,
+    host_page_bytes: int | None,
 ) -> None:
-    """INOI244 selects the fitted chip while existing fixed boards retain their guard."""
+    """The reader's fixed chip check and the host's raw layout are independent."""
     dtb = _compile_target_dtb(tmp_path, target)
     path = "/soc/nand-controller@21a00000"
     properties = exact_path_properties(dtb, (path,))[path]
     assert properties["compatible"] == b"fplinux,ums9117-nandc-ro\0"
-    expected_property = None if expected_id is None else expected_id.to_bytes(4, "big")
+    expected_property = None if kernel_id is None else kernel_id.to_bytes(4, "big")
     assert properties.get("fplinux,nand-id") == expected_property
+    assert properties["sprd,pinconf-values"] == bytes.fromhex("00300000" * 14 + "0030008000301000")
     declaration = targets.load_target(target)["nand"]
-    assert declaration.get("id") == expected_id
-    assert declaration.get("raw_page_bytes") == expected_page_bytes
+    assert declaration.get("id") == host_id
+    assert declaration.get("raw_page_bytes") == host_page_bytes
+
+
+def test_compiled_peer_nand_uses_captured_id_not_new_checkout(tmp_path: Path) -> None:
+    linux_inputs.platform(tmp_path, "ums9117", source_lock="base", arch="arm")
+    linux_inputs.write(
+        tmp_path,
+        "platforms/ums9117/build/linux.py",
+        (ROOT / "platforms/ums9117/build/linux.py").read_text(encoding="utf-8"),
+    )
+    manifest = linux_inputs.target(tmp_path, "phone", platform_name="ums9117")
+    declaration = (
+        manifest.read_text(encoding="utf-8").replace(
+            "[linux]\n", '[linux]\nnand_expected_id = "declared"\n'
+        )
+        + "\n[nand]\nid = 0x21e5\nraw_page_bytes = 2112\n"
+    )
+    manifest.write_text(declaration, encoding="utf-8")
+    captured = {
+        path.relative_to(tmp_path).as_posix(): path.read_bytes()
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    }
+    manifest.write_text(declaration.replace("0x21e5", "0x61cd"), encoding="utf-8")
+    sources = {
+        "base": {
+            "version": "test",
+            "name": "linux-test.tar.xz",
+            "url": "https://example.invalid/linux-test.tar.xz",
+            "algorithm": "sha256",
+            "checksum": "1" * 64,
+        }
+    }
+    work = tmp_path / "compile"
+    work.mkdir()
+    (work / "ums9117-nand-readonly.dtsi").write_text("/ { nandc: nand {}; };\n")
+    (work / "ums9117-nand-spi-pinconf.dtsi").write_text("")
+    source = work / "board.dts"
+    source.write_text('/dts-v1/;\n#include "nand.dtsi"\n')
+    for label, snapshot, expected in (("captured", captured, 0x21E5), ("live", None, 0x61CD)):
+        (peer,) = discover_linux_targets(
+            tmp_path, sources, "1" * 64, platform="ums9117", captured=snapshot
+        )
+        generated = generated_linux_files(peer.name, peer.config, peer.platform)
+        (work / "nand.dtsi").write_bytes(generated["arch/arm/boot/dts/fplinux-phone-nand.dtsi"])
+        preprocessed = work / f"{label}.dts"
+        dtb = work / f"{label}.dtb"
+        run_process(
+            [
+                "cpp",
+                "-nostdinc",
+                "-undef",
+                "-x",
+                "assembler-with-cpp",
+                "-I",
+                str(work),
+                str(source),
+                "-o",
+                str(preprocessed),
+            ],
+            name=f"preprocess {label} NAND projection",
+            timeout=15,
+            check=True,
+        )
+        run_process(
+            ["dtc", "-I", "dts", "-O", "dtb", "-o", str(dtb), str(preprocessed)],
+            name=f"compile {label} NAND projection",
+            timeout=15,
+            check=True,
+        )
+        properties = exact_path_properties(dtb, "/nand")["/nand"]
+        assert properties["fplinux,nand-id"] == expected.to_bytes(4, "big")
 
 
 def test_konrow_compiled_nand_uses_parallel_reader(tmp_path: Path) -> None:
@@ -561,6 +722,25 @@ def test_konrow_compiled_keymap_uses_measured_keys_for_navigation(tmp_path: Path
         if code in (0x0069, 0x006A, 0x0160, 0x01BD):
             roles[entry >> 16] = code
     assert roles == {0x0004: 0x006A, 0x0104: 0x0069, 0x0400: 0x0160}
+
+
+@pytest.mark.parametrize(
+    ("target_name", "card_path"),
+    [
+        ("nokia-ta1618", "/soc/mmc@20300000"),
+        ("xiaomi-qin-1s-plus", "/mmc@20300000"),
+    ],
+)
+def test_compiled_micro_sd_slot_uses_fixed_session_properties(
+    tmp_path: Path, target_name: str, card_path: str
+) -> None:
+    """Both slot trees describe SD cards without powered card replacement."""
+    dtb = _compile_target_dtb(tmp_path, target_name)
+    card = exact_path_properties(dtb, (card_path,))[card_path]
+    assert card["status"] == b"okay\0"
+    assert card["non-removable"] == b""
+    assert card["no-mmc"] == b""
+    assert "cd-gpios" not in card
 
 
 def test_konrow_compiled_peripherals_enable_card_headphones_and_battery(tmp_path: Path) -> None:

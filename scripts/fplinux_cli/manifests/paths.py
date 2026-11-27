@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
-GLOBAL_PROFILES = ("default", "microsd-uboot", "microsd-root")
+GLOBAL_PROFILES = ("default", "microsd-uboot")
 
 
 def normalize_profile(profile: str | None) -> str | None:
@@ -55,11 +55,11 @@ def discover_platforms() -> tuple[str, ...]:
     return platforms
 
 
-def target_directory(target: str) -> Path:
+def target_directory(target: str, *, root: Path | None = None) -> Path:
     """Return one validated target directory in the fixed repository layout."""
     if TARGET_NAME.fullmatch(target) is None:
         fail(f"invalid target name: {target}")
-    path = common.ROOT / "targets" / target
+    path = (common.ROOT if root is None else root) / "targets" / target
     if path.is_symlink() or not path.is_dir():
         fail(f"unknown target: {target}")
     return path
@@ -70,55 +70,49 @@ def target_release_manifest_path(target: str) -> Path:
     return target_directory(target) / "release/manifest.toml"
 
 
-def platform_asset_lock_path(platform: str) -> Path:
+def platform_asset_lock_path(platform: str, *, root: Path | None = None) -> Path:
     """Return the fixed loader asset-lock path for one platform."""
     if TARGET_NAME.fullmatch(platform) is None:
         fail(f"invalid platform name: {platform}")
-    path = common.ROOT / "platforms" / platform
+    path = (common.ROOT if root is None else root) / "platforms" / platform
     if path.is_symlink() or not path.is_dir():
         fail(f"unknown platform: {platform}")
     return path / "loader/assets.lock.toml"
 
 
-def profiles_directory(target: str | None = None) -> Path:
+def profiles_directory(*, root: Path | None = None) -> Path:
     """Return the shared build-profile directory."""
-    if target is not None:
-        target_directory(target)
-    path = common.ROOT / "profiles"
+    path = (common.ROOT if root is None else root) / "profiles"
     if path.is_symlink() or not path.is_dir():
         fail(f"profiles directory is missing or invalid: {path}")
     return path
 
 
-def profile_directory(target: str, profile: str) -> Path:
+def profile_directory(profile: str, *, root: Path | None = None) -> Path:
     """Return one declared global profile directory."""
     normalize_profile(profile)
-    path = profiles_directory(target) / profile
+    path = profiles_directory(root=root) / profile
     if path.is_symlink() or not path.is_dir():
         fail(f"global profile directory is missing or invalid: {path}")
     return path
 
 
-def profile_manifest_path(target: str, profile: str) -> Path:
+def profile_manifest_path(profile: str, *, root: Path | None = None) -> Path:
     """Return the shared manifest for the selected build profile."""
-    path = profile_directory(target, profile) / "profile.toml"
+    path = profile_directory(profile, root=root) / "profile.toml"
     if path.is_symlink() or not path.is_file():
         fail(f"profile manifest is missing or invalid: {path}")
     return path
 
 
 def declared_boot_profiles(target: Mapping[str, object]) -> tuple[str, ...]:
-    """Select current boot policies from the board's platform and microSD declaration."""
-    if "microsd" not in target:
-        return ("default",)
-    if target.get("platform") == "sc9820e":
-        return ("default", "microsd-root")
-    return ("default", "microsd-uboot")
+    """Select system-card support from the board's microSD declaration."""
+    return GLOBAL_PROFILES if "microsd" in target else ("default",)
 
 
 def discover_profiles(target: str) -> tuple[str, ...]:
     """Expose the policies supported by the selected board's boot integration."""
     profiles = declared_boot_profiles(load_toml(target_directory(target) / "target.toml"))
     for profile in profiles:
-        profile_manifest_path(target, profile)
+        profile_manifest_path(profile)
     return profiles

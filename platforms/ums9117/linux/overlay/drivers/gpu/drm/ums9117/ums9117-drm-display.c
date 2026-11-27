@@ -150,7 +150,7 @@ static int ums9117_drm_wled_current_set(struct ums9117_drm *udrm, bool on,
 					 0xff, 0);
 	if (!ret && on)
 		ret = regmap_write(udrm->pmic, SC2720_BLTC_WLED_DUTY,
-				   udrm->profile->wled_duty);
+				   udrm->wled_duty);
 	if (!ret && on) {
 		ret = regmap_read(udrm->pmic, SC2720_BLTC_PD_CTRL, &value);
 		if (!ret)
@@ -208,7 +208,7 @@ static int ums9117_drm_wled_set(struct ums9117_drm *udrm, bool on,
 
 	if (on && (!brightness || brightness > udrm->backlight_max_brightness))
 		return -EINVAL;
-	if (udrm->profile->wled_mode == UMS9117_DRM_WLED_WHITE_PWM)
+	if (udrm->wled_mode == UMS9117_DRM_WLED_WHITE_PWM)
 		ret = ums9117_drm_wled_white_pwm_set(udrm, on, brightness);
 	else
 		ret = ums9117_drm_wled_current_set(udrm, on, brightness);
@@ -442,8 +442,7 @@ static int ums9117_drm_wake_panel(struct ums9117_drm *udrm)
 	const struct ums9117_drm_profile *profile = udrm->profile;
 	int ret;
 
-	if (IS_ENABLED(CONFIG_DRM_UMS9117_WAKE_REINIT) &&
-	    profile->wake_finish) {
+	if (profile->wake_finish) {
 		writel(readl(udrm->lcdc + UMS9117_LCDC_CTRL) | BIT(0),
 		       udrm->lcdc + UMS9117_LCDC_CTRL);
 		ret = ums9117_drm_reset_panel(udrm,
@@ -457,15 +456,12 @@ static int ums9117_drm_wake_panel(struct ums9117_drm *udrm)
 				profile->wake_finish_count);
 		return ret;
 	}
-	if (IS_ENABLED(CONFIG_DRM_UMS9117_WAKE_SLEEP_OUT) &&
-	    !profile->wake_finish) {
-		ret = ums9117_drm_dcs(udrm, MIPI_DCS_EXIT_SLEEP_MODE, NULL, 0);
-		if (ret)
-			return ret;
-		msleep(profile->sleep_out_ms);
-		return ums9117_drm_dcs(udrm, MIPI_DCS_SET_DISPLAY_ON, NULL, 0);
-	}
-	return -EINVAL;
+
+	ret = ums9117_drm_dcs(udrm, MIPI_DCS_EXIT_SLEEP_MODE, NULL, 0);
+	if (ret)
+		return ret;
+	msleep(profile->sleep_out_ms);
+	return ums9117_drm_dcs(udrm, MIPI_DCS_SET_DISPLAY_ON, NULL, 0);
 }
 
 static int ums9117_drm_configure_pin_group(struct platform_device *pdev,
@@ -820,6 +816,20 @@ static int ums9117_drm_map_common_resources(struct ums9117_drm *udrm,
 		ret = PTR_ERR(udrm->pmic);
 		return ret == -EINVAL ? -EPROBE_DEFER : ret;
 	}
+	ret = of_property_read_string(dev->of_node, "fplinux,backlight-name",
+				      &udrm->backlight_name);
+	if (ret || !udrm->backlight_name[0])
+		return -EINVAL;
+	udrm->wled_mode =
+		of_property_read_bool(dev->of_node, "sprd,wled-white-pwm") ?
+			UMS9117_DRM_WLED_WHITE_PWM :
+			UMS9117_DRM_WLED_CURRENT;
+	if (of_find_property(dev->of_node, "sprd,wled-duty", NULL)) {
+		ret = of_property_read_u32(dev->of_node, "sprd,wled-duty",
+					   &udrm->wled_duty);
+		if (ret || udrm->wled_duty > 0xffff)
+			return -EINVAL;
+	}
 	ret = of_property_read_u32_array(dev->of_node,
 					 "sprd,wled-current-levels",
 					 udrm->wled_levels,
@@ -829,7 +839,7 @@ static int ums9117_drm_map_common_resources(struct ums9117_drm *udrm,
 	for (i = 0; i < ARRAY_SIZE(udrm->wled_levels); i++) {
 		if (udrm->wled_levels[i] > SC2720_BLTC_CURRENT_LEVEL_MASK)
 			return -EINVAL;
-		if (udrm->profile->wled_mode == UMS9117_DRM_WLED_WHITE_PWM)
+		if (udrm->wled_mode == UMS9117_DRM_WLED_WHITE_PWM)
 			continue;
 		if (!udrm->wled_levels[i])
 			continue;
@@ -838,7 +848,7 @@ static int ums9117_drm_map_common_resources(struct ums9117_drm *udrm,
 		else if (udrm->wled_levels[i] != udrm->backlight_max_brightness)
 			return -EINVAL;
 	}
-	if (udrm->profile->wled_mode == UMS9117_DRM_WLED_WHITE_PWM) {
+	if (udrm->wled_mode == UMS9117_DRM_WLED_WHITE_PWM) {
 		if (udrm->wled_levels[0] || udrm->wled_levels[1] ||
 		    udrm->wled_levels[2] || !udrm->wled_levels[3])
 			return -EINVAL;
@@ -875,7 +885,7 @@ int ums9117_drm_display_init(struct ums9117_drm *udrm,
 		ret = ums9117_drm_lcm_init_transport(udrm, pdev);
 	else
 		ret = dev_err_probe(dev, -EINVAL,
-				    "panel transport not built\n");
+				    "unsupported panel transport\n");
 	if (ret)
 		return ret;
 	udrm->irq = platform_get_irq(pdev, 0);
@@ -929,8 +939,8 @@ int ums9117_drm_display_register_backlight(struct ums9117_drm *udrm,
 	properties.brightness = udrm->backlight_effective;
 	properties.power = BACKLIGHT_POWER_ON;
 	udrm->backlight = devm_backlight_device_register(
-		&pdev->dev, udrm->profile->wled_backlight_name, &pdev->dev,
-		udrm, &ums9117_drm_backlight_ops, &properties);
+		&pdev->dev, udrm->backlight_name, &pdev->dev, udrm,
+		&ums9117_drm_backlight_ops, &properties);
 	if (IS_ERR(udrm->backlight)) {
 		int ret = PTR_ERR(udrm->backlight);
 

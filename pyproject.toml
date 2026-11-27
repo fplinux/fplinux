@@ -6,20 +6,37 @@ extend-exclude = [".data", ".private", "node_modules"]
 [tool.ruff.lint]
 select = ["ALL"]
 ignore = [
+  # Review control flow and ownership rather than a McCabe threshold.
   "C901",
+  # Ruff's formatter controls trailing commas.
   "COM812",
+  # REUSE annotations cover files without an inline copyright notice; licenses
+  # are checked separately by the licenses scope.
   "CPY001",
+  # Entrypoints and obvious helpers need not repeat their names in docstrings.
   "D103",
+  # The chosen docstring style has no blank line before class docstrings
+  # and starts multiline summaries on the opening-quote line.
   "D203",
   "D213",
+  # Contextual errors stay at the failure site, without a one-use message variable.
   "EM102",
+  # Review branches and statements for coherent responsibilities, not counts.
   "PLR0912",
   "PLR0915",
+  # Literal arities and format limits can be clearer beside the comparison.
   "PLR2004",
+  # Commands use argv across build, checker and SSH boundaries; review executable
+  # selection and arguments, including any remote shell, at each boundary.
   "S603",
+  # Runtime replacement and test peers use exec; review the executable and arguments.
   "S606",
+  # Tools such as apk and git are resolved through the execution environment's PATH.
+  # PATH trust remains a boundary to review, not a guarantee from this exception.
   "S607",
+  # CLI results use stdout; diagnostics and progress have separate stream contracts.
   "T201",
+  # Per-site error context need not be moved into a dedicated exception class.
   "TRY003",
 ]
 
@@ -28,6 +45,8 @@ ignore = [
 "tests/**" = ["S101"]
 # Fixture programs are copied or executed directly, rather than imported as packages.
 "tests/**/fixtures/**/*.py" = ["INP001"]
+# This platform module is loaded by file path for source-archive notices.
+"platforms/sc9820e/build/source_notices.py" = ["INP001"]
 
 [tool.ruff.format]
 line-ending = "lf"

@@ -12,6 +12,7 @@ from fplinux_cli.manifests.values import package_array
 
 from . import registration
 from .lock import _package_id
+from .sources import aport_project_sources, aport_runtime_dependencies
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -20,8 +21,17 @@ if TYPE_CHECKING:
 
 def _declared_packages(config: Mapping[str, object], owner: str, layer: str) -> tuple[str, ...]:
     table = config.get(layer)
-    if not isinstance(table, Mapping) or set(table) != {"packages"}:
-        fail(f"{owner} {layer} must contain exactly packages")
+    optional = (
+        {"card_packages", "shared_ram", "bluetooth_firmware_group"}
+        if owner == "platform" and layer == "rootfs"
+        else set()
+    )
+    if (
+        not isinstance(table, Mapping)
+        or "packages" not in table
+        or set(table) - {"packages"} - optional
+    ):
+        fail(f"{owner} {layer} has invalid package fields")
     raw = table.get("packages")
     if not isinstance(raw, list):
         fail(f"{owner} {layer} packages must be an array")
@@ -61,18 +71,12 @@ def _target_rootfs(
     return read("base_packages"), read("packages")
 
 
-def aport_producer(package: str) -> str:
-    """Resolve the current child APK names to the aport that builds them."""
-    name = _package_id(package, "FPLinux package")
-    return registration.SUBPACKAGE_APORTS.get(name, name)
-
-
 def _canonical_packages(packages: Sequence[str], root: Path) -> tuple[str, ...]:
     result = tuple(sorted(_package_id(package, "FPLinux package") for package in packages))
     if len(set(result)) != len(result):
         fail("FPLinux package set must not contain duplicates")
     for package in result:
-        aport = root / "alpine/aports" / aport_producer(package)
+        aport = root / "alpine/aports" / registration.aport_producer(package)
         if aport.is_symlink() or not aport.is_dir():
             fail(f"selected aport is missing or invalid: {package}")
         apkbuild = aport / "APKBUILD"
@@ -81,12 +85,36 @@ def _canonical_packages(packages: Sequence[str], root: Path) -> tuple[str, ...]:
     return result
 
 
+def _radio_rootfs_packages(
+    platform: Mapping[str, object], target: Mapping[str, object], profile_packages: Sequence[str]
+) -> tuple[str, ...]:
+    data = target.get("device_data")
+    groups = data.get("groups") if isinstance(data, Mapping) else None
+    groups = groups if isinstance(groups, Mapping) else {}
+    rootfs = platform.get("rootfs")
+    firmware_group = (
+        rootfs.get("bluetooth_firmware_group") if isinstance(rootfs, Mapping) else None
+    )
+    # A shared system-card root has no board data but may preinstall BlueALSA.
+    has_bluetooth = (
+        "bluetooth" in groups
+        or (isinstance(firmware_group, str) and firmware_group in groups)
+        or "fplinux-bluealsa" in profile_packages
+    )
+    bluetooth = (
+        ("fplinux-bluetooth", "fplinux-bluez", "fplinux-bluez-glib") if has_bluetooth else ()
+    )
+    fm = ("fplinux-fm",) if "fm-radio" in groups else ()
+    return (*bluetooth, *fm)
+
+
 def selected_base_packages(
     platform_config: Mapping[str, object],
     target_config: Mapping[str, object],
     root: Path = ROOT,
 ) -> tuple[str, ...]:
     """Resolve the mandatory common, platform, target and profile packages."""
+    base_packages, profile_packages = _target_rootfs(target_config)
     owners: dict[str, str] = {}
     for owner, packages in (
         ("common", registration.COMMON_PACKAGES),
@@ -95,28 +123,28 @@ def selected_base_packages(
             ("fplinux-debug-tools",) if target_config.get("build_type") == "debug" else (),
         ),
         ("platform", _declared_packages(platform_config, "platform", "rootfs")),
+        ("radio", _radio_rootfs_packages(platform_config, target_config, profile_packages)),
     ):
         for package in packages:
             previous = owners.get(package)
             if previous is not None:
                 fail(f"package {package} is owned by both {previous} and {owner}")
             owners[package] = owner
-    base_packages, packages = _target_rootfs(target_config)
     duplicate_additions = set(base_packages) & set(owners)
     if duplicate_additions:
         fail(
-            "target rootfs base_packages duplicate common/platform ownership: "
+            "target rootfs base_packages duplicate inherited package ownership: "
             + ", ".join(sorted(duplicate_additions))
         )
     for package in base_packages:
         owners[package] = "target"
-    duplicate_additions = set(packages) & set(owners)
+    duplicate_additions = set(profile_packages) & set(owners)
     if duplicate_additions:
         fail(
             "target profile rootfs packages duplicate base ownership: "
             + ", ".join(sorted(duplicate_additions))
         )
-    for package in packages:
+    for package in profile_packages:
         owners[package] = "profile"
     font_sizes = {"fplinux-font-terminus-6x12", "fplinux-font-terminus-8x16"}
     selected_fonts = set(owners) & font_sizes
@@ -149,18 +177,16 @@ def selected_packages(
 
 def local_runtime_closure(packages: Sequence[str], root: Path = ROOT) -> set[str]:
     """Follow main-package runtime dependencies backed by current local aports."""
-    from .sources import aport_runtime_dependencies  # noqa: PLC0415 -- resolves producers here.
-
     resolved = set(packages)
     pending = list(packages)
     while pending:
         package = pending.pop()
-        if aport_producer(package) != package:
+        if registration.aport_producer(package) != package:
             continue
         for name in aport_runtime_dependencies(root, package):
             if name in resolved:
                 continue
-            aport = root / "alpine/aports" / aport_producer(name) / "APKBUILD"
+            aport = root / "alpine/aports" / registration.aport_producer(name) / "APKBUILD"
             if aport.is_file():
                 resolved.add(name)
                 pending.append(name)
@@ -174,10 +200,16 @@ def bundle_packages(
     root: Path = ROOT,
 ) -> tuple[str, ...]:
     """Resolve application and optional APKs with their local dependencies outside the base."""
+    bluetooth_audio = (
+        ("fplinux-bluealsa",)
+        if "fplinux-bluetooth" in rootfs_packages and "fplinux-bluealsa" not in rootfs_packages
+        else ()
+    )
     owners: dict[str, str] = {}
     for owner, packages in (
         ("platform", _declared_packages(platform_config, "platform", "bundle")),
         ("target", _declared_packages(target_config, "target", "bundle")),
+        ("Bluetooth audio", bluetooth_audio),
     ):
         for package in packages:
             previous = owners.get(package)
@@ -203,15 +235,21 @@ def bundle_packages(
     return _canonical_packages(tuple(local_runtime_closure(result, root) - rootfs), root)
 
 
-def shared_aport_sources(package: str, root: Path = ROOT) -> tuple[Path, ...]:
+def shared_aport_sources(
+    package: str, root: Path = ROOT, *, template: str | None = None
+) -> tuple[Path, ...]:
     """Return canonical project sources copied into one consuming aport."""
     name = _package_id(package, "FPLinux package")
-    return tuple(root / relative for relative in registration.SHARED_APORT_SOURCES.get(name, ()))
+    sources = (
+        *registration.SHARED_APORT_SOURCES.get(name, ()),
+        *aport_project_sources(root, name, template=template),
+    )
+    return tuple(root / relative for relative in sources)
 
 
 def _aport_dependency_graph(packages: Sequence[str]) -> dict[str, tuple[str, ...]]:
     graph: dict[str, tuple[str, ...]] = {}
-    pending = sorted({aport_producer(package) for package in packages})
+    pending = sorted({registration.aport_producer(package) for package in packages})
     while pending:
         producer = pending.pop()
         if producer in graph:
@@ -219,7 +257,7 @@ def _aport_dependency_graph(packages: Sequence[str]) -> dict[str, tuple[str, ...
         dependencies = tuple(
             sorted(
                 {
-                    aport_producer(name)
+                    registration.aport_producer(name)
                     for name in registration.LOCAL_BUILD_DEPENDENCIES.get(producer, ())
                 }
             )

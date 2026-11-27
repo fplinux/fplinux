@@ -3,6 +3,7 @@
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 #include <dt-bindings/clock/sprd,ums9117-clk.h>
 #include <dt-bindings/reset/sprd,ums9117-reset.h>
+#include <dt-bindings/soc/ums9117-sd-slot.h>
 
 / {
 	#address-cells = <1>;
@@ -182,7 +183,7 @@
 
 		ap_clk: clock-controller@2150006c {
 			compatible = "sprd,ums9117-ap-clk";
-			reg = <0x2150006c 0x4>;
+			reg = <UMS9117_SD_CLOCK_PHYS 0x4>;
 			#clock-cells = <1>;
 		};
 
@@ -252,31 +253,38 @@
 
 		sdio_mux: pinctrl@402a0120 {
 			compatible = "pinctrl-single";
-			reg = <0x402a0120 0x18>;
+			reg = <UMS9117_SD_MUX_PHYS UMS9117_SD_PINS_SIZE>;
 			#pinctrl-cells = <1>;
 			pinctrl-single,function-mask = <0xffffffff>;
 			pinctrl-single,register-width = <32>;
 
 			sdio0_mux: sdio0-pins {
 				pinctrl-single,pins = <
-					0x00 0 0x04 0 0x08 0
-					0x0c 0 0x10 0 0x14 0
+					UMS9117_SD_D3_OFFSET UMS9117_SD_MUX_VALUE
+					UMS9117_SD_D2_OFFSET UMS9117_SD_MUX_VALUE
+					UMS9117_SD_CMD_OFFSET UMS9117_SD_MUX_VALUE
+					UMS9117_SD_D0_OFFSET UMS9117_SD_MUX_VALUE
+					UMS9117_SD_D1_OFFSET UMS9117_SD_MUX_VALUE
+					UMS9117_SD_CLK_OFFSET UMS9117_SD_MUX_VALUE
 				>;
 			};
 		};
 
 		sdio_pads: pinctrl@402a0520 {
 			compatible = "pinctrl-single";
-			reg = <0x402a0520 0x18>;
+			reg = <UMS9117_SD_PAD_PHYS UMS9117_SD_PINS_SIZE>;
 			#pinctrl-cells = <1>;
 			pinctrl-single,function-mask = <0xffffffff>;
 			pinctrl-single,register-width = <32>;
 
 			sdio0_pads: sdio0-pins {
 				pinctrl-single,pins = <
-					0x00 0x00182084 0x04 0x00182084
-					0x08 0x00182084 0x0c 0x00182084
-					0x10 0x00182084 0x14 0x00302001
+					UMS9117_SD_D3_OFFSET UMS9117_SD_DATA_PAD_VALUE
+					UMS9117_SD_D2_OFFSET UMS9117_SD_DATA_PAD_VALUE
+					UMS9117_SD_CMD_OFFSET UMS9117_SD_DATA_PAD_VALUE
+					UMS9117_SD_D0_OFFSET UMS9117_SD_DATA_PAD_VALUE
+					UMS9117_SD_D1_OFFSET UMS9117_SD_DATA_PAD_VALUE
+					UMS9117_SD_CLK_OFFSET UMS9117_SD_CLK_PAD_VALUE
 				>;
 			};
 		};
@@ -322,7 +330,7 @@
 		eic2: gpio@402c0000 {
 			compatible = "sprd,ums9117-eic-debounce",
 				     "sprd,sc9860-eic-debounce";
-			reg = <0x402c0000 0x80>;
+			reg = <UMS9117_SD_EIC_PHYS 0x80>;
 			#gpio-cells = <2>;
 			#interrupt-cells = <2>;
 			clock-names = "enable", "rtc", "rtcdv5";
@@ -369,7 +377,7 @@
 
 		sdio0_mmc: mmc@20300000 {
 			compatible = "sprd,ums9117-sdhci";
-			reg = <0x20300000 0x100>;
+			reg = <UMS9117_SD_HOST_PHYS 0x100>;
 			bus-width = <4>;
 			clock-names = "sdio", "enable";
 			clocks = <&ap_clk CLK_SDIO0>, <&apahb_gate CLK_SDIO0_EB>;

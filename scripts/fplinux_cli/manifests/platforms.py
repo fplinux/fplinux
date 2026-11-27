@@ -3,17 +3,19 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fplinux_cli import common
 from fplinux_cli.common import fail
+from fplinux_cli.device_data.nand_geometry import validate_nand_declaration
 from fplinux_cli.manifests.identity import BUILD_TYPES, IdentityError, validate_platform_identity
 from fplinux_cli.manifests.linux import normalize_linux_integration
+from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
 from fplinux_cli.manifests.values import (
     TARGET_NAME,
+    basename_value,
     exact_table,
     integer_value,
-    kconfig_line_array,
     nonempty_string,
     package_array,
     path_array,
@@ -23,49 +25,53 @@ from fplinux_cli.manifests.values import (
     validate_usb,
 )
 
+if TYPE_CHECKING:
+    from pathlib import Path
+    from types import ModuleType
 
-def validate_boot_layout(value: object, name: str) -> dict[str, int]:
-    """Validate the volatile Linux handoff layout selected by a platform or board."""
-    fields = {
-        "ram_base",
-        "ram_size",
-        "timer_hz",
-        "kernel_load",
-        "kernel_entry",
-        "kernel_size",
-        "fdt_load",
-        "fdt_size",
-        "framebuffer",
-        "framebuffer_size",
-    }
+
+def validate_card_layout(value: object, fields: set[str]) -> dict[str, int]:
+    """Validate the platform-owned fields for its removable-media boot path."""
+    name = "platform bootstrap card_layout"
     layout = exact_table(value, fields, name)
-    normalized = {
+    return {
         field: integer_value(
-            layout.get(field),
+            layout[field],
             f"{name} {field}",
-            bounds=(0, 0xFFFFFFFF),
-            alignment=1 if field == "timer_hz" else (4 if field == "kernel_entry" else 0x1000),
+            bounds=(1 if field.endswith("_size") else 0, 0xFFFFFFFF),
+            alignment=0x1000,
         )
         for field in fields
     }
-    ram_end = normalized["ram_base"] + normalized["ram_size"]
-    kernel_end = normalized["kernel_load"] + normalized["kernel_size"]
-    fdt_end = normalized["fdt_load"] + normalized["fdt_size"]
-    framebuffer_end = normalized["framebuffer"] + normalized["framebuffer_size"]
-    if ram_end > 0x100000000:
-        fail(f"{name} RAM range exceeds the 32-bit address space")
-    if not 1 <= normalized["timer_hz"] <= 1000000:
-        fail(f"{name} timer_hz is outside the supported range")
-    if not (
-        normalized["kernel_load"]
-        <= normalized["kernel_entry"]
-        < kernel_end
-        <= normalized["fdt_load"]
-    ):
-        fail(f"{name} kernel entry or DTB boundary is inconsistent")
-    if fdt_end > normalized["framebuffer"] or framebuffer_end != ram_end:
-        fail(f"{name} DTB/framebuffer ranges are inconsistent")
-    return normalized
+
+
+def validate_platform_runtime(
+    value: object,
+    *,
+    runtime_fields: set[str] | None = None,
+    adapter_fields: set[str] | None = None,
+) -> dict[str, Any]:
+    """Check the USB and wait settings shared by the platform host adapters."""
+    runtime = exact_table(value, {"adapter", "usb", *(runtime_fields or ())}, "platform runtime")
+    adapter = exact_table(
+        runtime["adapter"],
+        {"handoff_wait_seconds", "usb_release_wait_seconds", *(adapter_fields or ())},
+        "platform runtime adapter",
+    )
+    integer_value(
+        adapter["handoff_wait_seconds"],
+        "platform adapter handoff_wait_seconds",
+        bounds=(1, 3600),
+    )
+    integer_value(
+        adapter["usb_release_wait_seconds"],
+        "platform adapter usb_release_wait_seconds",
+        bounds=(1, 300),
+    )
+    usb = exact_table(runtime["usb"], {"bootrom", "linux_gadget"}, "platform runtime usb")
+    validate_usb(usb["bootrom"], "platform runtime bootrom USB")
+    validate_usb(usb["linux_gadget"], "platform runtime linux_gadget USB")
+    return runtime
 
 
 def validate_host_tool(value: object, index: int) -> dict[str, Any]:
@@ -117,14 +123,24 @@ def validate_host_tool(value: object, index: int) -> dict[str, Any]:
     return {}
 
 
-def load_platform(platform: str) -> dict[str, Any]:
+def load_platform(platform: str, *, root: Path | None = None) -> dict[str, Any]:
     """Load one exact reusable platform definition."""
+    config, _manifest = load_platform_definition(platform, root=root)
+    return config
+
+
+def load_platform_definition(
+    platform: str, *, root: Path | None = None
+) -> tuple[dict[str, Any], ModuleType]:
+    """Load the platform configuration together with its target and boot policy."""
     if TARGET_NAME.fullmatch(platform) is None:
         fail(f"invalid platform name: {platform}")
-    path = common.ROOT / "platforms" / platform / "platform.toml"
+    source_root = common.ROOT if root is None else root
+    path = source_root / "platforms" / platform / "platform.toml"
     if path.is_symlink() or not path.is_file():
         fail(f"unknown platform: {platform}")
     raw = common.load_toml(path)
+    manifest = load_platform_module(platform_module_path(source_root, platform, "manifest"))
     config = exact_table(
         raw,
         {
@@ -135,7 +151,7 @@ def load_platform(platform: str) -> dict[str, Any]:
             "bootstrap",
             "runtime",
             "host",
-            *({"uboot"} if "uboot" in raw else set()),
+            *(manifest.PLATFORM_OPTIONAL_FIELDS & raw.keys()),
         },
         f"platform {platform}",
     )
@@ -146,8 +162,22 @@ def load_platform(platform: str) -> dict[str, Any]:
     except IdentityError as error:
         fail(str(error))
 
-    rootfs = exact_table(config.get("rootfs"), {"packages"}, "platform rootfs")
+    raw_rootfs = config["rootfs"]
+    rootfs_fields = {"packages"}
+    if isinstance(raw_rootfs, dict):
+        rootfs_fields.update(
+            {"card_packages", "shared_ram", "bluetooth_firmware_group"} & raw_rootfs.keys()
+        )
+    rootfs = exact_table(raw_rootfs, rootfs_fields, "platform rootfs")
     package_array(rootfs.get("packages"), "platform rootfs packages")
+    if "card_packages" in rootfs:
+        package_array(rootfs["card_packages"], "platform rootfs card_packages")
+    if "shared_ram" in rootfs and type(rootfs["shared_ram"]) is not bool:
+        fail("platform rootfs shared_ram must be a boolean")
+    if "bluetooth_firmware_group" in rootfs:
+        basename_value(
+            rootfs["bluetooth_firmware_group"], "platform rootfs bluetooth_firmware_group"
+        )
     bundle = exact_table(config.get("bundle"), {"packages"}, "platform bundle")
     package_array(bundle.get("packages"), "platform bundle packages")
 
@@ -166,6 +196,11 @@ def load_platform(platform: str) -> dict[str, Any]:
             "dts_directory",
             "platform_identity_header",
             "dt_config_checks",
+            *(
+                {"nand_raw_device"}
+                if isinstance(config.get("linux"), dict) and "nand_raw_device" in config["linux"]
+                else set()
+            ),
             "targets",
             "patches",
             "overlay",
@@ -176,6 +211,14 @@ def load_platform(platform: str) -> dict[str, Any]:
     )
     for key in ("source_lock", "arch", "cross_compile", "analysis_cross_compile"):
         nonempty_string(linux.get(key), f"platform linux {key}")
+    if "nand_raw_device" in linux:
+        try:
+            validate_nand_declaration(
+                {"raw_device": linux["nand_raw_device"]},
+                name="platform linux",
+            )
+        except ValueError as error:
+            fail(str(error))
     for key in (
         "defconfig",
         "config_script",
@@ -191,23 +234,11 @@ def load_platform(platform: str) -> dict[str, Any]:
     )
     for build_type, fragment in build_types.items():
         relative_value(fragment, f"platform linux build_types {build_type}")
-    linux.update(normalize_linux_integration(linux, "platform linux", root=common.ROOT))
+    linux.update(normalize_linux_integration(linux, "platform linux", root=source_root))
 
-    if "uboot" in config:
-        uboot = exact_table(
-            config["uboot"],
-            {"source", "archive_prefix", "defconfig", "patches", "required_config", "copies"},
-            "platform uboot",
-        )
-        for key in ("source", "archive_prefix", "defconfig"):
-            relative_value(uboot[key], f"platform uboot {key}")
-        path_array(uboot.get("patches"), "platform uboot patches", allow_empty=True)
-        kconfig_line_array(uboot.get("required_config"), "platform uboot required_config")
-        path_steps(uboot.get("copies"), "platform uboot copies")
-
-    config["bootstrap"] = _bootstrap(config.get("bootstrap"))
-    backend = config["bootstrap"]["backend"]
-    config["runtime"] = _runtime(config.get("runtime"), backend)
+    if not isinstance(config["bootstrap"], dict):
+        fail("platform bootstrap must be a table")
+    manifest.normalize_platform(config)
 
     host = exact_table(
         config.get("host"),
@@ -229,131 +260,4 @@ def load_platform(platform: str) -> dict[str, Any]:
         if tool_name not in tool_names:
             fail(f"platform host runtime role {role} references an unknown tool")
 
-    return config
-
-
-def _bootstrap(value: object) -> dict[str, Any]:
-    """Validate the inputs consumed by either current RAM bootstrap backend."""
-    if not isinstance(value, dict):
-        fail("platform bootstrap must be a table")
-    backend = value.get("backend")
-    if not isinstance(backend, str) or backend not in {"ums9117", "sc9820e"}:
-        fail("platform bootstrap backend must be ums9117 or sc9820e")
-    if backend == "sc9820e":
-        bootstrap = exact_table(value, {"backend", "toolchain"}, "platform bootstrap")
-        nonempty_string(bootstrap.get("toolchain"), "platform bootstrap toolchain")
-        return bootstrap
-
-    bootstrap = exact_table(
-        value,
-        {
-            "backend",
-            "vendor_source_lock",
-            "archive_prefix",
-            "ram_source",
-            "stage0_source",
-            "source_destination",
-            "vendor_destination",
-            "output_destination",
-            "pack_reloc",
-            "safety_target",
-            "build_targets",
-            "patches",
-            "files",
-            "shared_copies",
-            "lcd_config_destination",
-            "kernel_destination",
-            "load_address",
-            "payload_limit",
-            "layout",
-            "toolchain",
-            "lto",
-        },
-        "platform bootstrap",
-    )
-    for key in ("vendor_source_lock", "archive_prefix", "safety_target"):
-        nonempty_string(bootstrap.get(key), f"platform bootstrap {key}")
-    for key in (
-        "ram_source",
-        "stage0_source",
-        "source_destination",
-        "vendor_destination",
-        "output_destination",
-        "pack_reloc",
-    ):
-        relative_value(bootstrap.get(key), f"platform bootstrap {key}")
-    string_array(bootstrap.get("build_targets"), "platform bootstrap build_targets")
-    path_array(bootstrap.get("patches"), "platform bootstrap patches", allow_empty=True)
-    path_array(bootstrap.get("files"), "platform bootstrap files")
-    path_steps(bootstrap.get("shared_copies"), "platform bootstrap shared_copies")
-    relative_value(
-        bootstrap.get("lcd_config_destination"), "platform bootstrap lcd_config_destination"
-    )
-    relative_value(bootstrap.get("kernel_destination"), "platform bootstrap kernel_destination")
-    integer_value(
-        bootstrap.get("load_address"),
-        "platform bootstrap load_address",
-        bounds=(0, 0xFFFFFFFF),
-        alignment=4,
-    )
-    integer_value(
-        bootstrap.get("payload_limit"),
-        "platform bootstrap payload_limit",
-        bounds=(1, 0x100000000),
-        alignment=4,
-    )
-    bootstrap["layout"] = validate_boot_layout(
-        bootstrap.get("layout"), "platform bootstrap layout"
-    )
-    nonempty_string(bootstrap.get("toolchain"), "platform bootstrap toolchain")
-    integer_value(bootstrap.get("lto"), "platform bootstrap lto", bounds=(0, 1))
-    return bootstrap
-
-
-def _runtime(value: object, backend: str) -> dict[str, Any]:
-    """Validate runtime settings owned by the selected loader backend."""
-    runtime = exact_table(
-        value,
-        {"adapter", "usb", *({"fdl1_load_address"} if backend == "ums9117" else set())},
-        "platform runtime",
-    )
-    if backend == "ums9117":
-        integer_value(
-            runtime.get("fdl1_load_address"),
-            "platform runtime fdl1_load_address",
-            bounds=(0, 0xFFFFFFFF),
-            alignment=4,
-        )
-    adapter = exact_table(
-        runtime.get("adapter"),
-        {
-            *({"brightness", "rotation"} if backend == "ums9117" else set()),
-            "handoff_wait_seconds",
-            "usb_release_wait_seconds",
-        },
-        "platform runtime adapter",
-    )
-    if backend == "ums9117":
-        integer_value(adapter.get("brightness"), "platform adapter brightness", bounds=(0, 100))
-        integer_value(
-            adapter.get("rotation"),
-            "platform adapter rotation",
-            bounds=(0, 270),
-        )
-        if adapter["rotation"] not in {0, 90, 180, 270}:
-            fail("platform adapter rotation must be 0, 90, 180 or 270")
-    integer_value(
-        adapter.get("handoff_wait_seconds"),
-        "platform adapter handoff_wait_seconds",
-        bounds=(1, 3600),
-    )
-    integer_value(
-        adapter.get("usb_release_wait_seconds"),
-        "platform adapter usb_release_wait_seconds",
-        bounds=(1, 300),
-    )
-    usb = exact_table(runtime.get("usb"), {"bootrom", "linux_gadget"}, "platform runtime usb")
-    validate_usb(usb.get("bootrom"), "platform runtime bootrom USB")
-    validate_usb(usb.get("linux_gadget"), "platform runtime linux_gadget USB")
-
-    return runtime
+    return config, manifest

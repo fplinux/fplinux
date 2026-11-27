@@ -67,7 +67,6 @@ class CardLayout:
     disk_signature: int
     boot_prefix_size: int
     boot_sha256: str
-    boot_file_sha256: str
     root_sha256: str
     fit_ramdisk_offset: int
     fit_ramdisk_size: int
@@ -120,7 +119,6 @@ def read_card_layout(card_dir: Path) -> CardLayout:
         disk_signature=disk_signature,
         boot_prefix_size=_layout_integer(record, "boot_prefix_size", alignment=_MIB),
         boot_sha256=_layout_digest(record, "boot_sha256"),
-        boot_file_sha256=_layout_digest(record, "boot_file_sha256"),
         root_sha256=_layout_digest(record, "root_sha256"),
         fit_ramdisk_offset=_layout_integer(record, "fit_ramdisk_offset", alignment=4),
         fit_ramdisk_size=_layout_integer(record, "fit_ramdisk_size", alignment=512),

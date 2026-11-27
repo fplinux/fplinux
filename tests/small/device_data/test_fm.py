@@ -4,9 +4,9 @@
 from __future__ import annotations
 
 import pytest
-from fplinux_cli.device_data import fm_radio
 from fplinux_cli.device_data import formats as device_data
 
+from platforms.ums9117.host.device_data import fm_radio
 from tests.small.device_data.nv_fixtures import nv1
 
 

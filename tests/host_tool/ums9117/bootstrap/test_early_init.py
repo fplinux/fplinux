@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import tomllib
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fplinux_cli.build.display import render_bootstrap_display
@@ -85,7 +86,7 @@ if TYPE_CHECKING:
         ),
     ],
 )
-def test_target_early_init_preserves_foundation_radio_and_panel_effects(  # noqa: PLR0913 -- independent board expectations remain explicit.
+def test_target_early_init_and_supplied_panel_pin_effects(  # noqa: PLR0913 -- independent board expectations remain explicit.
     tmp_path: Path,
     target: str,
     *,
@@ -96,8 +97,18 @@ def test_target_early_init_preserves_foundation_radio_and_panel_effects(  # noqa
     analog_reset: bool,
     panel: str,
 ) -> None:
-    display = load_display(target, {"panel": "display/panel.toml", "boot_font": "6x8"})
-    panel_data = render_bootstrap_display(display)
+    manifest = tomllib.loads((ROOT / "targets" / target / "target.toml").read_text())
+    display = load_display(target, manifest["display"], platform=manifest["platform"])
+    control_config = 0x102001 if target == "bq-2830l-tank-connect-max" else 0x182001
+    dbi = target in {"inoi-240-modern-4g", "inoi-244-modern-4g", "maxvi-k15n-4g"}
+    pins: dict[str, Any] = {
+        "control_base": 0xB0,
+        "control": [[0, 0, control_config], [0x18, 0x10 if dbi else 0, 0x182004]],
+    }
+    if dbi:
+        pins["data_base"] = 0x1F8
+        pins["data"] = [[0, 0x20 if target == "maxvi-k15n-4g" else 0x10, 0x182004]]
+    panel_data = render_bootstrap_display(display, platform="ums9117", pins=pins)
     assert panel_data is not None
     (tmp_path / "fplinux-panel-data.h").write_bytes(panel_data)
     executable = tmp_path / "early-init"

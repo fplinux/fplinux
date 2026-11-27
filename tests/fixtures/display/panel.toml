@@ -24,11 +24,14 @@ wake_finish = [
   { command = 0x11, delay_ms = 200 },
 ]
 
+[linux.drm]
+compatible = "fplinux,demo-panel"
+name = "demo-rgb565"
+reset_phase_ms = 17
+reset_release_ms = 23
+wake_reset_phase_ms = 41
+lcdc_ctrl_set = 0x2
+lcdc_ctrl_clear = 0xe4
+
 [dbi]
 timing_ns = [50, 55, 110, 20, 70, 35]
-
-[pins]
-control_base = 0xb0
-control = [[0, 0x10, 0x182004], [4, 0x30, 0x82046]]
-data_base = 0x1f8
-data = [[0, 0x10, 0x182004]]

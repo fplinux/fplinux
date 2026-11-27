@@ -23,12 +23,7 @@ def prepare_kernel_config(
     config_paths = kernel_config_paths(target, target_config, platform)
     work.mkdir(parents=True, exist_ok=True)
     defconfig = work / "kernel.defconfig"
-    boot_font = (
-        None
-        if platform["bootstrap"]["backend"] == "ums9117"
-        else target_config["display"]["boot_font"]
-    )
-    defconfig.write_bytes(compose_kernel_config(*config_paths, boot_font=boot_font))
+    defconfig.write_bytes(compose_kernel_config(*config_paths))
     return defconfig, config_paths
 
 

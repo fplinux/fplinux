@@ -8,11 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from fplinux_cli.common import canonical_json_bytes, fail, relative_name
+from fplinux_cli.common import canonical_json_bytes, fail, relative_name, sha256_bytes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from fplinux_cli.artifacts.release_identity import ReleaseContext
 
 
@@ -31,23 +29,14 @@ class WorkspaceSnapshot:
 
     files: tuple[WorkspaceFile, ...]
     recipe: str
-    build_type: str | None = None
     auxiliary_files: tuple[WorkspaceFile, ...] = ()
-    linux_operations: tuple[tuple[str, str, str], ...] = ()
-    alpine_graph: bytes = b""
-    source_declarations: bytes = b""
+    recipe_inputs: tuple[tuple[str, bytes], ...] = ()
     release_context: ReleaseContext | None = None
 
     @property
     def materialization_recipe(self) -> str:
         """Bind the disposable workspace slot to every file it contains."""
-        recipe = snapshot_recipe(
-            self.materialized_files,
-            self.build_type,
-            self.linux_operations,
-            self.alpine_graph,
-            self.source_declarations,
-        )
+        recipe = snapshot_recipe(self.materialized_files, self.recipe_inputs)
         if self.release_context is not None:
             return hashlib.sha256(
                 canonical_json_bytes(
@@ -65,14 +54,6 @@ class WorkspaceSnapshot:
 def workspace_snapshot(files: list[tuple[str, Path]]) -> WorkspaceSnapshot:
     """Capture one stable immutable snapshot from an already resolved file list."""
     source_files = _normalize_source_files(files)
-    return snapshot_from_inventory(lambda: list(source_files))
-
-
-def snapshot_from_inventory(
-    inventory: Callable[[], list[tuple[str, Path]]],
-) -> WorkspaceSnapshot:
-    """Read one exact source inventory into an immutable in-memory snapshot."""
-    source_files = _normalize_source_files(inventory())
     snapshot_files = tuple(read_source_file(relative, source) for relative, source in source_files)
     return WorkspaceSnapshot(snapshot_files, snapshot_recipe(snapshot_files))
 
@@ -113,26 +94,14 @@ def read_source_file(relative: str, source: Path) -> WorkspaceFile:
 
 def snapshot_recipe(
     files: tuple[WorkspaceFile, ...],
-    build_type: str | None = None,
-    linux_operations: tuple[tuple[str, str, str], ...] = (),
-    alpine_graph: bytes = b"",
-    source_declarations: bytes = b"",
+    inputs: tuple[tuple[str, bytes], ...] = (),
 ) -> str:
-    """Hash exact source paths, bytes, and permissions from an immutable snapshot."""
+    """Hash captured files and named decisions that are not materialized as files."""
     value = hashlib.sha256()
-    if build_type is not None:
-        value.update(f"build_type={build_type}\0".encode())
-    if linux_operations:
-        value.update(b"linux_operations\0")
-        value.update(canonical_json_bytes(linux_operations))
-        value.update(b"\0")
-    if alpine_graph:
-        value.update(b"alpine_graph\0")
-        value.update(alpine_graph)
-        value.update(b"\0")
-    if source_declarations:
-        value.update(b"source_declarations\0")
-        value.update(source_declarations)
+    if inputs:
+        decisions = sorted((name, sha256_bytes(contents)) for name, contents in inputs)
+        value.update(b"\0workspace-inputs\0")
+        value.update(canonical_json_bytes(decisions))
         value.update(b"\0")
     for source in files:
         value.update(source.path.encode())

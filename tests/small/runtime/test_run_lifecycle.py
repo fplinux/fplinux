@@ -15,7 +15,7 @@ import pytest
 from fplinux_cli import common
 from fplinux_cli.artifacts.bundles import publish_current_bundle
 from fplinux_cli.manifests import targets
-from fplinux_cli.runtime import bundle_session, runner
+from fplinux_cli.runtime import runner
 from fplinux_cli.runtime.data_paths import checkout_runtime_root
 
 from tests.small.command_fixtures import (
@@ -117,30 +117,8 @@ class RunLifecycleTests:
             runner.prepare_target("phone")
         assert error.value.code == 130
 
-    def test_microsd_context_selection_has_no_fallback(self) -> None:
-        """Public boot selection and an explicit profile select one exact context."""
-        assert (
-            bundle_session.selected_context_profile("nokia-ta1618", profile=None, boot="microsd")
-            == "microsd-uboot"
-        )
-        assert (
-            bundle_session.selected_context_profile("nokia-ta1618", profile=None, boot=None)
-            is None
-        )
-        assert (
-            bundle_session.selected_context_profile(
-                "nokia-ta1618", profile="microsd-uboot", boot=None
-            )
-            == "microsd-uboot"
-        )
-        with pytest.raises(SystemExit, match="cannot be used together"):
-            bundle_session.selected_context_profile(
-                "nokia-ta1618", profile="microsd-uboot", boot="microsd"
-            )
-
-    @pytest.mark.parametrize("selection", ["boot", "profile"])
     def test_profile_run_uses_its_generation_and_profile_log_context(
-        self, command_bundle: CommandBundleContext, selection: str
+        self, command_bundle: CommandBundleContext
     ) -> None:
         """A named profile keeps target data shared while selecting its own image and journal."""
         profile = "microsd-uboot"
@@ -153,10 +131,7 @@ class RunLifecycleTests:
             ),
             mock.patch.object(os, "execv") as execute,
         ):
-            if selection == "boot":
-                runner.run_target("phone", boot="microsd")
-            else:
-                runner.run_target("phone", profile=profile)
+            runner.run_target("phone", profile=profile)
         arguments = execute.call_args.args[1]
         assert arguments[2] == str(profile_path / "fplinux.py")
         assert arguments[5] == str(profile_path)

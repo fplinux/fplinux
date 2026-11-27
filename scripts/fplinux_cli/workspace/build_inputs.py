@@ -18,31 +18,32 @@ from fplinux_cli.alpine.selection import (
 )
 from fplinux_cli.alpine.sources import aport_source_ids
 from fplinux_cli.artifacts.release import current_release_context
+from fplinux_cli.build.bootstrap.stage import load_boot_producer
+from fplinux_cli.build.display import display_adapter_source, shared_panel_projection
 from fplinux_cli.build.inputs import selected_build_sources
 from fplinux_cli.build.runtime import (
+    device_data_descriptor,
     runtime_host_tools,
     runtime_needs_nand_ecc,
     runtime_source_files,
     selected_host_tool_recipes,
 )
 from fplinux_cli.build.sources import source_lock_entry
-from fplinux_cli.common import ROOT, canonical_json_bytes, fail
+from fplinux_cli.common import ROOT, canonical_json_bytes, fail, sha256_bytes
 from fplinux_cli.data_paths import data_root
 from fplinux_cli.device_data import inputs as firmware_inputs
 from fplinux_cli.environment.definition import ENVIRONMENT_RECIPE_INPUTS
-from fplinux_cli.manifests.assets import resolve_asset_sources
 from fplinux_cli.manifests.kernel import kernel_config_paths
 from fplinux_cli.manifests.linux import (
     discover_linux_targets,
     is_shared_linux_operation,
     linux_declarations,
 )
-from fplinux_cli.manifests.loaders import loader_sources
 from fplinux_cli.manifests.paths import (
-    platform_asset_lock_path,
     profile_manifest_path,
     target_release_manifest_path,
 )
+from fplinux_cli.manifests.platform_code import platform_module_path
 from fplinux_cli.manifests.platforms import load_platform
 from fplinux_cli.manifests.targets import load_target
 from fplinux_cli.manifests.values import sha256_value
@@ -52,8 +53,8 @@ from .capture import (
     WorkspaceFile,
     WorkspaceSnapshot,
     read_source_file,
-    snapshot_from_inventory,
     snapshot_recipe,
+    workspace_snapshot,
 )
 
 if TYPE_CHECKING:
@@ -117,6 +118,7 @@ class SharedLinuxSources:
     files: tuple[WorkspaceFile, ...] = ()
     causal_paths: frozenset[str] = frozenset()
     operations: tuple[tuple[str, str, str], ...] = ()
+    generated_projection: bytes = b""
 
 
 def is_python_cache(path: Path) -> bool:
@@ -202,21 +204,18 @@ def target_build_source_files(  # noqa: PLR0913 -- target inputs and captured da
     release_policy = target_release_manifest_path(target)
     if release_policy.exists() or release_policy.is_symlink():
         add_source(release_policy)
-    if platform["bootstrap"]["backend"] == "ums9117":
-        asset_lock = platform_asset_lock_path(target_config["platform"])
-        add_source(asset_lock)
-        for asset in target_config.get("loader_assets", ()):
-            for relative in asset.get("patches", ()):
-                add_source(asset_lock.parent / relative)
+    boot = load_boot_producer(ROOT, target_config["platform"])
+    for relative in boot.source_paths(target, target_config, platform):
+        add_source(ROOT / relative)
     display_source = target_config["display"]["source"]
     if display_source is not None:
-        add_source(target_root / display_source)
+        add_source(ROOT / display_source)
     for path in kernel_config_paths(target, target_config, platform):
         add_source(path)
     selected_profile = target_config.get("profile")
-    add_source(profile_manifest_path(target, "default"))
+    add_source(profile_manifest_path("default"))
     if selected_profile is not None:
-        add_source(profile_manifest_path(target, selected_profile))
+        add_source(profile_manifest_path(selected_profile))
     if target_config["uboot"]["kind"] == "full":
         add_source(ROOT / target_config["uboot"]["source"])
         add_source(ROOT / target_config["uboot"]["defconfig"])
@@ -224,12 +223,6 @@ def target_build_source_files(  # noqa: PLR0913 -- target inputs and captured da
             add_source(ROOT / relative)
         for step in target_config["uboot"]["copies"]:
             add_source(ROOT / step["source"])
-    add_source(ROOT / target_config["bootstrap"]["source"])
-    if platform["bootstrap"]["backend"] == "sc9820e":
-        add_source(target_root / target_config["loader"]["build"]["source"])
-    lcd_config = target_config["bootstrap"].get("lcd_config")
-    if lcd_config is not None:
-        add_source(target_root / lcd_config)
     for relative in target_config["linux"]["patches"]:
         add_source(target_root / relative)
     for key in ("copies", "appends"):
@@ -238,18 +231,15 @@ def target_build_source_files(  # noqa: PLR0913 -- target inputs and captured da
 
     platform_root = ROOT / "platforms" / target_config["platform"]
     add_source(platform_root / "platform.toml")
+    for component in ("manifest", "boot", "display", "linux"):
+        module = platform_module_path(ROOT, target_config["platform"], component)
+        if component in {"manifest", "boot"} or module.exists() or module.is_symlink():
+            add_source(module)
     for relative in platform["linux"]["patches"]:
         add_source(ROOT / relative)
     for key in ("copies", "appends"):
         for step in platform["linux"][key]:
             add_source(ROOT / step["source"])
-    if platform["bootstrap"]["backend"] == "sc9820e":
-        add_source(platform_root / "bootstrap")
-    else:
-        for step in platform["bootstrap"]["shared_copies"]:
-            add_source(ROOT / step["source"])
-        for relative in platform["bootstrap"]["patches"]:
-            add_source(ROOT / relative)
     if host_tools is None:
         host_tools = runtime_host_tools(
             platform, nand_ecc=runtime_needs_nand_ecc(target_config)
@@ -289,12 +279,13 @@ def shared_linux_source_files(
     selected_data_root: Path | None = None,
 ) -> SharedLinuxSources:
     """Capture peer sources once and classify operations from those exact bytes."""
-    platform_path = f"platforms/{target_config['platform']}/platform.toml"
+    selected_platform = target_config["platform"]
+    platform_path = f"platforms/{selected_platform}/platform.toml"
     platform = _captured_toml(captured_files[platform_path])
     source_lock = platform["linux"]["source_lock"]
     source = source_lock_entry(sources, source_lock)
     source_sha256 = sha256_value(source.get("sha256"), f"source {source_lock} sha256")
-    targets = discover_linux_targets(ROOT, sources, source_sha256)
+    targets = discover_linux_targets(ROOT, sources, source_sha256, platform=selected_platform)
     files: dict[str, Path] = {}
     cache = data_root(ROOT) if selected_data_root is None else selected_data_root
     add_source = partial(add_source_path, files, selected_data_root=cache)
@@ -303,8 +294,21 @@ def shared_linux_source_files(
         add_source(target_root / "target.toml")
         display_source = target.config["display"]["source"]
         if display_source is not None:
-            add_source(target_root / display_source)
-        add_source(ROOT / "platforms" / target.config["platform"] / "platform.toml")
+            add_source(ROOT / display_source)
+        platform_name = target.config["platform"]
+        add_source(ROOT / "platforms" / platform_name / "platform.toml")
+        adapter_source = display_adapter_source(platform_name)
+        display_adapter = ROOT / adapter_source
+        if adapter_source in captured_files:
+            files[adapter_source] = display_adapter
+        elif display_adapter.exists() or display_adapter.is_symlink():
+            add_source(display_adapter)
+        linux_adapter = platform_module_path(ROOT, platform_name, "linux")
+        linux_source = linux_adapter.relative_to(ROOT).as_posix()
+        if linux_source in captured_files:
+            files[linux_source] = linux_adapter
+        elif linux_adapter.exists() or linux_adapter.is_symlink():
+            add_source(linux_adapter)
     for _operation, relative, _destination in _linux_source_operations(targets):
         add_source(ROOT / relative)
     captured = {
@@ -313,11 +317,11 @@ def shared_linux_source_files(
         else read_source_file(relative, source_path)
         for relative, source_path in sorted(files.items())
     }
+    captured_contents = {
+        relative: source_file.contents for relative, source_file in captured.items()
+    }
     targets = discover_linux_targets(
-        ROOT,
-        sources,
-        source_sha256,
-        captured={relative: source_file.contents for relative, source_file in captured.items()},
+        ROOT, sources, source_sha256, platform=selected_platform, captured=captured_contents
     )
     operations = tuple(dict.fromkeys(_linux_source_operations(targets)))
     causal_paths = frozenset(
@@ -325,7 +329,18 @@ def shared_linux_source_files(
         for operation, relative, _destination in operations
         if is_shared_linux_operation(operation)
     )
-    return SharedLinuxSources(tuple(captured.values()), causal_paths, operations)
+    selected_boards = [
+        target for target in targets if target.config["platform"] == selected_platform
+    ]
+    generated = shared_panel_projection(selected_boards, captured=captured_contents)
+    generated_projection = b""
+    if generated:
+        generated_projection = canonical_json_bytes(
+            {name: sha256_bytes(contents) for name, contents in sorted(generated.items())}
+        )
+    return SharedLinuxSources(
+        tuple(captured.values()), causal_paths, operations, generated_projection
+    )
 
 
 def _captured_toml(source: WorkspaceFile) -> dict[str, Any]:
@@ -341,6 +356,7 @@ def _captured_source_declarations(  # noqa: PLR0913 -- boot and host selections 
     target: str,
     platform_name: str,
     *,
+    selected_target: dict[str, Any],
     uboot_source: str | None,
     nand_ecc: bool,
     profile: str | None,
@@ -363,29 +379,32 @@ def _captured_source_declarations(  # noqa: PLR0913 -- boot and host selections 
             )
         ),
     }
-    if platform["bootstrap"]["backend"] == "ums9117":
-        source_names.add(platform["bootstrap"]["vendor_source_lock"])
-    else:
-        source_names.update(
-            source.source_lock
-            for source in loader_sources(target_config["loader"]["build"], sources)
+    if selected_target.get("emmc") is not None and device_data_descriptor(target, selected_target):
+        # The provider is staged only for selected eMMC bundles.
+        from fplinux_cli.build.host_tools.phone_data import (  # noqa: PLC0415
+            PREPARATION_SOURCES,
         )
+
+        source_names.update(PREPARATION_SOURCES.values())
+    boot = load_boot_producer(ROOT, platform_name)
+    asset_file = files.get(f"platforms/{platform_name}/loader/assets.lock.toml")
+    boot_sources, assets = boot.source_declarations(
+        sources,
+        target_config,
+        platform,
+        _captured_toml(asset_file) if asset_file is not None else None,
+        profile,
+    )
+    source_names.update(boot_sources)
     for relative, captured in files.items():
         if relative.startswith("alpine/aports/") and relative.endswith("/APKBUILD"):
             source_names.update(aport_source_ids(captured.contents.decode("utf-8")))
     if uboot_source is not None:
         uboot = _captured_toml(files[uboot_source])
         source_names.add(uboot["source"])
-    asset_declaration: dict[str, Any] = {"records": []}
-    if platform["bootstrap"]["backend"] == "ums9117":
-        asset_file = files[f"platforms/{platform_name}/loader/assets.lock.toml"]
-        assets = resolve_asset_sources(
-            _captured_toml(asset_file),
-            source_records=sources,
-            include_warm_fdl1=profile is None,
-        )
-        source_names.update(asset["source_id"] for asset in assets)
-        asset_declaration = {"mode": asset_file.mode, "records": assets}
+    asset_declaration: dict[str, Any] = {"records": assets}
+    if asset_file is not None:
+        asset_declaration["mode"] = asset_file.mode
     selected = {name: source_lock_entry(sources, name) for name in sorted(source_names)}
     declarations = canonical_json_bytes(
         {
@@ -412,8 +431,8 @@ def target_workspace_snapshot(  # noqa: PLR0913 -- target, build context and per
     if release_context is None:
         release_context = current_release_context(ROOT, selected_data_root=cache)
     target_config = load_target(target, profile, build_type=build_type)
-    source_snapshot = snapshot_from_inventory(
-        lambda: target_build_source_files(
+    source_snapshot = workspace_snapshot(
+        target_build_source_files(
             target,
             profile,
             build_type=build_type,
@@ -426,6 +445,7 @@ def target_workspace_snapshot(  # noqa: PLR0913 -- target, build context and per
         causal_files,
         target,
         target_config["platform"],
+        selected_target=target_config,
         uboot_source=(
             target_config["uboot"]["source"] if target_config["uboot"]["kind"] == "full" else None
         ),
@@ -478,11 +498,7 @@ def target_workspace_snapshot(  # noqa: PLR0913 -- target, build context and per
         for firmware in group
     )
     card_inputs: tuple[WorkspaceFile, ...] = ()
-    if (
-        not include_device_data
-        and target_config["platform"] == "ums9117"
-        and target_config.get("profile") == "microsd-uboot"
-    ):
+    if not include_device_data and target_config.get("profile") == "microsd-uboot":
         card_inputs = (WorkspaceFile(".fplinux-release-card", b"1\n", 0o644),)
     snapshot_files = tuple(
         sorted((*causal_files.values(), *firmware_files, *card_inputs), key=lambda item: item.path)
@@ -499,19 +515,17 @@ def target_workspace_snapshot(  # noqa: PLR0913 -- target, build context and per
             "aports": selected_aport_graph((*rootfs_packages, *selected_bundle_packages)),
         }
     )
+    recipe_inputs = (
+        ("build_type", build_type.encode()),
+        ("linux_operations", canonical_json_bytes(linux_sources.operations)),
+        ("alpine_graph", alpine_graph),
+        ("source_declarations", source_declarations),
+        ("generated_linux_files", linux_sources.generated_projection),
+    )
     return WorkspaceSnapshot(
         files=snapshot_files,
-        recipe=snapshot_recipe(
-            snapshot_files,
-            build_type,
-            linux_sources.operations,
-            alpine_graph,
-            source_declarations,
-        ),
-        build_type=build_type,
+        recipe=snapshot_recipe(snapshot_files, recipe_inputs),
         auxiliary_files=tuple(auxiliary_files),
-        linux_operations=linux_sources.operations,
-        alpine_graph=alpine_graph,
-        source_declarations=source_declarations,
+        recipe_inputs=recipe_inputs,
         release_context=release_context,
     )

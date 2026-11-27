@@ -23,7 +23,7 @@ if [ "$#" -eq 2 ] && [ "$1" = prepare-access ]; then
 	exit 0
 fi
 
-[ "$#" -eq 20 ] || fail "Invalid release card writer arguments"
+[ "$#" -eq 19 ] || fail "Invalid release card writer arguments"
 device=$1
 cid=$2
 staging=$3
@@ -33,17 +33,16 @@ root_start=$6
 root_mib=$7
 boot_prefix_mib=$8
 boot_hash=$9
-boot_file_hash=${10}
-root_hash=${11}
-target=${12}
-build_id=${13}
-board_hash=${14}
-personal_hash=${15}
-checksums_hash=${16}
-fit_hash=${17}
-defaults_hash=${18}
-apk_checksums_hash=${19}
-host_key_body=${20}
+root_hash=${10}
+target=${11}
+build_id=${12}
+board_hash=${13}
+personal_hash=${14}
+checksums_hash=${15}
+fit_hash=${16}
+defaults_hash=${17}
+apk_checksums_hash=${18}
+host_key_body=${19}
 
 case "$device" in
 /dev/mmcblk[0-9] | /dev/mmcblk[0-9][0-9]) ;;
@@ -187,13 +186,10 @@ mount_root() {
 		fail "Cannot mount the system card partition"
 }
 
-verify_boot_files() {
+verify_shared_directory() {
 	mounted=$work/mount
 	busybox mount -t vfat -o ro,nosuid,nodev,noexec "$boot_partition" "$mounted" ||
 		fail "Cannot mount the SD card boot partition for verification"
-	[ -f "$mounted/fpbin_t117/fpmain.bin" ] &&
-		check_digest "$mounted/fpbin_t117/fpmain.bin" "$boot_file_hash" ||
-		fail "The SD card autonomous boot file does not match the release"
 	[ -d "$mounted/Shared" ] || fail "The SD card lacks the Shared directory"
 	unmount_partition
 }
@@ -300,7 +296,7 @@ card_progress card-verifying "$write_mib"
 
 busybox blockdev --rereadpt "$device" || fail "Cannot reread the SD card partition table"
 check_partitions
-verify_boot_files
+verify_shared_directory
 check_partitions
 mount_root rw,noexec
 slot_root=$mounted/system/a/root

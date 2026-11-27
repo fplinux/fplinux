@@ -1,3 +1,9 @@
+[identity]
+vendor = "Fixture"
+soc = "TEST"
+aliases = []
+compatible = "fixture,test-platform"
+
 [rootfs]
 packages = []
 
@@ -6,14 +12,44 @@ packages = []
 
 [linux]
 source_lock = "kernel"
+arch = "arm"
+cross_compile = "arm-none-eabi-"
+analysis_cross_compile = "arm-none-eabi-"
+defconfig = "defconfig"
+build_types = { debug = "debug.config", release = "release.config" }
+config_script = "scripts/config"
+dts_directory = "dts"
+platform_identity_header = "identity.h"
+targets = ["Image"]
+image_output = "Image"
+dtb_output_directory = "dtbs"
+patches = []
+overlay = "platforms/test-platform/linux/overlay"
+copies = []
+appends = []
+dt_config_checks = []
 
 [bootstrap]
 vendor_source_lock = "support"
+toolchain = "arm-none-eabi"
 backend = "ums9117"
+
+[runtime]
+adapter = {}
+usb = {}
+
+[host.runtime_tools]
+loader = "loader"
 
 [[host.tools]]
 type = "make-archive"
 name = "loader"
 source_lock = "host"
 archive_prefix = "host/"
-members = []
+source_directory = "loader"
+binary = "loader"
+link = "static-libusb"
+copies = []
+patches = []
+self_test = false
+members = [{ path = "tool.c", digest_key = "tool_sha256" }]

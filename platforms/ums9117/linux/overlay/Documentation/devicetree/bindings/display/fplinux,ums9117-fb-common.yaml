@@ -11,8 +11,8 @@ maintainers:
 
 description: |
   The UMS9117 LCDC reads RGB565 or NV16 DMA buffers and sends pixels through
-  a SPI1 panel transport or a LCM/DBI CS0 transport. A target
-  wrapper supplies the immutable panel command sequence. This node supplies
+  a SPI1 panel transport or a LCM/DBI CS0 transport. The selected component
+  profile supplies the immutable panel command sequence. This node supplies
   only board-owned resources and wiring.
 
 select: false
@@ -39,6 +39,18 @@ allOf:
         sprd,pinconf-data-offsets: false
 
 properties:
+  fplinux,backlight-name:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: Board backlight device name used by userspace.
+
+  fplinux,brightness-levels:
+    $ref: /schemas/types.yaml#/definitions/uint32-array
+    minItems: 11
+    maxItems: 11
+    items:
+      maximum: 65535
+    description: Eleven strictly ascending userspace brightness steps, beginning at zero.
+
   reg:
     minItems: 11
     maxItems: 11
@@ -151,6 +163,15 @@ properties:
     description: |
       Initial raw brightness. Defaults to the profile maximum when absent.
 
+  sprd,wled-duty:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 65535
+    description: Duty register value in current mode; defaults to zero.
+
+  sprd,wled-white-pwm:
+    type: boolean
+    description: Use the white channel with a fixed current and 255 PWM steps.
+
   sprd,dbi-timing-ns:
     items:
       - description: Read CS setup
@@ -165,6 +186,8 @@ properties:
       The driver derives CS0_TIMING at the fixed 128 MHz AHB rate.
 
 required:
+  - fplinux,backlight-name
+  - fplinux,brightness-levels
   - reg
   - reg-names
   - interrupts

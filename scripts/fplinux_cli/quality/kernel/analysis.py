@@ -13,9 +13,11 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
+from fplinux_cli import common
+from fplinux_cli.build.bootstrap.stage import load_boot_producer
 from fplinux_cli.build.device_tree import (
     DeviceTreeError,
-    verify_profile_dtb_layout,
+    verify_dtb_kconfig,
     verify_root_bootargs,
     verify_target_identity,
     write_boot_dtb,
@@ -69,6 +71,25 @@ def sparse_targets(
     if not objects:
         fail(f"kernel check failed: target has no projected kernel C: {target}")
     return objects
+
+
+def analysis_defconfig(
+    target: str, target_config: dict[str, Any], platform: dict[str, Any]
+) -> bytes:
+    """Compose exactly the Kconfig input used by the kernel analyzer."""
+    return compose_kernel_config(*kernel_config_paths(target, target_config, platform))
+
+
+def sparse_group_targets(
+    targets: tuple[str, ...], profile: str | None, *, build_type: str
+) -> list[str]:
+    """Collect every projected C object owned by the analyzed board group."""
+    objects: dict[str, None] = {}
+    for target in targets:
+        config = load_target(target, profile, build_type=build_type)
+        platform = load_platform(config["platform"])
+        objects.update(dict.fromkeys(sparse_targets(target, config, platform)))
+    return list(objects)
 
 
 def sparse_build_targets(
@@ -217,13 +238,14 @@ def check_bindings(
         fail(f"kernel check failed: binding example findings: {target}")
 
 
-def check_one_context(
+def check_one_context(  # noqa: PLR0913 -- context and Sparse ownership remain explicit.
     reporter: RunReporter | None,
     sources: dict[str, Any],
     target: str,
     profile: str | None,
     *,
     build_type: str = "release",
+    sparse_peers: tuple[str, ...] | None = None,
 ) -> int:
     """Run the complete analyzer sequence for one target-owned context."""
     label = context_label(target, profile)
@@ -243,14 +265,12 @@ def check_one_context(
         bindings = binding_paths(inputs, source)
         linux = source_lock_entry(sources, platform["linux"]["source_lock"])
         archive = CACHE / linux["destination"]
-        config_paths = kernel_config_paths(target, target_config, platform)
-        boot_font = (
-            None
-            if platform["bootstrap"]["backend"] == "ums9117"
-            else target_config["display"]["boot_font"]
+        defconfig = analysis_defconfig(target, target_config, platform).decode()
+        objects = (
+            sparse_targets(target, target_config, platform)
+            if sparse_peers is None
+            else sparse_group_targets(sparse_peers, profile, build_type=build_type)
         )
-        defconfig = compose_kernel_config(*config_paths, boot_font=boot_font).decode()
-        objects = sparse_targets(target, target_config, platform)
         output = sparse_output(target, profile, build_type=build_type)
         kbuild = [
             "make",
@@ -277,7 +297,9 @@ def check_one_context(
     config_diff = output / "integration-kbuild.patch"
     with report_stage(reporter, f"format-{label}"):
         run(format_command)
-        patch_files = check_linux_changes(inputs, archive, linux, config_diff)
+        patch_files = check_linux_changes(
+            inputs, archive, linux, config_diff, platform=target_config["platform"]
+        )
     with report_stage(reporter, f"checkpatch-{label}"):
         # --root resolves the fplinux compatibles against projected bindings.
         run_checkpatch(checkpatch_sources)
@@ -312,6 +334,7 @@ def check_one_context(
         try:
             if target_config["linux"]["root"]["kind"] == "external":
                 dtb = write_boot_dtb(dtb, output / "boot-dtb", target_config)
+            verify_dtb_kconfig(dtb, actual, target_config["linux"]["dt_config_checks"])
             verify_target_identity(
                 dtb,
                 target,
@@ -319,11 +342,14 @@ def check_one_context(
                 (identity["compatible"], platform_identity["compatible"]),
             )
             verify_root_bootargs(dtb, target_config["linux"]["root"])
-            layout = target_config.get("layout")
-            if isinstance(layout, dict):
-                verify_profile_dtb_layout(dtb, layout, target_config["linux"]["memory"])
+            boot = load_boot_producer(common.ROOT, target_config["platform"])
+            validator = getattr(boot, "verify_boot_dtb", None)
+            if validator is not None:
+                validator(dtb, target_config)
         except DeviceTreeError as error:
             fail(f"kernel check failed: {error}")
+    if not objects:
+        return 0
     with report_stage(reporter, f"sparse-{label}"):
         configured_objects = sparse_build_targets(
             source,
@@ -349,11 +375,20 @@ def check_one_context(
     return checked
 
 
-def context_object_count(target: str, profile: str | None, *, build_type: str = "release") -> int:
+def context_object_count(
+    target: str,
+    profile: str | None,
+    *,
+    build_type: str = "release",
+    sparse_peers: tuple[str, ...] | None = None,
+) -> int:
     """Count projected objects actually compiled in the selected analysis context."""
     target_config = load_target(target, profile, build_type=build_type)
     platform = load_platform(target_config["platform"])
     output = sparse_output(target, profile, build_type=build_type)
-    return sum(
-        (output / path).is_file() for path in sparse_targets(target, target_config, platform)
+    objects = (
+        sparse_targets(target, target_config, platform)
+        if sparse_peers is None
+        else sparse_group_targets(sparse_peers, profile, build_type=build_type)
     )
+    return sum((output / path).is_file() for path in objects)

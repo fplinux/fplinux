@@ -9,13 +9,8 @@ compatible = "sprd,ums9117"
 packages = [
   "fplinux-alsa-lib",
   "fplinux-apk-tools",
-  "fplinux-audio",
-  "fplinux-bluetooth",
-  "fplinux-bluez",
-  "fplinux-bluez-glib",
   "fplinux-cpuclock",
   "fplinux-dropbear",
-  "fplinux-fm",
   "fplinux-jpeg",
   "fplinux-present",
   "fplinux-rotate",
@@ -24,17 +19,17 @@ packages = [
   "fplinux-usb-gadget",
   "fplinux-xkb",
 ]
+card_packages = ["fplinux-bluealsa", "fplinux-bluez-libs", "fplinux-sbc"]
+shared_ram = true
+bluetooth_firmware_group = "wcn-firmware"
 
 [bundle]
 packages = [
-  "fplinux-bluealsa",
-  "fplinux-bluez-libs",
   "fplinux-charge",
   "fplinux-ffmpeg",
   "fplinux-mre",
   "fplinux-ncurses-curses",
   "fplinux-phoneme",
-  "fplinux-sbc",
   "fplinux-soundfont",
   "fplinux-soundfont-lite",
 ]
@@ -88,6 +83,10 @@ source = "platforms/ums9117/uboot/ums9117-sdboot.c"
 destination = "board/fplinux/ums9117/ums9117-sdboot.c"
 
 [[uboot.copies]]
+source = "platforms/shared/uboot/fplinux-card-fit.h"
+destination = "board/fplinux/ums9117/fplinux-card-fit.h"
+
+[[uboot.copies]]
 source = "platforms/ums9117/uboot/board.c"
 destination = "board/fplinux/ums9117/board.c"
 
@@ -102,6 +101,14 @@ destination = "arch/arm/dts/ums9117-u-boot.dts"
 [[uboot.copies]]
 source = "platforms/ums9117/common/ums9117-boot-contract.h"
 destination = "board/fplinux/ums9117/ums9117-boot-contract.h"
+
+[[uboot.copies]]
+source = "platforms/ums9117/common/ums9117-sd-slot.h"
+destination = "board/fplinux/ums9117/ums9117-sd-slot.h"
+
+[[uboot.copies]]
+source = "platforms/ums9117/linux/overlay/include/dt-bindings/mfd/fplinux-sc2720-sd.h"
+destination = "board/fplinux/ums9117/fplinux-sc2720-sd.h"
 
 [[uboot.copies]]
 source = "platforms/ums9117/uboot/ums9117-sdio-regs.h"
@@ -133,6 +140,7 @@ build_types = { debug = "platforms/ums9117/linux/config/debug.config", release =
 config_script = "scripts/config"
 dts_directory = "arch/arm/boot/dts/unisoc"
 platform_identity_header = "arch/arm/mach-ums9117/fplinux-platform-identity.h"
+nand_raw_device = "/dev/ums9117-nand-raw"
 targets = ["zImage", "dtbs"]
 image_output = "arch/arm/boot/zImage"
 dtb_output_directory = "arch/arm/boot/dts"
@@ -143,6 +151,7 @@ patches = [
   "platforms/shared/linux/patches/0004-sprd-hwspinlock.patch",
   "platforms/shared/linux/patches/0005-sprd-bindings.patch",
   "platforms/shared/linux/patches/0006-sc27xx-regulators.patch",
+  "platforms/ums9117/linux/patches/0028-sc2720-regulators.patch",
   "platforms/shared/linux/patches/0007-sc27xx-rtc.patch",
   "platforms/shared/linux/patches/0008-sc27xx-adc-efuse.patch",
   "platforms/shared/linux/patches/0009-sc27xx-vibrator.patch",
@@ -163,7 +172,6 @@ patches = [
   "platforms/ums9117/linux/patches/0017-gc2145-parallel-dvp.patch",
   "platforms/ums9117/linux/patches/0020-ums9117-eic-cold.patch",
   "platforms/ums9117/linux/patches/0022-bnep-local-ethernet-address.patch",
-  "platforms/ums9117/linux/patches/0023-mmc-card-detection-config.patch",
   "platforms/ums9117/linux/patches/0024-squashfs-ram-layer-uuid.patch",
   "platforms/ums9117/linux/patches/0025-marlin2-sdio-fixed-port.patch",
   "platforms/ums9117/linux/patches/0026-clocksource-suspend-wrap.patch",
@@ -174,6 +182,10 @@ overlay = "platforms/ums9117/linux/overlay"
 [[linux.copies]]
 source = "include/fplinux/fplinux-keypad.h"
 destination = "include/dt-bindings/input/fplinux-keypad.h"
+
+[[linux.copies]]
+source = "platforms/ums9117/common/ums9117-sd-slot.h"
+destination = "include/dt-bindings/soc/ums9117-sd-slot.h"
 
 [[linux.copies]]
 source = "platforms/shared/linux/overlay/include/linux/spi/sprd-adi.h"
@@ -330,12 +342,12 @@ destination = "drivers/clk/Makefile"
 [[linux.dt_config_checks]]
 path = "/soc/usb@20200000"
 compatible = "sprd,ums9117-musb"
-config = "CONFIG_USB_MUSB_UMS9117_COLD"
+config = "CONFIG_USB_MUSB_UMS9117"
 
 [[linux.dt_config_checks]]
 path = "/soc/usb@20200000"
 compatible = "fplinux,ums9117-musb-inherited"
-config = "CONFIG_USB_MUSB_UMS9117_INHERITED"
+config = "CONFIG_USB_MUSB_UMS9117"
 
 [[linux.dt_config_checks]]
 path = "/soc/keypad@40250000"
@@ -343,27 +355,9 @@ compatible = "sprd,ums9117-keypad"
 config = "CONFIG_KEYBOARD_UMS9117"
 
 [[linux.dt_config_checks]]
-path = "/soc/keypad@40250000"
-compatible = "sprd,ums9117-keypad"
-property = "eic9-gpios"
-config = "CONFIG_KEYBOARD_UMS9117_AUX_EIC_KEY"
-
-[[linux.dt_config_checks]]
 path = "/soc/mmc@20300000"
 compatible = "sprd,ums9117-sdhci"
 config = "CONFIG_MMC_SDHCI_UMS9117"
-
-[[linux.dt_config_checks]]
-path = "/soc/mmc@20300000"
-compatible = "sprd,ums9117-sdhci"
-property = "cd-gpios"
-config = "CONFIG_MMC_REMOVABLE"
-
-[[linux.dt_config_checks]]
-path = "/soc/mmc@20300000"
-compatible = "sprd,ums9117-sdhci"
-property = "cd-gpios"
-config = "CONFIG_MMC_GPIO"
 
 [bootstrap]
 vendor_source_lock = "fpdoom_bootstrap"
@@ -423,6 +417,10 @@ destination = "fplinux-boot-screen"
 [[bootstrap.shared_copies]]
 source = "platforms/ums9117/bootstrap/src"
 destination = "ums9117-bootstrap"
+
+[[bootstrap.shared_copies]]
+source = "platforms/shared/bootstrap/fplinux-boot-session.h"
+destination = "ums9117-bootstrap/fplinux-boot-session.h"
 
 [[bootstrap.shared_copies]]
 source = "platforms/ums9117/bootstrap/build/bootstrap.make"
@@ -508,6 +506,16 @@ framebuffer = 0x83f00000
 framebuffer_size = 0x00100000
 timer_hz = 1000
 
+[bootstrap.card_layout]
+resident_start = 0x80100000
+resident_limit = 0x81000000
+uboot_load = 0x81000000
+uboot_size = 0x00100000
+uboot_stack = 0x80f00000
+fit_load = 0x83200000
+fit_size = 0x00c00000
+fdt_pad = 0x00003000
+
 [runtime]
 fdl1_load_address = 0x00006200
 
@@ -531,6 +539,7 @@ wait_seconds = 60
 [host.runtime_tools]
 loader = "spd_dump"
 bridge = "libc_server"
+nand_ecc = "ums9117-nand-ecc"
 
 [[host.tools]]
 type = "make-archive"

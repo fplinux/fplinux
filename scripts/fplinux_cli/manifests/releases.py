@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 from fplinux_cli.artifacts.card_kit import CARD_APK_INDEX, CARD_APK_KEY
+from fplinux_cli.build.runtime import runtime_host_tools, runtime_needs_nand_ecc
 from fplinux_cli.common import fail, load_toml
 from fplinux_cli.manifests.paths import target_release_manifest_path
 from fplinux_cli.manifests.values import exact_table, path_array
@@ -47,7 +48,12 @@ def resolve_release(
     bundle_files = [
         release["image"],
         *config["runtime"]["assets"].values(),
-        *(f"host/{name}" for name in platform["host"]["runtime_tools"].values()),
+        *(
+            f"host/{name}"
+            for name in runtime_host_tools(
+                platform, nand_ecc=runtime_needs_nand_ecc(config)
+            ).values()
+        ),
         "runtime-manifest.json",
         "assets.lock.toml",
         "THIRD_PARTY_NOTICES.md",

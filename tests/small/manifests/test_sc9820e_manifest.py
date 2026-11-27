@@ -10,7 +10,7 @@ from fplinux_cli import common
 from fplinux_cli.build.kernel.prepare import generated_linux_files
 from fplinux_cli.build.storage.layout import root_bootargs_dtsi
 from fplinux_cli.manifests.linux import discover_linux_targets
-from fplinux_cli.manifests.paths import discover_profiles
+from fplinux_cli.manifests.paths import discover_platforms, discover_profiles
 from fplinux_cli.manifests.platforms import load_platform
 from fplinux_cli.manifests.targets import load_target
 
@@ -25,9 +25,11 @@ def sc_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Own the minimal platform, board and both supported shared profile declarations."""
     for relative, source in (
         ("platforms/sc9820e/platform.toml", "tests/fixtures/sc9820e-manifest/platform.toml"),
+        ("platforms/sc9820e/build/manifest.py", "platforms/sc9820e/build/manifest.py"),
+        ("platforms/sc9820e/build/linux.py", "platforms/sc9820e/build/linux.py"),
         ("targets/phone/target.toml", "tests/fixtures/sc9820e-manifest/target.toml"),
         ("profiles/default/profile.toml", "profiles/default/profile.toml"),
-        ("profiles/microsd-root/profile.toml", "profiles/microsd-root/profile.toml"),
+        ("profiles/microsd-uboot/profile.toml", "profiles/microsd-uboot/profile.toml"),
     ):
         destination = tmp_path / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -45,7 +47,8 @@ def test_sc_ram_manifest_selects_source_loaders_and_runtime_asset_roles() -> Non
     platform = load_platform("sc9820e")
     config = load_target("phone")
 
-    assert platform["bootstrap"] == {"backend": "sc9820e", "toolchain": "arm-none-eabi"}
+    assert platform["bootstrap"]["backend"] == "sc9820e"
+    assert platform["bootstrap"]["toolchain"] == "arm-none-eabi"
     assert "uboot" not in platform
     assert config["bootstrap"] == {
         "backend": "sc9820e",
@@ -98,7 +101,7 @@ def test_sc_ram_manifest_selects_source_loaders_and_runtime_asset_roles() -> Non
     }
 
 
-def test_sc_microsd_root_manifest_declares_direct_linux_boot_and_ext4_bootargs(
+def test_sc_system_card_manifest_selects_fdl2_fit_and_ext4_bootargs(
     sc_checkout: Path,
 ) -> None:
     """Check the external root declaration, its boot arguments and the loader selection."""
@@ -106,38 +109,127 @@ def test_sc_microsd_root_manifest_declares_direct_linux_boot_and_ext4_bootargs(
     original = manifest.read_text(encoding="utf-8")
     manifest.write_text(original + "\n[microsd]\n", encoding="utf-8")
     ram = load_target("phone")
-    card = load_target("phone", "microsd-root")
+    card = load_target("phone", "microsd-uboot")
 
-    assert discover_profiles("phone") == ("default", "microsd-root")
+    assert discover_profiles("phone") == ("default", "microsd-uboot")
     assert card["linux"]["root"] == {
         "kind": "external",
         "filesystem": "ext4",
         "wait_seconds": 10,
-        "partuuid": "46504c52-02",
+        "partuuid": "46504c58-02",
     }
-    assert card["bootstrap"]["kind"] == "linux"
+    assert card["bootstrap"]["kind"] == "uboot-fdl2"
     assert card["bootstrap"]["initramfs_delivery"] == "none"
     assert card["bootstrap"]["layout"] == ram["bootstrap"]["layout"]
-    assert card["runtime"] == ram["runtime"]
+    assert card["runtime"] == {
+        **ram["runtime"],
+        "adapter": {
+            **ram["runtime"]["adapter"],
+            "usb_release_wait_seconds": 180,
+            "handoff_wait_seconds": 180,
+        },
+    }
     assert card["device_data"] == {"groups": {}}
-    assert card["uboot"] == {"kind": "none"}
-    assert card["fit"] == {"kind": "none"}
+    assert card["uboot"] == {"kind": "fdl2"}
+    assert card["fit"] == {
+        "kind": "sha256",
+        "filename": "FPLINUX.ITB",
+        "kernel_compression": "gzip",
+        "kernel_load": 0x80008000,
+        "kernel_entry": 0x80008000,
+        "fdt_load": 0x85400000,
+    }
+    assert card["layout"] == {
+        "fit_load": 0x83000000,
+        "fit_size": 12 * 1024 * 1024,
+        "kernel_load": 0x80008000,
+        "kernel_entry": 0x80008000,
+        "kernel_stage": 0x81008000,
+        "kernel_size": 0x00FF8000,
+        "fdt_load": 0x85400000,
+        "fdt_size": 0x40000,
+        "fdt_pad": 0x1000,
+        "dma_load": 0x85480000,
+        "session_load": 0x854C0000,
+        "initramfs_load": 0x85500000,
+        "initramfs_size": 8 * 1024 * 1024,
+    }
     assert card["image"]["kind"] == "ext4-root"
-    assert card["image"]["size"] == 512 * 1024 * 1024
+    assert card["image"]["size"] == 64 * 1024 * 1024
     bootargs = root_bootargs_dtsi(card["linux"]["root"])
-    assert b"root=PARTUUID=46504c52-02 rootfstype=ext4 rootwait=10 rw init=/sbin/init" in bootargs
+    assert b"root=PARTUUID=46504c58-02 rootfstype=ext4 rootwait=10 rw init=/sbin/init" in bootargs
     assert b"linux,initrd-" not in bootargs
     assert b"rdinit=" not in bootargs
-    with pytest.raises(SystemExit, match="does not support profile microsd-uboot"):
-        load_target("phone", "microsd-uboot")
+    with pytest.raises(SystemExit, match="unknown profile: microsd-root"):
+        load_target("phone", "microsd-root")
 
 
 @pytest.mark.usefixtures("sc_checkout")
 def test_sc_target_without_microsd_inputs_refuses_the_external_root_profile() -> None:
     """A removable-media profile cannot borrow another board's capability declaration."""
     assert discover_profiles("phone") == ("default",)
-    with pytest.raises(SystemExit, match="does not support profile microsd-root"):
-        load_target("phone", "microsd-root")
+    with pytest.raises(SystemExit, match="does not support profile microsd-uboot"):
+        load_target("phone", "microsd-uboot")
+
+
+def test_discovered_platform_owns_target_ram_and_card_normalization(sc_checkout: Path) -> None:
+    """Dispatch by the declared platform even when its backend is a different identifier."""
+    source = sc_checkout / "platforms/sc9820e/platform.toml"
+    platform = sc_checkout / "platforms/example"
+    (platform / "linux/overlay").mkdir(parents=True)
+    (platform / "build").mkdir()
+    (platform / "platform.toml").write_text(
+        source.read_text(encoding="utf-8")
+        .replace("platforms/sc9820e/", "platforms/example/")
+        .replace(
+            'backend = "sc9820e"', 'backend = "board-loader"\nloader_source = "example/boot"'
+        ),
+        encoding="utf-8",
+    )
+    (platform / "build/manifest.py").write_bytes(
+        (ROOT / "tests/fixtures/platform-manifest/platform_manifest.py").read_bytes()
+    )
+    board = sc_checkout / "targets/phone/target.toml"
+    board.write_text(
+        board.read_text(encoding="utf-8").replace('platform = "sc9820e"', 'platform = "example"')
+        + "\n[microsd]\n",
+        encoding="utf-8",
+    )
+
+    assert "example" in discover_platforms()
+    ram = load_target("phone")
+    card = load_target("phone", "microsd-uboot")
+
+    assert ram["bootstrap"]["backend"] == "board-loader"
+    assert ram["bootstrap"]["source"] == "example/boot"
+    assert ram["runtime"]["adapter"]["session_name"] == "example-phone-linux-example"
+    assert ram["runtime"]["assets"] == {"fdl1": "assets/example-ram.bin"}
+    assert card["bootstrap"]["kind"] == "example-card"
+    assert card["fit"]["kernel_entry"] == 0x80002060
+    assert card["runtime"]["assets"] == {"fdl1": "assets/example-card.bin"}
+
+
+@pytest.mark.parametrize(
+    ("value", "replacement", "message"),
+    [
+        ("fit_load = 0x83000000", "fit_load = 0x81f00000", "ranges must be ordered"),
+        ("fit_size = 0x00c00000", "fit_size = 0x02500000", "ranges must be ordered"),
+        ("dma_load = 0x85480000", "dma_load = 0x85400000", "ranges must be ordered"),
+        ("fdt_pad = 0x00001000", "fdt_pad = 0x00040000", "padding must fit"),
+    ],
+    ids=("fit-overlaps-staging", "fit-overlaps-fdt", "dma-overlaps-fdt", "pad-exhausts-fdt"),
+)
+def test_sc_system_card_rejects_overlapping_arenas(
+    sc_checkout: Path, value: str, replacement: str, message: str
+) -> None:
+    target = sc_checkout / "targets/phone/target.toml"
+    target.write_bytes(target.read_bytes() + b"\n[microsd]\n")
+    platform = sc_checkout / "platforms/sc9820e/platform.toml"
+    platform.write_text(platform.read_text().replace(value, replacement))
+
+    assert load_target("phone")["bootstrap"]["kind"] == "linux"
+    with pytest.raises(SystemExit, match=message):
+        load_target("phone", "microsd-uboot")
 
 
 def test_read_only_emmc_declaration_selects_a_whole_card_and_its_storage_policy(
@@ -176,8 +268,8 @@ def test_emmc_source_rejects_a_partition_or_unrelated_device(
 @pytest.mark.parametrize(
     ("original", "replacement", "message"),
     [
-        ('backend = "sc9820e"', "", "backend must be ums9117 or sc9820e"),
-        ('backend = "sc9820e"', 'backend = "unknown"', "backend must be ums9117 or sc9820e"),
+        ('backend = "sc9820e"', "", "platform bootstrap must contain exactly"),
+        ('backend = "sc9820e"', 'backend = "unknown"', "backend must be sc9820e"),
         (
             'toolchain = "arm-none-eabi"',
             'toolchain = "arm-none-eabi"\nlto = 0',
@@ -194,7 +286,7 @@ def test_emmc_source_rejects_a_partition_or_unrelated_device(
 def test_sc_platform_requires_its_exact_backend_contract(
     sc_checkout: Path, original: str, replacement: str, message: str
 ) -> None:
-    """Backend selection is explicit and rejects settings owned by the other loader or board."""
+    """The selected platform rejects settings owned by a different loader or by the board."""
     manifest = sc_checkout / "platforms/sc9820e/platform.toml"
     manifest.write_text(
         manifest.read_text(encoding="utf-8").replace(original, replacement), encoding="utf-8"
@@ -271,7 +363,7 @@ def test_sc_linux_discovery_keeps_native_identity_and_default_audio_policy(
             "checksum": "a" * 64,
         }
     }
-    targets = discover_linux_targets(sc_checkout, sources, "a" * 64)
+    targets = discover_linux_targets(sc_checkout, sources, "a" * 64, platform="sc9820e")
 
     assert len(targets) == 1
     assert targets[0].config["identity"]["compatible"] == "example,phone"
@@ -328,7 +420,7 @@ def test_ums_audio_policy_still_generates_the_declared_speaker_topology() -> Non
     )
 
 
-@pytest.mark.parametrize("profile", ["default", "microsd-root"])
+@pytest.mark.parametrize("profile", ["default", "microsd-uboot"])
 def test_named_original_manifest_preserves_its_preparer_and_payload_across_root_profiles(
     sc_checkout: Path, profile: str
 ) -> None:

@@ -12,7 +12,7 @@ from unittest import mock
 
 import pytest
 from fplinux_cli import common
-from fplinux_cli.build.bootstrap import recipe as bootstrap_build
+from fplinux_cli.build.bootstrap.stage import BootRecipe, load_boot_producer
 from fplinux_cli.manifests import targets
 from fplinux_cli.manifests.platforms import load_platform
 from fplinux_cli.workspace import build_inputs as workspace_module
@@ -30,15 +30,15 @@ STAGED_STORAGE_PEER = (
 class StagedWorkspaceTests:
     """Load staged build imports and compute recipes in real Python processes."""
 
-    def test_sc_external_root_snapshot_renders_the_card_image_without_fit(
+    def test_qin_system_card_snapshot_renders_the_shared_partition_layout(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The selected workspace delivers the card producer and its runtime template."""
+        """The selected Qin workspace delivers the system card's genimage template."""
         cache = tmp_path / "build-data"
         inherited = tmp_path / "inherited-data"
         monkeypatch.setenv("FPLINUX_DATA_DIR", str(inherited))
         sources = workspace_module.target_build_source_files(
-            "xiaomi-qin-1s-plus", "microsd-root", selected_data_root=cache
+            "xiaomi-qin-1s-plus", "microsd-uboot", selected_data_root=cache
         )
         snapshot = workspace_capture.workspace_snapshot(sources)
         staged = workspace_staging.stage_workspace_snapshot(snapshot, selected_data_root=cache)
@@ -49,7 +49,7 @@ class StagedWorkspaceTests:
                 "-B",
                 str(STAGED_STORAGE_PEER),
                 "xiaomi-qin-1s-plus",
-                "microsd-root",
+                "microsd-uboot",
             ],
             name="render the external-root card config from staged build sources",
             cwd=staged,
@@ -64,10 +64,12 @@ class StagedWorkspaceTests:
         assert rendered["image"] == "FPLINUX.img.xz"
         configuration = rendered["configuration"]
         assert "image FPLINUX.img {" in configuration
-        root_partition = configuration.partition("partition root {")[2].partition("}")[0]
-        fields = {line.strip() for line in root_partition.splitlines()}
-        assert {'image = "FPLROOT.ext4"', "offset = 68157440", "size = 536870912"} <= fields
-        assert "FPLINUX.ITB" not in configuration
+        for partition, expected in (
+            ("boot", {'image = "FPLINUX.vfat"', "offset = 33554432", "size = 2147483648"}),
+            ("root", {'image = "FPLROOT.ext4"', "offset = 2181038080", "size = 67108864"}),
+        ):
+            block = configuration.partition(f"partition {partition} {{")[2].partition("}")[0]
+            assert expected <= {line.strip() for line in block.splitlines()}
 
     def test_microsd_source_snapshot_supports_build_imports_and_both_configurations(self) -> None:
         """The staged source loads the build consumer and selected/default boot policies."""
@@ -127,8 +129,9 @@ class StagedWorkspaceTests:
         sources = common.load_toml(common.ROOT / "sources.lock.toml")
         target = targets.load_target("nokia-ta1618", profile)
         platform = load_platform(target["platform"])
-        expected = bootstrap_build.bootstrap_recipe_digest(
-            sources, "nokia-ta1618", target, platform
+        boot = load_boot_producer(ROOT, target["platform"])
+        expected = boot.bootstrap_recipe_digest(
+            BootRecipe(sources, "nokia-ta1618", target, platform), b"board panel data"
         )
         snapshot = workspace_capture.workspace_snapshot(
             workspace_module.target_build_source_files("nokia-ta1618", profile)
@@ -139,13 +142,15 @@ class StagedWorkspaceTests:
             )
             command = (
                 "import sys; from fplinux_cli import common; "
-                "from fplinux_cli.build.bootstrap.recipe import bootstrap_recipe_digest; "
+                "from fplinux_cli.build.bootstrap.stage import BootRecipe, load_boot_producer; "
                 "from fplinux_cli.manifests.targets import load_target; "
                 "from fplinux_cli.manifests.platforms import load_platform; "
                 "target = load_target('nokia-ta1618', sys.argv[1] or None); "
                 "platform = load_platform(target['platform']); "
                 "sources = common.load_toml(common.ROOT / 'sources.lock.toml'); "
-                "print(bootstrap_recipe_digest(sources, 'nokia-ta1618', target, platform))"
+                "boot = load_boot_producer(common.ROOT, target['platform']); "
+                "recipe = BootRecipe(sources, 'nokia-ta1618', target, platform); "
+                "print(boot.bootstrap_recipe_digest(recipe, b'board panel data'))"
             )
 
             def staged_digest(command: str, profile: str | None, staged: Path) -> str:

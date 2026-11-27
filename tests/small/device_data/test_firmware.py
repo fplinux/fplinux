@@ -6,8 +6,8 @@ from __future__ import annotations
 import struct
 
 import pytest
-from fplinux_cli.device_data.cm4 import cm4_image, omit_initial_pub_policy
 
+from platforms.ums9117.host.device_data.cm4 import cm4_image, omit_initial_pub_policy
 from tests.small.device_data.cm4_fixtures import cm4_firmware, load_image
 
 

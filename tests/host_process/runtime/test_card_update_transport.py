@@ -44,7 +44,6 @@ def layout(tmp_path: Path) -> CardLayout:
         "root_size": 4194304,
         "boot_prefix_size": 2097152,
         "boot_sha256": "a" * 64,
-        "boot_file_sha256": "c" * 64,
         "root_sha256": "b" * 64,
         "fit_filename": "FPLINUX.ITB",
         "fit_ramdisk_offset": 40,
@@ -269,8 +268,9 @@ def test_update_reports_the_package_rejected_before_bulk_extraction(
 
 
 @pytest.mark.parametrize("scenario", ["wrong-update-build", "wrong-update-action", "extra-output"])
+@pytest.mark.usefixtures("remote")
 def test_update_rejects_unrelated_or_ambiguous_confirmation(
-    remote: Path, layout: CardLayout, payload: dict[str, Path], log: RunLog, scenario: str
+    layout: CardLayout, payload: dict[str, Path], log: RunLog, scenario: str
 ) -> None:
     with pytest.raises(SystemExit, match="invalid system card update result"):
         card_update.update_card(

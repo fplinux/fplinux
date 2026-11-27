@@ -2,18 +2,15 @@
 /*
  * UMS9117 DRM display profile contract.
  *
- * A target driver owns the panel profile and publishes it as OF match data.
- * The core owns KMS and device lifetime; display operations own the LCDC
+ * The build generates the OF match data from board panel profiles. The
+ * core owns KMS and device lifetime; display operations own the LCDC
  * lifecycle, transfer completion, WLED and the fail-dark path. The common
  * SPI and LCM files own only their respective wire protocols.
  */
 #ifndef FPLINUX_UMS9117_DRM_H
 #define FPLINUX_UMS9117_DRM_H
 
-#include <linux/pm.h>
 #include <linux/types.h>
-
-struct platform_device;
 
 enum ums9117_drm_transport_kind {
 	UMS9117_DRM_TRANSPORT_SPI1,
@@ -42,10 +39,7 @@ struct ums9117_drm_command {
 	u8 data[16];
 };
 
-/*
- * This is deliberately board-owned.  It contains only panel facts verified
- * for one target, never DT-supplied command bytes or transport heuristics.
- */
+/* Build-generated panel data; Devicetree selects a profile, not command bytes. */
 struct ums9117_drm_profile {
 	const char *name;
 	enum ums9117_drm_transport_kind transport;
@@ -69,22 +63,9 @@ struct ums9117_drm_profile {
 	/* Zero retains the shared initialization divider. */
 	u16 spi_init_clock_divider;
 	enum ums9117_drm_spi_mode spi_mode;
-	/*
-	 * Raw backlight name. Current mode uses equal nonzero board current
-	 * levels as its maximum; white PWM mode has a fixed current and 255 steps.
-	 */
-	const char *wled_backlight_name;
-	enum ums9117_drm_wled_mode wled_mode;
-	/* Board-required duty register value in current mode. */
-	u16 wled_duty;
 	/* LCDC CTRL bits required by this panel's transport. */
 	u32 lcdc_ctrl_set;
 	u32 lcdc_ctrl_clear;
 };
-
-int ums9117_drm_probe(struct platform_device *pdev);
-void ums9117_drm_remove(struct platform_device *pdev);
-void ums9117_drm_shutdown(struct platform_device *pdev);
-extern const struct dev_pm_ops ums9117_drm_pm_ops;
 
 #endif /* FPLINUX_UMS9117_DRM_H */

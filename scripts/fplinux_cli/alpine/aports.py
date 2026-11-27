@@ -26,9 +26,9 @@ from .packages import (
     _write_package_receipt,
 )
 from .recipes import alpine_package_recipe
+from .registration import aport_producer
 from .selection import (
     aport_build_order,
-    aport_producer,
     local_build_dependencies,
     shared_aport_sources,
 )

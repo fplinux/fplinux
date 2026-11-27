@@ -9,11 +9,10 @@
 #include "ums9117-sc2720.dtsi"
 #include "ums9117-musb-cold.dtsi"
 #include "fplinux-bq-2830l-tank-connect-max-identity.dtsi"
-#include "ums9117-nand-readonly.dtsi"
+#include "fplinux-bq-2830l-tank-connect-max-nand.dtsi"
 
 #include "fplinux-bq-2830l-tank-connect-max-audio-policy.dtsi"
 
-#include "fplinux-bq-2830l-tank-connect-max-panel-addresses.h"
 
 / {
 	memory@80200000 {
@@ -34,7 +33,6 @@
 
 	soc {
 		display@20800000 {
-			compatible = "fplinux,ums9117-gc9307-spi-fb";
 			reg = <0x20800000 0x00001000>,
 			      <0x20a00000 0x00001000>,
 			      <0x70b00000 0x00001000>,
@@ -44,8 +42,8 @@
 			      <0x20e01000 0x00000004>,
 			      <0x20e01004 0x00000004>,
 			      <0x20e02004 0x00000004>,
-			      <FPLINUX_PANEL_CONTROL_MUX_PHYS 0x0000001c>,
-			      <FPLINUX_PANEL_CONTROL_CONFIG_PHYS 0x0000001c>;
+			      <0x402a00b0 0x0000001c>,
+			      <0x402a04b0 0x0000001c>;
 			interrupt-names = "lcdc-done";
 			interrupts = <GIC_SPI 19 IRQ_TYPE_LEVEL_HIGH>;
 			memory-region = <&codec_dma>;
@@ -55,6 +53,12 @@
 				    "pinconf";
 			sprd,aon-apb = <&aon_apb>;
 #include "fplinux-bq-2830l-tank-connect-max-panel.dtsi"
+			fplinux,backlight-name = "bq-2830l-backlight";
+			fplinux,brightness-levels = <0 5 10 15 20 25 30 35 40 45 50>;
+			sprd,pinconf-offsets = <0x0 0x4 0x8 0xc 0x10 0x14 0x18>;
+			sprd,pinconf-values = <0x102001 0x2046 0x2001 0x102004 0x2004 0x102004 0x2004>;
+			sprd,pinmux-offsets = <0x0 0x4 0x8 0xc 0x10 0x14 0x18>;
+			sprd,pinmux-values = <0x0 0x0 0x0 0x0 0x0 0x0 0x0>;
 			sprd,pmic = <&sc2720_pmic>;
 			sprd,wled-current-levels = <50 50 50 50>;
 			sprd,wled-default-level = <35>;

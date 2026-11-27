@@ -6,10 +6,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from fplinux_cli.build.bootstrap import recipe as bootstrap_build
+from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
 
 from tests import ROOT
 from tests.process import run_process
+
+RECIPE = load_platform_module(platform_module_path(ROOT, "ums9117", "recipe"))
 
 
 @pytest.mark.parametrize(
@@ -43,9 +45,7 @@ def test_bootstrap_make_selects_display_objects_and_blocks_storage_overrides(
             "dtb_destination": "test.dtb",
         },
     }
-    (generated / "fplinux-bootstrap-settings.make").write_bytes(
-        bootstrap_build.bootstrap_settings(config)
-    )
+    (generated / "fplinux-bootstrap-settings.make").write_bytes(RECIPE.bootstrap_settings(config))
     for name in (
         "fplinux-bootstrap-identity.h",
         "fplinux-boot-layout.h",

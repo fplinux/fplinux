@@ -4,13 +4,8 @@
 #include "ums9117-marlin2-sdio.dtsi"
 
 / {
-	radio_pins: syscon@402a0000 {
-		compatible = "bq,2830l-radio-pins", "syscon";
-		reg = <0x402a0000 0x800>;
-	};
-
 	radio {
-		compatible = "bq,2830l-radio";
+		compatible = "fplinux,ums9117-marlin2-radio";
 		bluetooth-config-name = "ums9117/bq-2830l-tank-connect-max-wcn-bluetooth.bin";
 		enable-gpios = <&ap_gpio 14 GPIO_ACTIVE_HIGH>;
 		mac-address-name = "ums9117/bq-2830l-tank-connect-max-wcn-mac.bin";
@@ -18,28 +13,18 @@
 		rx-request-gpios = <&ap_gpio 13 GPIO_ACTIVE_HIGH>;
 		wcn-supply = <&radio_wcn>;
 		wifipa-supply = <&radio_wifipa>;
-		bq,pins = <&radio_pins>;
 		fplinux,bluetooth-start;
+		fplinux,boot-timeout-ms = <60000>;
+		fplinux,fm;
+		fplinux,radio-pad-0464 = <0x102001>;
+		fplinux,radio-pins = <&radio_pins>;
 		sprd,aon-apb = <&aon_apb>;
 	};
 };
 
-&radio_sdio1_clk {
-	clock-frequency = <192000000>;
-};
 
 &radio_sdio1 {
-	bus-width = <4>;
-	keep-power-in-suspend;
-	max-frequency = <48000000>;
-	no-1-8-v;
-	no-mmc;
-	no-sd;
-	non-removable;
-
 	radio@1 {
-		compatible = "sprd,marlin2-sdio";
-		reg = <1>;
 		calibration-name = "ums9117/bq-2830l-tank-connect-max-wcn-calibration.bin";
 		firmware-name = "ums9117/bq-2830l-tank-connect-max-wcn.bin";
 	};

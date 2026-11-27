@@ -6,12 +6,12 @@
 
 	images {
 		kernel {
-			description = "Linux zImage";
-			data = /incbin/("zImage");
+			description = "@KERNEL_DESCRIPTION@";
+			data = /incbin/("kernel.bin");
 			type = "kernel";
 			arch = "arm";
 			os = "linux";
-			compression = "none";
+			compression = "@KERNEL_COMPRESSION@";
 			load = <0x@KERNEL_LOAD@>;
 			entry = <0x@KERNEL_ENTRY@>;
 

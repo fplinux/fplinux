@@ -267,27 +267,19 @@ def test_supplement_does_not_hide_an_incorrect_canonical_dtb_extent(tmp_path: Pa
         ADAPTER.prepare_uploads(tmp_path, runtime, session, output, device_data=capsule)
 
 
-def test_external_root_uploads_personalize_the_same_session_without_an_initramfs(
+def test_card_boot_uploads_only_the_entry_and_bound_session_record(
     tmp_path: Path,
 ) -> None:
-    """Session credentials stay in the RAM DTB while the loader omits the root archive."""
-    runtime, session, _assets = prepare_runtime(tmp_path, external_root=True)
+    """The validated session travels over USB, but kernel, DTB and initramfs stay on the card."""
+    runtime, session, _assets = prepare_runtime(tmp_path, card_boot=True)
     before = Path(session["image"]).read_bytes()
     output = tmp_path / "uploads"
     output.mkdir()
     ADAPTER.adapter_config(runtime["adapter"])
     uploads = ADAPTER.prepare_uploads(tmp_path, runtime, session, output)
-    nodes = all_path_properties(uploads["dtb"].read_bytes())
-    assert nodes["/chosen"]["bootargs"] == (
-        b"root=PARTUUID=46504c52-02 rootfstype=ext4 rw init=/sbin/init\0"
-    )
-    assert nodes["/chosen"]["rng-seed"] == bytes(range(64))
-    assert "linux,initrd-start" not in nodes["/chosen"]
-    assert "linux,initrd-end" not in nodes["/chosen"]
-    assert nodes["/fplinux-session"]["fplinux,session-id"] == bytes(range(1, 33))
-    assert nodes["/fplinux-session"]["fplinux,ssh-client-key"] == session_record()[112:180]
-    assert nodes["/fplinux-session"]["fplinux,usb-session"] == session_record()[180:436]
-    assert set(uploads) == {"fdl1", "fdl2", "sml", "entry", "kernel", "dtb"}
+    assert uploads["entry"].read_bytes() == b"entry123"
+    assert uploads["session"].read_bytes() == session_record()
+    assert set(uploads) == {"fdl1", "fdl2", "sml", "entry", "session"}
     assert all(path.stat().st_mode & 0o777 == 0o600 for path in uploads.values())
     assert Path(session["image"]).read_bytes() == before
     arguments = ADAPTER.loader_arguments(
@@ -296,20 +288,13 @@ def test_external_root_uploads_personalize_the_same_session_without_an_initramfs
     writes = [
         arguments[index + 4] for index, value in enumerate(arguments) if value == "write_data"
     ]
-    assert writes == [str(uploads[role]) for role in ("sml", "kernel", "dtb", "entry")]
+    assert writes == [str(uploads[role]) for role in ("sml", "session", "entry")]
 
 
-@pytest.mark.parametrize("external_root", [False, True], ids=["initramfs-root", "external-root"])
-def test_dtb_initrd_cells_must_match_the_selected_root_handoff(*, external_root: bool) -> None:
-    """Dropping the upload cannot retain stale initrd cells or weaken session binding."""
-    if external_root:
-        tree = session_tree()
-        initrd = None
-    else:
-        tree = session_tree(external_root=True)
-        initrd = {"load_address": 0x85500000, "size": 7}
+def test_ram_dtb_must_describe_the_uploaded_initramfs() -> None:
+    tree = session_tree(with_initrd=False)
     with pytest.raises(SystemExit, match="initramfs"):
-        ADAPTER.personalize_dtb(tree, session_record(), initrd)
+        ADAPTER.personalize_dtb(tree, session_record(), {"load_address": 0x85500000, "size": 7})
 
 
 @pytest.mark.parametrize(

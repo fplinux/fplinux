@@ -82,7 +82,9 @@ def is_activity(packet: bytes) -> bool:
 
 def activity(packet: bytes) -> tuple[int, int, str]:
     kind, pid, uid, state = struct.unpack("<BIIB", packet)
-    assert kind == 11 and pid > 0 and uid < 2**32 - 1
+    assert kind == 11
+    assert pid > 0
+    assert uid < 2**32 - 1
     return pid, uid, _ACTIVITY_STATES[state]
 
 
@@ -92,7 +94,8 @@ def is_headphone_jack(packet: bytes) -> bool:
 
 def headphone_jack(packet: bytes) -> bool:
     kind, plugged = struct.unpack("<BB", packet)
-    assert kind == 14 and plugged in (0, 1)
+    assert kind == 14
+    assert plugged in (0, 1)
     return bool(plugged)
 
 

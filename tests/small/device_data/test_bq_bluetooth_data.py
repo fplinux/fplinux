@@ -7,8 +7,9 @@ import struct
 
 import pytest
 from fplinux_cli.device_data.formats import PhysicalNand
-from fplinux_cli.device_data.marlin2 import prepare_bluetooth_pskey
-from fplinux_cli.device_data.running_nv import read_running_nv_record
+
+from platforms.ums9117.host.device_data.marlin2 import prepare_bluetooth_pskey
+from platforms.ums9117.host.device_data.running_nv import read_running_nv_record
 
 _RAW_PAGE = 2176
 _PAGES = 64

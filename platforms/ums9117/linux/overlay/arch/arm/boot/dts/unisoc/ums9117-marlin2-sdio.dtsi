@@ -9,6 +9,7 @@
 		compatible = "sprd,ums9117-ap-sdio1-clk";
 		reg = <0x21500074 0x4>;
 		#clock-cells = <1>;
+		clock-frequency = <192000000>;
 	};
 
 	radio {
@@ -21,13 +22,30 @@
 			reg = <0x20400000 0x100>;
 			#address-cells = <1>;
 			#size-cells = <0>;
+			bus-width = <4>;
 			clock-names = "sdio", "enable";
 			clocks = <&radio_sdio1_clk CLK_SDIO1>,
 				 <&apahb_gate CLK_SDIO1_EB>;
 			interrupts = <GIC_SPI 58 IRQ_TYPE_LEVEL_HIGH>;
+			keep-power-in-suspend;
+			max-frequency = <48000000>;
+			no-1-8-v;
+			no-mmc;
+			no-sd;
+			non-removable;
 			reg-names = "host";
 			reset-names = "sdio";
 			resets = <&apahb_reset RESET_SDIO1>;
+
+			radio@1 {
+				compatible = "sprd,marlin2-sdio";
+				reg = <1>;
+			};
 		};
+	};
+
+	radio_pins: syscon@402a0000 {
+		compatible = "fplinux,ums9117-radio-pins", "syscon";
+		reg = <0x402a0000 0x800>;
 	};
 };

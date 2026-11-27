@@ -43,6 +43,7 @@ class SdbootFitAdmissionTests:
                     f"-I{HARNESS / 'sdboot-compat'}",
                     f"-I{HARNESS / 'ums9117-sdio-compat'}",
                     f"-I{UBOOT}",
+                    f"-I{ROOT / 'platforms/shared/uboot'}",
                     f"-I{ROOT / 'platforms/ums9117/common'}",
                     str(HARNESS / "ums9117-sdboot.c"),
                     str(UBOOT / "ums9117-sdboot.c"),

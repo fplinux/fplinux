@@ -12,10 +12,10 @@ from fplinux_cli.common import ROOT, fail, load_toml, sha256_file
 from fplinux_cli.manifests.source_catalog import resolve_source
 
 from .lock import _sha256
+from .registration import aport_producer
 from .selection import (
     _canonical_packages,
     aport_build_order,
-    aport_producer,
     local_runtime_closure,
     selected_aport_graph,
     shared_aport_sources,
@@ -79,18 +79,21 @@ def alpine_rootfs_recipe(  # noqa: PLR0913 -- each selected rootfs input is caus
     applications: Sequence[str] = (),
     firmware_inputs: Sequence[FirmwareInput] = (),
     display_brightness: dict[str, Any] | None = None,
+    display_brightness_recipe: str | None = None,
     root_kind: str = "initramfs",
     card_profile: str | None = None,
 ) -> str:
     """Hash every input that can affect one selected Alpine root filesystem."""
     if root_kind not in {"initramfs", "external"}:
         fail("Alpine root kind must be initramfs or external")
-    if card_profile is not None and (
-        root_kind != "external" or card_profile not in {"microsd-root", "microsd-uboot"}
-    ):
-        fail("Alpine system card profile requires an external microsd-root or microsd-uboot root")
+    if root_kind == "external" and card_profile != "microsd-uboot":
+        fail("An external Alpine root requires the microsd-uboot profile")
+    if root_kind == "initramfs" and card_profile is not None:
+        fail("An Alpine initramfs cannot declare a system-card profile")
     _sha256(environment_recipe, "environment recipe")
     _sha256(signing_key_sha256, "package signing public key")
+    if display_brightness_recipe is not None:
+        _sha256(display_brightness_recipe, "display brightness recipe")
     base = _canonical_packages(packages, root)
     applications = _canonical_packages(applications, root)
     selected = tuple(sorted(set(base) | local_runtime_closure(applications, root)))
@@ -114,7 +117,11 @@ def alpine_rootfs_recipe(  # noqa: PLR0913 -- each selected rootfs input is caus
         "originals": {name: aport_declaration(root, name)["originals"] for name in build_packages},
         "shared_aport_sources": shared_aport_source_records(build_packages, root),
         "firmware": [firmware.recipe_record() for firmware in firmware_inputs],
-        "display_brightness": display_brightness,
+        "display_brightness": (
+            display_brightness_recipe
+            if display_brightness_recipe is not None
+            else display_brightness
+        ),
         "root_kind": root_kind,
         "card_profile": card_profile,
         "ram_bootstrap": (

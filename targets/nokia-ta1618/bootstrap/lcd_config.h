@@ -118,5 +118,3 @@ static const struct ums9117_bootstrap_early_write ta1618_early_writes[] = {
 	ums9117_bootstrap_early_init(ta1618_early_writes,          \
 				     sizeof(ta1618_early_writes) / \
 					     sizeof(ta1618_early_writes[0]))
-
-#define SPI_MODE2 0

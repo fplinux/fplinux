@@ -3,10 +3,13 @@
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import zipfile
 from typing import TYPE_CHECKING, Any
+
+from tests.fdt import binary_tree
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -23,6 +26,7 @@ CARD_TARGETS = frozenset(
         "nokia-110-4g",
         "nokia-ta1618",
         "uniwa-v1000-4g",
+        "xiaomi-qin-1s-plus",
     }
 )
 SELECTIONS = (
@@ -143,6 +147,9 @@ def bundle_fixture(
     head = f"board bootstrap for {target}\n".encode()
     kernel = f"kernel for {platform}\n".encode()
     root = f"hsqs: shared system for {platform}\n".encode()
+    card_boot = (
+        b"USB entry with FIT handoff" if platform == "sc9820e" else b"USB stage0 with U-Boot"
+    )
     runtime = {
         **release_fields(commit),
         "target": target,
@@ -152,9 +159,7 @@ def bundle_fixture(
         "sha256": {},
     }
     files = {
-        "image/ramboot.bin": head + kernel + root
-        if profile is None
-        else b"USB stage0 with U-Boot",
+        "image/ramboot.bin": head + kernel + root if profile is None else card_boot,
         "assets.lock.toml": f'target = "{target}"\n'.encode(),
         "licenses/host-tools/COPYING": b"included host tool license\n",
         "runtime-manifest.json": json_bytes(runtime),
@@ -171,13 +176,23 @@ def bundle_fixture(
             }
         )
         if card:
+            compression = "gzip" if platform == "sc9820e" else "none"
+            fit_kernel = gzip.compress(kernel, mtime=0) if compression == "gzip" else kernel
+            kernel_properties = [
+                ("compression", compression.encode() + b"\0"),
+                ("data", fit_kernel),
+            ]
+            fit = binary_tree(
+                [("description", head.rstrip(b"\n") + b"\0")],
+                [("images", [], [("kernel", kernel_properties, [])])],
+            )
             files.update(
                 {
                     "card/layout.json": json_bytes({"release_id": commit[:12], "target": target}),
                     "card/boot.xz": f"card boot for {target}\n".encode(),
-                    "card/root.ext4.xz": b"common card system",
+                    "card/root.ext4.xz": f"common card system for {platform}\n".encode(),
                     "card/board.tar": f"card system files for {target}\n".encode(),
-                    "card/fit.itb": head + kernel + b"card FIT trailer",
+                    "card/fit.itb": fit,
                     "card/apk-state.tar": f"installed package state for {target}\n".encode(),
                     "card/default-apps": b"fplinux-notes\n",
                     "card/apks/Packages.adb": b"admitted card package index",
@@ -185,6 +200,8 @@ def bundle_fixture(
                     "card/apks/fplinux-notes.apk": b"admitted card profile notes package",
                 }
             )
+    elif platform == "sc9820e":
+        files["assets.lock.toml"] += b'fdl2 = "system-card"\n'
     modes: set[str] = set()
     if host == "linux":
         files["runtime/bin/python3.15"] = b"bundled executable\n"

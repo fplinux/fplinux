@@ -33,6 +33,16 @@ if TYPE_CHECKING:
 class SharedLinuxTests:
     """Source switches reuse one tree while causal image inputs remain independent."""
 
+    def test_old_archive_only_slot_is_not_a_platform_base(self, tmp_path: Path) -> None:
+        """An old shared slot cannot qualify as a prepared platform tree."""
+        digest = "a" * 64
+        for namespace in ("sources", "originals"):
+            old = tmp_path / "linux" / namespace / digest
+            old.mkdir(parents=True)
+            (old / ".fplinux-base").write_text(digest + "\n")
+
+        assert linux_state.inspect_linux_base(tmp_path, digest, platform="soc") is None
+
     def test_captured_peer_bytes_and_modes_reach_source_preparation(
         self, linux_source: LinuxSourceContext
     ) -> None:
@@ -67,7 +77,7 @@ class SharedLinuxTests:
                 'fdl2_source = "u_boot"\nsml_source = "trusted_firmware"\n'
             )
         selected = discover_linux_targets(
-            root, linux_source.sources, linux_source.sources["linux"]["checksum"]
+            root, linux_source.sources, linux_source.sources["linux"]["checksum"], platform="soc"
         )[0]
         selected.config["device_data"] = {"groups": {}}
         selected.config["linux"]["root"] = {"kind": "initramfs"}
@@ -85,9 +95,15 @@ class SharedLinuxTests:
             )
         ]
         selected_files.append(write_registration_source(root))
+        boot = mock.Mock(
+            source_declarations=mock.Mock(
+                return_value=({"chipram", "u_boot", "trusted_firmware"}, [])
+            )
+        )
         with (
             workspace_root(root),
             empty_package_graph(),
+            mock.patch.object(workspace_inputs, "load_boot_producer", return_value=boot),
             mock.patch.object(workspace_inputs, "load_target", return_value=selected.config),
             mock.patch.object(workspace_inputs, "load_platform", return_value={}),
             mock.patch.object(
@@ -296,28 +312,52 @@ class SharedLinuxTests:
         assert ((source / "drivers/alpha.c").read_text()) == ("int alpha = 2;\n")
         linux_state.require_prepared_linux(source, after)
 
-    def test_two_platforms_share_source_and_another_base_uses_its_own_slot(
+    def test_platforms_using_same_archive_keep_independent_prepared_slots(
         self, linux_source: LinuxSourceContext
     ) -> None:
-        """Source identity, not platform identity, chooses the complete Linux tree."""
+        """Preparing and changing another platform leaves the selected slot reusable."""
         linux_source.platform("other")
         linux_source.target("delta", platform="other")
-        source, _ = linux_source.prepare("alpha")
+        platform = linux_source.root / "platforms/other"
+        manifest = platform / "platform.toml"
+        manifest.write_text(
+            manifest.read_text().replace("appends = []\n", "")
+            + '\n[[linux.appends]]\nsource = "platforms/other/common.fragment"\n'
+            'destination = "drivers/common.c"\n'
+        )
+        (platform / "common.fragment").write_text("int other = 1;\n")
+        source, before = linux_source.prepare("alpha")
+        snapshot = linux_source.snapshot(source)
         other, _ = linux_source.prepare("delta")
-        assert (other) == (source)
-        assert (source / "arch/other/boot/dts/fplinux-delta-identity.dtsi").is_file()
-        with linux_source.archive.open("ab") as archive:
-            archive.write(b"\0")
-        linux_source.sources["linux"]["checksum"] = common.sha256_file(linux_source.archive)
-        changed, _ = linux_source.prepare("alpha")
-        assert (changed) != (source)
-        assert (source / "drivers/alpha.c").is_file()
-        assert (linux_source.fetch.call_count) == (2)
+        assert other != source
+        assert (source / "drivers/common.c").read_text() == "int common = 1;\n"
+        assert (other / "drivers/common.c").read_text() == "int common = 1;\n\nint other = 1;\n"
+        base = linux_state.inspect_linux_base(
+            linux_source.cache, linux_source.sources["linux"]["checksum"], platform="other"
+        )
+        assert base is not None
+        assert (
+            linux_state.read_originals(base, {"drivers/common.c"})["drivers/common.c"].contents
+            == b"int common = 1;\n"
+        )
+        assert (other / "arch/other/boot/dts/fplinux-delta-identity.dtsi").is_file()
+        assert not (source / "arch/other/boot/dts/fplinux-delta-identity.dtsi").exists()
+        (linux_source.root / "targets/delta/driver.c").write_text("int delta = 2;\n")
+        linux_source.prepare("delta")
+        assert linux_source.snapshot(source) == snapshot
+        linux_state.require_prepared_linux(source, before)
+        (linux_source.root / "targets/delta/target.toml").unlink()
+        (linux_source.root / "platforms/other/platform.toml").unlink()
+        reused, after = linux_source.prepare("alpha")
+        assert reused == source
+        assert after == before
+        assert linux_source.snapshot(source) == snapshot
+        assert linux_source.fetch.call_count == 2
 
-    def test_other_platform_append_to_common_code_changes_selected_recipe(
+    def test_other_platform_append_does_not_change_selected_recipe(
         self, linux_source: LinuxSourceContext
     ) -> None:
-        """Platform appends to shared upstream code remain causal for every consumer."""
+        """An append owned by another platform is not an input to this platform."""
         linux_source.platform("other")
         linux_source.target("delta", platform="other")
         directory = linux_source.root / "platforms/other"
@@ -332,10 +372,24 @@ class SharedLinuxTests:
         source, before = linux_source.prepare("alpha")
         fragment.write_text("int other = 2;\n")
         _, after = linux_source.prepare("alpha")
-        assert ((source / "drivers/common.c").read_text()) == (
-            "int common = 1;\n\nint other = 2;\n"
-        )
-        assert (after.linux_recipe) != (before.linux_recipe)
+        assert (source / "drivers/common.c").read_text() == "int common = 1;\n"
+        assert after == before
+
+    def test_changed_source_archive_uses_a_distinct_platform_slot(
+        self, linux_source: LinuxSourceContext
+    ) -> None:
+        """A new upstream digest does not reuse the previous prepared platform tree."""
+        old, _ = linux_source.prepare("alpha")
+        with linux_source.archive.open("ab") as archive:
+            archive.write(b"\0")
+        linux_source.sources["linux"]["checksum"] = common.sha256_file(linux_source.archive)
+
+        new, _ = linux_source.prepare("alpha")
+
+        assert new != old
+        assert (old / "drivers/alpha.c").is_file()
+        assert (new / "drivers/alpha.c").is_file()
+        assert linux_source.fetch.call_count == 2
 
     def test_peer_board_fragment_change_invalidates_shared_config_recipe(
         self, linux_source: LinuxSourceContext
@@ -373,10 +427,10 @@ class SharedLinuxTests:
         assert ((source / "drivers/common.c").read_text()) == ("int common = 1;\n")
         linux_state.require_prepared_linux(source, prepared)
 
-    def test_peer_platform_new_header_contents_and_destination_are_causal(
+    def test_other_platform_header_is_not_a_selected_input(
         self, linux_source: LinuxSourceContext
     ) -> None:
-        """Shared copied headers invalidate consumers even when upstream had no such path."""
+        """Another platform's copied header cannot mutate the selected tree or recipe."""
         linux_source.platform("other")
         linux_source.target("delta", platform="other")
         directory = linux_source.root / "platforms/other"
@@ -394,15 +448,15 @@ class SharedLinuxTests:
         source, before = linux_source.prepare("alpha")
         header.write_text("#define SHARED_VALUE 2\n")
         _, changed = linux_source.prepare("alpha")
-        assert ((source / "include/shared.h").read_text()) == ("#define SHARED_VALUE 2\n")
-        assert (changed.linux_recipe) != (before.linux_recipe)
+        assert not (source / "include/shared.h").exists()
+        assert changed == before
         manifest.write_text(
             manifest.read_text().replace("include/shared.h", "include/moved-shared.h")
         )
         _, moved = linux_source.prepare("alpha")
         assert not ((source / "include/shared.h").exists())
-        assert ((source / "include/moved-shared.h").read_text()) == ("#define SHARED_VALUE 2\n")
-        assert (moved.linux_recipe) != (changed.linux_recipe)
+        assert not (source / "include/moved-shared.h").exists()
+        assert moved == changed
 
     def test_profile_root_is_written_only_to_build_output_and_keeps_mtime_on_reuse(
         self, linux_source: LinuxSourceContext

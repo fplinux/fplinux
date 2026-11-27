@@ -23,15 +23,21 @@ from fplinux_cli.alpine.selection import (
 )
 from fplinux_cli.artifacts.bundles import bundle_slot
 from fplinux_cli.artifacts.release import current_release_context
-from fplinux_cli.build import assets as assets_build
 from fplinux_cli.build import inputs as inputs_build
 from fplinux_cli.build import process as process_build
 from fplinux_cli.build import publish as publish_build
 from fplinux_cli.build import sources as sources_build
-from fplinux_cli.build.bootstrap.recipe import bootstrap_recipe_digest
-from fplinux_cli.build.bootstrap.stage import build_bootstrap
+from fplinux_cli.build.bootstrap.stage import (
+    BootRecipe,
+    BootstrapInputs,
+    build_bootstrap,
+    load_boot_producer,
+)
+from fplinux_cli.build.device_tree import DeviceTreeError
+from fplinux_cli.build.display import render_bootstrap_display, require_display_adapter
 from fplinux_cli.build.host_tools import host as host_build
 from fplinux_cli.build.kernel.compile import build_kernel
+from fplinux_cli.build.kernel.display import display_brightness_recipe, project_display
 from fplinux_cli.build.kernel.prepare import prepare_linux
 from fplinux_cli.build.runtime import runtime_host_tools, runtime_needs_nand_ecc
 from fplinux_cli.build.storage import stage as storage_build
@@ -40,7 +46,6 @@ from fplinux_cli.device_data import inputs as firmware_inputs
 from fplinux_cli.device_data.cpio import create_device_data_initramfs
 from fplinux_cli.environment.definition import environment_artifact_recipe_digest
 from fplinux_cli.manifests.identity import BUILD_TYPES
-from fplinux_cli.manifests.paths import platform_asset_lock_path
 from fplinux_cli.manifests.platforms import load_platform
 from fplinux_cli.manifests.releases import resolve_release
 from fplinux_cli.manifests.targets import load_target
@@ -69,6 +74,7 @@ def main() -> None:
     with process_build.report_stage(reporter, "configuration"):
         target_config = load_target(args.target, args.profile, build_type=args.build_type)
         platform = load_platform(target_config["platform"])
+        boot = load_boot_producer(common.ROOT, target_config["platform"])
         rootfs_packages = selected_base_packages(platform, target_config)
         applications = selected_applications(target_config)
         selected_bundle_packages = bundle_packages(platform, target_config, rootfs_packages)
@@ -90,12 +96,12 @@ def main() -> None:
                 fail("release card build requires a supported profile without device data")
         external_root = target_config["linux"]["root"]["kind"] == "external"
         card_profile = target_config["profile"] if external_root else None
-        slotted_card = card_profile == "microsd-uboot"
         rootfs_delivery = firmware_inputs.rootfs_receives_firmware(
             root_kind=target_config["linux"]["root"]["kind"],
         )
         firmware = firmware_inputs.rootfs_firmware_inputs(device_data) if rootfs_delivery else ()
         sources = common.load_toml(common.ROOT / "sources.lock.toml")
+        boot_recipe = BootRecipe(sources, args.target, target_config, platform)
         linux_base = sha256_value(
             sources_build.source_lock_entry(sources, platform["linux"]["source_lock"]).get(
                 "sha256"
@@ -127,11 +133,21 @@ def main() -> None:
             platform,
         )
 
+        platform_name = target_config["platform"]
+        display_pins = None
+        display_brightness = target_config.get("display_brightness")
+        brightness_recipe = display_brightness_recipe(args.target, target_config)
+        if brightness_recipe is not None:
+            try:
+                display_pins, display_brightness = project_display(
+                    linux_source, prepared_linux, target_config, platform
+                )
+            except DeviceTreeError as error:
+                fail(str(error))
+
     card_rootfs = None
     card_recipe = None
     card_board_rootfs = None
-    ext4_artifact = None
-    early_firmware = None
     fit_ramdisk = None
     with process_build.report_stage(reporter, "rootfs"):
         if target_config["image"]["kind"] == "ext4-root":
@@ -141,11 +157,10 @@ def main() -> None:
                 selected_bundle_packages,
                 applications=applications,
                 firmware=firmware,
-                display_brightness=target_config.get("display_brightness"),
+                display_brightness=display_brightness,
+                display_brightness_recipe=brightness_recipe,
                 root_kind="external",
                 card_profile=card_profile,
-                external_image=None if slotted_card else target_config["image"],
-                external_output=None if slotted_card else work / "rootfs-image",
             )
         else:
             rootfs, rootfs_output, rootfs_recipe, bundle_apk_outputs = build_rootfs(
@@ -154,17 +169,11 @@ def main() -> None:
                 selected_bundle_packages,
                 applications=applications,
                 firmware=firmware,
-                display_brightness=target_config.get("display_brightness"),
+                display_brightness=display_brightness,
+                display_brightness_recipe=brightness_recipe,
                 ram_base_packages=shared_ram_packages(platform, target_config),
             )
         apk_catalogue = build_apk_catalogue(rootfs, bundle_apk_outputs, work / "apks")
-        if not slotted_card:
-            ext4_artifact = storage_build.profile_ext4_artifact(
-                target_config,
-                work / "rootfs-image",
-                rootfs_output,
-                rootfs_recipe,
-            )
         if card_packages is not None:
             card_rootfs, _, card_recipe, _ = build_rootfs(
                 args.jobs, card_packages, root_kind="external", card_profile=card_profile
@@ -172,7 +181,8 @@ def main() -> None:
             card_board_rootfs, _, _, _ = build_rootfs(
                 args.jobs,
                 rootfs_packages,
-                display_brightness=target_config.get("display_brightness"),
+                display_brightness=display_brightness,
+                display_brightness_recipe=brightness_recipe,
                 root_kind="external",
                 card_profile=card_profile,
             )
@@ -180,20 +190,15 @@ def main() -> None:
             early_payload = create_device_data_initramfs(
                 {"audio-profile": device_data.get("audio-profile", ())}
             )
-            if slotted_card:
-                fit_ramdisk = work / "fit-initramfs.cpio"
-                write_card_initramfs(
-                    rootfs,
-                    fit_ramdisk,
-                    target=args.target,
-                    config=target_config,
-                    build_id=current_release_context().release_id,
-                    audio=early_payload,
-                )
-            else:
-                early_firmware = work / "early-firmware.cpio"
-                early_firmware.write_bytes(early_payload)
-                early_firmware.chmod(0o600)
+            fit_ramdisk = work / "fit-initramfs.cpio"
+            write_card_initramfs(
+                rootfs,
+                fit_ramdisk,
+                target=args.target,
+                config=target_config,
+                build_id=current_release_context().release_id,
+                audio=early_payload,
+            )
     cross = platform["linux"]["cross_compile"]
     kernel_output = (
         inputs_build.CACHE
@@ -203,12 +208,15 @@ def main() -> None:
         / "kernel"
     )
     with process_build.report_stage(reporter, "kernel"):
-        bootstrap_recipe = bootstrap_recipe_digest(
-            sources,
-            args.target,
-            target_config,
-            platform,
-        )
+        panel_data = None
+        if target_config["bootstrap"].get("lcd_config") is not None:
+            try:
+                panel_data = render_bootstrap_display(
+                    target_config["display"], platform=platform_name, pins=display_pins
+                )
+            except DeviceTreeError as error:
+                fail(str(error))
+        bootstrap_recipe = boot.bootstrap_recipe_digest(boot_recipe, panel_data)
         zimage, dtb, kbuild_receipt, device_identity = build_kernel(
             args.target,
             target_config,
@@ -222,11 +230,20 @@ def main() -> None:
             cross=cross,
             rootfs_output=rootfs_output,
             rootfs_recipe=rootfs_recipe,
-            early_firmware=fit_ramdisk if fit_ramdisk is not None else early_firmware,
+            early_firmware=fit_ramdisk,
             jobs=args.jobs,
         )
+        if display_pins is not None:
+            try:
+                display_adapter = require_display_adapter(platform_name)
+                if display_adapter.display_pins_from_dtb(dtb) != display_pins:
+                    fail("kernel DTB display pins differ from the bootstrap projection")
+                if display_adapter.display_brightness_from_dtb(dtb) != display_brightness:
+                    fail("kernel DTB display brightness differs from the rootfs projection")
+            except DeviceTreeError as error:
+                fail(str(error))
     profile_uboot = None
-    if target_config["uboot"]["kind"] != "none":
+    if target_config["uboot"]["kind"] == "full":
         with process_build.report_stage(reporter, "uboot"):
             profile_uboot = storage_build.build_profile_uboot(
                 args.target, target_config, work, args.jobs
@@ -245,40 +262,40 @@ def main() -> None:
             )
     with process_build.report_stage(reporter, "bootstrap"):
         bootstrap = build_bootstrap(
-            sources,
-            args.target,
-            target_config,
-            platform,
-            work=work,
-            zimage=zimage,
-            dtb=dtb,
-            uboot=profile_uboot,
-            kernel_output=kernel_output,
-            rootfs_output=rootfs_output,
-            early_firmware=early_firmware,
+            boot,
+            boot_recipe,
+            BootstrapInputs(
+                work=work,
+                zimage=zimage,
+                dtb=dtb,
+                uboot=profile_uboot,
+                kernel_output=kernel_output,
+                rootfs_output=rootfs_output,
+                fit_ramdisk=fit_ramdisk,
+                panel_data=panel_data,
+            ),
         )
     sd_image_artifact = None
     if target_config["image"]["kind"] != "none":
         with process_build.report_stage(reporter, "sd-image"):
-            if slotted_card:
-                from fplinux_cli.build.storage import card as card_build  # noqa: PLC0415
+            from fplinux_cli.build.storage import card as card_build  # noqa: PLC0415
 
-                if fit_artifact is None:
-                    fail("system card image requires a verified FIT")
-                ext4_artifact = card_build.build_partition(
-                    args.target,
-                    target_config["image"],
-                    rootfs,
-                    rootfs_recipe,
-                    work / "rootfs-image",
-                    fit=fit_artifact,
-                )
+            if fit_artifact is None:
+                fail("system card image requires a verified FIT")
+            ext4_artifact = card_build.build_partition(
+                args.target,
+                target_config["image"],
+                rootfs,
+                rootfs_recipe,
+                work / "rootfs-image",
+                fit=fit_artifact,
+            )
             sd_image_artifact = storage_build.build_profile_sd_image(
                 target_config,
                 work,
                 ext4_artifact,
                 cold_boot=bootstrap.cold_sd,
-                fit=fit_artifact if slotted_card else None,
+                fit=fit_artifact,
             )
     boot_files, boot_artifacts = storage_build.profile_boot_artifact_set(
         target_config,
@@ -317,25 +334,12 @@ def main() -> None:
             )
     with process_build.report_stage(reporter, "assets"):
         asset_lock_path = work / "assets.lock.toml"
-        if target_config["bootstrap"]["backend"] == "sc9820e":
-            from fplinux_cli.build.loaders import build_loaders  # noqa: PLC0415
-
-            asset_outputs = build_loaders(
-                sources,
-                args.target,
-                target_config,
-                work=work,
-                jobs=args.jobs,
-                lock_output=asset_lock_path,
-            )
-        else:
-            asset_outputs = assets_build.build_assets(
-                target_config["loader_assets"],
-                work / "assets",
-                loader_root=platform_asset_lock_path(target_config["platform"]).parent,
-                jobs=args.jobs,
-                lock_output=asset_lock_path,
-            )
+        asset_outputs = boot.build_assets(
+            boot_recipe,
+            work=work,
+            jobs=args.jobs,
+            lock_output=asset_lock_path,
+        )
     with process_build.report_stage(reporter, "host-tools"):
         required_tools = runtime_host_tools(
             platform,

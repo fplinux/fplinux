@@ -48,12 +48,12 @@ def _remove_candidates(cache: Path, entries: Sequence[InventoryEntry]) -> PruneA
     for entry in entries:
         if entry.action != "candidate":
             continue
-        destination = managed_candidate_directory(cache, entry.path)
+        destination = managed_candidate_directory(cache, entry.relative_path, entry.owner_root)
         try:
             shutil.rmtree(destination)
         except PermissionError:
             # Container build users can own private directories in abandoned work trees.
-            destination = managed_candidate_directory(cache, entry.path)
+            destination = managed_candidate_directory(cache, entry.relative_path, entry.owner_root)
             subprocess.run(
                 [
                     "unshare",
@@ -96,16 +96,14 @@ def discard_superseded_profile_logs(
         raise PruneSafetyError(f"invalid managed profile log name: {profile!r}")
     if command == "check" and target is None:
         root = cache / "logs" / "check" / "profiles" / profile
-        identity = f"logs/check/profiles/{profile}"
         label = f"check profiles/{profile}"
     elif command == "build" and isinstance(target, str) and TARGET_NAME.fullmatch(target):
         root = cache / "logs" / "build" / target / "profiles" / profile
-        identity = f"logs/build/{target}/profiles/{profile}"
         label = f"build {target}/profiles/{profile}"
     else:
         message = "invalid managed profile log group"
         raise PruneSafetyError(message)
-    return _remove_candidates(cache, log_entries(root, label=label, identity=identity)).removed
+    return _remove_candidates(cache, log_entries(cache, root, label=label)).removed
 
 
 def plan_prune(cache: Path) -> PrunePlan:

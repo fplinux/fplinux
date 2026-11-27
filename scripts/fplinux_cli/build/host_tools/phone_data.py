@@ -17,12 +17,16 @@ if TYPE_CHECKING:
 
 # The archive reader loads the pinned modules directly. The eMMC extraction
 # tests exercise this pairing independently of ext4's installer metadata.
-_SOURCES = ("python_ext4", "python_cachetools", "python_crcmod")
+PREPARATION_SOURCES = {
+    "ext4": "python_ext4",
+    "cachetools": "python_cachetools",
+    "crcmod": "python_crcmod",
+}
 
 
 def preparation_sources(root: Path) -> tuple[ResolvedSource, ...]:
     """Select only the three originals used by the saved eMMC filesystem reader."""
-    return tuple(resolve_source(root, name) for name in _SOURCES)
+    return tuple(resolve_source(root, name) for name in PREPARATION_SOURCES.values())
 
 
 def _write(destination: Path, relative: str, contents: bytes) -> Path:
@@ -52,12 +56,12 @@ def prepare_python_modules(destination: Path, *, root: Path, cache: Path) -> dic
     """Read verified originals without installing packages or compiling native extensions."""
     sources = {source.id: source for source in preparation_sources(root)}
     files = {}
-    for package, source_id in (("ext4", "python_ext4"), ("cachetools", "python_cachetools")):
-        source = sources[source_id]
+    for package in ("ext4", "cachetools"):
+        source = sources[PREPARATION_SOURCES[package]]
         files.update(
             _wheel(source.acquire(cache, offline=True), destination, package, source.version)
         )
-    source = sources["python_crcmod"]
+    source = sources[PREPARATION_SOURCES["crcmod"]]
     with tarfile.open(source.acquire(cache, offline=True)) as archive:
         prefix = f"crcmod-{source.version}/"
         selected = {

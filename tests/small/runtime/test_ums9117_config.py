@@ -157,6 +157,17 @@ class DisplaySettingsTests:
 class AdapterPreflightTests:
     """The loader result, bridge exit status and BootROM release gate the Linux transition."""
 
+    def test_linux_payload_requires_dhtb_before_session_preparation(self, tmp_path: Path) -> None:
+        """Reject an unwrapped payload and admit one with the DHTB header."""
+        image = tmp_path / "ramboot.bin"
+        image.write_bytes(b"not a wrapped image")
+
+        with pytest.raises(SystemExit, match="RAM payload does not have a DHTB header"):
+            ADAPTER.validate_linux_runtime({}, image=image)
+
+        image.write_bytes(b"DHTB payload")
+        ADAPTER.validate_linux_runtime({}, image=image)
+
     def test_invalid_preflight_never_invites_device_connection(self) -> None:
         """A controller must not power the phone for a rejected adapter contract."""
         events: list[str] = []

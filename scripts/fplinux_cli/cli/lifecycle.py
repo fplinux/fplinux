@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from fplinux_cli.cache.lock import cache_lock
 from fplinux_cli.common import ROOT
 from fplinux_cli.data_paths import data_root
-from fplinux_cli.runtime.bundle_session import selected_context_profile
+from fplinux_cli.manifests.paths import normalize_profile
 from fplinux_cli.source_paths import validate_checkout_data_root
 
 if TYPE_CHECKING:
@@ -68,11 +68,7 @@ def execute_command(
         return
 
     target = getattr(args, "target", None)
-    profile = selected_context_profile(
-        target if isinstance(target, str) else None,
-        profile=getattr(args, "profile", None),
-        boot=getattr(args, "boot", None),
-    )
+    profile = normalize_profile(getattr(args, "profile", None))
     with cache_lock(
         selected_root,
         exclusive=exclusive,

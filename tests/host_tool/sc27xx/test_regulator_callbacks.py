@@ -21,27 +21,23 @@ FIXTURES = ROOT / "tests/host_tool/sc27xx"
 
 @pytest.fixture(scope="module")
 def regulator_callbacks(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    """Apply the shared patch to its pinned upstream fixture and link each driver separately."""
+    """Apply the SC27xx core and UMS9117 driver patches, then link both variants."""
     with c_build_directory(tmp_path_factory, "sc27xx-regulators") as directory:
         regulator = directory / "drivers/regulator"
         regulator.mkdir(parents=True)
         for name in ("sc2731-regulator.c", "Kconfig", "Makefile"):
             shutil.copyfile(FIXTURES / f"{name}.fixture", regulator / name)
-        run_process(
-            [
-                "patch",
-                "--batch",
-                "--forward",
-                "--fuzz=0",
-                "-p1",
-                "-i",
-                str(ROOT / "platforms/shared/linux/patches/0006-sc27xx-regulators.patch"),
-            ],
-            cwd=directory,
-            name="apply the shared regulator patch to the pinned upstream driver",
-            timeout=15,
-            check=True,
-        )
+        for patch in (
+            "platforms/shared/linux/patches/0006-sc27xx-regulators.patch",
+            "platforms/ums9117/linux/patches/0028-sc2720-regulators.patch",
+        ):
+            run_process(
+                ["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i", str(ROOT / patch)],
+                cwd=directory,
+                name=f"apply {patch} to the pinned regulator sources",
+                timeout=15,
+                check=True,
+            )
         core = ROOT / "platforms/shared/linux/overlay/drivers/regulator"
         sc2721 = ROOT / "platforms/sc9820e/linux/overlay/drivers/regulator"
         executable = directory / "regulator-callbacks"
@@ -59,6 +55,8 @@ def regulator_callbacks(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Pa
                 str(FIXTURES / "compat"),
                 "-I",
                 str(core),
+                "-I",
+                str(ROOT / "platforms/ums9117/linux/overlay/include"),
                 str(FIXTURES / "regulator-callbacks.c"),
                 str(core / "sc27xx-regulator-core.c"),
                 str(sc2721 / "sc2721-regulator.c"),

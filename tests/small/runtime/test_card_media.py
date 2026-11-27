@@ -76,7 +76,6 @@ def card_kit(tmp_path: Path) -> Path:
         "root_size": 67_108_864,
         "boot_prefix_size": 3_145_728,
         "boot_sha256": "a" * 64,
-        "boot_file_sha256": "c" * 64,
         "root_sha256": "b" * 64,
         "fit_filename": "FPLINUX.ITB",
         "fit_ramdisk_offset": fit.index(ramdisk),

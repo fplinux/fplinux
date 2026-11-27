@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 from typing import TYPE_CHECKING
@@ -27,6 +28,7 @@ from tests.distribution_support import (
     write_release,
     write_transport,
 )
+from tests.fdt import binary_tree
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -85,6 +87,8 @@ def test_release_contains_the_complete_matrix_sources_and_dependency_transport(
         assert hashlib.sha256(runtime.read_bytes()).hexdigest() == record["sha256"]
         files, _modes = read_zip(runtime)
         assert f"  {source.name}\n".encode() in files["README.txt"]
+        assert b"run TARGET --profile microsd-uboot" in files["README.txt"]
+        assert b"run TARGET --boot" not in files["README.txt"]
         assert (
             not {"device-data.cpio", "CANDIDATE-NOTICE.txt", "DEVELOPMENT-NOTICE.txt"}
             & files.keys()
@@ -92,7 +96,8 @@ def test_release_contains_the_complete_matrix_sources_and_dependency_transport(
         catalog = json.loads(files["targets.json"])
         assert catalog["release_version"] == "1.0.0"
         assert set(catalog["targets"]) == {t for t, h in SELECTIONS if h == record["host"]}
-        target_files = catalog["targets"][record["target"]]["files"]
+        target = record["target"]
+        target_files = catalog["targets"][target]["files"]
         for name in ("build-manifest.json", "runtime-manifest.json"):
             raw = b"".join(files[part] for part in target_files[name])
             assert json.loads(raw)["release_version"] == "1.0.0"
@@ -109,11 +114,16 @@ def test_release_contains_the_complete_matrix_sources_and_dependency_transport(
             ):
                 raw = b"".join(files[part] for part in target_files[name])
                 assert raw == card_fixture[name]
-            assert target_files["image/ramboot.bin"][1] in target_files["card/fit.itb"]
-            assert (
-                target_files["card/root.ext4.xz"]
-                == (catalog["targets"]["inoi-240-modern-4g"]["files"]["card/root.ext4.xz"])
-            )
+            fit = b"".join(files[part] for part in target_files["card/fit.itb"])
+            assert fit == card_fixture["card/fit.itb"]
+            ram_kernel = target_files["image/ramboot.bin"][1]
+            shared_root = catalog["targets"]["inoi-240-modern-4g"]["files"]["card/root.ext4.xz"]
+            if target == "xiaomi-qin-1s-plus":
+                assert ram_kernel not in target_files["card/fit.itb"]
+                assert target_files["card/root.ext4.xz"] != shared_root
+            else:
+                assert ram_kernel in target_files["card/fit.itb"]
+                assert target_files["card/root.ext4.xz"] == shared_root
         assert files["licenses/host-tools/COPYING"] == b"included host tool license\n"
         assert target_files["assets.lock.toml"] == [f"assets/{record['target']}.lock.toml"]
         ramboot = b"".join(files[part] for part in target_files["image/ramboot.bin"])
@@ -122,15 +132,18 @@ def test_release_contains_the_complete_matrix_sources_and_dependency_transport(
         assert runtime.read_bytes() == (packages / record["archive"]).read_bytes()
         if record["target"] in CARD_TARGETS:
             sd = catalog["targets"][record["target"]]["microsd"]["files"]
-            cold_lock = f'target = "{record["target"]}"\n'.encode()
-            assert b"".join(files[part] for part in sd["assets.lock.toml"]) == cold_lock
-            assert b"".join(files[part] for part in target_files["assets.lock.toml"]) == (
-                cold_lock + b"warm = true\n"
-            )
-            assert (
-                b"".join(files[part] for part in sd["image/ramboot.bin"])
-                == b"USB stage0 with U-Boot"
-            )
+            board_lock = f'target = "{target}"\n'.encode()
+            if target == "xiaomi-qin-1s-plus":
+                ram_lock = board_lock
+                card_lock = board_lock + b'fdl2 = "system-card"\n'
+                card_boot = b"USB entry with FIT handoff"
+            else:
+                ram_lock = board_lock + b"warm = true\n"
+                card_lock = board_lock
+                card_boot = b"USB stage0 with U-Boot"
+            assert b"".join(files[part] for part in target_files["assets.lock.toml"]) == ram_lock
+            assert b"".join(files[part] for part in sd["assets.lock.toml"]) == card_lock
+            assert b"".join(files[part] for part in sd["image/ramboot.bin"]) == card_boot
             assert not any(name.startswith("card/") for name in sd)
         if record["target"] == "nokia-ta1618":
             other = catalog["targets"]["inoi-240-modern-4g"]["files"]["image/ramboot.bin"]
@@ -201,6 +214,56 @@ def test_package_rejects_another_card_system() -> None:
                 linux.add(target, files, modes)
         else:
             linux.add(target, files, modes)
+
+
+@pytest.mark.parametrize(
+    ("platform", "compression", "shared"),
+    [("sc9820e", "none", True), ("ums9117", "gzip", False)],
+)
+def test_package_shares_fit_kernel_by_encoding_not_platform(
+    platform: str, compression: str, *, shared: bool
+) -> None:
+    target = "nokia-ta1618"
+    files, modes = bundle_fixture(target, "linux", card=True)
+    runtime = json.loads(files["runtime-manifest.json"])
+    runtime["identity"]["platform"]["name"] = platform
+    files["runtime-manifest.json"] = json_bytes(runtime)
+    metadata = json.loads(files["boot-components.json"])
+    metadata["platform"] = platform
+    files["boot-components.json"] = json_bytes(metadata)
+    start, size = metadata["kernel"]
+    kernel = files["image/ramboot.bin"][start : start + size]
+    embedded = gzip.compress(kernel, mtime=0) if compression == "gzip" else kernel
+    properties = [("compression", compression.encode() + b"\0"), ("data", embedded)]
+    fit = binary_tree([], [("images", [], [("kernel", properties, [])])])
+    files["card/fit.itb"] = fit
+    archive = HostArchive("linux", release_context_from_fields(release_fields()))
+
+    archive.add(target, files, modes)
+
+    selected = archive.targets[target]["files"]
+    fit_parts = selected["card/fit.itb"]
+    assert b"".join(archive.files[part] for part in fit_parts) == fit
+    assert (selected["image/ramboot.bin"][1] in fit_parts) is shared
+
+
+def test_package_rejects_uncompressed_fit_with_different_ram_kernel() -> None:
+    target = "nokia-ta1618"
+    files, modes = bundle_fixture(target, "linux", card=True)
+    files["card/fit.itb"] = binary_tree(
+        [],
+        [
+            (
+                "images",
+                [],
+                [("kernel", [("compression", b"none\0"), ("data", b"other kernel")], [])],
+            )
+        ],
+    )
+    archive = HostArchive("linux", release_context_from_fields(release_fields()))
+
+    with pytest.raises(SystemExit, match="uncompressed SD FIT kernel differs"):
+        archive.add(target, files, modes)
 
 
 def test_source_distribution_parser_rejects_duplicate_runtime_selection() -> None:

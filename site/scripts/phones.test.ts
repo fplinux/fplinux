@@ -19,12 +19,12 @@ const phoneCheckout = (root: string) => {
 			'[identity]\nvendor = "Example"\nsoc = "CHIP"\naliases = ["ALIAS"]\n',
 		"site/src/data/phones.json":
 			'[{"id":"second","slug":"phones/curated-first"},{"id":"first","slug":"phones/curated-second","render":"preview","renderScale":2}]\n',
-		"targets/first/display/panel.toml": "width = 123\nheight = 456\n",
+		"platforms/example/panels/first.toml": "width = 123\nheight = 456\n",
 		"targets/first/target.toml":
-			'platform = "example"\n[identity]\nbrand = "First"\nproduct = "Phone"\nhardware_codes = ["HW-1"]\n[adapter]\nboot_instructions = "Hold the first key."\n[display]\npanel = "display/panel.toml"\n[microsd]\n',
-		"targets/second/display/panel.toml": "width = 456\nheight = 123\n",
+			'platform = "example"\n[identity]\nbrand = "First"\nproduct = "Phone"\nhardware_codes = ["HW-1"]\n[adapter]\nboot_instructions = "Hold the first key."\n[display]\npanel = "platforms/example/panels/first.toml"\n[microsd]\n',
+		"platforms/example/panels/second.toml": "width = 456\nheight = 123\n",
 		"targets/second/target.toml":
-			'platform = "example"\n[identity]\nbrand = "Second"\nproduct = "Phone"\nhardware_codes = []\n[adapter]\nboot_instructions = "Hold the second key."\n[display]\npanel = "display/panel.toml"\n',
+			'platform = "example"\n[identity]\nbrand = "Second"\nproduct = "Phone"\nhardware_codes = []\n[adapter]\nboot_instructions = "Hold the second key."\n[display]\npanel = "platforms/example/panels/second.toml"\n',
 	};
 	for (const [relative, data] of Object.entries(contents)) {
 		const filename = path.join(root, relative);
@@ -107,17 +107,25 @@ void test("SC9820E microSD availability names the RAM-loaded external-root profi
 		platform,
 		readFileSync(path.join(root, "platforms/example/platform.toml"), "utf-8")
 	);
+	const panel = path.join(root, "platforms/sc9820e/panels/first.toml");
+	mkdirSync(path.dirname(panel), { recursive: true });
+	writeFileSync(
+		panel,
+		readFileSync(
+			path.join(root, "platforms/example/panels/first.toml"),
+			"utf-8"
+		)
+	);
 	const target = path.join(root, "targets/first/target.toml");
 	writeFileSync(
 		target,
-		readFileSync(target, "utf-8").replace(
-			'platform = "example"',
-			'platform = "sc9820e"'
-		)
+		readFileSync(target, "utf-8")
+			.replace('platform = "example"', 'platform = "sc9820e"')
+			.replace("platforms/example/panels/", "platforms/sc9820e/panels/")
 	);
 	const phone = loadPhones(root).phones.find((entry) => entry.id === "first");
 	assert.ok(phone);
-	assert.deepEqual(phone.profiles, ["default", "microsd-root"]);
+	assert.deepEqual(phone.profiles, ["default", "microsd-uboot"]);
 });
 
 void test("the documentation digest changes with phone inputs and ignores driver files", async (context) => {
@@ -135,7 +143,7 @@ void test("the documentation digest changes with phone inputs and ignores driver
 		"THIRD_PARTY_NOTICES.md",
 		"targets/first/target.toml",
 		"platforms/example/platform.toml",
-		"targets/first/display/panel.toml",
+		"platforms/example/panels/first.toml",
 	]) {
 		const filename = path.join(root, relative);
 		const contents = readFileSync(filename, "utf-8");

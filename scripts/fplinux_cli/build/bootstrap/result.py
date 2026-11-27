@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from pathlib import Path, PurePosixPath
 
 
 class PayloadRegion(TypedDict):
@@ -20,10 +20,12 @@ class PayloadRegion(TypedDict):
 
 @dataclass(frozen=True)
 class ColdSdBootstrap:
-    """Read-only card loader and its resident entry to the shared U-Boot."""
+    """Platform-owned ROM reader and the relative FAT path it loads."""
 
     reader: Path
     stage0: Path
+    stage0_fat_path: PurePosixPath
+    reader_limit: int
 
 
 @dataclass(frozen=True)

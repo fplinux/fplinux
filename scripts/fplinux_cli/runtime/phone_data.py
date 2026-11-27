@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.abc
+import importlib.util
 import os
 import re
 import shlex
 import shutil
 import subprocess
+import sys
+import threading
 import time
 from contextlib import contextmanager, suppress
 from dataclasses import replace as replace_fields
@@ -22,7 +26,9 @@ from .state import private_directory
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from importlib.machinery import ModuleSpec
     from pathlib import Path
+    from types import ModuleType
 
     from fplinux_cli.device_data.inputs import FirmwareInput
     from fplinux_cli.device_data.nand_geometry import NandGeometry
@@ -30,6 +36,62 @@ if TYPE_CHECKING:
 
     from .bundle import ValidatedBundle
     from .events import RunLog
+
+
+_platform_import_lock = threading.RLock()
+
+
+class _BundlePlatformFinder(importlib.abc.MetaPathFinder):
+    """Resolve platform imports only from the admitted dependency inventory."""
+
+    def __init__(self, admitted: ValidatedBundle) -> None:
+        self.files: dict[str, tuple[Path, bool]] = {}
+        for relative in admitted.runtime["adapter_dependencies"]:
+            if not relative.startswith("platforms/") or not relative.endswith(".py"):
+                continue
+            path = admitted.root / relative
+            parts = relative.removesuffix(".py").split("/")
+            package = parts[-1] == "__init__"
+            name = ".".join(parts[:-1] if package else parts)
+            self.files[name] = (path, package)
+
+    def find_spec(
+        self, fullname: str, path: object = None, target: ModuleType | None = None
+    ) -> ModuleSpec | None:
+        del path, target
+        if fullname != "platforms" and not fullname.startswith("platforms."):
+            return None
+        selected = self.files.get(fullname)
+        if selected is None:
+            fail(f"platform module is not in the selected bundle: {fullname}")
+        source, package = selected
+        return importlib.util.spec_from_file_location(
+            fullname, source, submodule_search_locations=[str(source.parent)] if package else None
+        )
+
+
+@contextmanager
+def _bundle_platform_imports(admitted: ValidatedBundle) -> Iterator[None]:
+    """Use the selected sealed platform modules only while its parser is executing."""
+    finder = _BundlePlatformFinder(admitted)
+    with _platform_import_lock:
+        previous = {
+            name: module
+            for name, module in sys.modules.items()
+            if name == "platforms" or name.startswith("platforms.")
+        }
+        try:
+            for name in previous:
+                sys.modules.pop(name, None)
+            sys.meta_path.insert(0, finder)
+            yield
+        finally:
+            if finder in sys.meta_path:
+                sys.meta_path.remove(finder)
+            for name in tuple(sys.modules):
+                if name == "platforms" or name.startswith("platforms."):
+                    sys.modules.pop(name, None)
+            sys.modules.update(previous)
 
 
 def device_data_spec(bundle: Path, runtime: dict[str, Any]) -> DeviceDataSpec | None:
@@ -64,7 +126,7 @@ def _phone_data_tools(admitted: ValidatedBundle) -> DeviceDataTools:
 
     tool = admitted.runtime["host_tools"].get("nand_ecc")
     return DeviceDataTools(
-        host_tools=(admitted.root / tool).parent if tool is not None else None,
+        nand_ecc=admitted.root / tool if tool is not None else None,
         protect_private=private_directory,
         python_modules=admitted.root / "scripts" if admitted.runtime["emmc"] is not None else None,
     )
@@ -125,7 +187,7 @@ def prepared_content_identity(
     return content_identity(selected_capsule(selected))
 
 
-def _reader_connection(
+def _reader_connection(  # noqa: PLR0913 -- distinct boot inputs and policies stay explicit.
     admitted: ValidatedBundle,
     data: Path,
     log: RunLog,
@@ -486,7 +548,7 @@ def prepare_phone_data(  # noqa: PLR0913 -- preparation inputs and their state o
             log.message("Preparing your phone data from the saved NAND backup...")
             if progress is not None:
                 progress.stage("extracting")
-            with log.capture():
+            with log.capture(), _bundle_platform_imports(admitted):
                 prepare_from_nand(spec, backup, destination, tools, replace=destination.exists())
         else:
             log.message("Using your saved phone data.")
@@ -575,7 +637,7 @@ def _prepare_emmc_data(  # noqa: PLR0913 -- selected source and reader lifetime 
             log.message("Preparing your phone data from the saved settings...")
             if progress is not None:
                 progress.stage("extracting")
-            with log.capture():
+            with log.capture(), _bundle_platform_imports(admitted):
                 prepare_from_originals(
                     spec,
                     originals / "manifest.json",

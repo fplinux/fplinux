@@ -282,7 +282,9 @@ def _build_missing_bundle(  # noqa: PLR0913 -- the selected build inputs remain 
     try:
         with reporter.stage("build-inputs"):
             acquire_inputs(
-                captured_build_inputs(workspace, snapshot.source_declarations),
+                captured_build_inputs(
+                    workspace, dict(snapshot.recipe_inputs)["source_declarations"]
+                ),
                 cache,
                 offline=True,
                 setup_command=f"./fplinux setup {target}",
@@ -338,6 +340,7 @@ def _build_missing_bundle(  # noqa: PLR0913 -- the selected build inputs remain 
             profile,
             build_type=build_type,
             cache=cache,
+            release=snapshot.release_context,
         )
         if current is None:
             fail("build completed without publishing an exact valid current bundle")
@@ -403,6 +406,7 @@ def build(  # noqa: PLR0913 -- CLI options and caller-owned reporting remain exp
                 profile,
                 build_type=build_type,
                 cache=cache,
+                release=release_context,
             )
             cached = current is not None
             if reporter is None:

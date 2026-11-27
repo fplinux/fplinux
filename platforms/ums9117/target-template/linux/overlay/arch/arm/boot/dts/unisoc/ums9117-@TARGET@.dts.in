@@ -6,7 +6,7 @@
 #include "ums9117-sc2720.dtsi"
 #include "ums9117-musb-cold.dtsi"
 #include "fplinux-@TARGET@-identity.dtsi"
-#include "ums9117-nand-readonly.dtsi"
+#include "fplinux-@TARGET@-nand.dtsi"
 
 / {
 	memory@80200000 {

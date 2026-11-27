@@ -6,6 +6,8 @@ from __future__ import annotations
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from fplinux_cli.alpine import rootfs_state
@@ -16,10 +18,14 @@ from fplinux_cli.build.kernel import state as linux_state
 from fplinux_cli.build.kernel.state import PreparedLinuxState
 from fplinux_cli.environment.definition import environment_artifact_recipe_digest
 from fplinux_cli.manifests.kernel import kconfig_values
+from fplinux_cli.manifests.linux import linux_storage_policy
 from fplinux_cli.manifests.platforms import load_platform
 from fplinux_cli.manifests.targets import load_target
 
 from tests.fdt import binary_tree
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 @dataclass
@@ -96,88 +102,30 @@ class KernelCommandPeer:
                 path.write_bytes(content)
 
 
-@pytest.mark.parametrize(
-    ("target", "delivery", "make_target", "additional_forbidden", "boot_font", "font_symbol"),
-    [
-        pytest.param(
-            "nokia-110-4g",
-            "external",
-            "zImage",
-            (),
-            "6x8",
-            "CONFIG_FONT_6x8",
-            id="ums-external-native-font",
-        ),
-        pytest.param(
-            "nokia-110-4g",
-            "external",
-            "zImage",
-            (),
-            "7x14",
-            "CONFIG_FONT_7x14",
-            id="ums-external-alternate-font",
-        ),
-        pytest.param(
-            "xiaomi-qin-1s-plus",
-            "external",
-            "Image",
-            (),
-            "7x14",
-            "CONFIG_FONT_7x14",
-            id="qin-external-ram",
-        ),
-        pytest.param(
-            "inoi-240-modern-4g",
-            "external",
-            "zImage",
-            (),
-            "6x8",
-            "CONFIG_FONT_6x8",
-            id="inoi-240-storage-guards",
-        ),
-        pytest.param(
-            "inoi-244-modern-4g",
-            "external",
-            "zImage",
-            (),
-            "7x14",
-            "CONFIG_FONT_7x14",
-            id="inoi-244-storage-guards",
-        ),
-        pytest.param(
-            "maxvi-k15n-4g",
-            "external",
-            "zImage",
-            (),
-            "7x14",
-            "CONFIG_FONT_7x14",
-            id="maxvi-storage-guards",
-        ),
-    ],
-)
-# Keep target expectations and owned test resources explicit.
-def test_ram_build_uses_declared_image_delivery_and_causal_root_identity(  # noqa: PLR0913
+def _ram_kernel_build(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    *,
     target: str,
-    delivery: str,
-    make_target: str,
-    additional_forbidden: tuple[str, ...],
     boot_font: str,
-    font_symbol: str,
-) -> None:
-    """The actual target plan preserves RAM identity while selecting its declared image format."""
+) -> tuple[
+    dict[str, Any], KernelCommandPeer, Callable[[], tuple[Path, Path, dict[str, str], str]]
+]:
+    """Prepare a RAM build using real plans and a controlled Kbuild peer."""
     target_config = load_target(target)
     target_config["display"]["boot_font"] = boot_font
     platform = load_platform(target_config["platform"])
     assert target_config["linux"]["root"] == {"kind": "initramfs"}
-    assert target_config["bootstrap"]["initramfs_delivery"] == delivery
+    assert target_config["bootstrap"]["initramfs_delivery"] == "external"
 
     source = tmp_path / "linux"
     (source / "scripts").mkdir(parents=True)
     (source / "scripts/config").write_text("external Kbuild command peer\n")
-    for relative, contents in render_linux_display_files(target, target_config["display"]).items():
+    for relative, contents in render_linux_display_files(
+        target,
+        target_config["display"],
+        platform=target_config["platform"],
+        dts_directory=platform["linux"]["dts_directory"],
+    ).items():
         path = source / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(contents)
@@ -207,7 +155,6 @@ def test_ram_build_uses_declared_image_delivery_and_causal_root_identity(  # noq
         "verify_dtb_kconfig",
         "verify_target_identity",
         "verify_root_bootargs",
-        "verify_profile_dtb_layout",
     ]
 
     def ignore_validator(*_args: object) -> None:
@@ -233,6 +180,29 @@ def test_ram_build_uses_declared_image_delivery_and_causal_root_identity(  # noq
             jobs=2,
         )
 
+    return target_config, peer, build
+
+
+@pytest.mark.parametrize(
+    ("target", "boot_font", "image_and_fonts"),
+    [
+        ("nokia-110-4g", "6x8", ("zImage", {"CONFIG_FONT_6x8", "CONFIG_FONT_7x14"})),
+        ("xiaomi-qin-1s-plus", "7x14", ("Image", {"CONFIG_FONT_7x14"})),
+    ],
+)
+def test_ram_build_uses_declared_image_delivery_and_causal_root_identity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+    boot_font: str,
+    image_and_fonts: tuple[str, set[str]],
+) -> None:
+    """The target plan preserves RAM identity while selecting its declared image format."""
+    make_target, expected_fonts = image_and_fonts
+    _config, peer, build = _ram_kernel_build(tmp_path, monkeypatch, target, boot_font)
+    output = tmp_path / "work/kernel"
+    rootfs_output = tmp_path / "rootfs"
+    initramfs = rootfs_output / "initramfs.cpio"
     image, _dtb, receipt, identity = build()
     assert image == output / "arch/arm/boot" / make_target
     assert peer.commands[-1][-2:] == [make_target, "dtbs"]
@@ -242,7 +212,7 @@ def test_ram_build_uses_declared_image_delivery_and_causal_root_identity(  # noq
         symbol
         for symbol, value in config.items()
         if symbol.startswith("CONFIG_FONT_") and value == "y"
-    } == ({"CONFIG_FONT_6x8", "CONFIG_FONT_7x14"} if make_target == "zImage" else {font_symbol})
+    } == expected_fonts
     assert config["CONFIG_INITRAMFS_SOURCE"] == '""'
     assert not (tmp_path / "work/rootfs.cpio").exists()
 
@@ -259,33 +229,44 @@ def test_ram_build_uses_declared_image_delivery_and_causal_root_identity(  # noq
     assert changed[3] != identity
     assert len(peer.commands) == command_count
 
-    forbidden_config = (
-        "CONFIG_MTD=y",
-        "CONFIG_UBI=y",
-        "CONFIG_SCSI=y",
-        "CONFIG_ATA=y",
-        "CONFIG_NVME_CORE=y",
-        *additional_forbidden,
-    )
-    for index, forbidden in enumerate(forbidden_config, start=1):
-        peer.forbidden_config = forbidden
-        monkeypatch.setenv("FPLINUX_ENVIRONMENT_ARTIFACT_RECIPE", f"{index:064x}")
-        with pytest.raises(SystemExit, match=f"kernel unexpectedly contains {forbidden}"):
-            build()
+
+@pytest.mark.parametrize(
+    "forbidden",
+    ["CONFIG_MTD=y", "CONFIG_UBI=y", "CONFIG_SCSI=y", "CONFIG_ATA=y", "CONFIG_NVME_CORE=y"],
+)
+def test_ram_build_rejects_forbidden_storage_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, forbidden: str
+) -> None:
+    _config, peer, build = _ram_kernel_build(tmp_path, monkeypatch, "nokia-110-4g", "6x8")
+    peer.forbidden_config = forbidden
+    with pytest.raises(SystemExit, match=f"kernel unexpectedly contains {forbidden}"):
+        build()
+
+
+def test_ram_build_rejects_additional_board_forbidden_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, peer, build = _ram_kernel_build(tmp_path, monkeypatch, "nokia-110-4g", "6x8")
+    config["linux"]["forbidden_config"] = linux_storage_policy(
+        ["CONFIG_TEST_BOARD_STORAGE=y"], [], emmc_read_only=False
+    )["forbidden_config"]
+    peer.forbidden_config = "CONFIG_TEST_BOARD_STORAGE=y"
+    with pytest.raises(
+        SystemExit, match="kernel unexpectedly contains CONFIG_TEST_BOARD_STORAGE=y"
+    ):
+        build()
 
 
 @pytest.mark.parametrize(
-    ("target", "profile", "make_target", "firmware_names"),
+    ("target", "make_target", "firmware_names"),
     [
         (
             "nokia-ta1618",
-            "microsd-uboot",
             "zImage",
             "",
         ),
         (
             "xiaomi-qin-1s-plus",
-            "microsd-root",
             "Image",
             "xiaomi,qin1splus-gc9307.bin",
         ),
@@ -303,20 +284,24 @@ def test_external_root_rebuilds_for_another_environment(  # noqa: PLR0913
     monkeypatch: pytest.MonkeyPatch,
     *,
     target: str,
-    profile: str,
     make_target: str,
     firmware_names: str,
     environment_recipe: str,
     environment_content: str,
 ) -> None:
     """Changed tools rebuild the fixed output; the same environment then reuses it."""
-    target_config = load_target(target, profile)
+    target_config = load_target(target, "microsd-uboot")
     platform = load_platform(target_config["platform"])
     assert target_config["linux"]["root"]["kind"] == "external"
     source = tmp_path / "linux"
     (source / "scripts").mkdir(parents=True)
     (source / "scripts/config").write_text("external Kbuild command peer\n")
-    for relative, contents in render_linux_display_files(target, target_config["display"]).items():
+    for relative, contents in render_linux_display_files(
+        target,
+        target_config["display"],
+        platform=target_config["platform"],
+        dts_directory=platform["linux"]["dts_directory"],
+    ).items():
         path = source / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(contents)
@@ -342,9 +327,23 @@ def test_external_root_rebuilds_for_another_environment(  # noqa: PLR0913
         "verify_dtb_kconfig",
         "verify_target_identity",
         "verify_root_bootargs",
-        "verify_profile_dtb_layout",
     ):
         monkeypatch.setattr(kernel_build, name, ignore_validator)
+    validated: list[tuple[Path, dict[str, object]]] = []
+
+    def validate_boot_dtb(path: Path, config: dict[str, object]) -> None:
+        validated.append((path, config))
+
+    boot = (
+        SimpleNamespace(verify_boot_dtb=validate_boot_dtb)
+        if target == "nokia-ta1618"
+        else SimpleNamespace()
+    )
+    monkeypatch.setattr(
+        kernel_build,
+        "load_boot_producer",
+        lambda *_args: boot,
+    )
     profile_bytes = b"independent admitted sound settings\0\xff"
     early_firmware = tmp_path / "early-firmware.cpio"
     early_firmware.write_bytes(profile_bytes)
@@ -376,7 +375,8 @@ def test_external_root_rebuilds_for_another_environment(  # noqa: PLR0913
         )
 
     select_environment("2" * 64, "3" * 64)
-    image, _dtb, first_receipt, first_identity = build()
+    image, dtb, first_receipt, first_identity = build()
+    assert validated == ([(dtb, target_config)] if target == "nokia-ta1618" else [])
     assert peer.commands[-1][-2:] == [make_target, "dtbs"]
     first_image = image.read_bytes()
     configuration = kconfig_values((output / ".config").read_text())

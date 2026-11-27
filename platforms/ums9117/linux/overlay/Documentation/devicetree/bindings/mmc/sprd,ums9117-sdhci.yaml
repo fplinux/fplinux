@@ -11,9 +11,8 @@ maintainers:
 
 description: The UMS9117 controllers implement the SDHCI 4.10 register layout in
   version 4 mode. Their register interface requires 32-bit accesses. The
-  SDIO0 memory-card slot uses two fixed-voltage supplies. Removable slots
-  require GPIO card-detect interrupts owned by the EIC provider. A card kept installed
-  throughout the powered session may instead be probed at host startup.
+  SDIO0 memory-card slot uses two fixed-voltage supplies. Its card is probed
+  at host startup and must remain installed throughout the powered session.
   The SDIO1 role serves a fixed device whose power and control signals are
   owned by its parent. The clock provider selects a 13 MHz or 192 MHz
   controller input. The host does not support
@@ -31,6 +30,7 @@ allOf:
           const: 4
         max-frequency:
           const: 48750000
+        cd-gpios: false
       required:
         - pinctrl-0
         - pinctrl-names
@@ -38,11 +38,7 @@ allOf:
         - vqmmc-supply
         - no-sdio
         - disable-wp
-      oneOf:
-        - required:
-            - cd-gpios
-        - required:
-            - non-removable
+        - non-removable
     else:
       properties:
         max-frequency:
@@ -102,8 +98,7 @@ properties:
   no-mmc: true
   disable-wp: true
 
-  cd-gpios:
-    maxItems: 1
+  cd-gpios: false
 
   broken-cd: false
   non-removable: true
@@ -130,7 +125,6 @@ unevaluatedProperties: false
 examples:
   - |
     #include <dt-bindings/clock/sprd,ums9117-clk.h>
-    #include <dt-bindings/gpio/gpio.h>
     #include <dt-bindings/interrupt-controller/arm-gic.h>
     #include <dt-bindings/interrupt-controller/irq.h>
     #include <dt-bindings/reset/sprd,ums9117-reset.h>
@@ -154,6 +148,6 @@ examples:
         no-sdio;
         no-mmc;
         disable-wp;
-        cd-gpios = <&eic2 0 GPIO_ACTIVE_LOW>;
+        non-removable;
     };
 ...

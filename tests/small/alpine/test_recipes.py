@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import py_compile
 import shutil
 from pathlib import Path
@@ -233,6 +234,60 @@ class AlpineRecipesTests:
         assert (before[alpine_source.packages[0]]) != (after[alpine_source.packages[0]])
         assert (before[alpine_source.packages[1]]) == (after[alpine_source.packages[1]])
 
+    def test_aport_declared_target_source_reaches_stage_and_only_its_receipt_changes(
+        self, alpine_source: AlpineSourceContext
+    ) -> None:
+        """A package-local checkout path is staged and binds only its consumer's APK."""
+        source = alpine_source.write("targets/fixture/package-config/settings", b"first value\n")
+        digest = hashlib.sha512(source.read_bytes()).hexdigest()
+        alpine_source.aport.write_text(
+            "pkgname=fplinux-package-a\n"
+            "# fplinux-source: targets/fixture/package-config/settings\n"
+            'source="settings"\n'
+            f'sha512sums="\n{digest}  settings\n"\n'
+        )
+        before = {
+            name: alpine_recipes.alpine_package_recipe(
+                name, "1" * 64, alpine_source.signing_key, alpine_source.root
+            )
+            for name in alpine_source.packages
+        }
+        rootfs_before = alpine_source.recipe()
+        stage = alpine_source.directory / "stage"
+        alpine_aports.materialize_aport_sources("fplinux-package-a", alpine_source.root, stage)
+        assert (stage / "settings").read_bytes() == b"first value\n"
+        assert f"{digest}  settings\n" in (stage / "APKBUILD").read_text()
+
+        source.write_bytes(b"changed value\n")
+        after = {
+            name: alpine_recipes.alpine_package_recipe(
+                name, "1" * 64, alpine_source.signing_key, alpine_source.root
+            )
+            for name in alpine_source.packages
+        }
+        assert before["fplinux-package-a"] != after["fplinux-package-a"]
+        assert before["fplinux-package-b"] == after["fplinux-package-b"]
+        assert rootfs_before != alpine_source.recipe()
+        assert (stage / "settings").read_bytes() == b"first value\n"
+
+    def test_aport_declaration_rejects_checkout_escape(
+        self, alpine_source: AlpineSourceContext
+    ) -> None:
+        """A package declaration cannot copy sources outside the selected checkout."""
+        alpine_source.aport.write_text("pkgname=fplinux-package-a\n# fplinux-source: ../outside\n")
+        with pytest.raises(SystemExit, match="Alpine project source must be a normalized"):
+            alpine_selection.shared_aport_sources("fplinux-package-a", alpine_source.root)
+
+    def test_qin_package_materializes_its_unchanged_target_configuration(
+        self, tmp_path: Path
+    ) -> None:
+        """The real package stage receives the board's checked configuration bytes."""
+        stage = tmp_path / "qin-aport"
+        alpine_aports.materialize_aport_sources("fplinux-qin1splus-config", ROOT, stage)
+        target = ROOT / "targets/xiaomi-qin-1s-plus/package-config"
+        assert (stage / "drirc").read_bytes() == (target / "drirc").read_bytes()
+        assert (stage / "alsa.conf").read_bytes() == (target / "alsa.conf").read_bytes()
+
     @pytest.mark.parametrize(
         ("consumer", "source_path", "header_path", "unrelated"),
         [
@@ -315,7 +370,7 @@ class AlpineRecipesTests:
             pytest.param(
                 "fplinux-libxkbcommon",
                 "APKBUILD",
-                ("fplinux-ui", "fplinux-terminal"),
+                ("fplinux-terminal",),
                 True,
                 id="xkbcommon-aport",
             ),
@@ -340,6 +395,7 @@ class AlpineRecipesTests:
             "fplinux-libxkbcommon",
             "fplinux-present",
             "fplinux-terminal",
+            "fplinux-text-shaping",
             "fplinux-ui",
             "fplinux-lvgl",
             "fplinux-wayland",
@@ -403,6 +459,19 @@ class AlpineRecipesTests:
         assert (alpine_source.recipe(display_brightness=original)) != (
             alpine_source.recipe(display_brightness=changed)
         )
+
+    @staticmethod
+    def test_projected_brightness_recipe_matches_prune_without_projected_values(
+        alpine_source: AlpineSourceContext,
+    ) -> None:
+        """Prune can identify the build recipe without the projected runtime values."""
+        policy = {"backlight": "panel", "levels": list(range(11))}
+        source_identity = "a" * 64
+        built = alpine_source.recipe(
+            display_brightness=policy, display_brightness_recipe=source_identity
+        )
+        assert built == alpine_source.recipe(display_brightness_recipe=source_identity)
+        assert built != alpine_source.recipe(display_brightness_recipe="b" * 64)
 
     def test_package_signing_key_is_causal(self, alpine_source: AlpineSourceContext) -> None:
         """A different persistent abuild key must produce a different recipe."""

@@ -38,19 +38,10 @@ static struct named_mapping mappings[] = {
 static const struct ums9117_drm_profile profile = {
 	.name = "host-lcm",
 	.transport = UMS9117_DRM_TRANSPORT_LCM_DBI,
-	.wled_backlight_name = "host-backlight",
 };
-static const struct ums9117_drm_profile current_duty_profile = {
-	.name = "host-current-duty",
-	.transport = UMS9117_DRM_TRANSPORT_LCM_DBI,
-	.wled_backlight_name = "host-backlight",
-	.wled_duty = 0xffff,
-};
-static const struct ums9117_drm_profile white_pwm_profile = {
-	.name = "host-white-pwm",
-	.transport = UMS9117_DRM_TRANSPORT_LCM_DBI,
-	.wled_backlight_name = "host-backlight",
-	.wled_mode = UMS9117_DRM_WLED_WHITE_PWM,
+static const struct ums9117_drm_profile spi_profile = {
+	.name = "host-spi",
+	.transport = UMS9117_DRM_TRANSPORT_SPI1,
 };
 static struct platform_device device;
 static struct backlight_device backlight;
@@ -67,6 +58,9 @@ static unsigned int transport_enables;
 static unsigned int irq_requests;
 static unsigned int failed_pmic_register;
 static bool white_pwm;
+static bool current_duty;
+static bool invalid_duty;
+static bool missing_backlight_name;
 static bool backlight_test;
 
 static struct named_mapping *mapping_named(const char *name)
@@ -214,15 +208,37 @@ int of_property_read_u32_array(const struct device_node *node, const char *name,
 struct property *of_find_property(const struct device_node *node,
 				  const char *name, int *length)
 {
+	if (!strcmp(name, "sprd,wled-duty"))
+		return current_duty || invalid_duty ?
+			       (struct property *)&device :
+			       NULL;
 	assert(!strcmp(name, "sprd,wled-default-level"));
 	return NULL;
+}
+
+bool of_property_read_bool(const struct device_node *node, const char *name)
+{
+	assert(!strcmp(name, "sprd,wled-white-pwm"));
+	return white_pwm;
+}
+
+int of_property_read_string(const struct device_node *node, const char *name,
+			    const char **value)
+{
+	assert(!strcmp(name, "fplinux,backlight-name"));
+	if (missing_backlight_name)
+		return -EINVAL;
+	*value = "host-backlight";
+	return 0;
 }
 
 int of_property_read_u32(const struct device_node *node, const char *name,
 			 u32 *value)
 {
-	assert(!"unexpected scalar property");
-	return -22;
+	assert(!strcmp(name, "sprd,wled-duty") &&
+	       (current_duty || invalid_duty));
+	*value = invalid_duty ? 0x10000 : 0xffff;
+	return 0;
 }
 
 void *devm_kmalloc_array(struct device *dev, size_t count, size_t size,
@@ -236,12 +252,29 @@ void *devm_kmalloc_array(struct device *dev, size_t count, size_t size,
 int ums9117_drm_lcm_init_transport(struct ums9117_drm *udrm,
 				   struct platform_device *pdev)
 {
+	assert(udrm->profile != &spi_profile);
 	transport_initializations++;
 	return 0;
 }
 
 int ums9117_drm_lcm_enable_transport(struct ums9117_drm *udrm)
 {
+	assert(udrm->profile != &spi_profile);
+	transport_enables++;
+	return 0;
+}
+
+int ums9117_drm_spi_init_transport(struct ums9117_drm *udrm,
+				   struct platform_device *pdev)
+{
+	assert(udrm->profile == &spi_profile);
+	transport_initializations++;
+	return 0;
+}
+
+int ums9117_drm_spi_enable_transport(struct ums9117_drm *udrm)
+{
+	assert(udrm->profile == &spi_profile);
 	transport_enables++;
 	return 0;
 }
@@ -281,6 +314,13 @@ int ums9117_drm_lcm_dcs(struct ums9117_drm *udrm, u8 command, const u8 *data,
 {
 	assert(backlight_test && command == 0x28 && !data && !length);
 	return 0;
+}
+
+int ums9117_drm_spi_dcs(struct ums9117_drm *udrm, u8 command, const u8 *data,
+			size_t length)
+{
+	assert(!"unexpected SPI panel command");
+	return -EINVAL;
 }
 
 void msleep(unsigned int delay)
@@ -380,27 +420,34 @@ static void check_backlight(struct ums9117_drm *display, bool fail_duty,
 int main(int argc, char *argv[])
 {
 	struct ums9117_drm display = { .profile = &profile };
+	bool spi;
 	int expected;
 	int ret;
 
 	assert(argc == 2);
+	spi = !strcmp(argv[1], "spi");
 	white_pwm = !strncmp(argv[1], "white-pwm", 9);
+	current_duty = !strcmp(argv[1], "current-duty");
+	invalid_duty = !strcmp(argv[1], "invalid-duty");
+	missing_backlight_name = !strcmp(argv[1], "missing-backlight-name");
 	backlight_test = white_pwm || !strcmp(argv[1], "current-backlight") ||
 			 !strcmp(argv[1], "current-duty");
-	if (white_pwm)
-		display.profile = &white_pwm_profile;
-	else if (!strcmp(argv[1], "current-duty"))
-		display.profile = &current_duty_profile;
+	if (spi)
+		display.profile = &spi_profile;
 	if (backlight_test) {
 		unsigned int i;
 
 		for (i = 0; i < ARRAY_SIZE(pmic.words); i++)
 			pmic.words[i] = 0xa5a5;
 	}
-	failed_mapping =
-		strcmp(argv[1], "success") && !backlight_test ? argv[1] : NULL;
+	if (strcmp(argv[1], "lcm") && !spi && !backlight_test &&
+	    !invalid_duty && !missing_backlight_name)
+		failed_mapping = argv[1];
 	assert(!failed_mapping || mapping_named(failed_mapping));
-	expected = failed_mapping ? -12 : 0;
+	expected =
+		failed_mapping ?
+			-12 :
+			(invalid_duty || missing_backlight_name ? -EINVAL : 0);
 	ret = ums9117_drm_display_init(&display, &device);
 	if (ret != expected) {
 		fprintf(stderr, "%s: display_init returned %d, expected %d\n",
@@ -408,13 +455,14 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 	assert(invalid_mmio == 0);
-	if (failed_mapping) {
+	if (failed_mapping || invalid_duty || missing_backlight_name) {
 		assert(mmio_writes == 0);
 		assert(regmap_writes == 0);
 		assert(transport_initializations == 0);
 		assert(transport_enables == 0);
 		assert(irq_requests == 0);
-		assert(mapping_named(failed_mapping)->map_calls == 1);
+		if (failed_mapping)
+			assert(mapping_named(failed_mapping)->map_calls == 1);
 	} else {
 		assert(transport_initializations == 1);
 		assert(transport_enables == 1);
@@ -422,7 +470,7 @@ int main(int argc, char *argv[])
 		assert(mappings[1].words[0] == 0x1800);
 		assert(mappings[2].words[0] == 2);
 		assert(mappings[3].words[0] == 2);
-		assert(pin_allocation_count == 8);
+		assert(pin_allocation_count == (spi ? 4 : 8));
 		assert(display.wled_known && !display.wled_on);
 		if (backlight_test)
 			check_backlight(

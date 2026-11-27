@@ -23,7 +23,6 @@ typedef uint32_t u32;
 #define GFP_KERNEL 0
 #define ERR_PTR(error) ((void *)(intptr_t)(error))
 #define IS_ENABLED(option) option
-#define SHA256_DIGEST_SIZE 32
 #define MMC_QUIRK_LENIENT_FN0 BIT(0)
 #define SDIO_ANY_ID 0xffff
 #define SDIO_DEVICE(vendor_id, device_id) \
@@ -113,7 +112,6 @@ int device_property_read_string(struct device *, const char *, const char **);
 int request_firmware_direct(const struct firmware **, const char *,
 			    struct device *);
 void release_firmware(const struct firmware *);
-void sha256(const u8 *, size_t, u8 *);
 bool of_device_is_compatible(void *, const char *);
 int dev_err_probe(struct device *, int, const char *, ...);
 void sdio_set_drvdata(struct sdio_func *, void *);

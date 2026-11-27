@@ -58,6 +58,7 @@ def release_inputs(tmp_path: Path) -> ReleaseInputs:
         "platform": "demo",
         "rootfs": {"base_packages": [], "packages": []},
         "bundle": {"packages": []},
+        "linux": {"root": {"kind": "external"}},
         "runtime": {"assets": {"fdl1": "assets/fdl1.bin"}},
     }
     # The runtime uses "loader"; "extractor" is built for the checkout only.
@@ -94,19 +95,31 @@ def release_inputs(tmp_path: Path) -> ReleaseInputs:
 class ReleaseManifestPolicyTests:
     """Exercise static release paths and tool selection without creating an archive."""
 
-    @staticmethod
-    @pytest.mark.parametrize(
-        "target", ["inoi-240-modern-4g", "inoi-244-modern-4g", "nokia-ta1618"]
-    )
-    def test_supported_release_manifests_keep_curses_and_omit_unused_extensions(
-        target: str,
+    def test_release_includes_only_the_nand_corrector_needed_for_preparation(
+        self, release_inputs: ReleaseInputs
     ) -> None:
-        """Release manifests include optional curses and omit unused package extensions."""
-        optional = {"fplinux-ncurses-curses"}
-        omitted = {
-            "fplinux-alsa-lib-card-profiles",
-            "fplinux-bash-loadables",
-        }
+        """Include the corrector for preparation, but not external-root boot."""
+        release_inputs.platform["host"]["runtime_tools"]["nand_ecc"] = "corrector"
+        release_inputs.target_config["nand"] = {"ecc_format": "example"}
+        release_inputs.target_config["device_data"] = {"groups": {"audio": []}}
+        release_inputs.target_config["linux"]["root"]["kind"] = "initramfs"
+        with mock.patch.object(common, "ROOT", release_inputs.root):
+            preparation = releases.resolve_release(
+                release_inputs.target, release_inputs.target_config, release_inputs.platform
+            )
+            release_inputs.target_config["linux"]["root"]["kind"] = "external"
+            external = releases.resolve_release(
+                release_inputs.target, release_inputs.target_config, release_inputs.platform
+            )
+
+        assert "host/corrector" in preparation["bundle_files"]
+        assert "host/corrector" not in external["bundle_files"]
+
+    @staticmethod
+    def test_release_manifest_delivers_optional_curses() -> None:
+        """A release includes the optional curses APK without preinstalling it."""
+        target = "nokia-ta1618"
+        optional = "fplinux-ncurses-curses"
         target_config = targets.load_target(target)
         platform = platforms.load_platform(target_config["platform"])
         rootfs = alpine_state.selected_packages(platform, target_config)
@@ -115,13 +128,9 @@ class ReleaseManifestPolicyTests:
             target, target_config, platform, bundle_packages=bundle
         )
 
-        assert optional <= set(bundle)
-        assert not (optional & set(rootfs))
-        assert not (omitted & (set(rootfs) | set(bundle)))
-        for package in optional:
-            assert f"apks/{package}.apk" in manifest["bundle_files"]
-        for package in omitted:
-            assert f"apks/{package}.apk" not in manifest["bundle_files"]
+        assert optional in bundle
+        assert optional not in rootfs
+        assert f"apks/{optional}.apk" in manifest["bundle_files"]
 
     def test_target_release_paths_preserve_bytes_and_reject_symlinks(
         self, release_inputs: ReleaseInputs

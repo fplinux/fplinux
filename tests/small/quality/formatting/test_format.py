@@ -147,7 +147,7 @@ class FormatContainerBoundaryTests:
                 "checksum": hashlib.sha256(b"original archive\n").hexdigest(),
             },
         )
-        context = LinuxContext("fixture", "default", source, ())
+        context = LinuxContext("fixture", "default", "fixture", source, ())
         inventory = _inventory(tmp_path, "selected.patch")
         snapshot = workspace_snapshot(inventory)
         commands: list[list[str]] = []

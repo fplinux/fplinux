@@ -65,6 +65,7 @@ _EXECUTABLE_PRETTIER_CONFIGURATION_NAMES = frozenset(
 
 _MANIFEST_IMPLEMENTATION = frozenset(
     {
+        "scripts/fplinux_cli/device_data/nand_geometry.py",
         "scripts/fplinux_cli/manifests/__init__.py",
         "scripts/fplinux_cli/manifests/assets.py",
         "scripts/fplinux_cli/manifests/audio.py",
@@ -72,9 +73,9 @@ _MANIFEST_IMPLEMENTATION = frozenset(
         "scripts/fplinux_cli/manifests/identity.py",
         "scripts/fplinux_cli/manifests/kernel.py",
         "scripts/fplinux_cli/manifests/linux.py",
-        "scripts/fplinux_cli/manifests/loaders.py",
         "scripts/fplinux_cli/manifests/source_catalog.py",
         "scripts/fplinux_cli/manifests/paths.py",
+        "scripts/fplinux_cli/manifests/platform_code.py",
         "scripts/fplinux_cli/manifests/platforms.py",
         "scripts/fplinux_cli/manifests/profiles.py",
         "scripts/fplinux_cli/manifests/releases.py",
@@ -139,6 +140,11 @@ _KERNEL_IMPLEMENTATION = _MANIFEST_IMPLEMENTATION | frozenset(
         "scripts/fplinux_cli/build/display.py",
         "scripts/fplinux_cli/build/environment.py",
         "scripts/fplinux_cli/build/device_tree.py",
+        "scripts/fplinux_cli/build/bootstrap/__init__.py",
+        "scripts/fplinux_cli/build/bootstrap/result.py",
+        "scripts/fplinux_cli/build/bootstrap/source.py",
+        "scripts/fplinux_cli/build/bootstrap/stage.py",
+        "scripts/fplinux_cli/build/bootstrap/verify.py",
         "scripts/fplinux_cli/build/identity.py",
         "scripts/fplinux_cli/build/machine-binding.txt.in",
         "scripts/fplinux_cli/build/inputs.py",
@@ -148,6 +154,7 @@ _KERNEL_IMPLEMENTATION = _MANIFEST_IMPLEMENTATION | frozenset(
         "scripts/fplinux_cli/fdt.py",
         "scripts/fplinux_cli/build/kernel/__init__.py",
         "scripts/fplinux_cli/build/kernel/configuration.py",
+        "scripts/fplinux_cli/build/kernel/display.py",
         "scripts/fplinux_cli/build/kernel/prepare.py",
         "scripts/fplinux_cli/build/kernel/projection.py",
         "scripts/fplinux_cli/build/kernel/state.py",
@@ -191,9 +198,7 @@ def _is_prettier_configuration(path: str) -> bool:
     )
 
 
-def _source_scope_uses_file(  # noqa: PLR0911
-    scope: str, file: WorkspaceFile
-) -> bool:
+def _source_scope_uses_file(scope: str, file: WorkspaceFile) -> bool:  # noqa: RET503 -- fail exits.
     """Return whether one captured file can affect the selected source scope."""
     path = PurePath(file.path)
     name = path.name
@@ -225,6 +230,11 @@ def _source_scope_uses_file(  # noqa: PLR0911
             in {"alpine.lock.toml", "alpine/abuild.conf", "profiles/default/profile.toml"}
             or (len(parts) == 3 and parts[0] == "targets" and name == "target.toml")
             or (len(parts) == 3 and parts[0] == "platforms" and name == "platform.toml")
+            or (
+                len(parts) == 4
+                and parts[0] == "platforms"
+                and parts[2:] in {("build", "manifest.py"), ("loader", "assets.lock.toml")}
+            )
             or (len(parts) == 4 and parts[:2] == ("alpine", "aports") and name == "APKBUILD")
         )
     if scope == "c":
@@ -240,15 +250,14 @@ def _source_scope_uses_file(  # noqa: PLR0911
             or (len(parts) == 3 and parts[0] == "platforms" and name == "platform.toml")
         )
     fail(f"check scope does not support a source closure: {scope}")
-    return False
 
 
-def _display_manifest_sources(display: object, *, base: PurePath) -> set[str]:
+def _display_manifest_sources(display: object) -> set[str]:
     """Return the panel profile explicitly named by one target manifest."""
     if not isinstance(display, dict):
         return set()
     panel = display.get("panel")
-    return {(base / panel).as_posix()} if isinstance(panel, str) else set()
+    return {panel} if isinstance(panel, str) else set()
 
 
 def _c_scope_paths(snapshot: WorkspaceSnapshot) -> set[str]:
@@ -270,7 +279,7 @@ def _c_scope_paths(snapshot: WorkspaceSnapshot) -> set[str]:
             manifest = tomllib.loads(file.contents.decode("utf-8"))
         except UnicodeDecodeError, tomllib.TOMLDecodeError:
             continue
-        selected.update(_display_manifest_sources(manifest.get("display"), base=path.parent))
+        selected.update(_display_manifest_sources(manifest.get("display")))
 
     pending = list(selected)
     while pending:
@@ -355,9 +364,7 @@ def _kernel_scope_paths(
             target_data = tomllib.loads(target_manifest.contents.decode("utf-8"))
         except UnicodeDecodeError, tomllib.TOMLDecodeError:
             continue
-        selected.update(
-            _display_manifest_sources(target_data.get("display"), base=target_path.parent)
-        )
+        selected.update(_display_manifest_sources(target_data.get("display")))
         selected.update(
             _linux_manifest_sources(
                 target_data.get("linux"), base=target_path.parent, captured=captured
@@ -367,6 +374,13 @@ def _kernel_scope_paths(
         if not isinstance(platform, str):
             continue
         platform_path = PurePath("platforms") / platform / "platform.toml"
+        platform_build = ("platforms", platform, "build")
+        selected.update(
+            file.path
+            for file in snapshot.files
+            if PurePath(file.path).parts[:3] == platform_build
+            and PurePath(file.path).suffix == ".py"
+        )
         platform_manifest = by_path.get(platform_path.as_posix())
         if platform_manifest is None:
             continue
@@ -388,16 +402,45 @@ def _alpine_scope_entries(snapshot: WorkspaceSnapshot) -> list[tuple[str, bytes,
     """Include materialized local sources and only the originals read by native lint."""
     by_path = {file.path: file for file in snapshot.files}
     selected = {file.path for file in snapshot.files if _source_scope_uses_file("alpine", file)}
+    for file in snapshot.files:
+        path = PurePath(file.path)
+        if len(path.parts) != 3 or (path.parts[0], path.name) != ("targets", "target.toml"):
+            continue
+        try:
+            manifest = tomllib.loads(file.contents.decode("utf-8"))
+        except UnicodeDecodeError, tomllib.TOMLDecodeError:
+            continue
+        selected.update(_display_manifest_sources(manifest.get("display")))
     source_ids: set[str] = set()
     for file in snapshot.files:
         path = PurePosixPath(file.path)
+        if (
+            len(path.parts) == 4
+            and path.parts[0] == "platforms"
+            and path.parts[2:]
+            == (
+                "loader",
+                "assets.lock.toml",
+            )
+        ):
+            try:
+                assets = tomllib.loads(file.contents.decode("utf-8"))
+            except UnicodeDecodeError, tomllib.TOMLDecodeError:
+                continue
+            source_ids.update(
+                source
+                for record in assets.values()
+                if isinstance(record, dict) and isinstance((source := record.get("source")), str)
+            )
         if path.parts[:2] != ("alpine", "aports"):
             continue
         selected.add(file.path)
         if path.name == "APKBUILD":
-            source_ids.update(aport_source_ids(file.contents.decode()))
+            template = file.contents.decode()
+            source_ids.update(aport_source_ids(template))
             selected.update(
-                source.as_posix() for source in shared_aport_sources(path.parent.name, Path())
+                source.as_posix()
+                for source in shared_aport_sources(path.parent.name, Path(), template=template)
             )
     if "alpine/aports/fplinux-ui/APKBUILD" in by_path:
         selected.add("package-lock.json")
@@ -411,7 +454,7 @@ def _alpine_scope_entries(snapshot: WorkspaceSnapshot) -> list[tuple[str, bytes,
         sources = tomllib.loads(source_file.contents.decode())
         records = {name: sources[name] for name in sorted(source_ids)}
         entries.append(
-            ("sources.lock.toml#aports", canonical_json_bytes(records), source_file.mode)
+            ("sources.lock.toml#selected-sources", canonical_json_bytes(records), source_file.mode)
         )
     return entries
 

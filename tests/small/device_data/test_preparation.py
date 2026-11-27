@@ -3,20 +3,18 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import struct
 
 import pytest
 from fplinux_cli.common import ROOT
 from fplinux_cli.device_data import (
-    fitted as fitted_device_data,
-)
-from fplinux_cli.device_data import (
     formats as device_data,
 )
 from fplinux_cli.manifests.targets import load_target
 
+from platforms.ums9117.host.device_data import fitted as fitted_device_data
+from platforms.ums9117.host.device_data.marlin2 import radio_image
 from tests.small.device_data.audio_expected import (
     FITTED_HEADFREE_SECTION,
     FITTED_INOI_PROCESSING_SECTION,
@@ -189,19 +187,18 @@ class PartitionPreparationTests:
         assert result.groups["bluetooth"].prepared[f"{prefix}-cm4.bin"] == expected_cm4
 
     @pytest.mark.parametrize(
-        ("image_matches", "conflicting_record", "error"),
+        ("image_byte", "conflicting_record", "error"),
         [
-            pytest.param(True, None, None, id="supported"),
-            pytest.param(False, None, "does not match supported itel firmware", id="other-image"),
-            pytest.param(True, 401, "RunningNV and fixed NV401 disagree", id="bluetooth-conflict"),
-            pytest.param(True, 416, "RunningNV and fixed NV416 disagree", id="wifi-conflict"),
+            pytest.param(b"A", None, None, id="first-handset-image"),
+            pytest.param(b"B", None, None, id="second-handset-image"),
+            pytest.param(b"A", 401, "RunningNV and fixed NV401 disagree", id="bluetooth-conflict"),
+            pytest.param(b"A", 416, "RunningNV and fixed NV416 disagree", id="wifi-conflict"),
         ],
     )
     def test_itel_prepares_external_radio_from_the_same_nand(
         self,
-        monkeypatch: pytest.MonkeyPatch,
         *,
-        image_matches: bool,
+        image_byte: bytes,
         conflicting_record: int | None,
         error: str | None,
     ) -> None:
@@ -215,11 +212,8 @@ class PartitionPreparationTests:
         assert spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        image = b"itel radio image" * 37056
-        assert len(image) == 592896
-        monkeypatch.setattr(module, "_WCN_IMAGE_SHA256", hashlib.sha256(image).hexdigest())
-        stored_image = image if image_matches else b"?" + image[1:]
-        nand = itel_external_radio_nand(stored_image, conflicting_record=conflicting_record)
+        image = image_byte * 592896
+        nand = itel_external_radio_nand(image, conflicting_record=conflicting_record)
         audio = device_data.AudioProfileContext(
             machine_compatible=b"itel,neo-r60",
             speaker_vibration=False,
@@ -250,6 +244,54 @@ class PartitionPreparationTests:
             + b"T" * 134
             + b"\0" * 4,
         }
+        assert prepared["wcn-firmware"].originals["itel-neo-r60-plus-wcn.bin"] == image
+
+    @pytest.mark.parametrize("image_byte", [b"A", b"B"])
+    def test_bq_extracts_each_handsets_radio_image(
+        self, monkeypatch: pytest.MonkeyPatch, image_byte: bytes
+    ) -> None:
+        """Both original and prepared BQ images retain the selected NAND bytes."""
+        path = ROOT / "targets/bq-2830l-tank-connect-max/device-data/bq2830l_device_data.py"
+        spec = importlib.util.spec_from_file_location("test_bq_preparation", path)
+        assert spec is not None
+        assert spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        image = image_byte * 592896
+        nand = itel_external_radio_nand(image)
+        raw = bytearray(nand.raw)
+        obsolete_address = 2 * 64 * 2176 + 4 * 2176 + 768
+        raw[obsolete_address : obsolete_address + 32] = b"\xff" * 32
+        nand = device_data.PhysicalNand(bytes(raw), 2176)
+        partitions = {
+            0x10000001: (0, 131072),
+            0x1000000F: (131072, 131072),
+            0x10000003: (262144, 131072),
+            0x10000014: (393216, 655360),
+        }
+        monkeypatch.setattr(module, "redundant_vbm_partitions", lambda *_args: partitions)
+        audio = device_data.AudioProfileContext(
+            machine_compatible=b"bq,2830l",
+            speaker_vibration=False,
+            speaker_from_headphones=False,
+            headfree_headphones_only=False,
+        )
+
+        radio = module.prepare_device_data(nand, audio=audio).groups["wcn-firmware"]
+
+        assert radio.originals["bq-2830l-tank-connect-max-wcn.bin"] == image
+        assert radio.prepared["bq-2830l-tank-connect-max-wcn.bin"] == image
+        assert radio.prepared["bq-2830l-tank-connect-max-wcn-mac.bin"] == bytes.fromhex(
+            "021122334455"
+        )
+
+    def test_radio_image_rejects_truncated_extent_and_backup(self) -> None:
+        """A too-small partition or unavailable backing bytes cannot yield an image."""
+        nand = device_data.PhysicalNand(b"\xff" * (2176 * 64), 2176)
+        with pytest.raises(ValueError, match="external radio partition is too small"):
+            radio_image(nand, (0, 592895))
+        with pytest.raises(ValueError, match="outside the physical NAND backup"):
+            radio_image(nand, (0, 592896))
 
     def test_shared_fitted_extraction_includes_fm_and_rejects_conflicting_copies(self) -> None:
         """Every fitted target needs the same admitted FM group from matching NV419 copies."""

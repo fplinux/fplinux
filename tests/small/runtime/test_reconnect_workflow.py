@@ -17,6 +17,7 @@ from fplinux_cli.runtime import boot, live, workflow
 from fplinux_cli.runtime.bundle import ValidatedBundle
 from fplinux_cli.runtime.connection import ConnectionLostError, SessionResumedError
 from fplinux_cli.runtime.events import RunLog
+from fplinux_cli.runtime.operations import RunRequest
 from fplinux_cli.runtime.ssh import session as ssh_session
 from fplinux_cli.runtime.ssh import transport as ssh_transport
 
@@ -109,7 +110,7 @@ def test_lost_shell_reauthenticates_original_session_and_reopens_without_rebooti
     monkeypatch.setattr(ssh_transport, "run_shell", shell)
     monkeypatch.setattr(ssh_transport, "reacquire_bound_session", reacquire)
 
-    result = workflow.run_phone(tmp_path, data, tmp_path / "logs")
+    result = workflow.run_phone(RunRequest(), tmp_path, data, tmp_path / "logs")
 
     assert result == 0
     assert shells == [("ab" * 32, str(key), "usb0"), ("ab" * 32, str(key), "usb7")]
@@ -215,7 +216,7 @@ def test_terminal_reconnect_failure_preserves_saved_keys_without_rebooting(  # n
     monkeypatch.setattr(ssh_transport, "reacquire_bound_session", reacquire)
     monkeypatch.setattr(ssh_transport, "run_shell", shell)
 
-    result = workflow.run_phone(tmp_path, data, tmp_path / "logs")
+    result = workflow.run_phone(RunRequest(), tmp_path, data, tmp_path / "logs")
 
     assert result == expected_status
     assert authentications == [saved_session["session_id"], saved_session["session_id"]]
@@ -416,6 +417,9 @@ def test_normal_boot_discards_unloaded_candidate_before_reauthenticating_returni
         return not cancelled()
 
     class WaitingAdapter:
+        def validate_linux_runtime(self, _runtime: dict[str, Any], *, image: Path) -> None:
+            assert image.read_bytes() == b"synthetic RAM image\n"
+
         def run(
             self,
             _bundle: Path,

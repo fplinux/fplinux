@@ -56,12 +56,17 @@ def _dts_string(value: str) -> str:
 
 
 def _its_source(target: str, display_name: str, spec: dict[str, Any]) -> bytes:
+    compression = spec["kernel_compression"]
+    if compression not in {"none", "gzip"}:
+        raise FitImageError("FIT kernel compression must be none or gzip")
     template = Path(__file__).with_name("linux.its.in").read_text(encoding="utf-8")
     return substitute_template(
         template,
         {
             "DISPLAY_NAME": _dts_string(display_name),
             "TARGET": target,
+            "KERNEL_DESCRIPTION": "Linux Image" if compression == "gzip" else "Linux zImage",
+            "KERNEL_COMPRESSION": compression,
             "KERNEL_LOAD": f"{spec['kernel_load']:08x}",
             "KERNEL_ENTRY": f"{spec['kernel_entry']:08x}",
             "FDT_LOAD": f"{spec['fdt_load']:08x}",
@@ -214,7 +219,7 @@ def _verify_fit(fit: Path, plan: FitPlan, zimage: Path, dtb: Path, ramdisk: Path
     _string(kernel, "type", "kernel")
     _string(kernel, "arch", "arm")
     _string(kernel, "os", "linux")
-    _string(kernel, "compression", "none")
+    _string(kernel, "compression", plan.spec["kernel_compression"])
     if _cell(kernel.get("load", b""), "kernel load") != plan.spec["kernel_load"]:
         raise FitImageError("FIT kernel load address differs from its recipe")
     if _cell(kernel.get("entry", b""), "kernel entry") != plan.spec["kernel_entry"]:
@@ -289,7 +294,7 @@ def build(  # noqa: PLR0913 -- tool and artifact paths remain explicit.
     if cache_hit(output, plan):
         return output / str(plan.spec["filename"])
     output.parent.mkdir(parents=True, exist_ok=True)
-    payloads = ((zimage, "zImage"), (dtb, "linux.dtb"), (ramdisk, "initramfs.cpio"))
+    payloads = ((zimage, "kernel.bin"), (dtb, "linux.dtb"), (ramdisk, "initramfs.cpio"))
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".fit-image.") as name:
         temporary = Path(name)
         for source, filename in payloads:

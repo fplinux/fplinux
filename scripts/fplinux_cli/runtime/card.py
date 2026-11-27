@@ -30,7 +30,7 @@ from fplinux_cli.common import fail, sha256_file
 from .bundle import require_file
 from .card_access import CARD_CID, prepare_card_access
 from .card_media import prepare_card_media, prepare_card_update_media, write_card_archive
-from .operations import card_selection_error
+from .operations import CardRequest, card_selection_error
 from .phone_data import preparation_progress
 from .state import private_directory
 from .workflow import run_phone
@@ -152,7 +152,6 @@ def _writer_arguments(layout: CardLayout) -> tuple[str, ...]:
         str(layout.root_size // _MIB),
         str(layout.boot_prefix_size // _MIB),
         layout.boot_sha256,
-        layout.boot_file_sha256,
         layout.root_sha256,
         layout.target,
         layout.release_id,
@@ -362,57 +361,49 @@ def _change_card(  # noqa: PLR0913 -- selected assets, consent and transport sta
         )
 
 
-def run_card(  # noqa: PLR0913 -- input selection, session and consent are independent.
+def run_card(  # noqa: PLR0913 -- selected assets and card confirmation are independent.
+    request: CardRequest,
     bundle: Path,
     data: Path,
     logs: Path,
     *,
     card_bundle: Path | None = None,
-    action: CardAction = "install",
-    erase_card: str | None = None,
-    card_cid: str | None = None,
-    build_id: str | None = None,
     confirm: Callable[[SdCard], bool] | None = None,
-    phone_data: Path | None = None,
-    from_dump: Path | None = None,
-    events: Path | None = None,
-    loader_trace: bool = False,
-    warm_restart: bool = False,
 ) -> int:
     """Start or reuse one RAM reader for card discovery, preparation and writing."""
     error = card_selection_error(
-        action,
-        erase_card,
-        card_cid,
-        build_id,
+        request.action,
+        request.erase_card,
+        request.card_cid,
+        request.build_id,
         may_confirm=confirm is not None,
-        warm_restart=warm_restart,
+        warm_restart=request.warm_restart,
     )
     if error is not None:
         fail(error)
-    if action == "inspect":
+    if request.action == "inspect":
         return run_phone(
+            request,
             bundle,
             data,
             logs,
-            phone_data=phone_data,
-            from_dump=from_dump,
-            events=events,
-            loader_trace=loader_trace,
-            inspect_card=partial(_inspect_card, cid=card_cid) if warm_restart else _inspect_card,
-            restart_card_cid=card_cid if warm_restart else None,
+            inspect_card=(
+                partial(_inspect_card, cid=request.card_cid)
+                if request.warm_restart
+                else _inspect_card
+            ),
         )
     assets = bundle if card_bundle is None else card_bundle
     try:
         layout = load_verified_card_kit(bundle, assets)
     except (OSError, ValueError, CardKitError) as error:
         fail(str(error))
-    if action == "install":
+    if request.action == "install":
         write = partial(
             _install_card,
             bundle=assets,
             layout=layout,
-            erase_card=erase_card,
+            erase_card=request.erase_card,
             confirm=confirm,
         )
     else:
@@ -420,19 +411,15 @@ def run_card(  # noqa: PLR0913 -- input selection, session and consent are indep
             _change_card,
             bundle=assets,
             layout=layout,
-            action=action,
-            cid=card_cid,
+            action=request.action,
+            cid=request.card_cid,
             confirm=confirm,
-            build_id=build_id,
+            build_id=request.build_id,
         )
     return run_phone(
+        request,
         bundle,
         data,
         logs,
-        phone_data=phone_data,
-        from_dump=from_dump,
-        events=events,
-        loader_trace=loader_trace,
         install_card=write,
-        restart_card_cid=card_cid if warm_restart else None,
     )

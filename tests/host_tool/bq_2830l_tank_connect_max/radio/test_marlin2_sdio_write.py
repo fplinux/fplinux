@@ -17,8 +17,6 @@ if TYPE_CHECKING:
 
 KERNEL = ROOT / "platforms/ums9117/linux/overlay/drivers/mmc/host/marlin2"
 FIXTURES = ROOT / "tests/host_tool/bq_2830l_tank_connect_max/radio"
-BQ = ROOT / "targets/bq-2830l-tank-connect-max/linux/overlay/drivers/mmc/host/marlin2"
-ITEL = ROOT / "targets/itel-neo-r60-plus/linux/overlay/drivers/mmc/host/marlin2"
 
 
 @pytest.fixture(scope="module")
@@ -40,12 +38,8 @@ def sdio_executable(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 "-fdata-sections",
                 f"-I{FIXTURES / 'marlin2-sdio-write-compat'}",
                 f"-I{KERNEL}",
-                f"-I{BQ}",
-                f"-I{ITEL}",
                 str(FIXTURES / "marlin2-sdio-write.c"),
                 str(KERNEL / "marlin2-sdio.c"),
-                str(BQ / "bq2830l-marlin2.c"),
-                str(ITEL / "itel-neo-r60-marlin2.c"),
                 "-Wl,--gc-sections",
             ],
             name="compile Marlin2 SDIO write owner host checks",
@@ -80,7 +74,7 @@ def test_sdio_probe_and_remove_restore_state_and_preserve_first_error(
     assert result.stdout == "Marlin2 SDIO cleanup host cases passed\n"
 
 
-def test_itel_sdio_boot_checks_board_image_and_keeps_function_until_remove(
+def test_itel_sdio_boot_transfers_images_checks_readback_and_keeps_function_until_remove(
     sdio_executable: Path,
 ) -> None:
     result = run_process(

@@ -171,11 +171,12 @@ def _read_boot_id(
         command = f"{restart_from.command} --check && {command}"
     result = transport.run_remote(session, command, capture_output=True, shared=True, timeout=10)
     boot_id = result.stdout.strip()
-    if result.returncode or BOOT_ID.fullmatch(boot_id) is None:
+    matched_boot_id = None if result.returncode else BOOT_ID.fullmatch(boot_id)
+    if matched_boot_id is None:
         detail = result.stderr.strip() or "the phone did not report a valid boot ID"
         subject = restart_from.description if restart_from is not None else "RAM session"
         fail(f"Cannot verify the {subject}: {detail}")
-    return boot_id
+    return matched_boot_id.group()
 
 
 def request_bootrom_restart(
@@ -251,8 +252,8 @@ def _run_new_bundle(  # noqa: PLR0913 -- the waiting observer preserves the admi
     usb_port: Path | str | None = None
     previous_boot_id = None
     if restart_from is not None:
-        transport, session = restart_from.connection
-        usb_port = transport.require_usb_port(session)
+        transport, restart_session = restart_from.connection
+        usb_port = transport.require_usb_port(restart_session)
         previous_boot_id = _read_boot_id(restart_from.connection, restart_from=restart_from)
         on_wait = partial(request_bootrom_restart, restart_from, usb_port, previous_boot_id, emit)
     if os.name == "nt":
@@ -279,11 +280,8 @@ def _run_new_bundle(  # noqa: PLR0913 -- the waiting observer preserves the admi
             **windows_options,
         )
     image = bundle / runtime["image"]
-    with image.open("rb") as stream:
-        header = stream.read(4)
-    if runtime["identity"]["platform"]["name"] == "ums9117" and header != b"DHTB":
-        fail("RAM payload does not have a DHTB header")
     adapter = load_adapter(bundle / adapter_path(runtime))
+    adapter.validate_linux_runtime(runtime, image=image)
     if usb_port is not None and not isinstance(usb_port, Path):
         fail("Cannot identify the Linux USB port of the running phone")
     session = None

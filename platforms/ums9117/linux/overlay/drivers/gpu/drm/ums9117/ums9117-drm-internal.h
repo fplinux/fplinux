@@ -5,7 +5,6 @@
 #include <linux/backlight.h>
 #include <linux/completion.h>
 #include <linux/io.h>
-#include <linux/kconfig.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
@@ -56,6 +55,7 @@ struct ums9117_drm {
 	struct drm_connector connector;
 	struct drm_display_mode mode;
 	struct backlight_device *backlight;
+	const char *backlight_name;
 	const struct ums9117_drm_profile *profile;
 	void __iomem *lcdc;
 	void __iomem *lcm;
@@ -78,6 +78,8 @@ struct ums9117_drm {
 	spinlock_t lock;
 	struct ums9117_drm_stats stats;
 	u32 wled_levels[UMS9117_DRM_WLED_CHANNEL_COUNT];
+	enum ums9117_drm_wled_mode wled_mode;
+	u32 wled_duty;
 	u32 backlight_max_brightness;
 	u32 backlight_effective;
 	u32 backlight_applied;
@@ -102,19 +104,14 @@ struct ums9117_drm {
 	bool wled_on;
 };
 
-/* Probe rejects unavailable profile transports before these are used. */
 static inline bool ums9117_drm_uses_spi(const struct ums9117_drm *udrm)
 {
-	return IS_ENABLED(CONFIG_DRM_UMS9117_SPI) &&
-	       (!IS_ENABLED(CONFIG_DRM_UMS9117_LCM) ||
-		udrm->profile->transport == UMS9117_DRM_TRANSPORT_SPI1);
+	return udrm->profile->transport == UMS9117_DRM_TRANSPORT_SPI1;
 }
 
 static inline bool ums9117_drm_uses_lcm(const struct ums9117_drm *udrm)
 {
-	return IS_ENABLED(CONFIG_DRM_UMS9117_LCM) &&
-	       (!IS_ENABLED(CONFIG_DRM_UMS9117_SPI) ||
-		udrm->profile->transport == UMS9117_DRM_TRANSPORT_LCM_DBI);
+	return udrm->profile->transport == UMS9117_DRM_TRANSPORT_LCM_DBI;
 }
 
 /* Nonempty, clipped damage on an even-width native RGB565 framebuffer. */

@@ -7,6 +7,9 @@ menuconfig ARCH_UMS9117
 	select ARM_GIC
 	select ARCH_HAS_RESET_CONTROLLER
 	select CLKSRC_MMIO
+	select GPIOLIB
+	select GPIO_PMIC_EIC_SPRD
+	select MFD_SYSCON
 	select SPRD_TIMER
 	help
 	  Minimal Device Tree support for RAM-booted UMS9117 systems:

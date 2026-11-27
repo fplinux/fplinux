@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from fplinux_cli.common import fail
 from fplinux_cli.data_paths import data_root
 
-from .bundle import MICROSD_BOOT_MODE, MICROSD_BOOT_PROFILE
+from .bundle import MICROSD_BOOT_PROFILE
 from .data_paths import archive_runtime_root
 from .operations import (
     BundlePaths,
@@ -82,19 +82,13 @@ def add_session_commands(
                 metavar="TARGET",
                 help="select the phone model by its exact target ID (%(choices)s)",
             )
-            boot = command.add_mutually_exclusive_group()
-            boot.add_argument(
-                "--boot",
-                choices=(MICROSD_BOOT_MODE,),
-                help="select the system already installed on the phone's microSD",
+            command.add_argument(
+                "--profile",
+                type=profile_type if profile_type is not None else str,
+                choices=None if profile_type is not None else ("default", MICROSD_BOOT_PROFILE),
+                metavar="NAME",
+                help="select this build profile (default: default; microSD: microsd-uboot)",
             )
-            if profile_type is not None:
-                boot.add_argument(
-                    "--profile",
-                    type=profile_type,
-                    metavar="NAME",
-                    help="select this build profile",
-                )
             if command is not run:
                 command.add_argument(
                     "--card", metavar="CID", help="connect to this enrolled system microSD card"
@@ -150,11 +144,11 @@ def transfer_request(upload: list[str] | None, pull: list[str] | None) -> FileTr
 def session_request(options: argparse.Namespace) -> RunRequest | LiveRequest:
     """Read the common part of the parsed namespace, excluding checkout-only options."""
     target = getattr(options, "target", None)
-    boot = getattr(options, "boot", None)
+    profile = getattr(options, "profile", None)
     if options.command == "run":
         return RunRequest(
             target=target,
-            boot=boot,
+            profile=profile,
             phone_data=options.phone_data,
             from_dump=options.from_dump,
             events=options.events,
@@ -163,7 +157,7 @@ def session_request(options: argparse.Namespace) -> RunRequest | LiveRequest:
         )
     return LiveRequest(
         target=target,
-        boot=boot,
+        profile=profile,
         card_cid=getattr(options, "card", None),
         phone_data=options.phone_data,
         verify_only=options.command == "verify",
@@ -181,22 +175,9 @@ def validate_session_request(
     parser: argparse.ArgumentParser, options: argparse.Namespace, request: RunRequest | LiveRequest
 ) -> None:
     profile = getattr(options, "profile", None)
-    error = session_selection_error(request, system_card_profile=profile == MICROSD_BOOT_PROFILE)
+    error = session_selection_error(request)
     if error is not None:
         parser.error(error)
-    if (
-        isinstance(request, RunRequest)
-        and request.warm_restart
-        and profile not in {None, "default"}
-    ):
-        parser.error("--warm-restart requires the default RAM profile")
-    if (
-        isinstance(request, LiveRequest)
-        and request.card_cid is not None
-        and profile is not None
-        and profile != MICROSD_BOOT_PROFILE
-    ):
-        parser.error("--card selects the microsd-uboot profile")
     if (
         isinstance(request, LiveRequest)
         and request.allow_other_build
