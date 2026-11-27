@@ -33,7 +33,7 @@ def power_test(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 "-Wall",
                 "-Wextra",
                 "-Werror",
-                '-DFPLINUX_BLUETOOTH_LAZY_DEVICE="radio"',
+                '-DFPLINUX_BLUETOOTH_DEVICES_DIR="platform-devices"',
                 '-DFPLINUX_BLUETOOTH_POWER_EXECUTABLE="./fake-bluetooth"',
                 '-DFPLINUX_RADIO_SERVICE_EXECUTABLE="./fake-radio-service"',
                 f"-I{SESSION}",
@@ -43,6 +43,7 @@ def power_test(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 str(HERE / "session-bluetooth-power-test.c"),
                 str(BLUEZ_FAKE),
                 str(SESSION / "session-bluetooth-power.c"),
+                str(ROOT / "lib/fplinux-shared/fplinux-bluetooth-start.c"),
                 str(ROOT / "lib/fplinux-shared/fplinux-bluez-adapter.c"),
                 *libraries,
             ],
@@ -65,7 +66,7 @@ def run_power_test(scenario: str, power_test: Path, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("scenario", "fitted"),
+    ("scenario", "on_demand"),
     [
         ("lazy-lifecycle", True),
         ("late-adapter", True),
@@ -74,10 +75,10 @@ def run_power_test(scenario: str, power_test: Path, tmp_path: Path) -> None:
     ],
 )
 def test_bluetooth_power_tracks_async_adapter_and_helper(
-    scenario: str, fitted: bool, power_test: Path, tmp_path: Path
+    scenario: str, power_test: Path, tmp_path: Path, *, on_demand: bool
 ) -> None:
-    if fitted:
-        node = tmp_path / "radio/of_node"
+    if on_demand:
+        node = tmp_path / "platform-devices/wcn-controller/of_node"
         node.mkdir(parents=True)
         (node / "bluetooth-config-name").touch()
         (node / "fplinux,bluetooth-start").touch()

@@ -10,11 +10,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "fplinux-bluetooth-start.h"
 #include "fplinux-bluez-adapter.h"
 
-#ifndef FPLINUX_BLUETOOTH_LAZY_DEVICE
-#define FPLINUX_BLUETOOTH_LAZY_DEVICE "/sys/bus/platform/devices/radio"
-#endif
 #ifndef FPLINUX_BLUETOOTH_POWER_EXECUTABLE
 #define FPLINUX_BLUETOOTH_POWER_EXECUTABLE "/usr/bin/fplinux-bluetooth"
 #endif
@@ -56,7 +54,7 @@ enum helper_result {
 
 struct fplinux_session_bluetooth_power {
 	struct fplinux_bluez_adapter *adapter;
-	bool fitted;
+	bool on_demand;
 	bool requested;
 	bool helper_started;
 	bool radio_confirmed_off;
@@ -73,17 +71,6 @@ struct fplinux_session_bluetooth_power {
 	uint64_t audio_wait_ms;
 	uint64_t reconnect_ms;
 };
-
-static bool has_lazy_device(void)
-{
-	return access(FPLINUX_BLUETOOTH_LAZY_DEVICE
-		      "/of_node/bluetooth-config-name",
-		      F_OK) == 0 &&
-	       access(FPLINUX_BLUETOOTH_LAZY_DEVICE
-		      "/of_node/fplinux,bluetooth-start",
-		      F_OK) == 0 &&
-	       access(FPLINUX_BLUETOOTH_LAZY_DEVICE "/start", W_OK) == 0;
-}
 
 static int spawn_helper(pid_t *helper, const char *executable,
 			char *const arguments[])
@@ -282,7 +269,7 @@ static void find_adapter(struct fplinux_session_bluetooth_power *power,
 		}
 	} else if (!power->requested) {
 		finish(power, 0, REQUEST_NONE);
-	} else if (!late && power->fitted && !power->helper_started) {
+	} else if (!late && power->on_demand && !power->helper_started) {
 		char *arguments[] = { FPLINUX_BLUETOOTH_POWER_EXECUTABLE,
 				      "enable", NULL };
 		int error = spawn_helper(&power->helper,
@@ -358,6 +345,8 @@ fplinux_session_bluetooth_power_create(void)
 {
 	struct fplinux_session_bluetooth_power *power =
 		calloc(1, sizeof(*power));
+	bool on_demand;
+	int start_fd;
 
 	if (!power)
 		return NULL;
@@ -366,7 +355,11 @@ fplinux_session_bluetooth_power_create(void)
 		free(power);
 		return NULL;
 	}
-	power->fitted = has_lazy_device();
+	start_fd = fplinux_bluetooth_open_start(&on_demand);
+	if (start_fd >= 0) {
+		close(start_fd);
+		power->on_demand = on_demand;
+	}
 	fplinux_bluez_adapter_enable_background_agent(power->adapter);
 	fplinux_bluez_adapter_connect(power->adapter);
 	return power;
@@ -401,7 +394,7 @@ struct fplinux_ui_bluetooth_power_status fplinux_session_bluetooth_power_state(
 	struct fplinux_ui_bluetooth_power_status state = { 0 };
 
 	if (power) {
-		state.available = power->fitted ||
+		state.available = power->on_demand ||
 				  fplinux_bluez_adapter_present(power->adapter);
 		state.powered = fplinux_bluez_adapter_powered(power->adapter);
 		state.visibility_deadline_ms =

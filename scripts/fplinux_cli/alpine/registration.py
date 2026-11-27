@@ -112,6 +112,10 @@ BLUEZ_ADAPTER_SOURCES = (
     "lib/fplinux-shared/fplinux-bluez-adapter.c",
     "include/fplinux/fplinux-bluez-adapter.h",
 )
+BLUETOOTH_START_SOURCES = (
+    "lib/fplinux-shared/fplinux-bluetooth-start.c",
+    "include/fplinux/fplinux-bluetooth-start.h",
+)
 BLUETOOTH_OPP_SOURCES = (
     "lib/fplinux-shared/fplinux-bluetooth-common.c",
     "include/fplinux/fplinux-bluetooth-common.h",
@@ -150,6 +154,7 @@ SHARED_APORT_SOURCES = {
         *CLI_SOURCES,
         *BLUEZ_ADAPTER_SOURCES,
         *BLUETOOTH_OPP_SOURCES,
+        *BLUETOOTH_START_SOURCES,
         "include/fplinux/fplinux-bluetooth-receive.h",
     ),
     "fplinux-brand": (
@@ -257,6 +262,7 @@ SHARED_APORT_SOURCES = {
     "fplinux-text-shaping": UTF8_SOURCES,
     "fplinux-session": (
         *BLUEZ_ADAPTER_SOURCES,
+        *BLUETOOTH_START_SOURCES,
         *UTF8_SOURCES,
         *CLOCK_SOURCES,
         *AUDIO_CLIENT_SOURCES,

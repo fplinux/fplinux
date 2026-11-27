@@ -2,10 +2,7 @@
 #define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 
-#include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <limits.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -16,11 +13,8 @@
 #include "fplinux-bluetooth-opp.h"
 #include "fplinux-bluetooth-pan.h"
 #include "fplinux-bluetooth-receive.h"
+#include "fplinux-bluetooth-start.h"
 #include "fplinux-cli.h"
-
-#ifndef FPLINUX_BLUETOOTH_DEVICES_DIR
-#define FPLINUX_BLUETOOTH_DEVICES_DIR "/sys/bus/platform/devices"
-#endif
 
 static volatile sig_atomic_t interrupted;
 
@@ -30,79 +24,29 @@ static void on_signal(int unused)
 	interrupted = 1;
 }
 
-static int find_start_control(int *start_fd)
+static int command_enable(bool optional, bool boot)
 {
-	DIR *directory = opendir(FPLINUX_BLUETOOTH_DEVICES_DIR);
-	struct dirent *entry;
-	char path[NAME_MAX + sizeof("/of_node/fplinux,bluetooth-start")];
-	int directory_fd;
-	int ret = 0;
-
-	if (!directory)
-		return errno == ENOENT ? 0 : -errno;
-	directory_fd = dirfd(directory);
-	if (directory_fd < 0) {
-		ret = -errno;
-		goto out_close;
-	}
-	while ((entry = readdir(directory))) {
-		int candidate;
-
-		if (entry->d_name[0] == '.')
-			continue;
-		if (snprintf(path, sizeof(path),
-			     "%s/of_node/fplinux,bluetooth-start",
-			     entry->d_name) >= (int)sizeof(path))
-			continue;
-		if (faccessat(directory_fd, path, F_OK, 0) < 0) {
-			if (errno == ENOENT || errno == ENOTDIR)
-				continue;
-			ret = -errno;
-			break;
-		}
-		snprintf(path, sizeof(path), "%s/start", entry->d_name);
-		candidate = openat(directory_fd, path, O_WRONLY | O_CLOEXEC);
-		if (candidate < 0) {
-			if (errno == ENOENT || errno == ENOTDIR)
-				continue;
-			ret = -errno;
-			break;
-		}
-		if (*start_fd >= 0) {
-			close(candidate);
-			ret = -EADDRINUSE;
-			break;
-		}
-		*start_fd = candidate;
-	}
-out_close:
-	closedir(directory);
-	return ret;
-}
-
-static int command_enable(bool optional)
-{
-	int start_fd = -1;
+	bool on_demand;
+	int start_fd = fplinux_bluetooth_open_start(&on_demand);
 	int saved_error;
 	ssize_t written;
-	int ret;
 
-	ret = find_start_control(&start_fd);
-	if (ret) {
-		if (start_fd >= 0)
-			close(start_fd);
-		if (ret == -EADDRINUSE)
-			return fplinux_bluetooth_fail(
-				"multiple Bluetooth controllers are present");
-		return fplinux_bluetooth_fail(
-			"cannot access Bluetooth start control: %s",
-			strerror(-ret));
-	}
-	if (start_fd < 0)
-		return optional ?
+	if (start_fd == -ENODEV)
+		return optional || boot ?
 			       0 :
 			       fplinux_bluetooth_fail(
 				       "Bluetooth is not configured for this target");
+	if (start_fd == -EADDRINUSE)
+		return fplinux_bluetooth_fail(
+			"multiple Bluetooth controllers are present");
+	if (start_fd < 0)
+		return fplinux_bluetooth_fail(
+			"cannot access Bluetooth start control: %s",
+			strerror(-start_fd));
+	if (boot && on_demand) {
+		close(start_fd);
+		return 0;
+	}
 	written = write(start_fd, "1\n", 2);
 	saved_error = errno;
 	close(start_fd);
@@ -116,7 +60,7 @@ static int command_enable(bool optional)
 		const char *message =
 			"Bluetooth firmware is absent; prepare it on the host with ./fplinux device-data prepare <target> and install the resulting system";
 
-		if (optional) {
+		if (optional || boot) {
 			fprintf(stderr, "fplinux-bluetooth: %s\n", message);
 			return 0;
 		}
@@ -157,6 +101,7 @@ enum command {
 struct options {
 	enum command command;
 	bool if_present;
+	bool boot;
 	const char *peer;
 	const char *path;
 	int seconds;
@@ -264,6 +209,10 @@ static int parse_arguments(int argc, char **argv, struct options *options)
 		{
 			.name = "if-present",
 			.help = "permit an unconfigured board or absent firmware",
+		},
+		{
+			.name = "boot",
+			.help = "start only boot-initialized controllers, if present",
 		},
 	};
 	struct fplinux_cli_option send_options[] = {
@@ -376,6 +325,7 @@ static int parse_arguments(int argc, char **argv, struct options *options)
 	switch (options->command) {
 	case COMMAND_ENABLE:
 		options->if_present = selected->options[0].count != 0;
+		options->boot = selected->options[1].count != 0;
 		break;
 	case COMMAND_SEND:
 		options->peer = selected->options[0].value;
@@ -414,7 +364,7 @@ int main(int argc, char **argv)
 		return fplinux_bluetooth_receive_worker(argv[2], &interrupted);
 	switch (options.command) {
 	case COMMAND_ENABLE:
-		return command_enable(options.if_present);
+		return command_enable(options.if_present, options.boot);
 	case COMMAND_SEND:
 	case COMMAND_RECEIVE:
 		return command_transfer(&options);

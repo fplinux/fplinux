@@ -30,6 +30,8 @@ source="
 	session-bluetooth.h
 	session-bluetooth-power.c
 	session-bluetooth-power.h
+	fplinux-bluetooth-start.c
+	fplinux-bluetooth-start.h
 	fplinux-bluez-adapter.c
 	fplinux-bluez-adapter.h
 	session-bluealsa.c
@@ -146,7 +148,7 @@ build() {
 		-fPIC -shared -DFPLINUX_TEXT_SHAPING -I"$srcdir" -Igenerated \
 		$(pkg-config --cflags libweston-16 weston json-c pixman-1 dbus-1) \
 		fplinux-shell.c session-core.c session-child.c session-bluetooth.c session-bluealsa.c session-storage.c session-power.c session-wakeup.c session-settings.c \
-		session-bluetooth-power.c fplinux-bluez-adapter.c \
+		session-bluetooth-power.c fplinux-bluetooth-start.c fplinux-bluez-adapter.c \
 		session-indicator-render.c fplinux-status-screen.c generated/fplinux-status-fonts.c \
 		session-audio.c session-volume.c session-wireless.c session-vibration.c session-vibrator.c \
 		session-wifi-station.c session-wifi-dhcp.c session-ssh.c \
@@ -214,8 +216,10 @@ ac7422ea2d367c8986d3b27859b3c69927964fc1f1c3dfb57e2816dda45019e8d7dd54f57cee970c
 e4db06ae76e73a8f680f14b330b29ed1e5c457e37bc49fdca1469675143a617523b3c892e97c9953bb84a121f013339b246e6ae6bef1cb0a0031a027d5311594  session-child.h
 13c56dd7cbf9229403478e7a84f72f6a0e3aeb7ba89d332d225585af08808870391f0d1d5b9be1e5cd9d2ed0b16da1e4808ffc42fe1657545f20028801196b19  session-bluetooth.c
 7d1c28d090c78ac72a785cd55683026a997f5d659c1db129de20dfb61cec3ae1cc23c4c45dedf5aad1e5f5786d2ec974a53d1972c9e394e0942f980d575e45b7  session-bluetooth.h
-c2174513394e1c9164851133db441f8fc64f2c18996f0b1fb82cc3ef0759778bca936bbc3c5ce2ee97cbc4d68b3917f569ae542fc56c4fabe555e5e197e053a4  session-bluetooth-power.c
+3a15a653aab3273f88f023e0fc9c02ec775fecf41272f798e5e1c5f6016143dde060e39d90db52471bf3f116465802f26e14e97fc7c22efd2489bffde840c079  session-bluetooth-power.c
 5825069ec30a89864240c1c1ca282825e09abc293cdea9a195c42f9bf8f6a8c00fc323de9c0f927df9b7270b264d1a0f605b7ca9050ef327ce1e90b028d214cc  session-bluetooth-power.h
+95bb7806e54df64ea05cdce19b19c1a3aa5367975a90ab4829fa48d37b7397c41d7a79c0bc999e4092801367acbad9996bb4c86d6ac2224099350fcee8f51d35  fplinux-bluetooth-start.c
+d78ae52c5e4b2fbc4c3ff5e718fd8d40784e7b890d5ba48f09af5ce4e0f707ede2b5b28951398dc5d3a6ed22242fbd9a29a2ae61b87a39105dce53c68e185cb4  fplinux-bluetooth-start.h
 2d45490e1678a0a2fb59f46643fdd5cd27eee17e06cfa41e50eaa4dc8ac0f51e5de19ce665d11ac151e335920c1320eef90aaae38d0b74ad32aab2a6d9bba8f8  fplinux-bluez-adapter.c
 d0e7185bdf2af1b23eb6d7fe78c242c85f105d022776cb932990a42a50430ff590967a51495bdb1d107f1c0f554239d71ef476ff1058986ee04ddc910ea2ca1f  fplinux-bluez-adapter.h
 a4d0534bc145674769430c6619c077fdf0a3711340f62a3d5401b228dd29fad21e4b35e99b58820a84a33ae0ba6f9a2541f607796aa24ec6001e9671ba53d99d  session-bluealsa.c

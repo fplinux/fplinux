@@ -99,6 +99,7 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
             str(APORT / "session-core.c"),
             str(APORT / "session-bluetooth.c"),
             str(APORT / "session-bluetooth-power.c"),
+            str(ROOT / "lib/fplinux-shared/fplinux-bluetooth-start.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-bluez-adapter.c"),
             str(APORT / "session-bluealsa.c"),
             str(APORT / "session-child.c"),

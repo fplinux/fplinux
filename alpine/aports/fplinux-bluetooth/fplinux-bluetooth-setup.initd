@@ -13,12 +13,8 @@ depend() {
 }
 
 start() {
-	# Session starts the shared Marlin2 radio on demand.
-	if [ -e /sys/bus/platform/devices/radio/of_node/bluetooth-config-name ]; then
-		return 0
-	fi
 	ebegin "Starting fitted Bluetooth firmware"
-	fplinux-bluetooth enable --if-present
+	fplinux-bluetooth enable --boot
 	result=$?
 	eend "$result" "cannot start fitted Bluetooth firmware"
 	return "$result"

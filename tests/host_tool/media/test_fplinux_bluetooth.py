@@ -82,6 +82,7 @@ def bluetooth_tools(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Blueto
                     str(CLIENT_SOURCE.with_name("fplinux-bluetooth-pan.c")),
                     str(CLIENT_SOURCE.with_name("fplinux-bluetooth-receive.c")),
                     str(ROOT / "lib/fplinux-shared/fplinux-bluetooth-common.c"),
+                    str(ROOT / "lib/fplinux-shared/fplinux-bluetooth-start.c"),
                     str(ROOT / "lib/fplinux-shared/fplinux-bluez-adapter.c"),
                     str(ROOT / "lib/fplinux-shared/fplinux-cli.c"),
                 ],
@@ -408,6 +409,7 @@ class FplinuxBluetoothHostToolTests:
     def test_session_receive_validates_exact_consent_hands_off_agent_and_keeps_both_files(
         self, bluetooth_case: BluetoothContext
     ) -> None:
+        """Consent and agent handoff preserve both received files without overwriting."""
         bluetooth_case.start_service("receive-session")
         session = bluetooth_case.start_session()
         assert session.stdin is not None
@@ -454,6 +456,7 @@ class FplinuxBluetoothHostToolTests:
     def test_session_receive_rejects_a_source_outside_the_powered_pair(
         self, bluetooth_case: BluetoothContext, boundary: str
     ) -> None:
+        """Incoming transfers require the powered local adapter and a paired source."""
         bluetooth_case.service_directory.mkdir()
         (bluetooth_case.service_directory / boundary).touch()
         bluetooth_case.start_service("receive-session")
@@ -467,6 +470,7 @@ class FplinuxBluetoothHostToolTests:
     def test_session_receive_power_off_clears_an_offer_and_truncated_transfer_leaves_no_file(
         self, bluetooth_case: BluetoothContext
     ) -> None:
+        """Power-off clears pending consent and an incomplete transfer is not published."""
         bluetooth_case.start_service("receive-session")
         session = bluetooth_case.start_session()
         assert session.stdin is not None
@@ -504,6 +508,7 @@ class FplinuxBluetoothHostToolTests:
     def test_disabling_file_reception_rejects_pending_offer_and_retires_worker(
         self, bluetooth_case: BluetoothContext
     ) -> None:
+        """Disabling reception rejects an unanswered offer before the worker exits."""
         bluetooth_case.start_service("receive-session")
         session = bluetooth_case.start_session()
         assert session.stdin is not None
@@ -544,6 +549,7 @@ class FplinuxBluetoothHostToolTests:
     def test_idle_session_leaves_receive_worker_absent(
         self, bluetooth_without_bus: BluetoothContext, *, powered: bool, receive_enabled: bool
     ) -> None:
+        """No receiver is needed when the radio or file reception is disabled."""
         session = bluetooth_without_bus.start_session(
             powered=powered, receive_enabled=receive_enabled
         )
@@ -553,6 +559,7 @@ class FplinuxBluetoothHostToolTests:
     def test_direct_cli_receive_holds_lease_until_publication_before_gui_worker_starts(
         self, bluetooth_case: BluetoothContext
     ) -> None:
+        """The GUI receiver waits for the CLI receiver to publish and release its lease."""
         bluetooth_case.start_service("receive-session")
         session = bluetooth_case.start_session(receive_enabled=False)
         assert session.stdin is not None
@@ -590,6 +597,7 @@ class FplinuxBluetoothHostToolTests:
     def test_disabling_file_reception_keeps_accepted_transfer_until_publication(
         self, bluetooth_case: BluetoothContext
     ) -> None:
+        """Disabling new offers must not interrupt an already accepted transfer."""
         bluetooth_case.start_service("receive-session")
         session = bluetooth_case.start_session()
         assert session.stdin is not None
@@ -711,6 +719,42 @@ class FplinuxBluetoothHostToolTests:
 
         optional = bluetooth_without_bus.run_client("enable", "--if-present")
         assert (optional.returncode) == (0), optional.stderr
+
+    @pytest.mark.parametrize(
+        ("marlin2", "boot_write"),
+        [
+            pytest.param(False, b"1\n", id="cm4"),
+            pytest.param(True, b"", id="marlin2"),
+        ],
+    )
+    def test_boot_starts_only_cm4_but_explicit_enable_starts_either_controller(
+        self, bluetooth_without_bus: BluetoothContext, *, marlin2: bool, boot_write: bytes
+    ) -> None:
+        """Only the bound controller receives a start write, independently of its name."""
+        directory = bluetooth_without_bus.prepare_driver_directory()
+        device = directory / "controller-with-arbitrary-name"
+        (device / "of_node").mkdir(parents=True)
+        (device / "of_node/fplinux,bluetooth-start").touch()
+        if marlin2:
+            (device / "of_node/bluetooth-config-name").touch()
+        start = device / "start"
+        start.write_bytes(b"")
+        other = directory / "unrelated-device"
+        other.mkdir()
+        unrelated_start = other / "start"
+        unrelated_start.write_bytes(b"")
+
+        boot = bluetooth_without_bus.run_client("enable", "--boot")
+
+        assert boot.returncode == 0, boot.stderr
+        assert start.read_bytes() == boot_write
+
+        start.write_bytes(b"")
+        explicit = bluetooth_without_bus.run_client("enable")
+
+        assert explicit.returncode == 0, explicit.stderr
+        assert start.read_bytes() == b"1\n"
+        assert unrelated_start.read_bytes() == b""
 
     def test_enable_ambiguous_controller_does_not_start_either(
         self, bluetooth_without_bus: BluetoothContext
