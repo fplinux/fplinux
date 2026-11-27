@@ -1,0 +1,240 @@
+--- a/scan.c
++++ b/scan.c
+@@ -2,6 +2,8 @@
+ #include <errno.h>
+ #include <string.h>
+ #include <stdbool.h>
++#include <poll.h>
++#include <time.h>
+ 
+ #include <netlink/genl/genl.h>
+ #include <netlink/genl/family.h>
+@@ -2768,6 +2770,98 @@
+ 	return 0;
+ }
+ 
++struct scan_wait {
++	enum id_input id;
++	unsigned int ifindex;
++	__u64 wdev;
++	bool started;
++	int command;
++	int error;
++};
++
++static int scan_event(struct nl_msg *msg, void *arg)
++{
++	struct scan_wait *wait = arg;
++	struct genlmsghdr *gnlh = nlmsg_data(nlmsg_hdr(msg));
++	struct nlattr *tb[NL80211_ATTR_MAX + 1];
++
++	if (gnlh->cmd != NL80211_CMD_TRIGGER_SCAN &&
++	    gnlh->cmd != NL80211_CMD_NEW_SCAN_RESULTS &&
++	    gnlh->cmd != NL80211_CMD_SCAN_ABORTED)
++		return NL_SKIP;
++
++	if (nla_parse(tb, NL80211_ATTR_MAX, genlmsg_attrdata(gnlh, 0),
++		      genlmsg_attrlen(gnlh, 0), NULL) < 0) {
++		wait->error = -EBADMSG;
++		return NL_STOP;
++	}
++	if (wait->id == II_NETDEV) {
++		if (!tb[NL80211_ATTR_IFINDEX] ||
++		    nla_len(tb[NL80211_ATTR_IFINDEX]) != sizeof(__u32) ||
++		    nla_get_u32(tb[NL80211_ATTR_IFINDEX]) != wait->ifindex)
++			return NL_SKIP;
++	} else {
++		if (!tb[NL80211_ATTR_WDEV] ||
++		    nla_len(tb[NL80211_ATTR_WDEV]) != sizeof(__u64) ||
++		    nla_get_u64(tb[NL80211_ATTR_WDEV]) != wait->wdev)
++			return NL_SKIP;
++	}
++	if (gnlh->cmd == NL80211_CMD_TRIGGER_SCAN) {
++		wait->started = true;
++		return NL_SKIP;
++	} else if (wait->started) {
++		wait->command = gnlh->cmd;
++		return NL_STOP;
++	}
++	return NL_SKIP;
++}
++
++static int scan_no_seq_check(struct nl_msg *msg, void *arg)
++{
++	return NL_OK;
++}
++
++static int wait_scan_event(struct nl_sock *sock, struct nl_cb *cb,
++			   struct scan_wait *wait)
++{
++	struct timespec now, deadline;
++	struct pollfd pfd = { .fd = nl_socket_get_fd(sock), .events = POLLIN };
++	int err, timeout;
++
++	if (clock_gettime(CLOCK_MONOTONIC, &deadline) < 0)
++		return -errno;
++	deadline.tv_sec += 120;
++
++	while (!wait->command && !wait->error) {
++		if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
++			return -errno;
++		if (now.tv_sec > deadline.tv_sec ||
++		    (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec))
++			return -ETIMEDOUT;
++		timeout = (deadline.tv_sec - now.tv_sec) * 1000 +
++			  (deadline.tv_nsec - now.tv_nsec) / 1000000 + 1;
++		err = poll(&pfd, 1, timeout);
++		if (err < 0) {
++			if (errno == EINTR)
++				continue;
++			return -errno;
++		}
++		if (!err)
++			continue;
++		if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))
++			return -EIO;
++		if (!(pfd.revents & POLLIN))
++			continue;
++		err = nl_recvmsgs(sock, cb);
++		if (err < 0) {
++			fprintf(stderr, "scan event receive failed: %s\n",
++				nl_geterror(err));
++			return 2;
++		}
++	}
++	return wait->error;
++}
++
+ static int handle_scan_combined(struct nl80211_state *state,
+ 				struct nl_msg *msg,
+ 				int argc, char **argv,
+@@ -2780,13 +2874,49 @@
+ 		"dump",
+ 		NULL,
+ 	};
+-	static const __u32 cmds[] = {
+-		NL80211_CMD_NEW_SCAN_RESULTS,
+-		NL80211_CMD_SCAN_ABORTED,
+-	};
+-	int trig_argc, dump_argc, err;
++	struct scan_wait wait = { .id = id };
++	struct nl_sock *event_sock;
++	struct nl_cb *event_cb;
++	int trig_argc, dump_argc, err, mcid;
+ 	int i;
+ 
++	if (id == II_NETDEV) {
++		wait.ifindex = if_nametoindex(argv[0]);
++		if (!wait.ifindex)
++			return -errno;
++	} else if (id == II_WDEV) {
++		wait.wdev = strtoll(argv[0], NULL, 0);
++	} else {
++		return 1;
++	}
++
++	event_sock = nl_socket_alloc();
++	if (!event_sock)
++		return -ENOMEM;
++	event_cb = nl_cb_alloc(iw_debug ? NL_CB_DEBUG : NL_CB_DEFAULT);
++	if (!event_cb) {
++		err = -ENOMEM;
++		goto out_sock;
++	}
++	err = genl_connect(event_sock);
++	if (err < 0)
++		goto out_nl_error;
++	mcid = genl_ctrl_resolve_grp(event_sock, "nl80211", "scan");
++	if (mcid < 0) {
++		err = mcid;
++		goto out_nl_error;
++	}
++	err = nl_socket_add_membership(event_sock, mcid);
++	if (err < 0)
++		goto out_nl_error;
++	err = nl_cb_set(event_cb, NL_CB_SEQ_CHECK, NL_CB_CUSTOM,
++			scan_no_seq_check, NULL);
++	if (err < 0)
++		goto out_nl_error;
++	err = nl_cb_set(event_cb, NL_CB_VALID, NL_CB_CUSTOM, scan_event, &wait);
++	if (err < 0)
++		goto out_nl_error;
++
+ 	if (argc >= 3 && !strcmp(argv[2], "-u")) {
+ 		dump_argc = 4;
+ 		dump_argv[3] = "-u";
+@@ -2798,8 +2928,10 @@
+ 
+ 	trig_argc = 3 + (argc - 2) + (3 - dump_argc);
+ 	trig_argv = calloc(trig_argc, sizeof(*trig_argv));
+-	if (!trig_argv)
+-		return -ENOMEM;
++	if (!trig_argv) {
++		err = -ENOMEM;
++		goto out;
++	}
+ 	trig_argv[0] = argv[0];
+ 	trig_argv[1] = "scan";
+ 	trig_argv[2] = "trigger";
+@@ -2809,40 +2941,34 @@
+ 	err = handle_cmd(state, id, trig_argc, trig_argv);
+ 	free(trig_argv);
+ 	if (err)
+-		return err;
++		goto out;
+ 
+ 	/*
+-	 * WARNING: DO NOT COPY THIS CODE INTO YOUR APPLICATION
+-	 *
+-	 * This code has a bug, which requires creating a separate
+-	 * nl80211 socket to fix:
+-	 * It is possible for a NL80211_CMD_NEW_SCAN_RESULTS or
+-	 * NL80211_CMD_SCAN_ABORTED message to be sent by the kernel
+-	 * before (!) we listen to it, because we only start listening
+-	 * after we send our scan request.
+-	 *
+-	 * Doing it the other way around has a race condition as well,
+-	 * if you first open the events socket you may get a notification
+-	 * for a previous scan.
+-	 *
+-	 * The only proper way to fix this would be to listen to events
+-	 * before sending the command, and for the kernel to send the
+-	 * scan request along with the event, so that you can match up
+-	 * whether the scan you requested was finished or aborted (this
+-	 * may result in processing a scan that another application
+-	 * requested, but that doesn't seem to be a problem).
+-	 *
+-	 * Alas, the kernel doesn't do that (yet).
++	 * The separate socket queues completion before the trigger ACK.
++	 * Wait for the start event to ignore a previously finished scan.
++	 * A concurrent scan on the same interface can still produce
++	 * indistinguishable events; nl80211 provides no scan request ID.
+ 	 */
+-
+-	if (listen_events(state, ARRAY_SIZE(cmds), cmds) ==
+-					NL80211_CMD_SCAN_ABORTED) {
++	err = wait_scan_event(event_sock, event_cb, &wait);
++	if (err)
++		goto out;
++	if (wait.command == NL80211_CMD_SCAN_ABORTED) {
+ 		printf("scan aborted!\n");
+-		return 0;
++		goto out;
+ 	}
+ 
+ 	dump_argv[0] = argv[0];
+-	return handle_cmd(state, id, dump_argc, dump_argv);
++	err = handle_cmd(state, id, dump_argc, dump_argv);
++	goto out;
++
++out_nl_error:
++	fprintf(stderr, "scan event setup failed: %s\n", nl_geterror(err));
++	err = 2;
++out:
++	nl_cb_put(event_cb);
++out_sock:
++	nl_socket_free(event_sock);
++	return err;
+ }
+ TOPLEVEL(scan, "[-u] [freq <freq>*] [duration <dur>] [ies <hex as 00:11:..>] [meshid <meshid>] [lowpri,flush,ap-force,duration-mandatory] [randomise[=<addr>/<mask>]] [ssid <ssid>*|passive]", 0, 0,
+ 	 CIB_NETDEV, handle_scan_combined,

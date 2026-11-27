@@ -73,7 +73,6 @@ fplinux-wifi = [
   "dbus-1.16.2-r2.apk",
   "dbus-libs-1.16.2-r2.apk",
   "dbus-openrc-1.16.2-r2.apk",
-  "iw-6.17-r0.apk",
   "libexpat-2.10.0-r0.apk",
   "openresolv-3.17.4-r0.apk",
   "wireless-regdb-2025.10.07-r0.apk",
@@ -351,12 +350,6 @@ repository = "main"
 file = "isl26-0.26-r2.apk"
 sha256 = "4fe3ef352ca81467948a718c41fcc2b501bcad1c37914bc0fe91519a77229c76"
 bytes = 687865
-
-[[package]]
-repository = "main"
-file = "iw-6.17-r0.apk"
-sha256 = "7b045ae3a00dfd22859cc8560ac4a614a7b104a3dd0aee6f5e82574b9eb500e6"
-bytes = 101341
 
 [[package]]
 repository = "main"

@@ -1,0 +1,32 @@
+# Maintainer: FPLinux contributors <fplinux@example.invalid>
+pkgname=fplinux-iw
+pkgver=@version:aport_iw_6_17_tar_xz@
+pkgrel=0
+pkgdesc="Wireless configuration tool"
+url="https://wireless.docs.kernel.org/en/latest/en/users/documentation/iw.html"
+arch="armv7"
+license="ISC"
+makedepends_build="clang23 lld23 pkgconf"
+makedepends_host="libnl3-dev linux-headers musl-dev"
+options="!check"
+source="
+	@source:aport_iw_6_17_tar_xz@
+	scan-events.patch
+"
+builddir="$srcdir/iw-$pkgver"
+
+build() {
+	export LDFLAGS="$LDFLAGS -Wl,-z,nostart-stop-gc"
+	export PKG_CONFIG_SYSROOT_DIR="$CBUILDROOT"
+	export PKG_CONFIG_LIBDIR="$CBUILDROOT/usr/lib/pkgconfig:$CBUILDROOT/usr/share/pkgconfig"
+	make CC="$CC"
+}
+
+package() {
+	install -Dm755 iw "$pkgdir/usr/sbin/iw"
+	install -Dm644 COPYING "$pkgdir/usr/share/licenses/$pkgname/COPYING"
+}
+
+sha512sums="
+ab06f365a4f8005459970e1b34d04596d3aa5b464767476643f702f280d1c1b37565eb41db6d1186b90b0f0ca9ff42eb4dcdfd184c7aeff5a1db157e58f6b4fd  scan-events.patch
+"
