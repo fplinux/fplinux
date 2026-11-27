@@ -272,7 +272,7 @@ def test_document_lifecycle_preserves_user_decisions_and_vm(
         assert "recent-documents=" in preferences.read_text(encoding="utf-8")
 
 
-def launched_heap_kib(
+def launched_heap_kib(  # noqa: PLR0913 -- paths and launch policies have separate roles.
     phoneme_app: Path,
     jar: Path,
     root: Path,
@@ -553,8 +553,8 @@ def test_program_vm_override_can_be_reset_from_recent(phoneme_app: Path, tmp_pat
         ("directory", "retry", "JIT"),
     ],
 )
-def test_vm_mode_save_resolves_before_and_after_publication(
-    phoneme_app: Path, tmp_path: Path, scope: str, fault: str, decision: str, expected: str
+def test_vm_mode_save_resolves_before_and_after_publication(  # noqa: PLR0913 -- scope, fault, decision and expected mode are distinct.
+    phoneme_app: Path, tmp_path: Path, *, scope: str, fault: str, decision: str, expected: str
 ) -> None:
     jar = tmp_path / "game.jar"
     write_suite(jar)

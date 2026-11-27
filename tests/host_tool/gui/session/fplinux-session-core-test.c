@@ -3873,7 +3873,8 @@ static void test_standby_unsupported(struct fixture *fixture,
 	set_quick_settings_view(fixture, launcher, false);
 	struct peer *settings = show_app(fixture, launcher, TEST_SETTINGS);
 
-	expect_autosleep_setting(fixture, settings, 0, FPLINUX_UI_AUTOSLEEP_NORMAL);
+	expect_autosleep_setting(fixture, settings, 0,
+				 FPLINUX_UI_AUTOSLEEP_NORMAL);
 }
 
 static void test_quick_settings_standby(struct fixture *fixture,
@@ -3971,7 +3972,8 @@ static void test_quick_settings_standby(struct fixture *fixture,
 
 	struct peer *settings = show_app(fixture, launcher, TEST_SETTINGS);
 
-	expect_autosleep_setting(fixture, settings, 0, FPLINUX_UI_AUTOSLEEP_OFF);
+	expect_autosleep_setting(fixture, settings, 0,
+				 FPLINUX_UI_AUTOSLEEP_OFF);
 }
 
 static void start_standby_timer(struct fixture *fixture, struct peer *launcher)
@@ -4190,7 +4192,8 @@ static void test_automatic_standby(struct fixture *fixture, const char *state,
 				     .operation = FPLINUX_UI_SETTING_SET,
 				     .value.autosleep = mode,
 			     });
-		CHECK(wait_setting(fixture, settings, FPLINUX_UI_SESSION_SETTING,
+		CHECK(wait_setting(fixture, settings,
+				   FPLINUX_UI_SESSION_SETTING,
 				   FPLINUX_UI_SETTING_AUTOSLEEP)
 			      .setting.value.autosleep == mode);
 	}

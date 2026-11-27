@@ -924,12 +924,12 @@ def test_actual_status_bar_items_are_centred_above_the_divider(
         above, below = ink[0], rows - 1 - ink[-1]
         assert below - above in (0, 1), f"{item}: {above} rows above, {below} below"
     locked = (capture / "launcher-lock-idle.rgb565").read_bytes()
-    columns = [
+    lock_columns = [
         x
         for x in range(width // 2 - 12, width // 2 + 12)
         if ink_rows(locked, width, range(x, x + 1), rows, bar)
     ]
-    assert abs(columns[0] + columns[-1] + 1 - width) <= 1
+    assert abs(lock_columns[0] + lock_columns[-1] + 1 - width) <= 1
     assert not ink_rows(locked, width, range(width // 2 - 12), rows, bar)
 
 

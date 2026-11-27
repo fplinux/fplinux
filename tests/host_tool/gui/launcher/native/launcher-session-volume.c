@@ -183,7 +183,7 @@ static void press(struct fixture *fixture, unsigned int key)
 }
 
 static void expect_settings(struct fixture *fixture, const char *volume,
-			     bool saved)
+			    bool saved)
 {
 	char actual[256], expected[256];
 	FILE *file = fopen(fixture->settings, "r");
@@ -197,8 +197,8 @@ static void expect_settings(struct fixture *fixture, const char *volume,
 			"screen_off_seconds=30\nauto_lock_seconds=off\n"
 			"%slocale=en\ninput_locale=en\ntheme=light\n"
 			"brightness=7\nvolume=%s\n",
-			saved ? "autosleep=off\n" : "", volume) <
-	       (int)sizeof(expected));
+			saved ? "autosleep=off\n" : "",
+			volume) < (int)sizeof(expected));
 	if (strcmp(actual, expected))
 		fprintf(stderr, "Expected settings:\n%sActual settings:\n%s",
 			expected, actual);

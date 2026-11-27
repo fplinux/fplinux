@@ -783,7 +783,9 @@ def test_bluetooth_peer_changes_and_disconnect_require_explicit_media_resume(
         ring.append(0, 14400, level=12000)
         audiod.send(client, KICK, stream=stream)
         audiod.wait(lambda: ring.field(READ) >= 480, "Bluetooth PCM received no frames")
-        assert audiod.played_left(first) and not any(audiod.played_left(first))
+        played = audiod.played_left(first)
+        assert played
+        assert not any(played)
         audiod.set_volume(control, "MEDIA", 10)
         audiod.wait(lambda: 12000 in audiod.played_left(first), "Bluetooth stayed muted")
 
@@ -849,8 +851,10 @@ def test_bluetooth_long_delay_drains_and_alarm_uses_only_local_pcm(
         assert (status["output"], status["applied"]) == (3, 1)
         audiod.wait(lambda: clock_ring.field(HEARD) == 9600, "Alarm did not drain locally")
         audiod.wait(lambda: ring.field(HEARD) == 26400, "Bluetooth did not resume after Alarm")
-        assert min(audiod.played_left()) == -16000 and max(audiod.played_left()) <= 0
-        assert min(audiod.played_left(peer)) >= 0 and max(audiod.played_left(peer)) == 12000
+        assert min(audiod.played_left()) == -16000
+        assert max(audiod.played_left()) <= 0
+        assert min(audiod.played_left(peer)) >= 0
+        assert max(audiod.played_left(peer)) == 12000
         assert audiod.status()["applied"] == 3
 
     audiod.run(
@@ -1388,7 +1392,10 @@ def test_exclusive_fm_media_levels_use_available_hardware_range_and_zero_mutes(
         assert (audiod.status()["fm_active"], audiod.status()["media"]) == (1, 0)
         assert audiod.count("open ") == 0
 
-    audiod.run(exercise, **({"FPLINUX_AUDIOD_FAKE_NO_PROFILE": "1"} if headphones_only else {}))
+    if headphones_only:
+        audiod.run(exercise, FPLINUX_AUDIOD_FAKE_NO_PROFILE="1")
+    else:
+        audiod.run(exercise)
 
 
 def test_failed_fm_gain_does_not_acknowledge_or_commit_requested_media_level(

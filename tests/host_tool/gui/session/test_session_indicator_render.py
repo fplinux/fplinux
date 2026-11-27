@@ -282,9 +282,10 @@ def blend_pixel(alpha: int, foreground: int, background: int) -> int:
 @pytest.mark.parametrize(
     ("width", "height", "top", "padding", "line"), [(128, 128, 20, 4, 14), (240, 320, 28, 8, 18)]
 )
-def test_wifi_notice_uses_both_lines_and_keeps_the_name_inside_the_panel(
+def test_wifi_notice_uses_both_lines_and_keeps_the_name_inside_the_panel(  # noqa: PLR0913 -- fixture paths and layout dimensions are independent.
     renderer: Path,
     tmp_path: Path,
+    *,
     width: int,
     height: int,
     top: int,

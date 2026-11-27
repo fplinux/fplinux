@@ -124,8 +124,9 @@ static int ums9117_wake_restore(const struct ums9117_wake_state *state)
 			ret = -EIO;
 	}
 	if (state->gate_added)
-		ret |= ums9117_suspend_set_bit(ums9117_aon_apb + UMS9117_AON_APB_EB0,
-					      UMS9117_AON_APB_EB0_INTC_EB, false);
+		ret |= ums9117_suspend_set_bit(
+			ums9117_aon_apb + UMS9117_AON_APB_EB0,
+			UMS9117_AON_APB_EB0_INTC_EB, false);
 	return ret;
 }
 
@@ -153,8 +154,9 @@ static int ums9117_ca7_snapshot(struct ums9117_ca7_state *state)
 	state->gic_clears_request =
 		readl(ums9117_pmu + UMS9117_PMU_CA7_TOP_GIC_RST_EN) &
 		UMS9117_PMU_CA7_TOP_GIC_RST_EN_ENABLE;
-	state->high_vectors = readl(ums9117_aon_apb + UMS9117_AON_APB_CA7_CFG_0) &
-			      UMS9117_AON_APB_CA7_CFG_0_VINITHI_C0;
+	state->high_vectors =
+		readl(ums9117_aon_apb + UMS9117_AON_APB_CA7_CFG_0) &
+		UMS9117_AON_APB_CA7_CFG_0_VINITHI_C0;
 	return 0;
 }
 
@@ -164,40 +166,46 @@ static int ums9117_ca7_prepare(void)
 
 	/* Keep DDR powered while the CA7 domain powers down. */
 	ret = ums9117_suspend_set_bit(ums9117_pmu + UMS9117_PMU_PD_PUB_SYS_CFG,
-				      UMS9117_PMU_PD_CFG_AUTO_SHUTDOWN_EN, false);
+				      UMS9117_PMU_PD_CFG_AUTO_SHUTDOWN_EN,
+				      false);
 	if (ret)
 		return ret;
 
-	ret = ums9117_suspend_set_bit(ums9117_aon_apb + UMS9117_AON_APB_CA7_CFG_0,
-				      UMS9117_AON_APB_CA7_CFG_0_VINITHI_C0, false);
+	ret = ums9117_suspend_set_bit(
+		ums9117_aon_apb + UMS9117_AON_APB_CA7_CFG_0,
+		UMS9117_AON_APB_CA7_CFG_0_VINITHI_C0, false);
 	if (ret)
 		return ret;
 
 	/* An interrupt can clear the local sleep request through the retained GIC. */
-	ret = ums9117_suspend_set_bit(ums9117_pmu + UMS9117_PMU_CA7_TOP_GIC_RST_EN,
-				      UMS9117_PMU_CA7_TOP_GIC_RST_EN_ENABLE, true);
+	ret = ums9117_suspend_set_bit(
+		ums9117_pmu + UMS9117_PMU_CA7_TOP_GIC_RST_EN,
+		UMS9117_PMU_CA7_TOP_GIC_RST_EN_ENABLE, true);
 	if (ret)
 		return ret;
 
 	return ums9117_suspend_set_bit(ums9117_pmu + UMS9117_PMU_PD_CA7_TOP_CFG,
-				       UMS9117_PMU_PD_CA7_TOP_CFG_PD_SEL, false);
+				       UMS9117_PMU_PD_CA7_TOP_CFG_PD_SEL,
+				       false);
 }
 
 static int ums9117_ca7_restore(const struct ums9117_ca7_state *state)
 {
 	int ret;
 
-	ret = ums9117_suspend_set_bit(ums9117_pmu + UMS9117_PMU_CA7_TOP_DSLP_ENA,
+	ret = ums9117_suspend_set_bit(ums9117_pmu +
+					      UMS9117_PMU_CA7_TOP_DSLP_ENA,
 				      UMS9117_PMU_DSLP_ENA, false);
 	ret |= ums9117_suspend_set_bit(ums9117_pmu + UMS9117_PMU_PD_CA7_TOP_CFG,
 				       UMS9117_PMU_PD_CA7_TOP_CFG_PD_SEL,
 				       state->ap_controls_ca7);
-	ret |= ums9117_suspend_set_bit(ums9117_pmu + UMS9117_PMU_CA7_TOP_GIC_RST_EN,
+	ret |= ums9117_suspend_set_bit(ums9117_pmu +
+					       UMS9117_PMU_CA7_TOP_GIC_RST_EN,
 				       UMS9117_PMU_CA7_TOP_GIC_RST_EN_ENABLE,
 				       state->gic_clears_request);
-	ret |= ums9117_suspend_set_bit(ums9117_aon_apb + UMS9117_AON_APB_CA7_CFG_0,
-				       UMS9117_AON_APB_CA7_CFG_0_VINITHI_C0,
-				       state->high_vectors);
+	ret |= ums9117_suspend_set_bit(
+		ums9117_aon_apb + UMS9117_AON_APB_CA7_CFG_0,
+		UMS9117_AON_APB_CA7_CFG_0_VINITHI_C0, state->high_vectors);
 	ret |= ums9117_suspend_set_bit(ums9117_pmu + UMS9117_PMU_PD_PUB_SYS_CFG,
 				       UMS9117_PMU_PD_CFG_AUTO_SHUTDOWN_EN,
 				       state->pub_auto_shutdown);
@@ -310,9 +318,9 @@ static const struct platform_suspend_ops ums9117_ca7_suspend_ops = {
 };
 
 static int __init ums9117_suspend_map_syscon(const char *compatible,
-					    resource_size_t minimum,
-					    struct resource *resource,
-					    void __iomem **base)
+					     resource_size_t minimum,
+					     struct resource *resource,
+					     void __iomem **base)
 {
 	struct device_node *node;
 	int ret;
@@ -339,11 +347,12 @@ static int __init ums9117_ca7_suspend_init(void)
 	int ret;
 
 	if (size > UMS9117_RESUME_SRAM_BYTES || !code_size ||
-	    !IS_ALIGNED(code_size, sizeof(u32)) || code_size + 2 * sizeof(u32) != size)
+	    !IS_ALIGNED(code_size, sizeof(u32)) ||
+	    code_size + 2 * sizeof(u32) != size)
 		return -EINVAL;
 
-	ret = ums9117_suspend_map_syscon("sprd,ums9117-pmu-apb",
-					SZ_4K * 3, &resource, &ums9117_pmu);
+	ret = ums9117_suspend_map_syscon("sprd,ums9117-pmu-apb", SZ_4K * 3,
+					 &resource, &ums9117_pmu);
 	if (ret)
 		return ret;
 	if (upper_32_bits(resource.start + UMS9117_PMU_PUB_ACC_RDY)) {
@@ -352,8 +361,8 @@ static int __init ums9117_ca7_suspend_init(void)
 	}
 	ums9117_pub_ready_phys = resource.start + UMS9117_PMU_PUB_ACC_RDY;
 
-	ret = ums9117_suspend_map_syscon("sprd,ums9117-aon-apb",
-					SZ_4K * 3, &resource, &ums9117_aon_apb);
+	ret = ums9117_suspend_map_syscon("sprd,ums9117-aon-apb", SZ_4K * 3,
+					 &resource, &ums9117_aon_apb);
 	if (ret)
 		goto unmap_pmu;
 
@@ -361,8 +370,8 @@ static int __init ums9117_ca7_suspend_init(void)
 	ums9117_aon_intc = ioremap(UMS9117_AON_INTC_PHYS, SZ_4K);
 	if (!ums9117_aon_intc)
 		goto unmap_aon_apb;
-	ums9117_resume_sram = ioremap(UMS9117_RESUME_SRAM_PHYS,
-				     UMS9117_RESUME_SRAM_BYTES);
+	ums9117_resume_sram =
+		ioremap(UMS9117_RESUME_SRAM_PHYS, UMS9117_RESUME_SRAM_BYTES);
 	if (!ums9117_resume_sram)
 		goto unmap_aon_intc;
 

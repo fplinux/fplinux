@@ -74,7 +74,8 @@ def png(width: int, height: int, *, total_bytes: int = 0) -> bytes:
 
 def helper_program(name: str) -> str:
     executable = shutil.which(name)
-    assert executable and executable.startswith("/")
+    assert executable
+    assert executable.startswith("/")
     return executable
 
 

@@ -42,7 +42,7 @@ def preview_catalog(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
         yield executable
 
 
-def write_handler(
+def write_handler(  # noqa: PLR0913 -- desktop fields represent independently varied input.
     directory: Path,
     executable: Path,
     *,
@@ -61,7 +61,7 @@ def write_handler(
     return path
 
 
-def check_handler(
+def check_handler(  # noqa: PLR0913 -- checker inputs and independent expected output.
     checker: Path,
     directory: Path,
     path: str,

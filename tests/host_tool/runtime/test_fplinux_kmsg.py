@@ -61,7 +61,8 @@ class KernelLogForwarderTests:
         assert (result.returncode) == (0), result.stderr
         assert (result.stderr) == ("")
         assert (result.stdout) == (
-            f"<{level}>fplinux-ssh: ready\n<{level}>fplinux-ssh: failed\n<{level}>fplinux-ssh: last\n"
+            f"<{level}>fplinux-ssh: ready\n<{level}>fplinux-ssh: failed\n"
+            f"<{level}>fplinux-ssh: last\n"
         )
 
     def test_long_line_is_preserved_across_bounded_records(self, kmsg_executable: Path) -> None:
