@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import shlex
 import tarfile
+from functools import partial
 from pathlib import Path
 from shutil import copyfile
 from subprocess import CompletedProcess as ProcessResult
@@ -197,14 +198,64 @@ def test_update_reports_disconnect_without_a_second_remote_command(
     remote: Path, layout: CardLayout, payload: dict[str, Path], log: RunLog
 ) -> None:
     """The host cannot prove remote unmount after SSH loss and leaves cleanup to the reader."""
-    with pytest.raises(SystemExit, match="connection lost during input"):
+    with pytest.raises(SystemExit, match="reader outcome is unknown"):
         card_update.update_card(
             (transport, {"scenario": "disconnect"}), _CARD, layout, assets=payload, log=log
         )
     assert (remote / "control").read_text(encoding="ascii").splitlines() == [
         "mktemp -d /tmp/fplinux-card-update.XXXXXXXX",
     ]
-    assert "may still be working on the SD card" in log.path.read_text(encoding="utf-8")
+    diagnostics = log.path.read_text(encoding="utf-8")
+    assert "may still be working on the SD card" in diagnostics
+    assert "connection lost during input" in diagnostics
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(("update", "signal-after-apk"), id="update-signal"),
+        pytest.param(("update", "loss-after-apk"), id="update-ssh-loss"),
+        pytest.param(("update", "killed-after-apk"), id="update-local-signal"),
+        pytest.param(("rollback", "signal-after-apk"), id="rollback-signal"),
+        pytest.param(("rollback", "loss-after-apk"), id="rollback-ssh-loss"),
+        pytest.param(("rollback", "killed-after-apk"), id="rollback-local-signal"),
+    ],
+)
+def test_interrupted_card_operation_does_not_report_prior_apk_success_as_failure(
+    remote: Path,
+    layout: CardLayout,
+    payload: dict[str, Path],
+    log: RunLog,
+    case: tuple[str, str],
+) -> None:
+    action, scenario = case
+    connection: tuple[Any, dict[str, Any]] = (transport, {"scenario": scenario})
+    if action == "update":
+        operation = partial(
+            card_update.update_card, connection, _CARD, layout, assets=payload, log=log
+        )
+    else:
+        operation = partial(
+            card_update.rollback_card, connection, _CARD, layout, build_id="111111111111", log=log
+        )
+    with pytest.raises(SystemExit, match="reader outcome is unknown") as failure:
+        operation()
+
+    assert "OK:" not in str(failure.value)
+    diagnostics = log.path.read_text(encoding="utf-8")
+    assert "  Preparing packages\nOK: 40.3 MiB in 102 packages\n\n" in diagnostics
+    assert "may still be working on the SD card" in diagnostics
+    control = (remote / "control").read_text(encoding="ascii").splitlines()
+    assert control[0] == "mktemp -d /tmp/fplinux-card-update.XXXXXXXX"
+    assert len(control) == (1 if action == "update" else 2)
+    command = shlex.split((remote / "command").read_text(encoding="ascii"))
+    assert command[2:7] == [
+        action,
+        "/dev/mmcblk1",
+        "0" * 32,
+        "example-target",
+        "222222222222" if action == "update" else "111111111111",
+    ]
 
 
 def test_update_reports_the_package_rejected_before_bulk_extraction(

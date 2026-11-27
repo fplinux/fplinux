@@ -40,6 +40,17 @@ disconnect)
 	printf 'connection lost during input\n' >&2
 	exit 255
 	;;
+signal-after-apk | loss-after-apk | killed-after-apk)
+	cat >/dev/null
+	printf '  Preparing packages\nOK: 40.3 MiB in 102 packages\n\n' >&2
+	if [ "$scenario" = signal-after-apk ]; then
+		exit 143
+	fi
+	if [ "$scenario" = killed-after-apk ]; then
+		kill -TERM "$$"
+	fi
+	exit 255
+	;;
 preflight-rejected)
 	printf 'card update: third-party: no APK in the new release\n' >&2
 	exit 1

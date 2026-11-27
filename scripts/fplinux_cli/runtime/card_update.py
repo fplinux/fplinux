@@ -134,13 +134,14 @@ def _run_reader(
                     shared=True,
                     timeout=5,
                 )
-    details = result.stderr.strip()
+    details = result.stderr
     if details:
         log.record(details)
     if result.returncode:
         if result.returncode >= 128 or result.returncode < 0:
             log.message(_UNCERTAIN)
-        detail = details.splitlines()
+            fail("System card operation interrupted; the reader outcome is unknown")
+        detail = details.strip().splitlines()
         fail("System card operation failed" + (f": {detail[-1]}" if detail else ""))
     return _decode_reader_result(result.stdout)
 
