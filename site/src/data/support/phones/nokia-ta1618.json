@@ -86,7 +86,7 @@
     "stock": "available",
     "hardware": "present",
     "status": "verified",
-    "note": "FAT32 and ext4 read/write; unmounted hot-swap is available."
+    "note": "FAT32 and ext4 read/write. Insert before boot and keep installed until power-off; hot-swap is unsupported."
   },
   "removable-system-root": {
     "hardware": "present",
@@ -267,8 +267,8 @@
   "microsd-hot-swap": {
     "stock": "unknown",
     "stockNote": "The normal stock installation procedure powers the phone off; powered replacement is unconfirmed.",
-    "status": "verified",
-    "note": "Unmount a data card before removal or insertion while Linux runs. A microSD system card must stay installed."
+    "status": "unsupported",
+    "note": "Insert before boot and keep installed until power-off."
   },
   "sim-hot-swap": {
     "stock": "unknown",

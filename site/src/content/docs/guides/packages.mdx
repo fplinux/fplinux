@@ -12,7 +12,7 @@ FPLinux starts with a set of applications already installed. You can remove each
 | System | After installing |
 | --- | --- |
 | RAM system | The package is lost when the phone powers off. |
-| [microSD system card](/fplinux/guides/microsd-system-card/) | The package stays until you remove it. On `microsd-uboot`, an update keeps your selections, including applications you removed. |
+| [microSD system card](/fplinux/guides/microsd-system-card/) | The package stays until you remove it. A system update keeps your selections, including applications you removed. |
 
 A card used only for personal files does not make a RAM installation permanent. Before cutting power to a system card, shut it down as described in [Power](/fplinux/use/power/).
 
@@ -46,7 +46,7 @@ sh Run.sh console nokia-ta1618 --upload fplinux-apks.tar /tmp/fplinux-apks.tar
 sh Run.sh console nokia-ta1618
 ```
 
-For a system-card session, add `--boot microsd` to both commands.
+For a system-card session, add `--profile microsd-uboot` to both commands.
 
 </TabItem>
 </Tabs>

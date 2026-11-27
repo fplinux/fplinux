@@ -5,7 +5,7 @@
   },
   "persistent-boot": {
     "status": "unsupported",
-    "note": "Every start requires the PC's USB loader."
+    "note": "No autonomous microSD startup. Every cold start requires the PC's USB loader."
   },
   "local-console": {
     "status": "untested",
@@ -77,8 +77,8 @@
     "note": "Insert the data card before boot and keep it installed through shutdown."
   },
   "removable-system-root": {
-    "status": "untested",
-    "note": "The microsd-root profile uses an ext4 root. Each cold start uses the PC loader."
+    "status": "verified",
+    "note": "Install, USB-assisted boot, update and rollback are verified with Linux. Windows launcher operation is unverified."
   },
   "internal-phone-storage": {
     "hardware": "present",
@@ -257,8 +257,8 @@
   },
   "microsd-hot-swap": {
     "stock": "unknown",
-    "status": "untested",
-    "note": "Card detection is present, but hot insertion/removal is unverified. Insert before boot and keep installed during the supported session."
+    "status": "unsupported",
+    "note": "Insert before boot and keep installed until power-off."
   },
   "sim-hot-swap": {
     "stock": "unknown",

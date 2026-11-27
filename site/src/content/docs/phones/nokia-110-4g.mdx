@@ -27,7 +27,7 @@ Use the authenticated USB shell described in [Connect from a computer](/fplinux/
 
 ## Storage
 
-Insert a microSD card before boot and leave it installed throughout the powered session; hot-swap is not supported. FAT32 and ext4 data-card reads and writes work in RAM sessions. The microSD system-card profile loads the kernel and an ext4 system root through the USB bootstrap. System-card file changes persist across power cycles. RAM files disappear when power is removed.
+Insert a microSD card before boot and leave it installed throughout the powered session; hot-swap is not supported. FAT32 and ext4 data-card reads and writes work in RAM sessions. The [microSD system card](/fplinux/guides/microsd-system-card/) starts with the PC's USB loader. Autonomous startup is unsupported.
 
 ## Power and recovery
 

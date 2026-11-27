@@ -47,7 +47,7 @@ A phone port is a small, complete description of one exact phone model, called a
 | --- | --- |
 | `bootstrap/` | Freestanding components reused before Linux starts, with bounded callbacks for platform- and target-owned operations. |
 | `platforms/<soc>/` | SoC support shared by its phones: processor and interrupt integration, controller drivers, SoC Devicetree nodes and the fixed RAM-loader flow. |
-| `targets/<phone>/` | One phone: board wiring and memory, panel, keymap, bootstrap inputs, values passed to the loader and device-data declarations. |
+| `targets/<phone>/` | One phone: board wiring and memory, component selection, keymap, bootstrap inputs, values passed to the loader and device-data declarations. |
 | `alpine/` | Phone userspace: one Alpine package recipe per component, the root-filesystem package policy and OpenRC services. |
 | `common/` | Shared Linux USB rules for starting a phone. |
 
@@ -63,7 +63,7 @@ The boundaries run both ways:
 
 ## Where code goes
 
-- Keep board-specific data in the target. Move code into a platform or another shared layer only when more than one current target uses the same behavior. SoC-specific host translation belongs to the selected platform.
+- Keep board-specific connections in the target. Panel definitions live under `platforms/<soc>/panels/`; a target selects one through the repository-relative `[display].panel` path. Reuse a component definition when its actual settings match, not just its controller name. SoC-specific host translation belongs to the selected platform.
 - A profile selects boot and storage policy, not peripheral features. The `default` profile runs from RAM; supported targets offer a [microSD system-card profile](/fplinux/guides/microsd-system-card/). A target without microSD boot inputs offers only `default`. Feature profiles are not accepted.
 - Follow the [Linux integration contract](/fplinux/porting/linux-integration/) when adding kernel code, configuration or Devicetree inputs.
 - Name a target and its platform as described in [Target and platform identity](/fplinux/porting/identity/).

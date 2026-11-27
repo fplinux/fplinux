@@ -45,7 +45,7 @@ Choose a target name and the phone's public brand and product names:
 
 The command creates the target manifest, headless bootstrap, board Devicetree, kernel configuration and standalone-archive descriptions. It uses the platform's pinned RAM loader. It lists the files it created. It refuses an existing target directory and leaves nothing behind when a name or identity field is invalid.
 
-The new target uses <Key>\*</Key> as the boot key and `exec_distance = 0`, both in the `[adapter]` table of `targets/<target>/target.toml`. This is a template default. Confirm the actual boot key of the new phone before connecting it. It offers only the default RAM profile, with no microSD support. Creating the target does not qualify its peripherals or add the phone to the list of supported phones.
+The new target uses <Key>\*</Key> as the boot key and `exec_distance = 0` in the `[adapter]` table of `targets/<target>/target.toml`. These are template defaults; `exec_distance` also defaults to zero when omitted. Confirm the actual boot key of the new phone before connecting it. It offers only the default RAM profile, with no microSD support. Creating the target does not qualify its peripherals or add the phone to the list of supported phones.
 
 Check that the phone supplies USB from the SC2720 USB33 regulator at 3.3 V before using the template's USB setup. The [platform requirements](/fplinux/porting/ums9117/#headless-targets) describe the options for a board with different wiring.
 

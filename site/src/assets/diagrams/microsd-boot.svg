@@ -5,7 +5,8 @@
 <g transform="translate(44,40)"><rect x="0" y="0" width="72" height="48" rx="4" class="dg-box" fill="#FFFFFF" stroke="#6E797D" stroke-width="1.5"/><rect x="5" y="5" width="62" height="36" rx="2" class="dg-box-primary" fill="#D3E5ED" stroke="#396475" stroke-width="1.5"/><path d="M36,48 L36,60" class="dg-line" fill="none" stroke="#202D35" stroke-width="1.5"/><rect x="20" y="60" width="32" height="4" rx="1" class="dg-fill-muted" fill="#6E797D"/></g>
 <text x="80" y="128" class="dg-text-strong" fill="#202D35" font-size="14" font-weight="700" text-anchor="middle">PC</text>
 <text x="80" y="145" class="dg-text-small dg-mono" fill="#202D35" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">./fplinux run</text>
-<text x="80" y="162" class="dg-text-small dg-mono" fill="#202D35" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">--boot microsd</text>
+<text x="80" y="160" class="dg-text-small dg-mono" fill="#202D35" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">--profile</text>
+<text x="80" y="175" class="dg-text-small dg-mono" fill="#202D35" font-size="12" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" text-anchor="middle">microsd-uboot</text>
 <rect x="180" y="8" width="536" height="308" rx="14" class="dg-region" fill="none" stroke="#6E797D" stroke-width="1.5" stroke-dasharray="6 4"/>
 <text x="196" y="32" class="dg-text-strong" fill="#202D35" font-size="14" font-weight="700">Phone</text>
 <text x="232" y="70" class="dg-text-small" fill="#202D35" font-size="12" text-anchor="middle">USB loader</text>

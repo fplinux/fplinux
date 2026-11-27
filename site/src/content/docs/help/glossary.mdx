@@ -69,13 +69,13 @@ The default build. It runs entirely from the phone's RAM and forgets everything 
 
 ### microSD system card
 
-A build that keeps the Linux system on a microSD card, so packages and files persist. Each cold start still needs the PC loader. UMS9117 uses U-Boot to start Linux from the card; SC9820E loads Linux over USB and mounts the card as its root. See [microSD system card](/fplinux/guides/microsd-system-card/).
+A card that keeps Linux, installed packages and files across boots. U-Boot starts Linux from the card. Qin needs a PC at every start; some UMS9117 phones also start on battery power. See [microSD system card](/fplinux/guides/microsd-system-card/).
 
 ## Builds and packages
 
 ### Profile
 
-The boot mode a build is made for: the RAM system by default, or a microSD system card with `microsd-uboot` on supported UMS9117 targets and `microsd-root` on Qin. Check your phone's supported profiles and pass the same `--profile` to every command for that build.
+The boot mode a build is made for: `default` for RAM or `microsd-uboot` for a microSD system card. Check your phone's supported profiles and pass the same `--profile` to commands that select that build.
 
 ### Build type
 

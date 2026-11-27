@@ -34,7 +34,7 @@ The table describes the shared integration and target requirements. Use the [fea
 | Image rotation and JPEG | No board data; the userspace tools are shared. |
 | Native image presentation | Native-size NV16 or RGB565 through DRM/KMS; consult the exact phone's display status. |
 | Power-management chip | Charger status, battery telemetry, RTC, keypad light and power-off are shared. The vibrator is enabled per target. |
-| Internal NAND reader | Read-only raw page stream for a [NAND backup](/fplinux/porting/bring-up/#nand-backup-reference); no filesystem, writes or erase. |
+| Internal NAND reader | Read-only raw page stream for a [NAND backup](/fplinux/guides/device-data/#nand-backup-reference); no filesystem, writes or erase. |
 | GPIO and I2C | Used for the cameras; general peripheral use has not been checked. |
 
 ## What a target supplies
@@ -45,11 +45,13 @@ The table describes the shared integration and target requirements. Use the [fea
 - The values the loader needs, in the `[adapter]` table of its `target.toml`: the boot instructions, the exec distance and, for a phone with a boot screen, the loader display settings.
 - The device-data groups that must come from the exact phone.
 
-Display targets select one target-owned panel description through `[display].panel` in `target.toml`. It defines the native size, transport, panel ID, initialization sequence and transfer settings used by the loader, bootstrap and Linux display. The selected SPI or LCM transport must agree with the board pin configuration. Set `boot_font` to `"6x8"` for a 128×160 display or `"7x14"` for a 240×320 or 320×240 display in the same `[display]` table; it selects the bootstrap and Linux console font. GUI applications use the fonts selected by the shared UI profile.
+Display targets select a component description under `platforms/ums9117/panels/` through the repository-relative `[display].panel` path in `target.toml`. It defines the native size, transport, panel ID, initialization sequence and transfer settings used by the loader, bootstrap and Linux display. Board pin resources and values belong in the board Devicetree; the build projects them for bootstrap and checks that the kernel DTB agrees. Set `boot_font` to `"6x8"` for a 128×160 display or `"7x14"` for a 240×320 or 320×240 display in the same `[display]` table; it selects the bootstrap and Linux console font. GUI applications use the fonts selected by the shared UI profile.
 
-Use `targets/nokia-ta1618/` as an example of a display target with both RAM and microSD boot inputs. Keep the new phone's panel, keypad, board wiring and device-data declarations in its own target.
+The panel description's `[linux.drm]` table supplies the Linux display compatible, timing and controller settings. The build generates the Devicetree compatible and the matching profile for the single UMS9117 DRM driver; targets do not register separate display drivers. The board display node declares `fplinux,backlight-name` and eleven strictly ascending `fplinux,brightness-levels`, starting at zero. The build projects those properties into the phone's brightness configuration.
 
-The platform's `loader/assets.lock.toml` pins the common cold loader in `[fdl1]` and the warm RAM loader in `[warm_fdl1]`. The RAM bundle includes both outputs. Target-owned early initialization supplies the board setup needed before Linux; the panel description supplies the display and pad settings. Linux reads its keypad map from the target's Devicetree. Normal boot needs no external pin-map or keymap archive and no maps extracted from the phone.
+Use `targets/nokia-ta1618/` as an example of a display target with both RAM and microSD boot inputs. Keep its component selection, keypad, board wiring and device-data declarations in the target; keep reusable panel definitions with the components.
+
+The platform's `loader/assets.lock.toml` pins the common cold loader in `[fdl1]` and the warm RAM loader in `[warm_fdl1]`. The RAM bundle includes both outputs. Target-owned early initialization supplies the board setup needed before Linux; the panel description supplies display commands, and the board Devicetree supplies display pin settings. Linux reads its keypad map from the target's Devicetree. Normal boot needs no external pin-map or keymap archive and no maps extracted from the phone.
 
 ## Headless targets
 
@@ -68,6 +70,8 @@ Terminal runs inside the graphical session. Bash needs `/dev/ptmx` with a mounte
 Kernel `fbcon` remains the Linux text console. Its font and virtual terminal are separate from Terminal's GUI font and client surface. The Weston session disables keyboard VT-switching shortcuts.
 
 Linux inputs follow the [shared integration contract](/fplinux/porting/linux-integration/).
+
+The NAND reader uses the target's `[nand]` interface to select SPI or parallel wiring in the Linux Devicetree. The driver reads the chip ID from hardware and checks whether it supports the reported chip. A separate `linux.nand_expected_id` declaration can require a specific SPI chip where the target needs that restriction; it does not replace detection.
 
 ## Board data from the stock firmware
 

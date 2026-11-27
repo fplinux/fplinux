@@ -18,7 +18,7 @@
   "native-image-presentation": "implemented",
   "usb-host-mode": "unimplemented",
   "removable-storage": "implemented",
-  "microsd-hot-swap": "implemented",
+  "microsd-hot-swap": "unimplemented",
   "sim-hot-swap": "unimplemented",
   "removable-system-root": "implemented",
   "internal-phone-storage": "implemented",

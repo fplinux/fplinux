@@ -85,7 +85,7 @@ The [Xiaomi Qin 1s+](/fplinux/phones/xiaomi-qin-1s-plus/) build also compiles it
 
 Two choices change what you build:
 
-- **Boot mode.** The default build runs entirely from RAM. Supported UMS9117 targets use `--profile microsd-uboot` for a microSD system card. Xiaomi Qin 1s+ uses `--profile microsd-root` to load Linux over USB and mount the card as the system root. See [microSD system card](/fplinux/guides/microsd-system-card/) for both procedures and check your phone's [support status](/fplinux/phones/#support-status) before selecting a profile.
+- **Boot mode.** The default build runs entirely from RAM. On targets with a [microSD system card](/fplinux/guides/microsd-system-card/), select `--profile microsd-uboot` instead. Check your phone's [support status](/fplinux/phones/#support-status) before selecting a profile.
 - **Build type.** `release` is the default. `--build-type debug` adds kernel diagnostics; see [Debugging](/fplinux/develop/debugging/).
 
 Use the same profile and build type in every command for that build. If you built with options, pass the same options to `run`, `console`, `verify` and `inspect`. Packaging accepts release builds only:

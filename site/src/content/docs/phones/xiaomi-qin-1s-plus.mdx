@@ -7,7 +7,7 @@ import PhoneChecklist from '../../../components/PhoneChecklist.astro';
 
 <PhoneIdentity />
 
-FPLinux uses both Cortex-A53 cores with a 32-bit ARM kernel and 512 MiB of RAM. The CPU starts at 1.3 GHz and supports manual switching to 768 MHz without changing voltage; see [CPU speed](/fplinux/use/cpu-and-temperature/#cpu-speed). The ZIP starts the RAM profile. The [`microsd-root` system-card profile](/fplinux/guides/microsd-system-card/#build-the-card-image) requires a Linux source checkout.
+FPLinux uses both Cortex-A53 cores with a 32-bit ARM kernel and 512 MiB of RAM. The CPU starts at 1.3 GHz and supports manual switching to 768 MHz without changing voltage; see [CPU speed](/fplinux/use/cpu-and-temperature/#cpu-speed).
 
 ## Support checklist
 
@@ -19,7 +19,7 @@ Each status applies to this phone and the conditions in its note. See [Support s
 
 Use a Linux PC and the shared [build](/fplinux/start/build/), [run](/fplinux/start/run/) and [connection](/fplinux/use/connect/) instructions, or a [standalone archive](/fplinux/guides/standalone-archive/) for Linux or Windows. The build supplies the three RAM-loading stages. No separate loader files are needed. The first launch reads the phone's sound settings from eMMC and saves them on your PC; follow [phone-data preparation](/fplinux/guides/device-data/#prepare-data-from-the-phone), then run the same launcher again. USB loading and SSH from Windows have not been verified with this phone.
 
-This target is experimental. Every cold start requires the PC loader. Internal eMMC is read-only.
+This target is experimental. Every cold start requires the PC's USB loader; there is no autonomous microSD startup.
 
 Sound preparation needs the original `audio_para`, `audio_hw.xml`, `tiny_hw.xml` and `codec_pga.xml` settings, plus the `vbc_eq` profile created by the phone's original system. The launcher selects these files automatically. It stops with an error if a required file is missing or cannot be used; it does not replace it with guessed settings. A full eMMC backup is not required or created by this procedure.
 
@@ -67,9 +67,9 @@ The rear-speaker path uses the prepared sound profile at 44.1 kHz. Direct 48 kHz
 
 ## Storage and power
 
-Insert a microSD card before boot and keep it installed throughout the powered session. The `microsd-root` profile uses ext4 on the card as `/`. Follow the shared [system-card procedure](/fplinux/guides/microsd-system-card/). Files in RAM, including `/tmp`, disappear when power is removed.
+Insert a microSD card before boot and keep it installed throughout the powered session. The [microSD system-card profile](/fplinux/guides/microsd-system-card/) uses the PC's USB loader to start U-Boot.
 
-Before removing power in the RAM profile, [unmount data cards](/fplinux/use/power/#unmount-data-cards). With a system card, follow [shutdown over USB](/fplinux/use/power/#shut-down-a-system-card-on-usb-power), including the read-only root check. Reboot is unsupported. Every cold start requires the PC loader.
+Before removing power in the RAM profile, [unmount data cards](/fplinux/use/power/#unmount-data-cards). With a system card, follow [shutdown over USB](/fplinux/use/power/#shut-down-a-system-card-on-usb-power), including the read-only card check. Reboot is unsupported.
 
 The kernel provides suspend-to-idle (`s2idle`). Close playback and recording before [sleep](/fplinux/use/power/#sleep). Deep suspend is unsupported.
 

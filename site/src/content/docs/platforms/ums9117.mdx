@@ -15,7 +15,7 @@ This platform implements the [ROTA rotation engine](/fplinux/apps/image-tools/ro
 
 The default system runs in RAM. The read-only NAND interface saves a backup for [phone-data preparation](/fplinux/guides/device-data/); it does not provide writable internal storage. A standalone archive performs that preparation on first use when required by the phone.
 
-Targets offering a microSD system card use `microsd-uboot`: the PC loads U-Boot into RAM, then U-Boot starts Linux from the card. Follow the shared [system-card instructions](/fplinux/guides/microsd-system-card/). A data card used by the RAM profile is a separate option.
+Targets offering a [microSD system card](/fplinux/guides/microsd-system-card/) use `microsd-uboot`. Some can also start on battery power without USB; check the exact phone's checklist. A data card used by the RAM profile is a separate option.
 
 ## Audio and radio
 

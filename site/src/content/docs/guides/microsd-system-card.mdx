@@ -9,24 +9,23 @@ import { Steps } from '@astrojs/starlight/components';
 import Figure from '../../../components/Figure.astro';
 import MicrosdBoot from '../../../assets/diagrams/microsd-boot.svg';
 
-The microSD system card keeps the Linux system, installed packages, Bluetooth pairings and your files across power cycles. A Windows or Linux ZIP can install and start the system card for the UMS9117 models that offer these actions. Check your [phone page](/fplinux/phones/) for hardware verification, card limits and features tested only in RAM.
+The microSD system card keeps the Linux system, installed packages, settings and your files across power cycles. The `microsd-uboot` profile uses the same card format and install, update and rollback commands on UMS9117 and Xiaomi Qin 1s+. Use the build for your exact phone; cards are not interchangeable between targets. Check your [phone page](/fplinux/phones/) for verified hardware and PC platforms.
 
-During a USB start, the profile determines which parts come from the PC and which come from the card:
+For a USB start, the PC loads U-Boot into RAM. U-Boot selects a slot and starts Linux from its FIT boot image on the card; Linux mounts the matching ext4 system root. Qin requires a USB start every time. Some UMS9117 phones can also [start without a PC](#start-without-a-pc).
 
-| Target | Profile | Loaded over USB | Read from the card |
-| --- | --- | --- | --- |
-| UMS9117 targets with system-card support | `microsd-uboot` | U-Boot | Linux boot image and ext4 system root |
-| Xiaomi Qin 1s+ | `microsd-root` | Linux | ext4 system root |
+<Figure caption="USB-assisted system-card startup with microsd-uboot"><MicrosdBoot /></Figure>
 
-The Qin ZIP starts FPLinux in RAM. For a Qin system card, use the [manual image procedure](#build-the-card-image) from a Linux source checkout.
+:::caution[Installation erases the entire card]
 
-<Figure caption="UMS9117 system-card boot with microsd-uboot"><MicrosdBoot /></Figure>
+Back up any files you want to keep. Installation replaces the card's partition table and contents; it does not convert an existing layout. Update and rollback require a card already installed in this format for the same target.
+
+:::
 
 ## Install using the phone
 
-Leave the microSD card in the powered-off phone. Open `Run.cmd` on Windows or `sh Run.sh` on Linux from the extracted [Release ZIP](/fplinux/guides/standalone-archive/). Choose your phone and **Install on microSD**. Connect only when prompted. The launcher displays the card it found and asks before erasing it.
+Insert the microSD card in the powered-off phone and leave it installed throughout the session. Open `Run.cmd` on Windows or `sh Run.sh` on Linux from the extracted [Release ZIP](/fplinux/guides/standalone-archive/). Choose your phone and **Install on microSD**. Connect only when prompted. The launcher displays the card it found and asks before erasing it.
 
-FPLinux prepares the phone data on the PC and reuses a compatible saved backup. The installer shows the space for shared files and the system, then writes and verifies the system and your phone's data from the same RAM session. It installs the [initial applications](/fplinux/guides/packages/) from the release's signed catalogue before making the card bootable. Wait for the success message and power off the phone before booting the card. This operation erases the entire selected microSD.
+FPLinux prepares the phone data on the PC and reuses a compatible saved backup. The installer shows the space for shared files and the system, then writes and verifies the system and your phone's data from the same RAM session. It installs the [initial applications](/fplinux/guides/packages/) from the release's signed catalogue before making the card bootable. Wait for the success message and power off the phone before booting the card.
 
 The installer also sets up SSH for your user account on the installing PC. Save the connection command it prints. The private client key and the card's SSH host key pin are saved together with `ssh_config` under `$XDG_DATA_HOME/fplinux/cards/` on Linux (`~/.local/share/fplinux/cards/` by default) or `%LOCALAPPDATA%\FPLinux\cards\` on Windows. Each installation has its own directory under the target ID and card CID. The files stay available after you close the launcher or reboot the computer.
 
@@ -48,15 +47,15 @@ Add `--from-dump FILE` to import a backup for this handset. The source checkout 
 ./fplinux card install inoi-240-modern-4g
 ```
 
-Use `./fplinux card inspect inoi-240-modern-4g` to discover the card before passing `--erase-card CID` in a non-interactive checkout session. Inspection builds only the RAM profile.
+Use `./fplinux card inspect inoi-240-modern-4g` to discover the card before passing `--erase-card CID` in a non-interactive checkout session. Inspection builds only the RAM profile. In these examples, replace `inoi-240-modern-4g` with the exact target ID, such as `xiaomi-qin-1s-plus` for Qin.
 
 ## Update or roll back from the PC
 
 Boot a freshly installed card once and wait for the graphical session to become ready. For an update, power off the phone with the card fitted and open the extracted ZIP for the new release. Choose your model and **Update microSD**. Connect when prompted and confirm the displayed CID. The update keeps your files, SSH access and application choices. Applications you removed stay removed. New applications in the initial selection are available in the [APK catalogue](/fplinux/guides/packages/). If a selected package cannot be installed from the new release, the update stops before writing to the card.
 
-Before replacing either system slot, the reader checks that the new release can restore your additional APK selections. It names the selections that prevent the update.
+The card has two slots, A and B. An update writes the new boot image and system to the other slot, leaving the current slot available for rollback. If the reader cannot restore your additional APK selections, it names the selections that prevent the update.
 
-For a rollback, choose **Select a previous microSD build** and enter its confirmed build ID. `verify TARGET --boot microsd` reports the build ID and mounted slot of the running system. Keep the previous build ID before updating so you can select it from the RAM reader even if the new build cannot boot.
+For a rollback, choose **Select a previous microSD build** and enter its confirmed build ID. `verify TARGET --profile microsd-uboot` reports the build ID and mounted slot of the running system. Keep the previous build ID before updating so you can select it from the RAM reader even if the new build cannot boot.
 
 After an unexpected loss of power, Linux replays the system partition's journal when the phone starts from the card. The RAM reader also replays the journal before checking the installed applications for an update.
 
@@ -71,21 +70,23 @@ Use `Run.cmd` on Windows or `./fplinux` from a source checkout with the same arg
 
 ## Boot from the card
 
-From the extracted archive, open the launcher, select your model and choose **Start from microSD**. Keep the prepared card in the powered-off phone and connect USB only when the launcher asks for it. You can start the same card on Linux or Windows and keep the same installed system and files. Use the archive for the release you installed.
+From the extracted archive, open the launcher, select your model and choose **Start from microSD**. Keep the prepared card in the powered-off phone and connect USB only when the launcher asks for it. Use the archive for the installed release and check your phone's verified PC platforms.
 
 To start from the command line:
 
 ```bat title="Windows PC"
-Run.cmd run inoi-240-modern-4g --boot microsd
+Run.cmd run inoi-240-modern-4g --profile microsd-uboot
 ```
 
 ```sh title="Linux PC"
-sh Run.sh run inoi-240-modern-4g --boot microsd
+sh Run.sh run inoi-240-modern-4g --profile microsd-uboot
 ```
 
-For another model, use its target ID. Keep `--boot microsd` with `console` and `verify` for the running card session. Follow [Connect from a computer](/fplinux/use/connect/) for shell and transfer commands.
+For another model, use its target ID. Keep `--profile microsd-uboot` with `console` and `verify` for the running card session. Follow [Connect from a computer](/fplinux/use/connect/) for shell and transfer commands.
 
-The UMS9117 system card includes an autonomous bootloader. Starting it requires the phone's firmware to support starting from a microSD card. On the tested INOI 240 Modern 4G, leave the card and battery installed and disconnect USB. Hold `*`, `0`, `7` and the red power key until startup begins. This uses the same installed system and files as a USB start. Check your phone's status before attempting autonomous startup on another model.
+### Start without a PC
+
+On UMS9117 phones whose checklist verifies autonomous startup, the installed card can start the same system and files on battery power. Leave the card and battery installed, disconnect USB and follow the exact key sequence on your [phone page](/fplinux/phones/). Qin does not offer autonomous startup.
 
 ### Connect over SSH after autonomous startup
 
@@ -100,24 +101,18 @@ sh Run.sh console inoi-240-modern-4g --card 0123456789abcdef0123456789abcdef
 
 Use `Run.cmd` on Windows or `./fplinux` from a source checkout. `--card` selects the `microsd-uboot` profile. Verification checks the kernel, boot recipe, installed build and mounted root slot. If you intend to inspect a different build, add `--allow-other-build` to `console`. The enrolled card and its SSH pin are still required.
 
-These commands also accept a card started with `run TARGET --boot microsd` from the same launcher installation. That startup uses the launcher's transient authenticated USB session. The commands check the mounted CID and the card enrollment over that connection. After autonomous startup, they use the card's saved SSH credentials directly.
+These commands also accept a card started with `run TARGET --profile microsd-uboot` from the same launcher installation. That startup uses the launcher's transient authenticated USB session. The commands check the mounted CID and the card enrollment over that connection. After autonomous startup, they use the card's saved SSH credentials directly.
 
 If you wrote a generic `FPLINUX.img.xz` manually, use the USB-assisted start for a shell. The generic image has no saved SSH enrollment for autonomous startup.
 
 ## Build the card image
 
-Prepare any phone data you want in the system card from the checkout you will build; see [Device data](/fplinux/guides/device-data/). Another checkout may have refreshed the shared personal store with different preparation inputs. UMS9117's automatic preparation uses the default RAM build. Run `device-data prepare` in the selected checkout, then build the system-card profile explicitly. The RAM data capsule does not update firmware or the boot image on a card that is already written.
+To write a card image manually, prepare the phone data from the checkout you will build in, as described in [Device data](/fplinux/guides/device-data/). Run `device-data prepare` in that checkout, then build the system-card profile explicitly. A RAM launch does not update firmware or the boot image on an existing card.
 
-For a supported UMS9117 phone, use its exact target in place of `nokia-ta1618`:
+Use your phone's exact target ID in place of `nokia-ta1618`:
 
-```sh title="PC — UMS9117"
+```sh title="Linux source checkout"
 ./fplinux build nokia-ta1618 --profile microsd-uboot
-```
-
-For the Xiaomi Qin 1s+, select its profile explicitly:
-
-```sh title="PC — Xiaomi Qin 1s+"
-./fplinux build xiaomi-qin-1s-plus --profile microsd-root
 ```
 
 The build directory printed after `output:` contains `FPLINUX.img.xz`, a compressed image of a whole card. The build never writes to a card. To find the directory later, run `./fplinux inspect bundle` with the same target, profile and build type and read its `bundle:` line.
@@ -126,14 +121,12 @@ The build directory printed after `output:` contains `FPLINUX.img.xz`, a compres
 
 `FPLINUX.img.xz` is a complete disk image with its own partition table, not a file to copy onto an existing filesystem. Writing it replaces the card's partition table and everything on the card.
 
-| Profile | Partition | Initial size | Filesystem | Label | Contents |
-| --- | --- | --- | --- | --- | --- |
-| `microsd-uboot` | 1 | 2 GiB | FAT32 | `FPLBOOT` | shared files and the autonomous boot entry |
-| `microsd-uboot` | 2 | 64 MiB | ext4 | `FPLROOT` | system slots and persistent data |
-| `microsd-root` | 1 | 64 MiB | FAT32 | `FPLDATA` | shared files |
-| `microsd-root` | 2 | 512 MiB | ext4 | `FPLROOT` | the system, mounted as `/` |
+| Partition | Initial size | Filesystem | Label | Contents |
+| --- | --- | --- | --- | --- |
+| 1 | 2 GiB | FAT32 | `FPLBOOT` | Shared files; autonomous boot entry where supported |
+| 2 | 64 MiB | ext4 | `FPLROOT` | System slots and persistent data |
 
-For `microsd-uboot`, the boot images and slot records live in reserved space ahead of partition 1. On the first boot, Linux extends partition 2 and its filesystem to the end of the card. Later boots leave a full-size partition unchanged.
+The FIT boot images and A/B slot records live in reserved space ahead of partition 1. On the first boot, Linux extends partition 2 and its filesystem to the end of the card. Later boots leave a full-size partition unchanged.
 
 :::caution[Write the right card, then check it]
 
@@ -149,17 +142,11 @@ Never write the image from a system that runs from the same card. To rewrite a s
 
 1. With the phone powered off, insert the prepared card.
 
-2. Start the loader with the profile you built and connect the phone when it asks, as in [Run FPLinux](/fplinux/start/run/). Choose the command for your phone:
+2. Start the loader with the profile you built and your exact target ID. Connect the phone when prompted, as in [Run FPLinux](/fplinux/start/run/):
 
-   ```sh title="PC — UMS9117"
+   ```sh title="Linux source checkout"
    ./fplinux run nokia-ta1618 --profile microsd-uboot
    ```
-
-   ```sh title="PC — Xiaomi Qin 1s+"
-   ./fplinux run xiaomi-qin-1s-plus --profile microsd-root
-   ```
-
-   On UMS9117, `--boot microsd` is an alternative to `--profile microsd-uboot`. It always selects that profile and cannot select Qin's `microsd-root`. Use either `--boot` or `--profile`, not both.
 
 3. Leave the card in the phone for the whole session.
 

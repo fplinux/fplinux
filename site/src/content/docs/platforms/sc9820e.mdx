@@ -27,7 +27,7 @@ The platform implements manual CPU frequency selection, RTC alarms, suspend-to-i
 
 Builds and standalone archives for Linux and Windows include the RAM-loading stages. No separate FDL1, FDL2 or SML files are needed. Qin's first launch prepares its sound settings through the shared [phone-data workflow](/fplinux/guides/device-data/#prepare-data-from-the-phone). USB loading and SSH from Windows have not been verified with Qin 1s+.
 
-The default system runs in RAM. The `microsd-root` profile loads Linux over USB and mounts the system root from an ext4 microSD card. Follow the shared [system-card instructions](/fplinux/guides/microsd-system-card/). Both profiles need the PC loader at every cold start. Qin exposes its internal eMMC user area only for reading; the [phone page](/fplinux/phones/xiaomi-qin-1s-plus/#storage-and-power) gives the supported use and limits.
+Both the default RAM profile and the `microsd-uboot` [system-card profile](/fplinux/guides/microsd-system-card/) require the PC's USB loader at each cold start. Qin exposes its internal eMMC user area only for reading; see the [phone page](/fplinux/phones/xiaomi-qin-1s-plus/#storage-and-power) for storage limits and verification status.
 
 Wi-Fi, Bluetooth, FM, camera capture and mobile service are not supported in FPLinux on this platform. Preparing optional radio data does not enable them.
 

@@ -67,27 +67,18 @@ For a phone reached through direct SSH, continue in the root shell:
 
 1. Keep the USB cable connected. Save graphical work and stop the interface with `rc-service fplinux-session stop`. Stop the other programs and services that write to the card, turn off any swap on the card and unmount any data filesystems you mounted yourself.
 
-2. Write pending data and make the system card read-only. On UMS9117 phones with the `microsd-uboot` profile, run:
+2. Write pending data and make the system card read-only:
 
    ```sh title="Phone"
    sync
    mount -o remount,ro /run/fplinux-card
    ```
 
-   On the Xiaomi Qin 1s+ with the `microsd-root` profile, run:
-
-   ```sh title="Phone"
-   sync
-   mount -o remount,ro /
-   ```
-
-3. Check that the mount point from the previous step shows `ro` in `/proc/mounts`. On UMS9117 phones, check:
+3. Confirm that `/run/fplinux-card` shows `ro` in `/proc/mounts`:
 
    ```sh title="Phone"
    grep ' /run/fplinux-card ext4 ro' /proc/mounts
    ```
-
-   On the Xiaomi Qin 1s+, use `grep ' / ext4 ro' /proc/mounts`.
 
    If the remount failed, stop the remaining programs that write to the card and repeat step 2. Keep the phone powered until it succeeds.
 

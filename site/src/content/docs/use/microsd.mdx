@@ -16,7 +16,7 @@ To run the whole system from a card instead, see [microSD system card](/fplinux/
 
 ## Insert the card
 
-Follow the slot and insertion instructions on your [phone page](/fplinux/phones/). If the slot is under the battery, insert the card before starting the phone. Insert or remove a card while Linux runs only when the phone page permits it, and only while it is unmounted.
+Follow the slot and insertion instructions on your [phone page](/fplinux/phones/). Insert the card before starting the phone and leave it installed until shutdown. A RAM session can start without a card.
 
 After inserting a supported data card, open [Files](/fplinux/use/files/) and choose **Options → Refresh**. The places list shows **Memory card** when it is detected. Detection has no fixed delay.
 
@@ -44,15 +44,15 @@ Never remove a mounted card or a card with active swap, and never remove a card 
 
 3. Return to **Places** in Files, select **Memory card**, then choose **Options → Safely eject**. Wait until its description changes to **Select to connect**. If it is busy, close the application using it and try again. Files does not force an unmount.
 
-4. Remove the card only as allowed on your phone page. If accessing the slot requires removing the battery, [end the session safely](/fplinux/use/power/) first.
+4. [End the session safely](/fplinux/use/power/) and remove the card only after power-off.
 
 </Steps>
 
-For a phone with supported hot swap, refresh Places after removing the disconnected card before inserting another one. Without hot-swap support, leave the card installed until shutdown, even after disconnecting it in Files; start a new session after changing it.
+Leave the card installed until shutdown even after disconnecting it in Files. Start a new session after changing it.
 
 ## Limitations
 
 - Internal storage cannot hold your files through FPLinux. Supported UMS9117 phones provide [read-only raw NAND backup](/fplinux/guides/device-data/#save-a-nand-backup); Qin reads selected sound files from its read-only eMMC. Keep files on a supported card or copy them to your computer.
-- Use hot swap only when the exact phone's checklist permits it. Otherwise insert the card before boot and leave it installed until shutdown, including when powered-on replacement is untested. Check the phone page for the supported profiles and filesystems.
-- Stock-firmware hot swap, a physically accessible slot and FPLinux hot swap are separate facts. Check the phone's **microSD hot swap** result; SIM hot swap is recorded separately and is not supported in FPLinux. Never remove a system card while Linux uses it as its root, even on a phone that supports data-card hot swap.
-- Card detection has no fixed delay; wait for the device to appear or, on a hot-swap target, disappear.
+- FPLinux does not support microSD hot swap, including in RAM sessions. Check the phone page for the supported profiles and filesystems.
+- Never remove a system card while Linux uses it as its root.
+- Card detection has no fixed delay; wait for the device to appear.

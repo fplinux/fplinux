@@ -77,7 +77,7 @@ Storage is still mounted or used as swap, or the runtime could not verify its st
 
 `current SSH session exposes a different kernel identity` means the phone runs a different build from the one you selected:
 
-- From a checkout, pass the profile and build type that started the session. From the standalone ZIP that started a system card, pass `--boot microsd`.
+- From a checkout, pass the profile and build type that started the session. From the standalone ZIP that started a system card, pass `--profile microsd-uboot`.
 - If `verify` reports `build output is stale; rebuild it`, your checkout changed inputs that affect the selected runtime after the build. Rebuild, then start a fresh session to run the new build. Changes only to documentation or optional APKs do not require a fresh RAM load.
 
 See [Check which build is running](/fplinux/start/run/#check-which-build-is-running).
