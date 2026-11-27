@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
+# ruff: noqa: INP001 -- This is a standalone generator, not a package.
 """Write small class files whose stack maps the verifier must judge.
 
 usage: make-verify-classes.py OUTPUT_DIR
@@ -27,19 +28,19 @@ differ only in their stack maps:
     VerifyDuplicate  two maps at 606: rejected
 """
 
-import os
 import struct
 import sys
+from pathlib import Path
 
 PACKAGE = "fplinux/fixtures/jit/"
 
 
-def utf8(text):
+def utf8(text: str) -> bytes:
     data = text.encode("ascii")
     return b"\x01" + struct.pack(">H", len(data)) + data
 
 
-def build(name, map_offsets):
+def build(name: str, map_offsets: list[int]) -> bytes:
     # Constant pool, 1-based: the numbers below are used in the code.
     pool = [
         utf8(PACKAGE + name),  # 1
@@ -66,7 +67,9 @@ def build(name, map_offsets):
     code += struct.pack(">h", 616 - 611)
     code += bytes([iconst_2, ireturn])  # 614
     code += bytes([iconst_3, ireturn])  # 616
-    assert len(code) == 618
+    if len(code) != 618:
+        message = "unexpected verifier method size"
+        raise ValueError(message)
 
     # Locals: this (the class itself) and the int argument; empty stack.
     frame = struct.pack(">H", 2) + b"\x07" + struct.pack(">H", 2) + b"\x01" + struct.pack(">H", 0)
@@ -74,7 +77,7 @@ def build(name, map_offsets):
     for offset in map_offsets:
         maps += struct.pack(">H", offset) + frame
 
-    def attribute(name_index, info):
+    def attribute(name_index: int, info: bytes) -> bytes:
         return struct.pack(">HI", name_index, len(info)) + info
 
     f_code = (
@@ -107,11 +110,12 @@ CLASSES = {
 }
 
 
-def main():
-    directory = sys.argv[1]
+def main() -> None:
+    directory = Path(sys.argv[1])
     for name, offsets in CLASSES.items():
-        with open(os.path.join(directory, name + ".class"), "wb") as target:
+        with (directory / (name + ".class")).open("wb") as target:
             target.write(build(name, offsets))
 
 
-main()
+if __name__ == "__main__":
+    main()
