@@ -340,6 +340,10 @@ struct ums9117_modem {
 	bool block_is_pmu;
 	u32 block_base;
 	bool ldsp_int_unmask;
+	/* Delay between the AON 0x248 vector write and the 0x24c boot-enable.
+	 * The stock GSM sibling driver uses 10 us here; the LTE path had none.
+	 */
+	u32 ldsp_boot_delay_us;
 	unsigned int mbox_rx_count;
 	u32 mbox_rx_last[2];
 	/* Optional LTE calibration container (LTEC) used for P0 NV staging. */
@@ -854,6 +858,12 @@ static int dsp_power_on(struct ums9117_modem *modem)
 	ret = regmap_write(modem->aon_apb, AON_DSP_VEC, DSP_VECTOR_VALUE);
 	if (ret)
 		return ret;
+	/* The stock GSM sibling driver waits 10 us between the vector write and
+	 * the boot-enable. The LTE path previously released immediately; keep
+	 * the delay tunable so one image can bisect the window.
+	 */
+	if (modem->ldsp_boot_delay_us)
+		udelay(modem->ldsp_boot_delay_us);
 	ret = regmap_update_bits(modem->aon_apb, AON_DSP_CTRL, BIT(0), BIT(0));
 	if (ret)
 		return ret;
@@ -1936,6 +1946,27 @@ static ssize_t ldsp_int_unmask_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(ldsp_int_unmask);
 
+/* Vector-write to boot-enable delay in microseconds (stock GSM sibling: 10). */
+static ssize_t ldsp_boot_delay_show(struct device *dev,
+				    struct device_attribute *attr, char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	return sysfs_emit(buf, "%u\n", modem->ldsp_boot_delay_us);
+}
+static ssize_t ldsp_boot_delay_store(struct device *dev,
+				     struct device_attribute *attr,
+				     const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 v;
+	int ret = kstrtou32(buf, 0, &v);
+	if (ret)
+		return ret;
+	modem->ldsp_boot_delay_us = v;
+	return count;
+}
+static DEVICE_ATTR_RW(ldsp_boot_delay);
+
 static ssize_t nv_e04_mask_show(struct device *dev, struct device_attribute *attr,
 				char *buf)
 {
@@ -2399,6 +2430,7 @@ static struct attribute *status_attrs[] = {
 	&dev_attr_reg_block.attr,
 	&dev_attr_pmu_rw.attr,
 	&dev_attr_ldsp_int_unmask.attr,
+	&dev_attr_ldsp_boot_delay.attr,
 	&dev_attr_aon000.attr,
 	&dev_attr_aon004.attr,
 	&dev_attr_aon_gate.attr,
@@ -2462,6 +2494,7 @@ static struct attribute *modem_attrs[] = {
 	&dev_attr_reg_block.attr,
 	&dev_attr_pmu_rw.attr,
 	&dev_attr_ldsp_int_unmask.attr,
+	&dev_attr_ldsp_boot_delay.attr,
 	&dev_attr_aon000.attr,
 	&dev_attr_aon004.attr,
 	&dev_attr_aon_gate.attr,
@@ -2505,6 +2538,7 @@ static int ums9117_modem_probe(struct platform_device *pdev)
 	modem->dev = dev;
 	modem->signal_level = -1;
 	modem->ldsp_int_unmask = true;
+	modem->ldsp_boot_delay_us = 10;
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "dsp-gsm");
 	if (!res)
