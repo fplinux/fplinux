@@ -145,6 +145,45 @@
 #define AON_DSP_VEC_GSM 0x250
 #define AON_DSP_VEC_GSM_STS 0x254
 
+/*
+ * GSM DSP (CEVA TeakLite-4) layout of this firmware.  The CP's BML loader
+ * (sub_80AE1500 -> sub_80BC6990/94) reads the GSMDSPCODE partition raw to
+ * 0x80100000 for 0x300000 bytes, header included.  The image begins with a
+ * 0x20000-byte block-A/parameter prefix, so the code entry is the same DSP
+ * byte address the sibling SoC uses, 0x80120080: image offset 0x20080 when
+ * loaded at 0x80100000 (this CP), or 0x80 when loaded at 0x80120000 (the
+ * itel IT9220 layout).  gsm_load_off selects which layout to test.
+ *
+ * Cold start (CP sub_80ACFDD0): 0x130 bit17 hold, 0x254 bit0 off, 0x6c |=
+ * 0x9620, 0x250 = vector >> 1, 10 us, 0x254 bit0 on, 0x130 bit17 release.
+ * The DSP then writes 2 to the ready word at 0x801B8000 (RAM + 0xb8000).
+ * Stock's prep (0x80F3F6B8) clears the two handshake words and block B.
+ */
+#define GSM_RAM_BASE 0x80100000
+#define GSM_IMAGE_OFF_DEFAULT 0x0
+#define GSM_ENTRY_OFF 0x20080
+#define GSM_READY_OFF 0xb8000
+#define GSM_RUN_WORD_OFF 0x19ca4
+/* Layer-1 parameter block in block A: +0 is the "parameters valid" word the
+ * CP writes to 1 in 0x80ACFCD4 before the first cold release. */
+#define GSM_PARAM_READY_OFF 0x19670
+#define GSM_IMAGE_44 0x20044
+#define GSM_IMAGE_48 0x20048
+#define GSM_BLOCK_B_OFF 0x2a8000
+#define GSM_BLOCK_B_CLEAR 0xb0ac
+#define GSM_DP_PHYS 0x00010000
+#define GSM_DP_OFF 0xc00
+#define GSM_DP_CLEAR 0xe00
+#define GSM_DP_WINDOW 0x2000
+/* CP sub_81146F1A writes 51 here just before every GSM start; the LTE ADX
+ * path writes 17 to the same word (dsp_mode). It is the DSP boot mode word. */
+#define GSM_DP_BOOT_MODE_OFF 0xbf8
+#define GSM_DP_BOOT_MODE 0x33
+#define AON_GSM_RST BIT(17) /* 0x130, active high */
+#define AON_GSM_BOOT_EN BIT(0) /* 0x254 */
+#define GSM_VECTOR_DEFAULT ((GSM_RAM_BASE + GSM_ENTRY_OFF) >> 1) /* 0x40090040 */
+#define GSM_READY_MAGIC 2
+
 /* LTE DSP shared-memory page (0x80447000). */
 /* FUN_811c2414 writes the NV-derived configuration word here. */
 #define DSP_NV_STUB_OFFSET 0xe00
@@ -344,6 +383,24 @@ struct ums9117_modem {
 	 * The stock GSM sibling driver uses 10 us here; the LTE path had none.
 	 */
 	u32 ldsp_boot_delay_us;
+	/* GSM DSP bring-up: where the image is written in the region and the
+	 * boot vector (DSP word address) written to AON 0x250.
+	 */
+	u32 gsm_load_off;
+	u32 gsm_vector;
+	u32 gsm_ready;
+	u32 gsm_started_ms;
+	/* First start uses the cold path (ready word 0, DSP writes 2); later
+	 * starts must pre-set the ready word to 1 or the DSP stalls.
+	 */
+	bool gsm_started_once;
+	/* Stock writes the dual-port mode word (0x10bf8 = 0x33) only from the
+	 * restart 0x80ACFE40, not from the cold start 0x80DD8868.  This knob
+	 * forces the old unconditional write for A/B testing.
+	 */
+	bool gsm_force_mode;
+	u32 gsm_peek_off;
+	u32 gsm_peek_words;
 	unsigned int mbox_rx_count;
 	u32 mbox_rx_last[2];
 	/* Optional LTE calibration container (LTEC) used for P0 NV staging. */
@@ -363,7 +420,7 @@ struct ltec_record {
 };
 
 static int load_one(struct ums9117_modem *modem, const struct dsp_image *img,
-		    void __iomem *virt, bool check_magic)
+		    void __iomem *virt, size_t region, bool check_magic)
 {
 	const struct firmware *fw;
 	const u8 *payload;
@@ -395,15 +452,14 @@ static int load_one(struct ums9117_modem *modem, const struct dsp_image *img,
 			 img->name, img->limit, len);
 		len = img->limit;
 	}
-	if (len > img->region) {
+	if (len > region) {
 		dev_warn(modem->dev, "%s truncated to region (%zu > %zu)\n",
-			 img->name, len, img->region);
-		len = img->region;
+			 img->name, len, region);
+		len = region;
 	}
 
 	memcpy_toio(virt, payload, len);
-	memset_io((void __iomem *)((uintptr_t)virt + len), 0,
-		  img->region - len);
+	memset_io((void __iomem *)((uintptr_t)virt + len), 0, region - len);
 	dev_info(modem->dev, "loaded %s: %zu bytes at %pa\n", img->name, len,
 		 &img->phys);
 out:
@@ -413,11 +469,28 @@ out:
 
 static int load_gsm(struct ums9117_modem *modem)
 {
+	size_t off = modem->gsm_load_off;
+	size_t region = modem->gsm.region;
 	int ret;
 
 	if (modem->gsm_loaded)
 		return 0;
-	ret = load_one(modem, &modem->gsm, modem->gsm_virt, true);
+	if (off >= region)
+		return -EINVAL;
+	/*
+	 * With the IT9220 layout the image starts at 0x80120000 and the
+	 * 0x20000 bytes below it are shared block A, not image. Stock leaves
+	 * block A for the layer-1 parameter staging (sub_80B49FEA writes it);
+	 * a fresh boot has it zeroed, and the DSP's boot code reads it. Zero it
+	 * so a previous layout-A load cannot leave image bytes there.
+	 */
+	if (off) {
+		memset_io(modem->gsm_virt, 0, off);
+		dev_info(modem->dev, "GSM block A (%zu bytes) zeroed\n", off);
+	}
+	ret = load_one(modem, &modem->gsm,
+		       (void __iomem *)((uintptr_t)modem->gsm_virt + off),
+		       region - off, true);
 	if (!ret)
 		modem->gsm_loaded = true;
 	return ret;
@@ -429,7 +502,8 @@ static int load_lte(struct ums9117_modem *modem)
 
 	if (modem->lte_loaded)
 		return 0;
-	ret = load_one(modem, &modem->lte, modem->lte_virt, false);
+	ret = load_one(modem, &modem->lte, modem->lte_virt,
+		       modem->lte.region, false);
 	if (!ret)
 		modem->lte_loaded = true;
 	return ret;
@@ -2202,6 +2276,370 @@ static ssize_t mbox_dump_show(struct device *dev, struct device_attribute *attr,
 static DEVICE_ATTR_RO(mbox_dump);
 
 /*
+ * GSM DSP bring-up.  This mirrors the sequence the sibling UMS9117 port
+ * proved on hardware: load the image, hold reset, clear the handshake words,
+ * point the boot vector at 0x80120080, release, and wait for ready word 2.
+ * The DSP is put back into reset immediately afterwards: without a layer-1
+ * task refilling its frame queue within 4.6 ms a running DSP asserts.
+ */
+static void dsp_pmu_release(struct ums9117_modem *modem)
+{
+	regmap_write(modem->pmu_apb, PMU_CLEAR_BANK + PMU_WTLCP_SYS_CFG,
+		     PMU_PD_FORCE_SHUTDOWN);
+	regmap_write(modem->pmu_apb, PMU_CLEAR_BANK + PMU_CP_SOFT_RST,
+		     PMU_WTLCP_SOFT_RST | PMU_WTLCP_DSP_SYS_SRST |
+			     PMU_SP_SYS_SOFT_RST);
+	regmap_write(modem->pmu_apb, PMU_CLEAR_BANK + PMU_WTLCP_SYS_CFG,
+		     PMU_PD_AUTO_SHUTDOWN_EN);
+	regmap_write(modem->pmu_apb, PMU_CLEAR_BANK + PMU_SLEEP_CTRL, BIT(17));
+	regmap_write(modem->pmu_apb, PMU_CLEAR_BANK + PMU_LDSP_CFG,
+		     PMU_PD_FORCE_SHUTDOWN | PMU_PD_AUTO_SHUTDOWN_EN);
+}
+
+static int gsm_start(struct ums9117_modem *modem, unsigned int wait_ms)
+{
+	void __iomem *dp;
+	bool cold = !modem->gsm_started_once;
+	u32 ready = 0;
+	u16 run = 0;
+	unsigned int polls;
+
+	if (!modem->gsm_loaded)
+		return -EINVAL;
+	if (!modem->aon_apb || !modem->pmu_apb || !modem->gsm_virt)
+		return -ENODEV;
+
+	/* FDL1 RAM-boot skips SPL/SML, so release the WTLCP domains first. */
+	dsp_pmu_release(modem);
+
+	/*
+	 * Stock runs with AON 0x130 = 0.  Bit16 is the LTE DSP core SRST,
+	 * released by the boot chain that FDL1 skips; nothing in the GSM path
+	 * touches it, so a cold start otherwise keeps the whole WTLCP DSP
+	 * subsystem's second core held.  Clear it for stock parity.
+	 */
+	regmap_update_bits(modem->aon_apb, AON_CLK_EB, BIT(16), 0);
+
+	/* gd_hw_stop(): hold the GSM core before touching its memory. */
+	regmap_update_bits(modem->aon_apb, AON_CLK_EB, AON_GSM_RST,
+			   AON_GSM_RST);
+	regmap_update_bits(modem->aon_apb, AON_DSP_VEC_GSM_STS,
+			   AON_GSM_BOOT_EN, 0);
+
+	/*
+	 * Stock's 0x80F3F6B8 clears the handshake words and block B; stock's
+	 * 0x81476420 zeroes the frame/response queues in the dual-port RAM.
+	 */
+	writel(0, modem->gsm_virt + GSM_IMAGE_44);
+	writel(0, modem->gsm_virt + GSM_READY_OFF);
+	writel(0xbb, modem->gsm_virt + GSM_IMAGE_48);
+	memset_io(modem->gsm_virt + GSM_BLOCK_B_OFF, 0, GSM_BLOCK_B_CLEAR);
+	/*
+	 * CP 0x80ACFCD4, run once before the first cold release, marks the
+	 * layer-1 parameter block valid by writing 1 at block A +0x19670
+	 * (it zeroes the 0x6f8-byte block first).  The DSP boot code waits
+	 * for that word before it answers with ready word 2.  Only valid for
+	 * the IT9220 layout: in layout A this address is image code.
+	 */
+	if (modem->gsm_load_off)
+		writel(1, modem->gsm_virt + GSM_PARAM_READY_OFF);
+	dp = ioremap(GSM_DP_PHYS, GSM_DP_WINDOW);
+	if (dp) {
+		memset_io(dp + GSM_DP_OFF, 0, GSM_DP_CLEAR);
+		/* CP sub_81146F1A is reached only from the restart 0x80ACFE40;
+		 * the cold start 0x80DD8868 does not write this word and the
+		 * proven sibling sequence never writes it either.  A cold start
+		 * that announces "restart" while the ready word is 0 can stall.
+		 */
+		if (!cold || modem->gsm_force_mode)
+			writel(GSM_DP_BOOT_MODE, dp + GSM_DP_BOOT_MODE_OFF);
+		iounmap(dp);
+	}
+
+	/*
+	 * gd_hw_start().  The cold path leaves the ready word at zero; the
+	 * restart path pre-sets it to 1.  The DSP itself writes 2 when it has
+	 * passed its boot stall.
+	 */
+	if (!cold)
+		writel(1, modem->gsm_virt + GSM_READY_OFF);
+	if (cold)
+		regmap_update_bits(modem->aon_apb, AON_CLK_EB, AON_GSM_RST,
+				   AON_GSM_RST);
+	regmap_update_bits(modem->aon_apb, AON_MISC_CFG, 0x9620, 0x9620);
+	/* The DSP counts 16-bit words. */
+	regmap_write(modem->aon_apb, AON_DSP_VEC_GSM, modem->gsm_vector);
+	udelay(10);
+	regmap_update_bits(modem->aon_apb, AON_DSP_VEC_GSM_STS,
+			   AON_GSM_BOOT_EN, AON_GSM_BOOT_EN);
+	regmap_update_bits(modem->aon_apb, AON_CLK_EB, AON_GSM_RST, 0);
+
+	/* Poll finely so the core is put back into reset as soon as possible:
+	 * with no layer-1 task feeding it a frame every 4.6 ms it must not be
+	 * left running.
+	 */
+	for (polls = 0; polls < wait_ms * 10; polls++) {
+		ready = readl(modem->gsm_virt + GSM_READY_OFF);
+		if (ready == GSM_READY_MAGIC)
+			break;
+		udelay(100);
+	}
+	run = readw(modem->gsm_virt + GSM_RUN_WORD_OFF);
+	modem->gsm_ready = ready;
+	modem->gsm_started_ms = polls / 10;
+	modem->gsm_started_once = true;
+
+	/* Back into reset: no frame instructions are being supplied. */
+	regmap_update_bits(modem->aon_apb, AON_CLK_EB, AON_GSM_RST,
+			   AON_GSM_RST);
+	regmap_update_bits(modem->aon_apb, AON_DSP_VEC_GSM_STS,
+			   AON_GSM_BOOT_EN, 0);
+
+	dev_info(modem->dev,
+		 "GSM DSP start (%s): load_off=0x%x vector=0x%x ready=%u after %u ms run=0x%x\n",
+		 cold ? "cold" : "restart", modem->gsm_load_off,
+		 modem->gsm_vector, ready, polls / 10, run);
+	return ready == GSM_READY_MAGIC ? 0 : -ETIMEDOUT;
+}
+
+static ssize_t gsm_start_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	unsigned int wait_ms = 50;
+	int ret;
+
+	if (sscanf(buf, "%u", &wait_ms) != 1)
+		wait_ms = 50;
+	if (wait_ms < 1)
+		wait_ms = 1;
+	if (wait_ms > 2000)
+		wait_ms = 2000;
+	ret = gsm_start(modem, wait_ms);
+	return ret ?: count;
+}
+static DEVICE_ATTR_WO(gsm_start);
+
+static ssize_t gsm_hold_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+
+	if (!modem->aon_apb)
+		return -ENODEV;
+	regmap_update_bits(modem->aon_apb, AON_CLK_EB, AON_GSM_RST,
+			   AON_GSM_RST);
+	regmap_update_bits(modem->aon_apb, AON_DSP_VEC_GSM_STS,
+			   AON_GSM_BOOT_EN, 0);
+	return count;
+}
+static DEVICE_ATTR_WO(gsm_hold);
+
+static ssize_t gsm_state_show(struct device *dev, struct device_attribute *attr,
+			      char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 rst = 0, vec = 0, ben = 0, pmu = 0, fifo = 0, depth = 0;
+	u32 ready = 0, hs44 = 0, hs48 = 0, mode = 0;
+	u32 fi_in = 0, fi_out = 0, rq_in = 0, rq_out = 0;
+	u16 run = 0;
+	void __iomem *out, *dp;
+
+	if (modem->aon_apb) {
+		regmap_read(modem->aon_apb, AON_CLK_EB, &rst);
+		regmap_read(modem->aon_apb, AON_DSP_VEC_GSM, &vec);
+		regmap_read(modem->aon_apb, AON_DSP_VEC_GSM_STS, &ben);
+	}
+	if (modem->pmu_apb)
+		regmap_read(modem->pmu_apb, PMU_CP_SOFT_RST, &pmu);
+	if (modem->gsm_virt) {
+		ready = readl(modem->gsm_virt + GSM_READY_OFF);
+		run = readw(modem->gsm_virt + GSM_RUN_WORD_OFF);
+		hs44 = readl(modem->gsm_virt + GSM_IMAGE_44);
+		hs48 = readl(modem->gsm_virt + GSM_IMAGE_48);
+	}
+	dp = ioremap(GSM_DP_PHYS, GSM_DP_WINDOW);
+	if (dp) {
+		mode = readl(dp + GSM_DP_BOOT_MODE_OFF);
+		fi_in = readw(dp + GSM_DP_OFF + 0x3aa);
+		fi_out = readw(dp + GSM_DP_OFF + 0x3a8);
+		rq_in = readw(dp + GSM_DP_OFF + 0x7d2);
+		rq_out = readw(dp + GSM_DP_OFF + 0x7d0);
+		iounmap(dp);
+	}
+	out = ioremap(MBOX_OUTBOX_PHYS, 0x1000);
+	if (out) {
+		fifo = readl(out + 0x14);
+		depth = readl(out + 0x24);
+		iounmap(out);
+	}
+	return sysfs_emit(buf,
+			  "load_off=0x%x loaded=%d vector=0x%x\n"
+			  "reset=0x%08x (gsm %s) boot_en=0x%08x pmu_b0=0x%08x\n"
+			  "ready=%u run=0x%04x last_ready=%u waited_ms=%u\n"
+			  "hs44=0x%08x hs48=0x%08x dp_mode=0x%08x\n"
+			  "fi in=%u out=%u rq in=%u out=%u\n"
+			  "out_fifo=0x%08x depth=0x%08x\n",
+			  modem->gsm_load_off, modem->gsm_loaded,
+			  modem->gsm_vector, rst,
+			  rst & AON_GSM_RST ? "held" : "released", ben, pmu,
+			  ready, run, modem->gsm_ready, modem->gsm_started_ms,
+			  hs44, hs48, mode, fi_in, fi_out, rq_in, rq_out,
+			  fifo, depth);
+}
+static DEVICE_ATTR_RO(gsm_state);
+
+static ssize_t gsm_load_off_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "0x%x\n", modem->gsm_load_off);
+}
+
+static ssize_t gsm_load_off_store(struct device *dev,
+				  struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 off;
+	int ret;
+
+	ret = kstrtou32(buf, 0, &off);
+	if (ret)
+		return ret;
+	if (off >= modem->gsm.region)
+		return -EINVAL;
+	modem->gsm_load_off = off;
+	modem->gsm_loaded = false;
+	modem->gsm_started_once = false;
+	memset_io(modem->gsm_virt, 0, modem->gsm.region);
+	dev_info(modem->dev, "GSM DSP load offset 0x%x; reload needed\n", off);
+	return count;
+}
+static DEVICE_ATTR_RW(gsm_load_off);
+
+static ssize_t gsm_vector_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "0x%x\n", modem->gsm_vector);
+}
+
+static ssize_t gsm_vector_store(struct device *dev,
+				struct device_attribute *attr,
+				const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	u32 vec;
+	int ret;
+
+	ret = kstrtou32(buf, 0, &vec);
+	if (ret)
+		return ret;
+	modem->gsm_vector = vec;
+	return count;
+}
+static DEVICE_ATTR_RW(gsm_vector);
+
+/*
+ * Debug helper: write one 32-bit word into the loaded GSM image window while
+ * the core is held in reset, for testing parameter/block-A values without a
+ * rebuild.  Input: "offset value" in hex (offset from 0x80100000).
+ */
+static ssize_t gsm_poke_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	unsigned int off, val, rst = 0;
+	int ret;
+
+	if (sscanf(buf, "%x %x", &off, &val) != 2)
+		return -EINVAL;
+	if (!modem->gsm_virt || !modem->aon_apb)
+		return -ENODEV;
+	if ((off & 3) || off > modem->gsm.region - 4)
+		return -EINVAL;
+	ret = regmap_read(modem->aon_apb, AON_CLK_EB, &rst);
+	if (ret)
+		return ret;
+	if (!(rst & AON_GSM_RST))
+		return -EBUSY;
+	writel(val, modem->gsm_virt + off);
+	return count;
+}
+static DEVICE_ATTR_WO(gsm_poke);
+
+/*
+ * Read the loaded GSM window.  "offset [words]" (hex, offset from 0x80100000)
+ * is stored by a write and dumped by a read, so one attribute both selects and
+ * prints.  Used to inspect the parameter block, the boot header and block B
+ * after a release without /dev/mem.
+ */
+static ssize_t gsm_peek_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	unsigned int off = 0, words = 16;
+
+	if (sscanf(buf, "%x %x", &off, &words) < 1)
+		return -EINVAL;
+	if (!modem->gsm_virt)
+		return -ENODEV;
+	if ((off & 3) || off >= modem->gsm.region)
+		return -EINVAL;
+	if (words > 512)
+		words = 512;
+	if (off + words * 4 > modem->gsm.region)
+		words = (modem->gsm.region - off) / 4;
+	modem->gsm_peek_off = off;
+	modem->gsm_peek_words = words;
+	return count;
+}
+
+static ssize_t gsm_peek_show(struct device *dev, struct device_attribute *attr,
+			     char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	unsigned int i;
+	int n = 0;
+
+	if (!modem->gsm_virt)
+		return -ENODEV;
+	for (i = 0; i < modem->gsm_peek_words; i++) {
+		u32 off = modem->gsm_peek_off + i * 4;
+
+		n += sysfs_emit_at(buf, n, "%06x: %08x\n", off,
+				   readl(modem->gsm_virt + off));
+	}
+	return n;
+}
+static DEVICE_ATTR_RW(gsm_peek);
+
+static ssize_t gsm_force_mode_show(struct device *dev,
+				   struct device_attribute *attr, char *buf)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%u\n", modem->gsm_force_mode);
+}
+
+static ssize_t gsm_force_mode_store(struct device *dev,
+				    struct device_attribute *attr,
+				    const char *buf, size_t count)
+{
+	struct ums9117_modem *modem = dev_get_drvdata(dev);
+	unsigned int v;
+
+	if (sscanf(buf, "%u", &v) != 1)
+		return -EINVAL;
+	modem->gsm_force_mode = !!v;
+	return count;
+}
+static DEVICE_ATTR_RW(gsm_force_mode);
+
+/*
  * Apply the SPL power-up writes FDL1 skips, before a single cold release:
  * clear FORCE_SHUTDOWN/AUTO_SHUTDOWN_EN on every WTLCP power domain (the
  * pmu_dsp_cfg path only does LDSP + WTLCP_SYS), and set the AON analog
@@ -2516,6 +2954,14 @@ static struct attribute *modem_attrs[] = {
 	&dev_attr_load.attr,
 	&dev_attr_load_gsm.attr,
 	&dev_attr_load_lte.attr,
+	&dev_attr_gsm_load_off.attr,
+	&dev_attr_gsm_vector.attr,
+	&dev_attr_gsm_poke.attr,
+	&dev_attr_gsm_peek.attr,
+	&dev_attr_gsm_force_mode.attr,
+	&dev_attr_gsm_start.attr,
+	&dev_attr_gsm_state.attr,
+	&dev_attr_gsm_hold.attr,
 	&dev_attr_power_on.attr,
 	&dev_attr_handshake.attr,
 	&dev_attr_dsp_hold.attr,
@@ -2539,6 +2985,7 @@ static int ums9117_modem_probe(struct platform_device *pdev)
 	modem->signal_level = -1;
 	modem->ldsp_int_unmask = true;
 	modem->ldsp_boot_delay_us = 10;
+	modem->gsm_peek_words = 16;
 
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "dsp-gsm");
 	if (!res)
@@ -2685,6 +3132,9 @@ static int ums9117_modem_probe(struct platform_device *pdev)
 	}
 
 	platform_set_drvdata(pdev, modem);
+
+	modem->gsm_load_off = GSM_IMAGE_OFF_DEFAULT;
+	modem->gsm_vector = GSM_VECTOR_DEFAULT;
 
 	/* A stable class device lets userspace publish cellular status without
 	 * depending on the platform device's numbered path.
