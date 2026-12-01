@@ -149,10 +149,15 @@
  * GSM DSP (CEVA TeakLite-4) layout of this firmware.  The CP's BML loader
  * (sub_80AE1500 -> sub_80BC6990/94) reads the GSMDSPCODE partition raw to
  * 0x80100000 for 0x300000 bytes, header included.  The image begins with a
- * 0x20000-byte block-A/parameter prefix, so the code entry is the same DSP
- * byte address the sibling SoC uses, 0x80120080: image offset 0x20080 when
- * loaded at 0x80100000 (this CP), or 0x80 when loaded at 0x80120000 (the
- * itel IT9220 layout).  gsm_load_off selects which layout to test.
+ * 0x80-byte header (magic, version, load fields) and the code entry is
+ * image base + 0x80, i.e. 0x80100080 for the stock layout.  The itel IT9220
+ * sibling places the same file at 0x80120000 and enters at 0x80120080, so
+ * gsm_load_off selects the placement; the entry is always image+0x80.
+ *
+ * Verified on live stock 2026-12-01: 0x80100000 holds the "V1GGE" header,
+ * 0x80100080 holds file offset 0x80, and the handshake words are 0x80100044
+ * (0) and 0x80100048 (0xbb) - i.e. image-relative +0x44/+0x48, not the
+ * +0x20044/+0x20048 the IT9220 layout uses.
  *
  * Cold start (CP sub_80ACFDD0): 0x130 bit17 hold, 0x254 bit0 off, 0x6c |=
  * 0x9620, 0x250 = vector >> 1, 10 us, 0x254 bit0 on, 0x130 bit17 release.
@@ -161,14 +166,15 @@
  */
 #define GSM_RAM_BASE 0x80100000
 #define GSM_IMAGE_OFF_DEFAULT 0x0
-#define GSM_ENTRY_OFF 0x20080
+#define GSM_ENTRY_OFF 0x80
 #define GSM_READY_OFF 0xb8000
 #define GSM_RUN_WORD_OFF 0x19ca4
 /* Layer-1 parameter block in block A: +0 is the "parameters valid" word the
  * CP writes to 1 in 0x80ACFCD4 before the first cold release. */
 #define GSM_PARAM_READY_OFF 0x19670
-#define GSM_IMAGE_44 0x20044
-#define GSM_IMAGE_48 0x20048
+/* Handshake words live in the image header, right after the magic. */
+#define GSM_IMAGE_44 0x44
+#define GSM_IMAGE_48 0x48
 #define GSM_BLOCK_B_OFF 0x2a8000
 #define GSM_BLOCK_B_CLEAR 0xb0ac
 #define GSM_DP_PHYS 0x00010000
@@ -181,7 +187,8 @@
 #define GSM_DP_BOOT_MODE 0x33
 #define AON_GSM_RST BIT(17) /* 0x130, active high */
 #define AON_GSM_BOOT_EN BIT(0) /* 0x254 */
-#define GSM_VECTOR_DEFAULT ((GSM_RAM_BASE + GSM_ENTRY_OFF) >> 1) /* 0x40090040 */
+#define GSM_VECTOR_DEFAULT \
+	((GSM_RAM_BASE + GSM_IMAGE_OFF_DEFAULT + GSM_ENTRY_OFF) >> 1) /* 0x40080040 */
 #define GSM_READY_MAGIC 2
 
 /* LTE DSP shared-memory page (0x80447000). */
@@ -2330,9 +2337,9 @@ static int gsm_start(struct ums9117_modem *modem, unsigned int wait_ms)
 	 * Stock's 0x80F3F6B8 clears the handshake words and block B; stock's
 	 * 0x81476420 zeroes the frame/response queues in the dual-port RAM.
 	 */
-	writel(0, modem->gsm_virt + GSM_IMAGE_44);
+	writel(0, modem->gsm_virt + modem->gsm_load_off + GSM_IMAGE_44);
 	writel(0, modem->gsm_virt + GSM_READY_OFF);
-	writel(0xbb, modem->gsm_virt + GSM_IMAGE_48);
+	writel(0xbb, modem->gsm_virt + modem->gsm_load_off + GSM_IMAGE_48);
 	memset_io(modem->gsm_virt + GSM_BLOCK_B_OFF, 0, GSM_BLOCK_B_CLEAR);
 	/*
 	 * CP 0x80ACFCD4, run once before the first cold release, marks the
@@ -2455,8 +2462,10 @@ static ssize_t gsm_state_show(struct device *dev, struct device_attribute *attr,
 	if (modem->gsm_virt) {
 		ready = readl(modem->gsm_virt + GSM_READY_OFF);
 		run = readw(modem->gsm_virt + GSM_RUN_WORD_OFF);
-		hs44 = readl(modem->gsm_virt + GSM_IMAGE_44);
-		hs48 = readl(modem->gsm_virt + GSM_IMAGE_48);
+		hs44 = readl(modem->gsm_virt + modem->gsm_load_off +
+			     GSM_IMAGE_44);
+		hs48 = readl(modem->gsm_virt + modem->gsm_load_off +
+			     GSM_IMAGE_48);
 	}
 	dp = ioremap(GSM_DP_PHYS, GSM_DP_WINDOW);
 	if (dp) {
@@ -2511,10 +2520,14 @@ static ssize_t gsm_load_off_store(struct device *dev,
 	if (off >= modem->gsm.region)
 		return -EINVAL;
 	modem->gsm_load_off = off;
+	/* The entry is always image base + 0x80. */
+	modem->gsm_vector = (GSM_RAM_BASE + off + GSM_ENTRY_OFF) >> 1;
 	modem->gsm_loaded = false;
 	modem->gsm_started_once = false;
 	memset_io(modem->gsm_virt, 0, modem->gsm.region);
-	dev_info(modem->dev, "GSM DSP load offset 0x%x; reload needed\n", off);
+	dev_info(modem->dev,
+		 "GSM DSP load offset 0x%x vector 0x%x; reload needed\n",
+		 off, modem->gsm_vector);
 	return count;
 }
 static DEVICE_ATTR_RW(gsm_load_off);
