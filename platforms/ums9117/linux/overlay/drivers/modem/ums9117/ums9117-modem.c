@@ -308,6 +308,26 @@
 #define CP_ADX_MISC1_LEN 0x00000198
 #define CP_ADX_MISC2_OFF 0x00001160 /* 0x81e4b160 */
 #define CP_ADX_MISC2_LEN 0x00000022
+/* lte_adx_init_interface(): v2 = *(u16 **)0x81790DB8; *v2 = 0; v2[1] = 0;
+ * zeroes the 4-byte response-block header at 0x81e4b184 (outside the 0x22-byte
+ * MISC2 memset, so it must be cleared separately).
+ */
+#define CP_ADX_RESP_BLK_OFF 0x00001184 /* 0x81e4b184 */
+#define CP_ADX_RESP_BLK_LEN 4
+
+/* Exact values stock publishes in the CP BSS before the LTE cold release
+ * (live capture 2026-12-01; see docs/evidence/stock-lte-adx-live-2026-12-01.md).
+ * The queue/cmd/ul blocks live in the DSP share window; the response block is
+ * the CP DDR page the DSP writes responses into.
+ */
+#define CP_ADX_PTR_QUEUE_VAL 0x0000e478
+#define CP_ADX_PTR_BLK_VAL 0x81e4b184
+#define CP_ADX_PTR_CMD_VAL 0x0000e400
+#define CP_ADX_PTR_UL_VAL 0x0000e444
+#define CP_ADX_STATE_D80 0x81790d80
+#define CP_ADX_STATE_D92 0x81790d92
+#define CP_ADX_STATE_D96 0x81790d96
+#define CP_ADX_STATE_DA8 0x81790da8
 
 /* LTE DSP on-chip share SRAM (vendor U-Boot sharklj1_modem.h):
  *   DSP_BOOT_IRAM_START  0x5001F000 (2K)
@@ -774,6 +794,9 @@ static void dsp_adx_init(struct ums9117_modem *modem)
 			  CP_ADX_MISC1_LEN);
 		memset_io(modem->adx_misc + CP_ADX_MISC2_OFF, 0,
 			  CP_ADX_MISC2_LEN);
+		/* Stock zeroes the response-block header separately. */
+		memset_io(modem->adx_misc + CP_ADX_RESP_BLK_OFF, 0,
+			  CP_ADX_RESP_BLK_LEN);
 		dma_sync_single_for_device(modem->dev, CP_ADX_MISC_PHYS,
 					   CP_ADX_MISC_SIZE, DMA_TO_DEVICE);
 	}
@@ -792,6 +815,38 @@ static void dsp_adx_init(struct ums9117_modem *modem)
 					   CP_ADX_UL_SIZE, DMA_TO_DEVICE);
 	}
 	dev_info(modem->dev, "ADX working blocks cleared (SRAM + CP DDR)\n");
+}
+
+static void dsp_publish_adx_globals(struct ums9117_modem *modem)
+{
+	if (!modem->cp_globals)
+		return;
+
+	writel(CP_ADX_PTR_QUEUE_VAL, modem->cp_globals +
+				    (CP_ADX_PTR_QUEUE - CP_GLOBALS_PHYS));
+	writel(CP_ADX_PTR_BLK_VAL, modem->cp_globals +
+				  (CP_ADX_PTR_BLK - CP_GLOBALS_PHYS));
+	writel(CP_ADX_PTR_CMD_VAL, modem->cp_globals +
+				  (CP_ADX_PTR_CMD - CP_GLOBALS_PHYS));
+	writel(CP_ADX_PTR_UL_VAL, modem->cp_globals +
+				 (CP_ADX_PTR_UL - CP_GLOBALS_PHYS));
+
+	/* lte_adx_init_interface() state words. */
+	writew(0, modem->cp_globals +
+		   (CP_ADX_STATE_D80 - CP_GLOBALS_PHYS));
+	writew(0, modem->cp_globals +
+		   (CP_ADX_STATE_D80 + 2 - CP_GLOBALS_PHYS));
+	writew(0, modem->cp_globals +
+		   (CP_ADX_STATE_D80 + 4 - CP_GLOBALS_PHYS));
+	writeb(0, modem->cp_globals +
+		   (CP_ADX_STATE_D92 - CP_GLOBALS_PHYS));
+	writeb(0, modem->cp_globals +
+		   (CP_ADX_STATE_D96 - CP_GLOBALS_PHYS));
+	writeb(1, modem->cp_globals +
+		   (CP_ADX_STATE_DA8 - CP_GLOBALS_PHYS));
+	dev_info(modem->dev, "ADX globals published (queue=%#x blk=%#x cmd=%#x ul=%#x)\n",
+		 CP_ADX_PTR_QUEUE_VAL, CP_ADX_PTR_BLK_VAL,
+		 CP_ADX_PTR_CMD_VAL, CP_ADX_PTR_UL_VAL);
 }
 
 static void dsp_init_shared_page(struct ums9117_modem *modem)
@@ -816,6 +871,7 @@ static void dsp_init_shared_page(struct ums9117_modem *modem)
 
 	writel(modem->chip_id, modem->shared_virt + DSP_CHIP_ID_OFFSET);
 	dsp_apply_apcdac(modem);
+	dsp_publish_adx_globals(modem);
 	dsp_adx_init(modem);
 
 	dev_info(modem->dev,
@@ -1911,10 +1967,9 @@ static ssize_t dsp_status_show(struct device *dev, struct device_attribute *attr
 static DEVICE_ATTR_RO(dsp_status);
 
 /*
- * Publish the stock ADX ring/queue pointers into the reserved CP BSS before a
- * power_on, to test whether the DSP firmware reads them.  Stock LTE-boot
- * values: queue 0xE478, cmd block 0xE400, UL block 0xE444.  The ARM ring is
- * CP-internal; any mapped value is acceptable for the DSP.
+ * Publish the stock ADX ring/queue pointers into the reserved CP BSS, matching
+ * a live stock LTE boot.  power_on does this automatically now; the attribute
+ * stays as a manual re-publish hook.
  */
 static ssize_t adx_ptrs_store(struct device *dev, struct device_attribute *attr,
 			      const char *buf, size_t count)
@@ -1924,15 +1979,7 @@ static ssize_t adx_ptrs_store(struct device *dev, struct device_attribute *attr,
 	if (!modem->cp_globals)
 		return -ENODEV;
 
-	writel(0x0000E478, modem->cp_globals +
-			       (CP_ADX_PTR_QUEUE - CP_GLOBALS_PHYS));
-	writel(0x0000E478, modem->cp_globals +
-			       (CP_ADX_PTR_BLK - CP_GLOBALS_PHYS));
-	writel(0x0000E400, modem->cp_globals +
-			       (CP_ADX_PTR_CMD - CP_GLOBALS_PHYS));
-	writel(0x0000E444, modem->cp_globals +
-			       (CP_ADX_PTR_UL - CP_GLOBALS_PHYS));
-	dev_info(dev, "ADX pointers published to CP globals\n");
+	dsp_publish_adx_globals(modem);
 	return count;
 }
 
