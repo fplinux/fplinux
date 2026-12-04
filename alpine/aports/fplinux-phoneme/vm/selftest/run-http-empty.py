@@ -22,6 +22,12 @@ class Peer(socketserver.StreamRequestHandler):
         responses = {
             (b"GET", b"/204"): b"HTTP/1.1 204 No Content\r\n",
             (b"GET", b"/304"): b"HTTP/1.1 304 Not Modified\r\nContent-Length: 5\r\n",
+            (b"GET", b"/204-chunked"): (
+                b"HTTP/1.1 204 No Content\r\nTransfer-Encoding: chunked\r\n"
+            ),
+            (b"GET", b"/304-chunked"): (
+                b"HTTP/1.1 304 Not Modified\r\nTransfer-Encoding: chunked\r\n"
+            ),
             (b"HEAD", b"/head"): b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n",
         }
         if len(request) < 2 or (request[0], request[1]) not in responses:
@@ -57,26 +63,27 @@ def main(jar: Path) -> None:
                 f"Test-Port: {server.server_address[1]}\n",
                 encoding="utf-8",
             )
-            result = subprocess.run(
-                [
-                    os.environ["FPLINUX_PM_QEMU_ARM"],
-                    "-L",
-                    os.environ["FPLINUX_PM_SYSROOT"],
-                    os.environ["FPLINUX_PM_HEADLESS"],
-                    "--timeout-ms",
-                    "30000",
-                    descriptor,
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=40,
-                check=False,
-            )
-            print(result.stdout, end="")
-            if result.returncode or "PM-HTTP-EMPTY pass" not in result.stdout.splitlines():
-                message = "phoneME bodyless HTTP fixture failed"
-                raise SystemExit(message)
+            for mode in ("", "1"):
+                result = subprocess.run(
+                    [
+                        os.environ["FPLINUX_PM_QEMU_ARM"],
+                        "-L",
+                        os.environ["FPLINUX_PM_SYSROOT"],
+                        os.environ["FPLINUX_PM_HEADLESS"],
+                        "--timeout-ms",
+                        "30000",
+                        descriptor,
+                    ],
+                    env={**os.environ, "FPLINUX_PHONEME_JIT": mode},
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    timeout=40,
+                    check=False,
+                )
+                print(result.stdout, end="")
+                if result.returncode or "PM-HTTP-EMPTY pass" not in result.stdout.splitlines():
+                    raise SystemExit(f"phoneME bodyless HTTP fixture failed, JIT={mode!r}")
         finally:
             server.release.set()
             server.shutdown()

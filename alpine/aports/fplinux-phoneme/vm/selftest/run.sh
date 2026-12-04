@@ -58,6 +58,9 @@ run_jit_fixture() (
 )
 
 mkdir -p "${work}"
+build_jar network "${here}/network.mf"
+python3 "${here}/run-network.py" "${work}/network.jar"
+
 build_jar httpempty "${here}/httpempty.mf"
 python3 "${here}/run-http-empty.py" "${work}/httpempty.jar"
 

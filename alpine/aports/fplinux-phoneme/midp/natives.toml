@@ -113,7 +113,6 @@ upstream = [
   "pcsl/file/util",
   "pcsl/print",
   "pcsl/network",
-  "pcsl/network/bsd",
   "midp/src/push/push_server/include",
   "pcsl/escfilenames",
   "pcsl/escfilenames/radix41",
@@ -151,7 +150,6 @@ upstream = [
   "midp/src/core/resource_handler/file_based/native/resource_handler_kni.c",
   "midp/src/core/log_base/reference/native/midp_logging_kni.c",
   "midp/src/configuration/properties/reference/native/properties_kni.c",
-  "midp/src/protocol/socket/reference/native/socketProtocol.c",
   "midp/src/push/push_server/stubs/native/push_server.c",
   # RMS record stores as files below the storage root (storage_dir)
   "midp/src/rms/record_store/file_based/native/rms.c",
@@ -214,10 +212,6 @@ upstream = [
   "pcsl/escfilenames/pcsl_esc.c",
   "pcsl/file/posix/pcsl_posix.c",
   "pcsl/file/util/pcsl_util_filelist.c",
-  # BSD nonblocking client TCP; the project supplies its notification adapter
-  # and asynchronous DNS lookup through the build-applied Linux port patch.
-  "pcsl/network/bsd/pcsl_socket.c",
-  "pcsl/network/bsd/pcsl_network.c",
 ]
 # Headless port owned by fplinux-phoneme. The display port (lcdlf_*, the
 # screen buffer, foreground display id) and the annunciator are Canvas

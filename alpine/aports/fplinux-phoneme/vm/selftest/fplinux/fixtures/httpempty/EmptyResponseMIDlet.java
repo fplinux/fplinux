@@ -19,6 +19,8 @@ public final class EmptyResponseMIDlet extends MIDlet implements Runnable {
         try {
             check("GET", "/204", 204);
             check("GET", "/304", 304);
+            check("GET", "/204-chunked", 204);
+            check("GET", "/304-chunked", 304);
             check("HEAD", "/head", 200);
             System.out.println("PM-HTTP-EMPTY pass");
         } catch (Throwable error) {

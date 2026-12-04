@@ -7,7 +7,7 @@ pkgdesc="phoneME Feature CLDC-HI VM and MIDP 2.0 for MIDlets"
 url="https://github.com/magicus/phoneME"
 arch="armv7"
 license="GPL-2.0-only AND MIT"
-depends="fplinux-ui fplinux-runtime-media"
+depends="ca-certificates-bundle fplinux-ui fplinux-runtime-media"
 makedepends_build="clang23 lld23 llvm23 binutils gcc linux-headers make patch pkgconf python3 gettext
 	glib-dev glib-static pcre2-static py3-pip py3-setuptools py3-wheel samurai zlib-static"
 makedepends_host="musl-dev musl-libintl linux-headers gcc zlib-dev fplinux-mbedtls-static-dev fplinux-ui-dev fplinux-runtime-media-dev fplinux-text-shaping-dev"
@@ -159,7 +159,15 @@ _build_midp_java() {
 	mkdir -p "$srcdir/romstructs"
 	(
 		cd "$srcdir/romstructs"
-		printf '%s\n' 'HiddenPackage = com.sun.cldchi.jvm' > rom.cfg
+		printf '%s\n' 'HiddenPackage = com.sun.cldchi.jvm' \
+			'HiddenPackage = com.sun.j2me.security' \
+			'HiddenPackage = com.sun.midp.security' \
+			'HiddenPackage = com.sun.midp.io.j2me.socket' \
+			'HiddenPackage = com.sun.midp.io.j2me.http' \
+			'HiddenPackage = com.sun.midp.io.j2me.https' \
+			'HiddenPackage = com.sun.midp.io.j2me.ssl' \
+			'HiddenPackage = com.sun.midp.io.j2me.datagram' \
+			'RestrictedPackage = org.fplinux.phoneme' > rom.cfg
 		"$cldc/dist/bin/romgen" =HeapCapacity256M \
 			-cp "$srcdir/midp-build/classes.zip" -romconfig rom.cfg \
 			-RemoveDeadMethods -EnableROMCompilation -RemoveROMUnusedStaticFields \
@@ -183,6 +191,13 @@ _build_rom_product() {
 	cmp "$srcdir/romstructs/ROMImage.cpp" "$cldc/target/generated/ROMImage.cpp"
 }
 
+_link_phoneme() {
+	local tls="$CBUILDROOT/usr/lib/fplinux-mbedtls-static"
+	"$CC" "$@" "$tls/libmbedtls.a" "$tls/libmbedx509.a" \
+		"$tls/libmbedcrypto.a" "$tls/libeverest.a" "$tls/libp256m.a" \
+		-pthread -lz -lm
+}
+
 _build_vm() {
 	local cldc="$srcdir/cldc-build/linux_arm_vfp"
 	# Every port/<area>/ except the app shell holds VM natives (ARM code
@@ -203,7 +218,7 @@ _build_vm() {
 		--extra-source "$startdir/vm/fplinux-pm-vm.c" \
 		--extra-source "$startdir/vm/fplinux-pm-jar.c" \
 		$native_dirs \
-		$(pkg-config --cflags fplinux-ui fplinux-runtime-media | sed 's/[^ ][^ ]*/--cflag=&/g') \
+		$(pkg-config --cflags fplinux-ui fplinux-runtime-media fplinux-mbedtls | sed 's/[^ ][^ ]*/--cflag=&/g') \
 		--jobs "${JOBS:-1}" \
 		--out "$srcdir/vm-objects"
 	# Main_linux.o of the CLDC build is the standalone launcher; ours is
@@ -216,7 +231,7 @@ _build_vm() {
 	"$CC" $CPPFLAGS $CFLAGS -std=c11 -Wall -Wextra -Werror \
 		-I"$srcdir" -c "$srcdir/fplinux-cli.c" -o "$srcdir/fplinux-cli.o"
 	# shellcheck disable=SC2046 # pkg-config flags and one object path per line
-	"$CC" $LDFLAGS -no-pie -o "$srcdir/fplinux-phoneme-headless" \
+	_link_phoneme $LDFLAGS -no-pie -o "$srcdir/fplinux-phoneme-headless" \
 		"$srcdir/fplinux-pm-headless.o" \
 		"$srcdir/fplinux-cli.o" \
 		$(cat "$srcdir/vm-objects/objects.txt") \
@@ -227,14 +242,14 @@ _build_vm() {
 		"$cldc/dist/lib/libcldc_vmtest.a" \
 		"$cldc/dist/lib/libcldc_vm.a" \
 		-Wl,--end-group \
-		$(pkg-config --libs fplinux-ui fplinux-runtime-media) -lfplinux-text-shaping -lz -lm
+		$(pkg-config --libs fplinux-ui fplinux-runtime-media) -lfplinux-text-shaping
 }
 
 # The app shell (port/app/) with the VM: /usr/bin/fplinux-phoneme.
 _build_app() {
 	local cldc="$srcdir/cldc-build/linux_arm_vfp"
 	# shellcheck disable=SC2046 # pkg-config flags and one object path per line
-	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror \
+	_link_phoneme $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror \
 		$(pkg-config --cflags fplinux-ui fplinux-runtime-media fplinux-mbedcrypto) \
 		-I"$startdir/port/app" -I"$srcdir" \
 		"$startdir/port/app/fplinux-pm-app.c" \
@@ -251,7 +266,6 @@ _build_app() {
 		-Wl,--end-group \
 		$(pkg-config --libs fplinux-ui fplinux-runtime-media) \
 		-lfplinux-text-shaping \
-		"$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libmbedcrypto.a" -lz -lm \
 		$LDFLAGS -no-pie -o "$srcdir/fplinux-phoneme"
 	local _lang
 	for _lang in ru bn; do

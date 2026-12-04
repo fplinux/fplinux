@@ -1,13 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/*
- * fplinux-check: package-embedded
- *
- * Linux notification adapter for the upstream PCSL BSD sockets. Only the
- * VM thread owns this list and MIDP reentry data. A resolver child writes a
- * fixed result to a pipe; it never touches the VM or the GUI connection.
- */
+/* fplinux-check: package-embedded */
 #define _GNU_SOURCE
+
 #include "fplinux-pm-network.h"
+#include "network-internal.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -15,81 +11,117 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <netdb.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <signal.h>
-#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/resource.h>
-#include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include <midp_thread.h>
-#include <midpServices.h>
+#include <commonKNIMacros.h>
+#include <midp_constants_data.h>
 #include <midp_net_events.h>
-#include <pcsl_network.h>
-#include <pcsl_network_na.h>
+#include <ROMStructs.h>
 #include <sni.h>
 
-extern int lastError;
+#define RESOLVER_ADDRESSES 32
+
+enum network_resource {
+	NETWORK_TCP,
+	NETWORK_LISTENER,
+	NETWORK_UDP,
+	NETWORK_UDP_LOOKUP,
+};
+
+static const int resource_limits[] = {
+	[NETWORK_TCP] = TCP_CLI_GLOBAL_LIMIT,
+	[NETWORK_LISTENER] = TCP_SER_GLOBAL_LIMIT,
+	[NETWORK_UDP] = UDP_GLOBAL_LIMIT,
+	[NETWORK_UDP_LOOKUP] = UDP_GLOBAL_LIMIT,
+};
+
+struct network_address {
+	union {
+		struct sockaddr sa;
+		struct sockaddr_in ipv4;
+		struct sockaddr_in6 ipv6;
+	} socket;
+	socklen_t length;
+};
 
 struct resolver_result {
-	int error;
-	unsigned char address[4];
+	int count;
+	struct network_address addresses[RESOLVER_ADDRESSES];
 };
 
 struct network_handle {
+	struct fplinux_pm_endpoint endpoint;
 	struct network_handle *next;
-	int id;
-	int fd;
+	enum network_resource resource;
+	struct resolver_result *result;
+	int next_address;
 	pid_t resolver;
-	bool is_lookup;
-	bool canceled;
+	int owner;
 };
 
 static struct network_handle *handles;
 static bool network_canceled;
-/* MIDP stores handles in jint. Never reuse an id for a later socket/wait. */
+/* A suspended native call can never refer to a later socket. */
 static int next_id = 1;
 
-static struct network_handle *find_handle(void *handle)
+static struct network_handle *find_handle(int id)
 {
 	for (struct network_handle *item = handles; item; item = item->next) {
-		if ((uintptr_t)handle == (uintptr_t)item->id)
+		if (id == item->endpoint.id)
 			return item;
 	}
 	return NULL;
 }
 
-static void remove_handle(struct network_handle *item)
+struct fplinux_pm_endpoint *fplinux_pm_endpoint_get(int id)
 {
-	struct network_handle **link = &handles;
+	struct network_handle *item = find_handle(id);
 
-	while (*link != item)
-		link = &(*link)->next;
-	*link = item->next;
-	free(item);
+	return item ? &item->endpoint : NULL;
 }
 
-static void reap_resolvers(void)
+int fplinux_pm_endpoint_fd(int id)
 {
-	struct network_handle *item = handles;
+	struct fplinux_pm_endpoint *endpoint = fplinux_pm_endpoint_get(id);
 
-	while (item) {
-		struct network_handle *next = item->next;
+	return endpoint ? endpoint->fd : -1;
+}
 
-		if (item->resolver > 0) {
-			pid_t result = waitpid(item->resolver, NULL, WNOHANG);
+static struct network_handle *new_handle(int fd, enum network_resource resource)
+{
+	struct network_handle *item;
+	int in_use = 0;
 
-			if (result == item->resolver ||
-			    (result < 0 && errno == ECHILD))
-				item->resolver = 0;
-		}
-		if (item->canceled && item->resolver == 0)
-			remove_handle(item);
-		item = next;
+	if (network_canceled || next_id == INT_MAX) {
+		errno = network_canceled ? ECANCELED : EMFILE;
+		return NULL;
 	}
+	for (item = handles; item; item = item->next) {
+		if (item->resource == resource)
+			in_use++;
+	}
+	if (in_use >= resource_limits[resource]) {
+		errno = EMFILE;
+		return NULL;
+	}
+	item = calloc(1, sizeof(*item));
+	if (!item)
+		return NULL;
+	item->endpoint.id = next_id++;
+	item->endpoint.fd = fd;
+	item->resource = resource;
+	item->next = handles;
+	handles = item;
+	return item;
 }
 
 static void stop_resolver(struct network_handle *item)
@@ -98,7 +130,7 @@ static void stop_resolver(struct network_handle *item)
 
 	if (item->resolver <= 0)
 		return;
-	/* SIGKILL ends a lookup immediately, rather than waiting for DNS. */
+	/* Closing a suite must not wait for an answer from the DNS server. */
 	kill(item->resolver, SIGKILL);
 	do {
 		result = waitpid(item->resolver, NULL, 0);
@@ -106,78 +138,75 @@ static void stop_resolver(struct network_handle *item)
 	item->resolver = 0;
 }
 
-static struct network_handle *create_handle(int fd, bool is_lookup)
+static void release(struct network_handle *item, bool notify_tls)
 {
-	struct network_handle *item;
+	struct network_handle **link = &handles;
 
-	reap_resolvers();
-	if (network_canceled || next_id == INT_MAX) {
-		lastError = network_canceled ? ECANCELED : EMFILE;
-		return NULL;
+	while (*link != item)
+		link = &(*link)->next;
+	*link = item->next;
+	fplinux_pm_tls_free(item->endpoint.tls, notify_tls);
+	if (item->endpoint.fd >= 0) {
+		struct linger immediate = { 0 };
+
+		/* A positive SO_LINGER may block close even on a nonblocking fd. */
+		setsockopt(item->endpoint.fd, SOL_SOCKET, SO_LINGER, &immediate,
+			   sizeof(immediate));
+		close(item->endpoint.fd);
 	}
-	item = calloc(1, sizeof(*item));
-	if (!item) {
-		lastError = ENOMEM;
-		return NULL;
+	stop_resolver(item);
+	free(item->result);
+	free(item);
+}
+
+static void close_endpoint(int id)
+{
+	struct network_handle *item = find_handle(id);
+	struct network_handle *pending = handles;
+
+	if (!item)
+		return;
+	while (pending) {
+		struct network_handle *next = pending->next;
+
+		if (pending->owner == id)
+			release(pending, false);
+		pending = next;
 	}
-	item->id = next_id++;
-	item->fd = fd;
-	item->is_lookup = is_lookup;
-	item->next = handles;
-	handles = item;
-	return item;
+	release(item, true);
 }
 
-void *na_create(int fd)
+void fplinux_pm_endpoint_error(const char *operation, int error)
 {
-	struct network_handle *item = create_handle(fd, false);
+	char message[160];
+	const char *type = "java/io/IOException";
 
-	return item ? (void *)(uintptr_t)item->id : NULL;
+	if (error == ECANCELED)
+		type = "java/io/InterruptedIOException";
+	else if (error == EHOSTUNREACH || error == ECONNREFUSED ||
+		 error == ENETUNREACH)
+		type = "javax/microedition/io/ConnectionNotFoundException";
+	snprintf(message, sizeof(message), "%s: %s", operation,
+		 strerror(error));
+	KNI_ThrowNew(type, message);
 }
 
-int na_get_fd(void *handle)
+bool fplinux_pm_network_string(jobject string, char *out, size_t capacity)
 {
-	struct network_handle *item = find_handle(handle);
+	jchar chars[NI_MAXHOST];
+	int length = KNI_GetStringLength(string);
 
-	return item && !item->canceled ? item->fd : -1;
-}
-
-int na_get_status(void *handle)
-{
-	struct network_handle *item = find_handle(handle);
-
-	return item && !item->canceled ? PCSL_NET_SUCCESS :
-					 PCSL_NET_INTERRUPTED;
-}
-
-void na_destroy(void *handle)
-{
-	struct network_handle *item = find_handle(handle);
-
-	/* PCSL closes the fd before destroying its notification adapter. */
-	if (item && !item->is_lookup)
-		remove_handle(item);
-}
-
-/* The current MIDP blocked-thread snapshot is the readiness registration. */
-void na_register_for_read(void *handle)
-{
-	(void)handle;
-}
-
-void na_register_for_write(void *handle)
-{
-	(void)handle;
-}
-
-void na_unregister_for_read(void *handle)
-{
-	(void)handle;
-}
-
-void na_unregister_for_write(void *handle)
-{
-	(void)handle;
+	if (length <= 0 || (size_t)length >= capacity ||
+	    (size_t)length > sizeof(chars) / sizeof(chars[0]))
+		return false;
+	KNI_GetStringRegion(string, 0, length, chars);
+	for (int i = 0; i < length; i++) {
+		if (chars[i] == 0 || chars[i] > 127)
+			return false;
+		out[i] = (char)chars[i];
+	}
+	out[length] = '\0';
+	return true;
 }
 
 static void child_close_descriptors(int result_fd, rlim_t descriptor_limit)
@@ -186,7 +215,7 @@ static void child_close_descriptors(int result_fd, rlim_t descriptor_limit)
 	struct dirent *entry;
 
 	if (!directory) {
-		for (rlim_t fd = 0; fd < descriptor_limit; ++fd) {
+		for (rlim_t fd = 0; fd < descriptor_limit; fd++) {
 			if (fd != (rlim_t)result_fd)
 				close((int)fd);
 		}
@@ -203,116 +232,125 @@ static void child_close_descriptors(int result_fd, rlim_t descriptor_limit)
 	closedir(directory);
 }
 
-static void resolve_in_child(const char *hostname, int result_fd,
-			     rlim_t descriptor_limit)
+static int resolve(const char *host, int port, int type, int flags,
+		   struct resolver_result *result)
 {
-	struct addrinfo hints = { .ai_family = AF_INET,
-				  .ai_socktype = SOCK_STREAM };
-	struct addrinfo *addresses = NULL;
-	struct resolver_result result = { .error = EHOSTUNREACH };
-	ssize_t written;
-
-	child_close_descriptors(result_fd, descriptor_limit);
-	if (getaddrinfo(hostname, NULL, &hints, &addresses) == 0 && addresses) {
-		struct sockaddr_in *address =
-			(struct sockaddr_in *)addresses->ai_addr;
-
-		memcpy(result.address, &address->sin_addr,
-		       sizeof(result.address));
-		result.error = 0;
-	}
-	if (addresses)
-		freeaddrinfo(addresses);
-	do {
-		written = write(result_fd, &result, sizeof(result));
-	} while (written < 0 && errno == EINTR);
-	close(result_fd);
-	_exit(0);
-}
-
-int fplinux_pm_network_lookup_start(char *hostname, unsigned char *address,
-				    int capacity, int *length, void **handle,
-				    void **context)
-{
-	struct network_handle *item;
-	struct rlimit limit;
-	int pipe_fds[2];
-	struct in_addr numeric;
-
-	*handle = NULL;
-	*context = NULL;
-	if (network_canceled) {
-		lastError = ECANCELED;
-		return PCSL_NET_IOERROR;
-	}
-	if (capacity < 4)
-		return PCSL_NET_INVALID;
-	if (inet_pton(AF_INET, hostname, &numeric) == 1) {
-		memcpy(address, &numeric, 4);
-		*length = 4;
-		return PCSL_NET_SUCCESS;
-	}
-	if (getrlimit(RLIMIT_NOFILE, &limit) < 0 ||
-	    pipe2(pipe_fds, O_CLOEXEC | O_NONBLOCK) < 0) {
-		lastError = errno;
-		return PCSL_NET_IOERROR;
-	}
-	item = create_handle(pipe_fds[0], true);
-	if (!item) {
-		close(pipe_fds[0]);
-		close(pipe_fds[1]);
-		return PCSL_NET_IOERROR;
-	}
-	item->resolver = fork();
-	if (item->resolver == 0)
-		resolve_in_child(hostname, pipe_fds[1],
-				 limit.rlim_cur < INT_MAX ? limit.rlim_cur :
-							    INT_MAX);
-	if (item->resolver < 0) {
-		lastError = errno;
-		close(pipe_fds[0]);
-		close(pipe_fds[1]);
-		remove_handle(item);
-		return PCSL_NET_IOERROR;
-	}
-	close(pipe_fds[1]);
-	*handle = (void *)(uintptr_t)item->id;
-	return PCSL_NET_WOULDBLOCK;
-}
-
-int fplinux_pm_network_lookup_finish(unsigned char *address, int capacity,
-				     int *length, void *handle, void *context)
-{
-	struct network_handle *item = find_handle(handle);
-	struct resolver_result result;
-	ssize_t count;
+	struct addrinfo hints = {
+		.ai_family = AF_UNSPEC,
+		.ai_socktype = type,
+		.ai_flags = AI_NUMERICSERV | flags,
+	};
+	struct addrinfo *addresses;
+	char service[6];
 	int status;
 
-	(void)context;
-	if (!item || item->canceled || !item->is_lookup)
-		return PCSL_NET_IOERROR;
+	snprintf(service, sizeof(service), "%u", (unsigned)port);
+	status = getaddrinfo(host, service, &hints, &addresses);
+	if (status != 0)
+		return status;
+	for (struct addrinfo *address = addresses;
+	     address && result->count < RESOLVER_ADDRESSES;
+	     address = address->ai_next) {
+		struct network_address *out = &result->addresses[result->count];
+
+		if (address->ai_family != AF_INET &&
+		    address->ai_family != AF_INET6)
+			continue;
+		memcpy(&out->socket, address->ai_addr, address->ai_addrlen);
+		out->length = address->ai_addrlen;
+		result->count++;
+	}
+	freeaddrinfo(addresses);
+	return 0;
+}
+
+static struct network_handle *start_resolve(const char *host, int port,
+					    int type, int owner)
+{
+	enum network_resource resource =
+		type == SOCK_STREAM ? NETWORK_TCP : NETWORK_UDP_LOOKUP;
+	struct network_handle *item = new_handle(-1, resource);
+	struct resolver_result result = { 0 };
+	struct rlimit limit;
+	int descriptors[2];
+
+	if (!item)
+		return NULL;
+	item->owner = owner;
+	item->result = calloc(1, sizeof(*item->result));
+	if (!item->result)
+		goto error;
+	if (resolve(host, port, type, AI_NUMERICHOST, item->result) == 0)
+		return item;
+	if (getrlimit(RLIMIT_NOFILE, &limit) < 0 ||
+	    pipe2(descriptors, O_CLOEXEC | O_NONBLOCK) < 0)
+		goto error;
+	item->endpoint.fd = descriptors[0];
+	item->resolver = fork();
+	if (item->resolver == 0) {
+		ssize_t written;
+
+		child_close_descriptors(
+			descriptors[1],
+			limit.rlim_cur < INT_MAX ? limit.rlim_cur : INT_MAX);
+		resolve(host, port, type, 0, &result);
+		_Static_assert(sizeof(result) <= PIPE_BUF,
+			       "atomic resolver reply");
+		do {
+			written =
+				write(descriptors[1], &result, sizeof(result));
+		} while (written < 0 && errno == EINTR);
+		_exit(0);
+	}
+	close(descriptors[1]);
+	if (item->resolver < 0)
+		goto error;
+	return item;
+
+error:
+	{
+		int error = errno;
+
+		release(item, false);
+		errno = error;
+		return NULL;
+	}
+}
+
+/* Return true when the child has supplied its address list, or has exited. */
+static bool finish_resolve(struct network_handle *item)
+{
+	ssize_t count;
+
+	if (!item->resolver)
+		return true;
 	do {
-		count = read(item->fd, &result, sizeof(result));
+		count = read(item->endpoint.fd, item->result,
+			     sizeof(*item->result));
 	} while (count < 0 && errno == EINTR);
-	if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-		return PCSL_NET_WOULDBLOCK;
-	}
-	status = PCSL_NET_IOERROR;
-	lastError = count == (ssize_t)sizeof(result) ? result.error :
-						       EHOSTUNREACH;
-	if (count == (ssize_t)sizeof(result) && result.error == 0) {
-		if (capacity >= 4) {
-			memcpy(address, result.address, 4);
-			*length = 4;
-			status = PCSL_NET_SUCCESS;
-		} else {
-			status = PCSL_NET_INVALID;
-		}
-	}
-	close(item->fd);
+	if (count < 0 && errno == EAGAIN)
+		return false;
+	if (count != (ssize_t)sizeof(*item->result))
+		item->result->count = 0;
+	close(item->endpoint.fd);
+	item->endpoint.fd = -1;
 	stop_resolver(item);
-	remove_handle(item);
-	return status;
+	return true;
+}
+
+bool fplinux_pm_endpoint_wait(int id, midpSignalType signal, short events)
+{
+	if (midp_thread_wait(signal, id, (void *)(uintptr_t)events) == 0)
+		return true;
+	KNI_ThrowNew("java/lang/OutOfMemoryError", "Networking wait state");
+	return false;
+}
+
+bool fplinux_pm_endpoint_interrupted(void)
+{
+	const MidpReentryData *info = SNI_GetReentryData(NULL);
+
+	return info && info->status == ECANCELED;
 }
 
 static MidpReentryData *network_wait(JVMSPI_BlockedThreadInfo *thread)
@@ -331,7 +369,7 @@ static MidpReentryData *network_wait(JVMSPI_BlockedThreadInfo *thread)
 bool fplinux_pm_network_has_waiters(JVMSPI_BlockedThreadInfo *threads,
 				    int count)
 {
-	for (int i = 0; i < count; ++i) {
+	for (int i = 0; i < count; i++) {
 		if (network_wait(&threads[i]))
 			return true;
 	}
@@ -343,32 +381,34 @@ bool fplinux_pm_network_check_events(JVMSPI_BlockedThreadInfo *threads,
 {
 	bool ready = false;
 
-	reap_resolvers();
-	for (int i = 0; i < count; ++i) {
+	for (int i = 0; i < count; i++) {
 		MidpReentryData *info = network_wait(&threads[i]);
 		struct network_handle *item;
+		struct fplinux_pm_endpoint *endpoint;
 		struct pollfd descriptor;
-		bool is_lookup;
 
 		if (!info)
 			continue;
-		is_lookup = info->waitingFor == HOST_NAME_LOOKUP_SIGNAL;
-		item = find_handle((void *)(uintptr_t)info->descriptor);
-		if (!item || item->canceled || item->is_lookup != is_lookup) {
-			info->status = PCSL_NET_INTERRUPTED;
-			midp_thread_unblock(threads[i].thread_id);
-			ready = true;
-			continue;
+		item = find_handle(info->descriptor);
+		endpoint = item ? &item->endpoint : NULL;
+		if (!endpoint ||
+		    (info->waitingFor == NETWORK_READ_SIGNAL &&
+		     endpoint->input_closed) ||
+		    (info->waitingFor == NETWORK_WRITE_SIGNAL &&
+		     endpoint->output_closed)) {
+			info->status = ECANCELED;
+		} else {
+			descriptor = (struct pollfd){
+				.fd = endpoint->fd,
+				.events = (short)(uintptr_t)info->pResult,
+			};
+			if (descriptor.fd < 0 && item->owner)
+				descriptor.fd =
+					fplinux_pm_endpoint_fd(item->owner);
+			if (poll(&descriptor, 1, 0) <= 0)
+				continue;
+			info->status = 0;
 		}
-		descriptor = (struct pollfd){
-			.fd = item->fd,
-			.events = info->waitingFor == NETWORK_WRITE_SIGNAL ?
-					  POLLOUT :
-					  POLLIN,
-		};
-		if (poll(&descriptor, 1, 0) <= 0 || descriptor.revents == 0)
-			continue;
-		info->status = 0;
 		midp_thread_unblock(threads[i].thread_id);
 		ready = true;
 	}
@@ -377,48 +417,632 @@ bool fplinux_pm_network_check_events(JVMSPI_BlockedThreadInfo *threads,
 
 void fplinux_pm_network_cleanup(void)
 {
-	struct network_handle *item = handles;
-
-	while (item) {
-		struct network_handle *next = item->next;
-
-		if (!item->is_lookup && item->fd >= 0) {
-			struct linger immediate = { 0 };
-
-			/* Cancellation must not wait for a MIDlet's linger timeout. */
-			setsockopt(item->fd, SOL_SOCKET, SO_LINGER, &immediate,
-				   sizeof(immediate));
-		}
-		if (item->fd >= 0)
-			close(item->fd);
-		item->fd = -1;
-		item->canceled = true;
-		stop_resolver(item);
-		remove_handle(item);
-		item = next;
-	}
+	while (handles)
+		release(handles, false);
+	fplinux_pm_tls_cleanup();
 }
 
 void fplinux_pm_network_cancel(void)
 {
-	JVMSPI_BlockedThreadInfo *threads;
 	int count;
+	JVMSPI_BlockedThreadInfo *threads;
 
 	network_canceled = true;
 	fplinux_pm_network_cleanup();
 	threads = SNI_GetBlockedThreads(&count);
-	for (int i = 0; i < count; ++i) {
-		MidpReentryData *info = network_wait(&threads[i]);
+	fplinux_pm_network_check_events(threads, count);
+}
 
-		if (info) {
-			info->status = PCSL_NET_INTERRUPTED;
-			midp_thread_unblock(threads[i].thread_id);
+static int begin_connect(struct network_handle *item)
+{
+	struct resolver_result *result = item->result;
+	int error = EHOSTUNREACH;
+
+	while (item->next_address < result->count) {
+		struct network_address *address =
+			&result->addresses[item->next_address++];
+		int fd = socket(address->socket.sa.sa_family,
+				SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+
+		if (fd < 0) {
+			error = errno;
+			continue;
 		}
+		if (connect(fd, &address->socket.sa, address->length) == 0) {
+			item->endpoint.fd = fd;
+			return 0;
+		}
+		error = errno;
+		if (error == EINPROGRESS) {
+			item->endpoint.fd = fd;
+			return error;
+		}
+		close(fd);
+	}
+	return error;
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_com_sun_midp_io_j2me_socket_NativeNetwork_connect(void)
+{
+	MidpReentryData *info = SNI_GetReentryData(NULL);
+	struct network_handle *item = info ? find_handle(info->descriptor) :
+					     NULL;
+	int error = 0;
+	int id = 0;
+
+	if (info && !item) {
+		error = ECANCELED;
+	} else if (!info) {
+		char host[NI_MAXHOST];
+		bool valid;
+
+		KNI_StartHandles(1);
+		KNI_DeclareHandle(name);
+		KNI_GetParameterAsObject(1, name);
+		valid = fplinux_pm_network_string(name, host, sizeof(host));
+		KNI_EndHandles();
+		if (valid)
+			item = start_resolve(host, KNI_GetParameterAsInt(2),
+					     SOCK_STREAM, 0);
+		error = item ? 0 : valid ? errno : EINVAL;
+	}
+	if (item) {
+		id = item->endpoint.id;
+		if (!finish_resolve(item)) {
+			if (!fplinux_pm_endpoint_wait(
+				    id, HOST_NAME_LOOKUP_SIGNAL, POLLIN))
+				release(item, false);
+			KNI_ReturnInt(0);
+		}
+		if (item->endpoint.fd >= 0) {
+			socklen_t length = sizeof(error);
+
+			if (getsockopt(item->endpoint.fd, SOL_SOCKET, SO_ERROR,
+				       &error, &length) < 0)
+				error = errno;
+			if (error != 0) {
+				close(item->endpoint.fd);
+				item->endpoint.fd = -1;
+			}
+		}
+		if (item->endpoint.fd < 0)
+			error = begin_connect(item);
+		if (error == EINPROGRESS) {
+			if (!fplinux_pm_endpoint_wait(id, NETWORK_WRITE_SIGNAL,
+						      POLLOUT))
+				release(item, false);
+			KNI_ReturnInt(0);
+		}
+		free(item->result);
+		item->result = NULL;
+		if (error != 0)
+			release(item, false);
+	}
+	if (error != 0)
+		fplinux_pm_endpoint_error("TCP connection", error);
+	KNI_ReturnInt(id);
+}
+
+static int bind_endpoint(int port, int type)
+{
+	struct sockaddr_in6 address6 = {
+		.sin6_family = AF_INET6,
+		.sin6_port = htons(port),
+	};
+	struct sockaddr_in address4 = {
+		.sin_family = AF_INET,
+		.sin_port = htons(port),
+	};
+	int fd = socket(AF_INET6, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+	int disabled = 0;
+	const struct sockaddr *address = (struct sockaddr *)&address6;
+	socklen_t length = sizeof(address6);
+
+	if (fd < 0 || setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &disabled,
+				 sizeof(disabled)) < 0) {
+		if (fd >= 0)
+			close(fd);
+		fd = socket(AF_INET, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+		address = (struct sockaddr *)&address4;
+		length = sizeof(address4);
+	}
+	if (fd < 0)
+		return -1;
+	if (type == SOCK_STREAM) {
+		int enabled = 1;
+
+		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &enabled,
+			   sizeof(enabled));
+	}
+	if (bind(fd, address, length) < 0 ||
+	    (type == SOCK_STREAM && listen(fd, SOMAXCONN) < 0)) {
+		int error = errno;
+
+		close(fd);
+		errno = error;
+		return -1;
+	}
+	return fd;
+}
+
+static int publish_endpoint(int fd, enum network_resource resource,
+			    const char *operation)
+{
+	struct network_handle *item;
+
+	if (fd >= 0) {
+		item = new_handle(fd, resource);
+		if (item)
+			return item->endpoint.id;
+		int error = errno;
+
+		close(fd);
+		errno = error;
+	}
+	fplinux_pm_endpoint_error(operation, errno);
+	return 0;
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_com_sun_midp_io_j2me_socket_NativeNetwork_bind(void)
+{
+	int port = KNI_GetParameterAsInt(1);
+	bool udp = KNI_GetParameterAsBoolean(2);
+
+	int fd = bind_endpoint(port, udp ? SOCK_DGRAM : SOCK_STREAM);
+
+	KNI_ReturnInt(publish_endpoint(fd, udp ? NETWORK_UDP : NETWORK_LISTENER,
+				       udp ? "UDP bind" : "TCP listen"));
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_com_sun_midp_io_j2me_socket_NativeNetwork_accept(void)
+{
+	int id = KNI_GetParameterAsInt(1);
+	int fd = fplinux_pm_endpoint_fd(id);
+	int accepted;
+
+	if (fd < 0) {
+		fplinux_pm_endpoint_error(
+			"TCP accept",
+			fplinux_pm_endpoint_interrupted() ? ECANCELED : EBADF);
+		KNI_ReturnInt(0);
+	}
+	do {
+		accepted =
+			accept4(fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+	} while (accepted < 0 && errno == EINTR);
+	if (accepted < 0 && errno == EAGAIN) {
+		fplinux_pm_endpoint_wait(id, NETWORK_READ_SIGNAL, POLLIN);
+		KNI_ReturnInt(0);
+	}
+	KNI_ReturnInt(publish_endpoint(accepted, NETWORK_TCP, "TCP accept"));
+}
+
+static int endpoint_address(int id, bool local, struct network_address *address)
+{
+	int fd = fplinux_pm_endpoint_fd(id);
+
+	address->length = sizeof(address->socket);
+	if (local)
+		return getsockname(fd, &address->socket.sa, &address->length);
+	return getpeername(fd, &address->socket.sa, &address->length);
+}
+
+static void unmapped_address(struct network_address *address)
+{
+	struct sockaddr_in6 *ipv6 = &address->socket.ipv6;
+
+	if (ipv6->sin6_family == AF_INET6 &&
+	    IN6_IS_ADDR_V4MAPPED(&ipv6->sin6_addr)) {
+		struct sockaddr_in ipv4 = {
+			.sin_family = AF_INET,
+			.sin_port = ipv6->sin6_port,
+		};
+
+		memcpy(&ipv4.sin_addr, &ipv6->sin6_addr.s6_addr[12],
+		       sizeof(ipv4.sin_addr));
+		address->socket.ipv4 = ipv4;
+		address->length = sizeof(ipv4);
 	}
 }
 
-void midp_network_status_event(int is_init, int status)
+static unsigned address_port(const struct network_address *address)
 {
-	(void)is_init;
-	midp_thread_signal(NETWORK_STATUS_SIGNAL, 0, status);
+	return ntohs(address->socket.sa.sa_family == AF_INET6 ?
+			     address->socket.ipv6.sin6_port :
+			     address->socket.ipv4.sin_port);
+}
+
+static int address_text(struct network_address *address, char *text,
+			size_t capacity)
+{
+	unmapped_address(address);
+	return getnameinfo(&address->socket.sa, address->length, text, capacity,
+			   NULL, 0, NI_NUMERICHOST);
+}
+
+KNIEXPORT KNI_RETURNTYPE_OBJECT
+Java_com_sun_midp_io_j2me_socket_NativeNetwork_address(void)
+{
+	struct network_address address;
+	char text[NI_MAXHOST];
+
+	KNI_StartHandles(1);
+	KNI_DeclareHandle(result);
+	if (endpoint_address(KNI_GetParameterAsInt(1),
+			     KNI_GetParameterAsBoolean(2), &address) < 0)
+		fplinux_pm_endpoint_error("Socket address", errno);
+	else if (address_text(&address, text, sizeof(text)) != 0)
+		fplinux_pm_endpoint_error("Socket address", EINVAL);
+	else
+		KNI_NewStringUTF(text, result);
+	KNI_EndHandlesAndReturnObject(result);
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_com_sun_midp_io_j2me_socket_NativeNetwork_port(void)
+{
+	struct network_address address;
+	int port = 0;
+
+	if (endpoint_address(KNI_GetParameterAsInt(1),
+			     KNI_GetParameterAsBoolean(2), &address) < 0)
+		fplinux_pm_endpoint_error("Socket port", errno);
+	else
+		port = address_port(&address);
+	KNI_ReturnInt(port);
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_com_sun_midp_io_j2me_socket_NativeNetwork_available(void)
+{
+	struct fplinux_pm_endpoint *endpoint =
+		fplinux_pm_endpoint_get(KNI_GetParameterAsInt(1));
+	int count = 0;
+
+	if (!endpoint || endpoint->input_closed)
+		fplinux_pm_endpoint_error("Socket available", EBADF);
+	else if (endpoint->tls)
+		count = fplinux_pm_tls_available(endpoint->tls);
+	else if (ioctl(endpoint->fd, FIONREAD, &count) < 0)
+		fplinux_pm_endpoint_error("Socket available", errno);
+	KNI_ReturnInt(count);
+}
+
+static const struct {
+	int level;
+	int option;
+} socket_options[] = {
+	{ IPPROTO_TCP, TCP_NODELAY }, { SOL_SOCKET, SO_LINGER },
+	{ SOL_SOCKET, SO_KEEPALIVE }, { SOL_SOCKET, SO_RCVBUF },
+	{ SOL_SOCKET, SO_SNDBUF },
+};
+
+static bool check_option(int option, int value)
+{
+	if (option < 0 ||
+	    option >=
+		    (int)(sizeof(socket_options) / sizeof(socket_options[0])) ||
+	    value < 0 || ((option == 3 || option == 4) && value == 0)) {
+		KNI_ThrowNew("java/lang/IllegalArgumentException",
+			     "Invalid socket option or value");
+		return false;
+	}
+	return true;
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_com_sun_midp_io_j2me_socket_NativeNetwork_getOption(void)
+{
+	int fd = fplinux_pm_endpoint_fd(KNI_GetParameterAsInt(1));
+	int option = KNI_GetParameterAsByte(2);
+	int value = 1;
+	struct linger linger;
+	void *data = option == 1 ? (void *)&linger : (void *)&value;
+	socklen_t length = option == 1 ? sizeof(linger) : sizeof(value);
+
+	if (!check_option(option, value))
+		KNI_ReturnInt(0);
+	if (getsockopt(fd, socket_options[option].level,
+		       socket_options[option].option, data, &length) < 0) {
+		fplinux_pm_endpoint_error("Get socket option", errno);
+		KNI_ReturnInt(0);
+	}
+	if (option == 0)
+		value = !value;
+	else if (option == 1)
+		value = linger.l_onoff ? linger.l_linger : 0;
+	else if (option == 3 || option == 4)
+		value /= 2; /* Linux includes the kernel's storage overhead. */
+	KNI_ReturnInt(value);
+}
+
+KNIEXPORT KNI_RETURNTYPE_VOID
+Java_com_sun_midp_io_j2me_socket_NativeNetwork_setOption(void)
+{
+	int fd = fplinux_pm_endpoint_fd(KNI_GetParameterAsInt(1));
+	int option = KNI_GetParameterAsByte(2);
+	int value = KNI_GetParameterAsInt(3);
+	struct linger linger = { .l_onoff = value != 0, .l_linger = value };
+	const void *data = option == 1 ? (const void *)&linger :
+					 (const void *)&value;
+	socklen_t length = option == 1 ? sizeof(linger) : sizeof(value);
+
+	if (!check_option(option, value))
+		KNI_ReturnVoid();
+	if (option == 0)
+		value = !value;
+	if (setsockopt(fd, socket_options[option].level,
+		       socket_options[option].option, data, length) < 0)
+		fplinux_pm_endpoint_error("Set socket option", errno);
+	KNI_ReturnVoid();
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_com_sun_midp_io_j2me_socket_NativeNetwork_transfer(void)
+{
+	int id = KNI_GetParameterAsInt(1);
+	int offset = KNI_GetParameterAsInt(3);
+	int length = KNI_GetParameterAsInt(4);
+	bool output = KNI_GetParameterAsBoolean(5);
+	struct fplinux_pm_endpoint *endpoint = fplinux_pm_endpoint_get(id);
+	int count = 0;
+	int error = 0;
+	short events = 0;
+	bool valid;
+
+	if (!endpoint ||
+	    (output ? endpoint->output_closed : endpoint->input_closed)) {
+		fplinux_pm_endpoint_error(
+			"Socket stream",
+			fplinux_pm_endpoint_interrupted() ? ECANCELED : EBADF);
+		KNI_ReturnInt(0);
+	}
+	KNI_StartHandles(1);
+	KNI_DeclareHandle(data);
+	KNI_GetParameterAsObject(2, data);
+	valid = offset >= 0 && length >= 0 &&
+		offset <= KNI_GetArrayLength(data) - length;
+	if (!valid) {
+		KNI_ThrowNew("java/lang/IndexOutOfBoundsException",
+			     "Socket buffer range");
+	} else if (length > 0) {
+		SNI_BEGIN_RAW_POINTERS;
+		unsigned char *buffer =
+			(unsigned char *)JavaByteArray(data) + offset;
+
+		if (endpoint->tls) {
+			count = fplinux_pm_tls_transfer(endpoint->tls, output,
+							buffer, length);
+			events = fplinux_pm_tls_poll_events(count);
+			error = count < 0 ? EIO : 0;
+		} else {
+			do {
+				count = output ? send(endpoint->fd, buffer,
+						      length, MSG_NOSIGNAL) :
+						 recv(endpoint->fd, buffer,
+						      length, 0);
+			} while (count < 0 && errno == EINTR);
+			error = count < 0 ? errno : 0;
+			if (error == EAGAIN)
+				events = output ? POLLOUT : POLLIN;
+		}
+		SNI_END_RAW_POINTERS;
+	}
+	KNI_EndHandles();
+	if (events)
+		fplinux_pm_endpoint_wait(
+			id, output ? NETWORK_WRITE_SIGNAL : NETWORK_READ_SIGNAL,
+			events);
+	else if (error != 0)
+		fplinux_pm_endpoint_error(
+			output ? "Socket write" : "Socket read", error);
+	KNI_ReturnInt(!output && length > 0 && count == 0 ? -1 : count);
+}
+
+KNIEXPORT KNI_RETURNTYPE_VOID
+Java_com_sun_midp_io_j2me_socket_NativeNetwork_closeStream(void)
+{
+	struct fplinux_pm_endpoint *endpoint =
+		fplinux_pm_endpoint_get(KNI_GetParameterAsInt(1));
+	bool output = KNI_GetParameterAsBoolean(2);
+
+	if (endpoint) {
+		if (output)
+			endpoint->output_closed = true;
+		else
+			endpoint->input_closed = true;
+	}
+	KNI_ReturnVoid();
+}
+
+KNIEXPORT KNI_RETURNTYPE_VOID
+Java_com_sun_midp_io_j2me_socket_NativeNetwork_close(void)
+{
+	close_endpoint(KNI_GetParameterAsInt(1));
+	KNI_ReturnVoid();
+}
+
+static int udp_send(int fd, struct network_handle *lookup,
+		    const unsigned char *data, int length)
+{
+	struct network_address local;
+	int error = EHOSTUNREACH;
+
+	local.length = sizeof(local.socket);
+	if (getsockname(fd, &local.socket.sa, &local.length) < 0)
+		return errno;
+	while (lookup->next_address < lookup->result->count) {
+		struct network_address address =
+			lookup->result->addresses[lookup->next_address];
+		int family = address.socket.sa.sa_family;
+		ssize_t sent;
+
+		if (family == AF_INET &&
+		    local.socket.sa.sa_family == AF_INET6) {
+			struct sockaddr_in6 mapped = {
+				.sin6_family = AF_INET6,
+				.sin6_port = address.socket.ipv4.sin_port,
+			};
+
+			mapped.sin6_addr.s6_addr[10] = 0xff;
+			mapped.sin6_addr.s6_addr[11] = 0xff;
+			memcpy(&mapped.sin6_addr.s6_addr[12],
+			       &address.socket.ipv4.sin_addr,
+			       sizeof(address.socket.ipv4.sin_addr));
+			address.socket.ipv6 = mapped;
+			address.length = sizeof(mapped);
+		} else if (family != local.socket.sa.sa_family) {
+			lookup->next_address++;
+			continue;
+		}
+		do {
+			sent = sendto(fd, data, length, MSG_NOSIGNAL,
+				      &address.socket.sa, address.length);
+		} while (sent < 0 && errno == EINTR);
+		if (sent >= 0)
+			return sent == length ? 0 : EIO;
+		error = errno;
+		if (error == EAGAIN)
+			return error;
+		lookup->next_address++;
+	}
+	return error;
+}
+
+static bool valid_array_range(jarray array, int offset, int count)
+{
+	if (!KNI_IsNullHandle(array) && offset >= 0 && count >= 0 &&
+	    offset <= KNI_GetArrayLength(array) - count)
+		return true;
+	KNI_ThrowNew("java/lang/IllegalArgumentException",
+		     "Datagram buffer range");
+	return false;
+}
+
+KNIEXPORT KNI_RETURNTYPE_VOID
+Java_com_sun_midp_io_j2me_socket_NativeNetwork_send(void)
+{
+	int owner = KNI_GetParameterAsInt(1);
+	int fd = fplinux_pm_endpoint_fd(owner);
+	int offset = KNI_GetParameterAsInt(5);
+	int length = KNI_GetParameterAsInt(6);
+	MidpReentryData *info = SNI_GetReentryData(NULL);
+	struct network_handle *lookup = info ? find_handle(info->descriptor) :
+					       NULL;
+	int error = 0;
+	short events = 0;
+
+	if (fd < 0 || (info && !lookup)) {
+		fplinux_pm_endpoint_error("Datagram send",
+					  info ? ECANCELED : EBADF);
+		KNI_ReturnVoid();
+	}
+	KNI_StartHandles(2);
+	KNI_DeclareHandle(name);
+	KNI_DeclareHandle(data);
+	KNI_GetParameterAsObject(4, data);
+	if (!valid_array_range(data, offset, length)) {
+		if (lookup)
+			release(lookup, false);
+		lookup = NULL;
+	} else if (!lookup) {
+		char host[NI_MAXHOST];
+
+		KNI_GetParameterAsObject(2, name);
+		if (fplinux_pm_network_string(name, host, sizeof(host))) {
+			lookup = start_resolve(host, KNI_GetParameterAsInt(3),
+					       SOCK_DGRAM, owner);
+			error = lookup ? 0 : errno;
+		} else {
+			error = EINVAL;
+		}
+	}
+	if (lookup) {
+		if (!finish_resolve(lookup)) {
+			events = POLLIN;
+		} else {
+			SNI_BEGIN_RAW_POINTERS;
+			error = udp_send(fd, lookup,
+					 (unsigned char *)JavaByteArray(data) +
+						 offset,
+					 length);
+			SNI_END_RAW_POINTERS;
+			if (error == EAGAIN)
+				events = POLLOUT;
+		}
+	}
+	KNI_EndHandles();
+	if (events) {
+		if (!fplinux_pm_endpoint_wait(lookup->endpoint.id,
+					      HOST_NAME_LOOKUP_SIGNAL, events))
+			release(lookup, false);
+	} else {
+		if (lookup)
+			release(lookup, false);
+		if (error != 0)
+			fplinux_pm_endpoint_error("Datagram send", error);
+	}
+	KNI_ReturnVoid();
+}
+
+KNIEXPORT KNI_RETURNTYPE_OBJECT
+Java_com_sun_midp_io_j2me_socket_NativeNetwork_receive(void)
+{
+	int id = KNI_GetParameterAsInt(1);
+	int fd = fplinux_pm_endpoint_fd(id);
+	int offset = KNI_GetParameterAsInt(3);
+	int length = KNI_GetParameterAsInt(4);
+	struct network_address address;
+	ssize_t count;
+	int error = 0;
+
+	KNI_StartHandles(3);
+	KNI_DeclareHandle(data);
+	KNI_DeclareHandle(size);
+	KNI_DeclareHandle(result);
+	KNI_GetParameterAsObject(2, data);
+	KNI_GetParameterAsObject(5, size);
+	if (fd < 0) {
+		fplinux_pm_endpoint_error(
+			"Datagram receive",
+			fplinux_pm_endpoint_interrupted() ? ECANCELED : EBADF);
+	} else if (valid_array_range(data, offset, length)) {
+		SNI_BEGIN_RAW_POINTERS;
+		do {
+			address.length = sizeof(address.socket);
+			count = recvfrom(fd, JavaByteArray(data) + offset,
+					 length, 0, &address.socket.sa,
+					 &address.length);
+		} while (count < 0 && errno == EINTR);
+		error = count < 0 ? errno : 0;
+		SNI_END_RAW_POINTERS;
+		if (error == 0) {
+			char host[NI_MAXHOST];
+			char url[NI_MAXHOST + 24];
+
+			if (address_text(&address, host, sizeof(host)) != 0) {
+				fplinux_pm_endpoint_error("Datagram sender",
+							  EINVAL);
+			} else {
+				const char *format =
+					address.socket.sa.sa_family ==
+							AF_INET6 ?
+						"datagram://[%s]:%u" :
+						"datagram://%s:%u";
+
+				snprintf(url, sizeof(url), format, host,
+					 address_port(&address));
+				KNI_SetIntArrayElement(size, 0, count);
+				KNI_NewStringUTF(url, result);
+			}
+		} else if (error != EAGAIN) {
+			fplinux_pm_endpoint_error("Datagram receive", error);
+		}
+	}
+	if (error == EAGAIN)
+		fplinux_pm_endpoint_wait(id, NETWORK_READ_SIGNAL, POLLIN);
+	KNI_EndHandlesAndReturnObject(result);
 }

@@ -1,0 +1,176 @@
+--- a/midp/src/protocol/http/reference/classes/com/sun/midp/io/j2me/http/Protocol.java
++++ b/midp/src/protocol/http/reference/classes/com/sun/midp/io/j2me/http/Protocol.java
+@@ -66,6 +66,8 @@
+ import java.io.DataOutputStream;
+
+ import javax.microedition.io.SocketConnection;
++import javax.microedition.io.SecureConnection;
++import javax.microedition.io.SecurityInfo;
+ import javax.microedition.io.StreamConnection;
+ import javax.microedition.io.HttpConnection;
+ import javax.microedition.io.Connector;
+@@ -138,12 +140,12 @@
+      * permission occurred. com.sun.midp.io.j2me.https.Protocol
+      * class also uses this field.
+      */
+-    protected boolean permissionChecked;
++    private boolean permissionChecked;
+     /**
+      * True if the owner of this connection is trusted.
+      * com.sun.midp.io.j2me.https.Protocol class also uses this field.
+      */
+-    protected boolean ownerTrusted;
++    private boolean ownerTrusted;
+
+     /**
+      * True if the last disconnect lead to a stream reusage.
+@@ -214,13 +216,14 @@
+     }
+
+     /** The protocol (or scheme) for the URL of the connection. */
+-    protected String protocol;
++    private final String protocol;
+     /** Default port number for this protocol. */
+-    protected int default_port;
++    private final int default_port;
+     /** Parsed Url. */
+-    protected HttpUrl url;
++    private HttpUrl url;
+     /** url.host + ":" + url.port. */
+-    protected String hostAndPort;
++    private String hostAndPort;
++    private boolean readOnly;
+
+     /** Numeric code returned from HTTP response header. */
+     protected int responseCode;
+@@ -302,14 +305,18 @@
+      * Initially an http connection is unconnected to the network.
+      */
+     public Protocol() {
++        this("http", 80);
++    }
++
++    protected Protocol(String protocol, int port) {
+         reqProperties = new Properties();
+         headerFields = new Properties();
+         stringbuffer = new StringBuffer(32);
+
+         method = GET;
+         responseCode = -1;
+-        protocol = "http";
+-        default_port = 80;
++        this.protocol = protocol;
++        default_port = port;
+
+         if (nonPersistentFlag) {
+             ConnectionCloseFlag = true;
+@@ -390,6 +397,12 @@
+         url = theUrl;
+
+         initStreamConnection(mode);
++        readOnly = mode == Connector.READ;
++        if (readOnly) {
++            maxOStreams = 0;
++        } else if (mode == Connector.WRITE) {
++            maxIStreams = 0;
++        }
+
+         if (url.port == -1) {
+             url.port = default_port;
+@@ -412,7 +425,7 @@
+      * @param token token with the HTTP permission set to the allowed level
+      */
+     private void checkIfPermissionAllowed(SecurityToken token) {
+-        token.checkIfPermissionAllowed(HTTP_PERMISSION_NAME);
++        token.checkIfPermissionAllowed(permissionName());
+         ownerTrusted = true;
+         permissionChecked = true;
+     }
+@@ -431,7 +444,7 @@
+         name = protocol + ":" + name;
+
+         try {
+-            AccessController.checkPermission(HTTP_PERMISSION_NAME, name);
++            AccessController.checkPermission(permissionName(), name);
+             permissionChecked = true;
+         } catch (InterruptedSecurityException ise) {
+             throw new InterruptedIOException(
+@@ -447,6 +460,11 @@
+         }
+     }
+
++    private String permissionName() {
++        return "https".equals(protocol) ? "javax.microedition.io.Connector.https" :
++                                          HTTP_PERMISSION_NAME;
++    }
++
+     /**
+      * Open the input stream if it has not already been opened.
+      *
+@@ -465,9 +483,13 @@
+          * Send a request to the web server if there wasn't one
+          * sent already
+          */
+-        sendRequest();
+-
+-        return in;
++        try {
++            sendRequest();
++            return in;
++        } catch (IOException e) {
++            in.close();
++            throw e;
++        }
+     }
+
+     /**
+@@ -1144,2 +1166,2 @@
+-        if (maxOStreams == 0) {
++        if (!readOnly && maxOStreams == 0) {
+             return;
+@@ -1197,2 +1219,2 @@
+-        if (maxOStreams == 0) {
++        if (!readOnly && maxOStreams == 0) {
+             return;
+@@ -1650,8 +1672,17 @@
+      *
+      * @return underlying stream connection
+      */
+-    protected StreamConnection getStreamConnection() {
+-        return streamConnection;
++    protected SecurityInfo getProtocolSecurityInfo() throws IOException {
++        ensureOpen();
++        sendRequest();
++        StreamConnection connection = streamConnection;
++        if (connection instanceof StreamConnectionElement) {
++            connection = ((StreamConnectionElement)connection).getBaseConnection();
++        }
++        if (!(connection instanceof SecureConnection)) {
++            throw new IOException("Connection has no TLS session");
++        }
++        return ((SecureConnection)connection).getSecurityInfo();
+     }
+
+     /**
+@@ -1940,7 +1971,7 @@
+      * @return network stream connection
+      * @exception IOException is thrown if the connection cannot be opened
+      */
+-    protected StreamConnection connect() throws IOException {
++    private StreamConnection connect() throws IOException {
+         StreamConnection sc;
+         com.sun.midp.io.j2me.socket.Protocol conn;
+
+@@ -1958,6 +1989,12 @@
+         // When no proxy server is set or proxy server supports CONNECT requests
+         // the absolute URL is not used in GET requests
+         isUseAbsUrl = false;
++        if ("https".equals(protocol)) {
++            conn = new com.sun.midp.io.j2me.ssl.Protocol();
++            conn.openPrim(classSecurityToken, "//" + hostAndPort);
++            conn.setSocketOption(SocketConnection.DELAY, 0);
++            return conn;
++        }
+         if (http_proxy == null || url.host.equals("localhost") ||
+             url.host.equals("127.0.0.1")) {
+             /* bypass proxy when trying to connect to the same computer

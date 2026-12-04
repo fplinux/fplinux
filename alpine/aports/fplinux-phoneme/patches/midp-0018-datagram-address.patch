@@ -1,0 +1,79 @@
+--- a/midp/src/protocol/udp/reference/classes/com/sun/midp/io/j2me/datagram/DatagramObject.jpp
++++ b/midp/src/protocol/udp/reference/classes/com/sun/midp/io/j2me/datagram/DatagramObject.jpp
+@@ -44,9 +44,6 @@
+  */
+ public class DatagramObject implements Datagram {
+
+-    /** Length of the hostname buffer. */
+-    private static final int MAX_HOST_LENGTH = 256;
+-
+     /** Buffer to be used. */
+     private byte[] buffer;
+
+@@ -57,13 +54,7 @@
+     private int length;
+
+     /** Datagram address as a URL. */
+-    String address;
+-
+-    /** Raw IPv4 address. */
+-    int ipNumber;
+-
+-    /** UDP port */
+-    int port;
++    private String address;
+
+     /** Current read/write position in buffer. */
+     private int readWritePosition;
+@@ -132,7 +123,6 @@
+      */
+     public void setAddress(String addr) {
+         HttpUrl url;
+-        int temp;
+
+ 	if (addr == null)  {
+             throw new IllegalArgumentException("Invalid address");
+@@ -152,22 +142,14 @@
+             throw new IllegalArgumentException("Malformed address");
+         }
+
+-        port = url.port;
+-
+         if (url.host == null) {
+             throw new IllegalArgumentException("Missing host");
+         }
+
+-        if (port == -1) {
++        if (url.port == -1) {
+             throw new IllegalArgumentException("Missing port");
+         }
+
+-        temp = Protocol.getIpNumber(url.host);
+-        if (temp == -1) {
+-            throw new IllegalArgumentException("Invalid host");
+-        }
+-
+-        ipNumber = temp;
+         address = addr;
+     }
+
+@@ -216,17 +198,14 @@
+ 	 *   - must not exceed buffer length
+ 	 *   - must have valid buffer
+ 	 */
+-        if (len < 0 || off < 0 ||
+-	    (buf == null) ||
+-	    (off > 0 && off == buf.length) ||
+-            ((len + off) > buf.length)||
+-            ((len + off) < 0)) {
++        if (buf == null || len < 0 || off < 0 || off > buf.length - len) {
+             throw new IllegalArgumentException("Illegal length or offset");
+         }
+
+         buffer = buf;
+         offset = off;
+         length = len;
++        readWritePosition = 0;
+     }
+
+     /**

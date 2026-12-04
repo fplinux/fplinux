@@ -1,0 +1,20 @@
+--- a/midp/src/ams/ams_base_cldc/reference/classes/com/sun/midp/main/CldcAccessControlContext.java
++++ b/midp/src/ams/ams_base_cldc/reference/classes/com/sun/midp/main/CldcAccessControlContext.java
+@@ -33,7 +33,7 @@
+
+ import com.sun.midp.security.Permissions;
+
+-class CldcAccessControlContext extends AccessControlContextAdapter {
++public class CldcAccessControlContext extends AccessControlContextAdapter {
+
+     /** Reference to the current MIDlet suite. */
+     private MIDletSuite midletSuite;
+@@ -43,7 +43,7 @@
+      *
+      * @param suite current MIDlet suite
+      */
+-    CldcAccessControlContext(MIDletSuite suite) {
++    public CldcAccessControlContext(MIDletSuite suite) {
+         midletSuite = suite;
+     }
+

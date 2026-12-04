@@ -273,6 +273,15 @@ class Build:
             sources[rel] = (path, layer)
 
         jpp_jobs: list[tuple[Path, Path]] = []
+
+        def add_source(rel: Path, path: Path) -> None:
+            if rel.suffix == ".jpp":
+                rel = rel.with_suffix(".java")
+                target = jpp_out / rel
+                jpp_jobs.append((path, target))
+                path = target
+            add(rel.as_posix(), path, "upstream")
+
         for r in jsel["roots"]:
             root = self.src / r
             if not root.is_dir():
@@ -284,12 +293,7 @@ class Build:
                 rel = p.relative_to(root)
                 if exclude_dirs.intersection(rel.parts[:-1]) or p.name in exclude_names:
                     continue
-                if p.suffix == ".jpp":
-                    target = jpp_out / rel.with_suffix(".java")
-                    jpp_jobs.append((p, target))
-                    add(rel.with_suffix(".java").as_posix(), target, "upstream")
-                else:
-                    add(rel.as_posix(), p, "upstream")
+                add_source(rel, p)
         narrow_ex = set(jsel.get("narrow_exclude_names", []))
         for r in jsel.get("narrow_roots", []):
             root = self.src / r
@@ -304,7 +308,7 @@ class Build:
             if not p.is_file():
                 msg = f"java file missing: {p}"
                 raise BuildError(msg)
-            add(package_path(p), p, "upstream")
+            add_source(Path(package_path(p)), p)
 
         for src, target in jpp_jobs:
             target.parent.mkdir(parents=True, exist_ok=True)
