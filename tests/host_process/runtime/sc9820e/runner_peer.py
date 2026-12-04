@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 
+from fplinux_cli.runtime.connection import require_boot_features
 from fplinux_cli.runtime.ssh import transport as ssh_transport
 
 from tests import ROOT
@@ -96,11 +97,18 @@ def main() -> None:
         *,
         expected_device_identity: str,
         on_linux_usb: Callable[[], None] | None = None,
+        expected_features: int | None = None,
+        expected_boot_purpose: int | None = None,
     ) -> dict[str, Any]:
         if on_linux_usb is not None:
             on_linux_usb()
         ready = {**prepared, "status": "ready", "interface": "testncm0"}
         ssh_transport.require_device_identity(ready, expected_device_identity)
+        require_boot_features(
+            (ssh_transport, ready),
+            expected_features=expected_features,
+            expected_boot_purpose=expected_boot_purpose,
+        )
         return ready
 
     def ssh_argv(

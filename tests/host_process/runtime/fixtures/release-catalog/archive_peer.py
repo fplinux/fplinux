@@ -9,7 +9,7 @@ import subprocess
 import sys
 from contextlib import ExitStack
 from dataclasses import asdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -18,7 +18,6 @@ from fplinux_cli.runtime import card, live, operations, release_catalog, workflo
 from fplinux_cli.runtime.events import RunLog
 from fplinux_cli.runtime.operations import FileTransfer
 from fplinux_cli.runtime.ssh import session, transport
-from fplinux_cli.runtime.state import private_directory
 from fplinux_cli.runtime.windows import host as windows_host
 
 from tests.windows_host_support import StubWindowsHost
@@ -44,6 +43,7 @@ def record_action(
     """Report the inputs reaching the existing loader or connecting workflow."""
     manifest = json.loads((bundle / "runtime-manifest.json").read_bytes())
     connection = options.pop("connection", None)
+    log = options.pop("log", None)
     result = {
         "target": manifest["target"],
         "profile": manifest.get("profile"),
@@ -57,7 +57,10 @@ def record_action(
     if isinstance(transfer := options.get("transfer"), FileTransfer):
         result["transfer"] = asdict(transfer)
     print("RUNTIME ACTION " + json.dumps(result, default=str))
-    return int(os.environ["FPLINUX_TEST_ACTION_STATUS"])
+    status = int(os.environ["FPLINUX_TEST_ACTION_STATUS"])
+    if isinstance(log, RunLog):
+        log.close("success" if status == 0 else "failed")
+    return status
 
 
 def record_request(
@@ -91,6 +94,7 @@ def record_enrolled_card(request: LiveRequest, paths: BundlePaths) -> int:
         card_cid=request.card_cid,
         verify_only=request.verify_only,
         exec_command=request.exec_command,
+        log=paths.log,
     )
 
 
@@ -119,14 +123,22 @@ def inspect_reader(
     def remote(
         _session: object, command: str, **_options: object
     ) -> subprocess.CompletedProcess[str]:
-        if "/sys/block/mmcblk" not in command:
-            msg = f"unexpected reader action: {command}"
-            raise AssertionError(msg)
-        return subprocess.CompletedProcess(command, 0, f"/dev/mmcblk0 {'c' * 32} 12288\n", "")
+        if "/sys/block/mmcblk" in command:
+            output = "/dev/mmcblk0 12288\n"
+        elif command.startswith("mktemp "):
+            output = f"{PurePosixPath('/', 'tmp', 'fplinux-card-update.ABC123')}\n"
+        elif "card-inspect.sh" in command:
+            output = "Card inspection complete\n"
+        elif command.startswith("rm "):
+            output = ""
+        else:
+            raise AssertionError(f"unexpected reader action: {command}")
+        return subprocess.CompletedProcess(command, 0, output, "")
 
-    log = RunLog(private_directory(logs), protect=private_directory)
-    inspect_card((SimpleNamespace(run_remote=remote), {}), log)
-    log.close("success")
+    log = options.get("log")
+    assert isinstance(log, RunLog)
+    transport = SimpleNamespace(run_remote=remote, upload=lambda *_a, **_kw: None)
+    inspect_card((transport, {"target": request.target}), log)
     return record_request(request, bundle, data, logs, **options)
 
 

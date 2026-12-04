@@ -19,6 +19,10 @@ properties:
   compatible:
     const: fplinux,qin1splus-sipc
 
+  fplinux,required-any-feature:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Session features of which at least one is required before probe.
+
   memory-region:
     maxItems: 1
 

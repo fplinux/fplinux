@@ -20,6 +20,7 @@ def main() -> None:
     )
     from fplinux_cli.device_data.inputs import capture_phone_data  # noqa: PLC0415
     from fplinux_cli.runtime import bundle as bundle_runtime  # noqa: PLC0415
+    from fplinux_cli.runtime.card_media import prepare_card_media  # noqa: PLC0415
     from fplinux_cli.runtime.cli import main as runtime_main  # noqa: PLC0415
 
     host = "nt" if sys.argv[3] == "windows" else "posix"
@@ -31,7 +32,8 @@ def main() -> None:
     assert runtime["device_data"] is None
     assert callable(capture_phone_data)
     assert callable(runtime_main)
-    contents = create_device_data_initramfs({}, usb_transport="rndis")
+    assert callable(prepare_card_media)
+    contents = create_device_data_initramfs({})
     Path(sys.argv[2]).write_bytes(contents)
     for name, module in sys.modules.copy().items():
         if name.startswith("fplinux_cli"):

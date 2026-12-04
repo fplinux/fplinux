@@ -36,6 +36,9 @@ struct device_driver;
 struct device_node {
 	struct regmap *regmap;
 };
+struct device_node *of_find_node_by_path(const char *path);
+int of_property_read_u32(const struct device_node *node, const char *property,
+			 u32 *value);
 struct device {
 	struct device_node *of_node;
 	struct device_driver *driver;

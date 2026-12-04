@@ -13,10 +13,6 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from typing import Any, Literal
 
-PAGE_MAIN_BYTES = 2048
-PHYSICAL_PAGE_COUNT = 65536
-PAGES_PER_BLOCK = 64
-BLOCK_MAIN_BYTES = PAGE_MAIN_BYTES * PAGES_PER_BLOCK
 _LAYOUT_FIELDS = (
     "page_main_bytes",
     "oob_bytes",
@@ -25,7 +21,7 @@ _LAYOUT_FIELDS = (
 )
 GEOMETRY_SIZE_KEYS = (*_LAYOUT_FIELDS, "raw_bytes")
 NAND_ACQUISITION_FIELDS = ("raw_device", "interface", "id", "raw_page_bytes", *_LAYOUT_FIELDS)
-_ID_BYTES = re.compile(r"(?:[0-9a-f]{2})+")
+_ID_BYTES = re.compile(r"[0-9a-f]{4}")
 
 
 def validate_nand_declaration(nand: Mapping[str, Any], *, name: str) -> None:
@@ -44,9 +40,9 @@ def validate_nand_declaration(nand: Mapping[str, Any], *, name: str) -> None:
     if interface not in ("spi", "parallel"):
         raise ValueError(f"{name} interface must be spi or parallel")
     chip_fields = {"id", "raw_page_bytes"}
-    if (fields & {"id", "raw_page_bytes", "ecc_format"} or interface == "parallel") and (
-        not chip_fields <= fields
-    ):
+    if interface == "spi" and fields & chip_fields:
+        raise ValueError(f"{name} SPI geometry is selected by the reader")
+    if interface == "parallel" and not chip_fields <= fields:
         raise ValueError(f"{name} requires both id and raw_page_bytes for a declared chip")
     layout_fields = set(_LAYOUT_FIELDS)
     if interface == "parallel" and not layout_fields <= fields:
@@ -125,7 +121,7 @@ def require_declared_geometry(
     source: str,
 ) -> None:
     """Reject observed NAND geometry that contradicts the selected declaration."""
-    if nand is None or "id" not in nand:
+    if nand is None or nand_interface(nand) != "parallel":
         return
     # The declared ID holds the manufacturer byte in bits 7:0 and the device byte in 15:8.
     declared_id_bytes = nand["id"].to_bytes(2, "little").hex()
@@ -146,20 +142,4 @@ def require_declared_geometry(
             f"{source} has unsupported NAND geometry for {target}: "
             f"target declares {nand['page_main_bytes']} main + {nand['oob_bytes']} OOB bytes "
             f"per page, {nand['pages_per_block']} pages per block and {nand['block_count']} blocks"
-        )
-
-
-def require_spi_dump_geometry(geometry: NandGeometry) -> None:
-    """Require the legacy physical layout supported by SPI device-data parsers."""
-    layout = (
-        geometry.page_main_bytes,
-        geometry.pages_per_block,
-        geometry.pages_per_block * geometry.block_count,
-    )
-    if layout != (PAGE_MAIN_BYTES, PAGES_PER_BLOCK, PHYSICAL_PAGE_COUNT):
-        raise ValueError(
-            f"unsupported NAND geometry: {geometry.page_main_bytes}-byte main pages, "
-            f"{geometry.pages_per_block} pages per block, {geometry.block_count} blocks; "
-            f"expected {PAGE_MAIN_BYTES}-byte main pages, {PAGES_PER_BLOCK} pages per block "
-            f"and {PHYSICAL_PAGE_COUNT} pages"
         )

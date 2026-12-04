@@ -6,6 +6,8 @@ from __future__ import annotations
 import hashlib
 import shutil
 from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -42,12 +44,12 @@ from tests.host_process.runtime.sc9820e.fixtures import prepare_runtime
 from tests.small.runtime.adapter_fixtures import adapter_data
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-    from pathlib import Path
+    from collections.abc import Iterator
 
 KERNEL = b"built kernel bytes\n"
 SQUASHFS = b"hsqs synthetic system"
 RAM_ROOT = newc([("root.squashfs", SQUASHFS, 0o100644, 1, 1)])
+READER_ROOT = newc([("reader-only", b"service root", 0o100644, 1, 1)])
 
 
 @dataclass(frozen=True)
@@ -98,21 +100,20 @@ def write_archive_file(root: Path, relative: str, contents: bytes, *, mode: int 
 @pytest.fixture
 def archive_inputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
-) -> ArchiveInputs:
+) -> Iterator[ArchiveInputs]:
     """Replace compilation and host identity, retaining real collection and ZIP writing."""
     selected = getattr(request, "param", "nokia-ta1618")
     phone = ArchivePhone(selected) if isinstance(selected, str) else selected
-    return build_archive_inputs(tmp_path, monkeypatch, phone)
+    with TemporaryDirectory(dir=tmp_path, prefix="archive-inputs-") as directory:
+        yield build_archive_inputs(Path(directory), monkeypatch, phone)
 
 
 def build_archive_inputs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     phone: ArchivePhone,
-    *,
-    emmc_files: Mapping[str, Path] | None = None,
 ) -> ArchiveInputs:
-    """Prepare a controlled build with an optional real eMMC reader closure."""
+    """Prepare a controlled build and its selected runtime closure."""
     source = common.ROOT
     target = phone.target
     config = targets.load_target(target)
@@ -178,16 +179,6 @@ def build_archive_inputs(
     monkeypatch.setattr(package, "load_alpine_lock", lambda _root: lock)
     normalized = package.load_release_manifest(target, config)
     runtime_sources = runtime_source_files(target, config, root=source)
-    if emmc_files is not None:
-        runtime_sources.update(emmc_files)
-    elif config.get("emmc") is not None and device_data_descriptor(target, config) is not None:
-        # Admission tests do not run the filesystem reader.
-        for name in ("ext4", "cachetools", "crcmod"):
-            for relative, contents in (
-                (f"scripts/{name}/__init__.py", b"NAME = 'test-only dependency'\n"),
-                (f"licenses/phone-data/{name}-LICENSE.txt", b"test-only dependency notice\n"),
-            ):
-                runtime_sources[relative] = write_archive_file(tmp_path, relative, contents)
     generated_parser = fitted_parser(target, config)
     runtime_paths = list(runtime_sources)
     if generated_parser is not None:
@@ -250,8 +241,11 @@ def build_archive_inputs(
             write_archive_file(bundle, relative, (assets / f"{role}.bin").read_bytes())
     else:
         runtime["adapter"] = adapter_data()
+    runtime["service"]["personalization"] = dict(runtime["personalization"])
+    runtime["service"]["regions"] = runtime["adapter"].get("regions")
     for relative, contents in {
         "image/ramboot.bin": image + KERNEL + RAM_ROOT,
+        "service/ramboot.bin": image + KERNEL + READER_ROOT,
         "debug/zImage": KERNEL,
         "debug/initramfs.cpio": RAM_ROOT,
         "THIRD_PARTY_NOTICES.md": (source / "THIRD_PARTY_NOTICES.md").read_bytes(),
@@ -273,6 +267,9 @@ def build_archive_inputs(
     runtime["device_data"] = device_data_descriptor(target, config)
     if runtime["device_data"] is not None:
         runtime["device_data"]["preparation_recipe"] = "7" * 64
+        runtime["device_data"]["marlin2_features"] = (
+            14 if target == "bq-2830l-tank-connect-max" else None
+        )
     runtime["nand"] = (
         {**config["nand"], "acquisition_recipe": "8" * 64} if config.get("nand") else None
     )
@@ -286,6 +283,7 @@ def build_archive_inputs(
         name: hashlib.sha256((bundle / name).read_bytes()).hexdigest()
         for name in (
             "image/ramboot.bin",
+            "service/ramboot.bin",
             *runtime["assets"].values(),
             *runtime_paths,
             *runtime["host_tools"].values(),

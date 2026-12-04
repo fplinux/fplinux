@@ -69,6 +69,7 @@ struct marlin2_radio {
 	struct marlin2_radio_boot_config boot_config;
 	u32 pad_variant;
 	u32 boot_timeout_ms;
+	u32 features;
 	bool wifipa_first;
 	bool reset_after_enable;
 	struct regmap *aon;
@@ -537,6 +538,8 @@ static ssize_t wlan_start_store(struct device *dev,
 
 	if (!sysfs_streq(buf, "1"))
 		return -EINVAL;
+	if (!(radio->features & BIT(1)))
+		return -ENODEV;
 
 	/* Keep the firmware boot outside the global network lock. */
 	ret = marlin2_transport_get(radio->transport);
@@ -930,6 +933,7 @@ static int read_radio_config(struct marlin2_radio *radio)
 static int marlin2_radio_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct device_node *session;
 	struct marlin2_radio *radio;
 	int ret;
 
@@ -937,6 +941,9 @@ static int marlin2_radio_probe(struct platform_device *pdev)
 	if (!radio)
 		return -ENOMEM;
 	radio->dev = dev;
+	session = of_find_node_by_path("/fplinux-session");
+	of_property_read_u32(session, "fplinux,features", &radio->features);
+	of_node_put(session);
 	ret = read_radio_config(radio);
 	if (ret)
 		return ret;
@@ -996,7 +1003,7 @@ static int marlin2_radio_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 #if IS_ENABLED(CONFIG_MARLIN2_WLAN)
-	{
+	if (radio->features & BIT(3)) {
 		radio->wlan = marlin2_wlan_register(dev, &wlan_radio_ops, radio,
 						    radio->transport);
 		if (IS_ERR(radio->wlan)) {
@@ -1008,7 +1015,8 @@ static int marlin2_radio_probe(struct platform_device *pdev)
 	}
 #endif
 #if IS_ENABLED(CONFIG_MARLIN2_FM)
-	if (device_property_read_bool(dev, "fplinux,fm")) {
+	if ((radio->features & (BIT(0) | BIT(2))) == (BIT(0) | BIT(2)) &&
+	    device_property_read_bool(dev, "fplinux,fm")) {
 		radio->fm = marlin2_fm_register(dev, radio->transport);
 		if (IS_ERR(radio->fm)) {
 			ret = PTR_ERR(radio->fm);

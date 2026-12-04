@@ -69,6 +69,9 @@ struct fplinux_session_options {
 	const char *audio_device;
 	const char *audio_playback_status_path;
 	const char *audio_capture_status_path;
+	/* FDT u32 handoff properties; missing or invalid values disable features. */
+	const char *features_path;
+	const char *boot_purpose_path;
 	/* Directory of evdev devices; NULL disables application vibration. */
 	const char *input_dir;
 	/* NULL disables the bounded audio/vibration helper. */

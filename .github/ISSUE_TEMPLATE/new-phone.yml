@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         Follow [Bring up a new UMS9117 phone](https://fplinux.github.io/fplinux/porting/bring-up/)
-        first; this form asks for what that route prints. Do not attach the NAND
+        first. Reports and photos submitted here are public. Do not attach the NAND
         backup `nand.bin` or any stock firmware image: they contain the phone's own
         data and the vendor's firmware.
   - type: input
@@ -36,35 +36,16 @@ body:
   - type: textarea
     id: run
     attributes:
-      label: Output of ./fplinux run
-      description: The complete output of `./fplinux run <target>`, including any error.
+      label: Safe summary
+      description: Describe the outcome without full logs, local paths, personal numbers or credentials.
       render: text
     validations:
       required: true
-  - type: textarea
-    id: nand-identify
-    attributes:
-      label: Output of ./fplinux nand identify
-      description: The complete output of `./fplinux nand identify <target>`. Leave it empty if Linux did not start.
-      render: text
-  - type: textarea
-    id: geometry-receipt
-    attributes:
-      label: Geometry receipt
-      description: The contents of `nand.bin.json` written by `./fplinux nand backup`. It contains no NAND data.
-      render: json
-  - type: upload
-    id: board-report
-    attributes:
-      label: Board report
-      description: The `board-report.json` file whose path `./fplinux device-data report <target> --from-dump nand.bin` prints.
-    validations:
-      accept: ".json"
   - type: upload
     id: photos
     attributes:
       label: Photos of the chip markings
-      description: The markings on the SoC and on the flash chip.
+      description: The markings on the SoC and flash chip. Remove photo metadata first.
     validations:
       accept: ".png,.jpg,.jpeg,.webp"
   - type: textarea

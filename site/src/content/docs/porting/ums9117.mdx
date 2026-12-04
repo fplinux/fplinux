@@ -71,7 +71,7 @@ Kernel `fbcon` remains the Linux text console. Its font and virtual terminal are
 
 Linux inputs follow the [shared integration contract](/fplinux/porting/linux-integration/).
 
-The NAND reader uses the target's `[nand]` interface to select SPI or parallel wiring in the Linux Devicetree. The driver reads the chip ID from hardware and checks whether it supports the reported chip. A separate `linux.nand_expected_id` declaration can require a specific SPI chip where the target needs that restriction; it does not replace detection.
+The NAND reader uses the target's `[nand]` interface to select SPI or parallel wiring in the Linux Devicetree. The driver reads the chip ID from hardware and checks whether it supports the reported chip. SPI identity and geometry come from the reader's supported-chip table.
 
 ## Board data from the stock firmware
 

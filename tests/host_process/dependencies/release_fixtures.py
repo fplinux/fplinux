@@ -25,6 +25,9 @@ from fplinux_cli.dependencies.workflow import (
     create_dependencies,
     export_dependencies,
 )
+from fplinux_cli.manifests.identity import BUILD_TYPES
+from fplinux_cli.manifests.paths import declared_boot_profiles
+from fplinux_cli.manifests.targets import load_target
 from fplinux_cli.reporting import run as reporting
 
 if TYPE_CHECKING:
@@ -82,6 +85,12 @@ def make_release_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Re
     """Use real selection and source capture, while all declared originals contain abc."""
     root = tmp_path / "checkout"
     shutil.copytree(Path(__file__).parents[2] / "fixtures/dependencies/checkout", root)
+    for overlay in (
+        root / "platforms/test-platform/linux/overlay",
+        root / "targets/test-phone/linux/overlay",
+    ):
+        overlay.mkdir(parents=True)
+        (overlay / "fixture.txt").write_text("fixture overlay\n")
     (root / "VERSION").write_bytes(b"1.0.0\n")
     (root / "sources.lock.toml.fixture").rename(root / "sources.lock.toml")
     for path in root.rglob("*.toml"):
@@ -106,7 +115,20 @@ def make_release_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Re
         )
     target = root / "targets/test-phone/target.toml"
     target.write_text(target.read_text().replace('["fplinux-bash", "fplinux-libtsm"]', "[]"))
-    for package in aport_build_order((*COMMON_PACKAGES, "fplinux-debug-tools")):
+    packages = {*COMMON_PACKAGES, "fplinux-font-terminus"}
+    platform = common.load_toml(root / "platforms/test-platform/platform.toml")
+    packages.update(platform["rootfs"]["packages"])
+    packages.update(platform["bundle"]["packages"])
+    for profile in declared_boot_profiles(common.load_toml(target)):
+        for build_type in BUILD_TYPES:
+            selected = load_target("test-phone", profile, build_type=build_type, root=root)
+            packages.update(selected["rootfs"]["base_packages"])
+            packages.update(selected["rootfs"]["packages"])
+            packages.update(selected["applications"])
+            packages.update(selected["bundle"]["packages"])
+            if build_type == "debug":
+                packages.add("fplinux-debug-tools")
+    for package in aport_build_order(tuple(packages)):
         recipe = root / "alpine/aports" / package / "APKBUILD"
         recipe.parent.mkdir(parents=True)
         recipe.write_text(f'pkgname={package}\npkgver=1\npkgrel=0\narch="armv7"\n')

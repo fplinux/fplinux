@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from fplinux_cli import common
@@ -20,6 +21,11 @@ from fplinux_cli.artifacts.bundles import (
 )
 from fplinux_cli.artifacts.release import current_release_context
 from fplinux_cli.build import inputs as inputs_build
+from fplinux_cli.build.device_tree import (
+    all_path_properties,
+    parse_nul_string,
+    parse_nul_string_list,
+)
 from fplinux_cli.build.identity import runtime_identity
 from fplinux_cli.build.phone_data import acquisition_recipe, preparation_recipe
 from fplinux_cli.build.runtime import (
@@ -42,7 +48,20 @@ from fplinux_cli.manifests.values import relative_value, sha256_value
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from fplinux_cli.build.bootstrap.result import PayloadRegion
+    from fplinux_cli.build.bootstrap.result import BootstrapBuild, PayloadRegion
+
+
+@dataclass(frozen=True)
+class ServiceBoot:
+    """Verified reader payload and the root and kernel receipts used to build it."""
+
+    bootstrap: BootstrapBuild
+    rootfs: Path
+    rootfs_output: Path
+    rootfs_recipe: str
+    device_identity: str
+    kbuild_receipt: dict[str, str]
+    dtb: Path
 
 
 def copy_file(source: Path, destination: Path, *, executable: bool = False) -> None:
@@ -59,6 +78,24 @@ def write_json(path: Path, value: dict[str, Any]) -> None:
     replace_file_atomically(path, encoded, 0o644, sync=False)
 
 
+def marlin2_features(dtb: Path) -> int | None:
+    """Read the selected radio node's Bluetooth, FM and Wi-Fi capabilities."""
+    radio = all_path_properties(dtb).get("/radio")
+    if radio is None or "compatible" not in radio:
+        return None
+    compatibles = parse_nul_string_list(radio["compatible"], "/radio compatible")
+    if "fplinux,ums9117-marlin2-radio" not in compatibles:
+        return None
+    status = parse_nul_string(radio.get("status", b"okay\0"), "/radio status")
+    if status not in {"ok", "okay"}:
+        return 0
+    return (
+        (2 if "fplinux,bluetooth-start" in radio else 0)
+        | (4 if "fplinux,fm" in radio else 0)
+        | (8 if "mac-address-name" in radio else 0)
+    )
+
+
 def runtime_manifest(  # noqa: PLR0913 -- each published artifact role stays explicit.
     release: Path,
     target: str,
@@ -71,8 +108,8 @@ def runtime_manifest(  # noqa: PLR0913 -- each published artifact role stays exp
     asset_outputs: dict[str, tuple[str, str]],
     host_tools: dict[str, Path],
     personalization: dict[str, int | str],
-    phone_data_files: dict[str, Path],
     payload_regions: dict[str, PayloadRegion] | None = None,
+    service_boot: ServiceBoot | None = None,
 ) -> dict[str, Any]:
     """Create the generic runtime contract consumed by the common runner."""
     declared_assets = {
@@ -91,6 +128,9 @@ def runtime_manifest(  # noqa: PLR0913 -- each published artifact role stays exp
     if device_data is not None:
         device_data["preparation_recipe"] = preparation_recipe(
             target, target_config, source_root=common.ROOT, bundle_root=release
+        )
+        device_data["marlin2_features"] = (
+            marlin2_features(dtb) if "wcn-firmware" in device_data["groups"] else None
         )
     nand = target_config.get("nand")
     if nand is not None:
@@ -126,11 +166,21 @@ def runtime_manifest(  # noqa: PLR0913 -- each published artifact role stays exp
             relative: sha256_file(inputs_build.require_file(release / relative))
             for relative in runtime_source_files(target, target_config)
         },
-        **{
-            relative: sha256_file(inputs_build.require_file(source))
-            for relative, source in phone_data_files.items()
-        },
     }
+    service = None
+    if service_boot is not None:
+        service_image = "service/ramboot.bin"
+        hashes[service_image] = sha256_file(inputs_build.require_file(release / service_image))
+        service = {
+            "image": service_image,
+            "personalization": service_boot.bootstrap.personalization,
+            "regions": service_boot.bootstrap.regions,
+            "device_identity": service_boot.device_identity,
+            "rootfs_receipt": trusted_receipt_identity(
+                service_boot.rootfs_output, service_boot.rootfs_recipe
+            ),
+            "kbuild_receipt": service_boot.kbuild_receipt,
+        }
     if device_data is not None and target_config["device_data"].get("fitted_prefix") is not None:
         relative = device_data["parser"]
         hashes[relative] = sha256_file(inputs_build.require_file(release / relative))
@@ -168,6 +218,7 @@ def runtime_manifest(  # noqa: PLR0913 -- each published artifact role stays exp
             platform["identity"],
         ),
         "image": image,
+        "service": service,
         "addresses": {
             "fdl1": runtime["fdl1_load_address"],
             "payload": target_config["bootstrap"]["load_address"],
@@ -214,6 +265,7 @@ def _publish_staged_bundle(  # noqa: PLR0913 -- artifact and receipt roles stay 
     boot_files: dict[str, Path],
     boot_artifacts: dict[str, Any],
     payload_regions: dict[str, PayloadRegion] | None,
+    service_boot: ServiceBoot | None,
 ) -> Path:
     """Complete one already-private immutable bundle staging directory."""
     if set(bundle_packages) != set(bundle_apks):
@@ -229,6 +281,14 @@ def _publish_staged_bundle(  # noqa: PLR0913 -- artifact and receipt roles stay 
 
     image_name = release_manifest["image"]
     copy_file(ramboot, release / image_name)
+    if service_boot is not None:
+        copy_file(service_boot.bootstrap.image, release / "service/ramboot.bin")
+        copy_file(service_boot.rootfs, release / "debug/service-rootfs.cpio")
+        copy_file(
+            service_boot.rootfs_output / INITRAMFS_NAME,
+            release / "debug/service-initramfs.cpio",
+        )
+        copy_file(service_boot.dtb, release / "debug/service.dtb")
     if target_config["linux"]["root"]["kind"] == "initramfs":
         copy_file(work / "device-data.cpio", release / "device-data.cpio")
     kernel_name = zimage.name
@@ -258,17 +318,6 @@ def _publish_staged_bundle(  # noqa: PLR0913 -- artifact and receipt roles stay 
             destination = release / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             replace_file_atomically(destination, contents, 0o644, sync=False)
-    phone_data_files: dict[str, Path] = {}
-    if target_config.get("emmc") is not None and device_data_descriptor(target, target_config):
-        from fplinux_cli.build.host_tools.phone_data import (  # noqa: PLC0415
-            prepare_python_modules,
-        )
-
-        phone_data_files = prepare_python_modules(
-            release, root=common.ROOT, cache=inputs_build.CACHE
-        )
-        for source in phone_data_files.values():
-            source.chmod(0o644)
     copy_file(asset_lock_path, release / "assets.lock.toml")
     copy_file(common.ROOT / "THIRD_PARTY_NOTICES.md", release / "THIRD_PARTY_NOTICES.md")
     for package, source in sorted(bundle_apks.items()):
@@ -290,8 +339,8 @@ def _publish_staged_bundle(  # noqa: PLR0913 -- artifact and receipt roles stay 
         asset_outputs=asset_outputs,
         host_tools=host_tools,
         personalization=personalization,
-        phone_data_files=phone_data_files,
         payload_regions=payload_regions,
+        service_boot=service_boot,
     )
     write_json(release / "runtime-manifest.json", runtime)
 
@@ -392,6 +441,7 @@ def publish_bundle(  # noqa: PLR0913 -- artifact and receipt roles stay explicit
     boot_files: dict[str, Path] | None = None,
     boot_artifacts: dict[str, Any] | None = None,
     payload_regions: dict[str, PayloadRegion] | None = None,
+    service_boot: ServiceBoot | None = None,
 ) -> Path:
     """Publish a complete immutable bundle and select it as current."""
     profile = inputs_build.selected_profile(target_config)
@@ -431,6 +481,7 @@ def publish_bundle(  # noqa: PLR0913 -- artifact and receipt roles stay explicit
             boot_files=boot_files,
             boot_artifacts=boot_artifacts,
             payload_regions=payload_regions,
+            service_boot=service_boot,
         )
     finally:
         discard_bundle_staging(

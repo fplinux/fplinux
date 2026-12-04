@@ -23,7 +23,7 @@ from fplinux_cli.reporting.process import silence_broken_pipe
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-_STATUSES = ("running", "success", "failed", "interrupted")
+_STATUSES = ("running", "success", "failed", "interrupted", "pending")
 _BUILD_TYPES = ("release", "debug")
 
 

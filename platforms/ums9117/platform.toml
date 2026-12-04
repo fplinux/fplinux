@@ -215,6 +215,14 @@ destination = "include/linux/soc/sprd/vbc-eq6-io.h"
 source = "platforms/shared/linux/overlay/arch/arm/boot/dts/unisoc/fplinux-ram-session.dtsi"
 destination = "arch/arm/boot/dts/unisoc/fplinux-ram-session.dtsi"
 
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/arch/arm/fplinux-ram-gate.c"
+destination = "arch/arm/mach-ums9117/fplinux-ram-gate.c"
+
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/Documentation/devicetree/bindings/firmware/fplinux,ram-session.yaml"
+destination = "Documentation/devicetree/bindings/firmware/fplinux,ram-session.yaml"
+
 [[linux.appends]]
 source = "platforms/ums9117/linux/fragments/lib/fm-wire.Kconfig"
 destination = "lib/Kconfig"

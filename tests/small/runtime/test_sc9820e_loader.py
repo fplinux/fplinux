@@ -6,11 +6,13 @@ from __future__ import annotations
 import os
 import shutil
 import struct
+import zlib
 from pathlib import Path
 from unittest import mock
 
 import pytest
 from fplinux_cli.build.device_tree import DeviceTreeError, all_path_properties
+from fplinux_cli.device_data.cpio import create_device_data_initramfs
 from fplinux_cli.runtime.connection import SessionResumedError
 
 from tests import ROOT
@@ -236,7 +238,9 @@ def test_supplemental_initramfs_updates_uploaded_extent_and_dtb(tmp_path: Path) 
     capsule.write_bytes(b"supplemental archive")
     output = tmp_path / "uploads"
     output.mkdir()
-    uploads = ADAPTER.prepare_uploads(tmp_path, runtime, session, output, device_data=capsule)
+    uploads = ADAPTER.prepare_uploads(
+        tmp_path, runtime, session, output, device_data=capsule, expected_flags=0
+    )
     assert uploads["initramfs"].read_bytes() == b"root123\0supplemental archive"
     chosen = all_path_properties(uploads["dtb"].read_bytes())["/chosen"]
     assert chosen["linux,initrd-start"] == bytes.fromhex("85500000")
@@ -295,6 +299,99 @@ def test_ram_dtb_must_describe_the_uploaded_initramfs() -> None:
     tree = session_tree(with_initrd=False)
     with pytest.raises(SystemExit, match="initramfs"):
         ADAPTER.personalize_dtb(tree, session_record(), {"load_address": 0x85500000, "size": 7})
+
+
+@pytest.mark.parametrize(("flags", "features", "purpose"), [(0, 0, 0), (5, 5, 0), (16, 0, 1)])
+def test_session_sets_features_and_purpose(flags: int, features: int, purpose: int) -> None:
+    record = bytearray(session_record())
+    record[8:12] = flags.to_bytes(4, "little")
+    tree = session_tree()
+    result = ADAPTER.personalize_dtb(tree, bytes(record), {"load_address": 0x85500000, "size": 7})
+    session = all_path_properties(result)["/fplinux-session"]
+    assert session["fplinux,features"] == features.to_bytes(4, "big")
+    assert session["fplinux,boot-purpose"] == purpose.to_bytes(4, "big")
+
+
+def test_partial_features_upload_personalizes_dtb_and_appends_capsule(tmp_path: Path) -> None:
+    runtime, session, _assets = prepare_runtime(tmp_path)
+    image_path = Path(session["image"])
+    image = bytearray(image_path.read_bytes())
+    offset = runtime["personalization"]["offset"]
+    record = bytearray(image[offset : offset + 512])
+    record[8:12] = b"\5\0\0\0"
+    struct.pack_into("<I", record, 508, zlib.crc32(record[:508]))
+    image[offset : offset + 512] = record
+    image_path.write_bytes(image)
+    capsule = tmp_path / "device-data.cpio"
+    capsule.write_bytes(create_device_data_initramfs({}))
+    output = tmp_path / "uploads"
+    output.mkdir()
+    uploads = ADAPTER.prepare_uploads(
+        tmp_path, runtime, session, output, device_data=capsule, expected_flags=5
+    )
+    assert (
+        all_path_properties(uploads["dtb"].read_bytes())["/fplinux-session"]["fplinux,features"]
+        == b"\0\0\0\5"
+    )
+    assert uploads["initramfs"].read_bytes() == b"root123\0" + capsule.read_bytes()
+
+
+def test_card_boot_rejects_non_neutral_session_flags(tmp_path: Path) -> None:
+    runtime, session, _assets = prepare_runtime(tmp_path, card_boot=True)
+    image_path = Path(session["image"])
+    image = bytearray(image_path.read_bytes())
+    offset = runtime["personalization"]["offset"]
+    record = bytearray(image[offset : offset + 512])
+    record[8:12] = b"\1\0\0\0"
+    struct.pack_into("<I", record, 508, zlib.crc32(record[:508]))
+    image[offset : offset + 512] = record
+    image_path.write_bytes(image)
+    output = tmp_path / "uploads"
+    output.mkdir()
+    with pytest.raises(SystemExit, match="microSD boot requires a neutral session record"):
+        ADAPTER.prepare_uploads(tmp_path, runtime, session, output)
+    assert not list(output.iterdir())
+
+
+def test_reader_upload_sets_purpose_without_features_or_capsule(tmp_path: Path) -> None:
+    runtime, session, _assets = prepare_runtime(tmp_path)
+    image_path = Path(session["image"])
+    image = bytearray(image_path.read_bytes())
+    offset = runtime["personalization"]["offset"]
+    record = bytearray(image[offset : offset + 512])
+    record[8:12] = b"\x10\0\0\0"
+    struct.pack_into("<I", record, 508, zlib.crc32(record[:508]))
+    image[offset : offset + 512] = record
+    image_path.write_bytes(image)
+    output = tmp_path / "uploads"
+    output.mkdir()
+
+    uploads = ADAPTER.prepare_uploads(tmp_path, runtime, session, output, expected_flags=16)
+    properties = all_path_properties(uploads["dtb"].read_bytes())["/fplinux-session"]
+    assert properties["fplinux,features"] == b"\0" * 4
+    assert properties["fplinux,boot-purpose"] == b"\0\0\0\1"
+    assert uploads["initramfs"].read_bytes() == b"root123"
+
+
+@pytest.mark.parametrize(("flags", "expected_flags"), [(0, 16), (16, 0), (3, 5)])
+def test_upload_rejects_session_record_with_unexpected_features_or_purpose(
+    tmp_path: Path, flags: int, expected_flags: int
+) -> None:
+    runtime, session, _assets = prepare_runtime(tmp_path)
+    image_path = Path(session["image"])
+    image = bytearray(image_path.read_bytes())
+    offset = runtime["personalization"]["offset"]
+    record = bytearray(image[offset : offset + 512])
+    struct.pack_into("<I", record, 8, flags)
+    struct.pack_into("<I", record, 508, zlib.crc32(record[:508]))
+    image[offset : offset + 512] = record
+    image_path.write_bytes(image)
+    output = tmp_path / "uploads"
+    output.mkdir()
+
+    with pytest.raises(SystemExit, match="session features differ"):
+        ADAPTER.prepare_uploads(tmp_path, runtime, session, output, expected_flags=expected_flags)
+    assert not list(output.iterdir())
 
 
 @pytest.mark.parametrize(

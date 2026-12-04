@@ -20,6 +20,10 @@ properties:
   compatible:
     const: fplinux,qin1splus-bluetooth
 
+  fplinux,required-features:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Session features required before this device may probe.
+
   remoteproc:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: The Qin BTWF remote processor supplying the power reference.

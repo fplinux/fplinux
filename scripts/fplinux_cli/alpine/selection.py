@@ -19,6 +19,25 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
+def service_ram_packages(root: Path = ROOT) -> tuple[str, ...]:
+    """Select the reader, transport and offline card-writer userspace."""
+    return _canonical_packages(
+        (
+            "fplinux-apk-tools",
+            "fplinux-base",
+            "fplinux-busybox",
+            "fplinux-dropbear",
+            "fplinux-libdrm",
+            "fplinux-openrc",
+            "fplinux-session-preparation",
+            "fplinux-ssh",
+            "fplinux-uclient",
+            "fplinux-usb-gadget",
+        ),
+        root,
+    )
+
+
 def _declared_packages(config: Mapping[str, object], owner: str, layer: str) -> tuple[str, ...]:
     table = config.get(layer)
     optional = (
@@ -277,6 +296,13 @@ def selected_aport_graph(packages: Sequence[str]) -> dict[str, dict[str, list[st
     return {
         producer: {
             "dependencies": list(dependencies),
+            "requested_apks": sorted(
+                {
+                    dependency
+                    for dependency in registration.LOCAL_BUILD_DEPENDENCIES.get(producer, ())
+                    if isinstance(dependency, str)
+                }
+            ),
             "shared_sources": sorted(set(registration.SHARED_APORT_SOURCES.get(producer, ()))),
         }
         for producer, dependencies in graph.items()
@@ -301,10 +327,3 @@ def local_build_dependencies(packages: Sequence[str]) -> tuple[str, ...]:
 def aport_build_order(packages: Sequence[str]) -> tuple[str, ...]:
     """Build each producer once, after all of its declared local dependencies."""
     return tuple(TopologicalSorter(_aport_dependency_graph(packages)).static_order())
-            "requested_apks": sorted(
-                {
-                    dependency
-                    for dependency in registration.LOCAL_BUILD_DEPENDENCIES.get(producer, ())
-                    if isinstance(dependency, str)
-                }
-            ),

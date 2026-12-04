@@ -15,6 +15,7 @@
 #define PARITY_BYTES 21
 #define CORRECTION_BITS 12
 #define RECORD_BYTES (SECTOR_BYTES + PARITY_BYTES)
+#define UNCORRECTABLE_SECTOR 3
 
 static bool is_erased(const uint8_t *record)
 {
@@ -132,7 +133,7 @@ static int correct_stream(struct bch_control *bch)
 		if (correct_sector(bch, record) < 0) {
 			fprintf(stderr, "uncorrectable NAND ECC sector %zu\n",
 				sector);
-			return 1;
+			return UNCORRECTABLE_SECTOR;
 		}
 		if (fwrite(record, 1, SECTOR_BYTES, stdout) != SECTOR_BYTES) {
 			fprintf(stderr,

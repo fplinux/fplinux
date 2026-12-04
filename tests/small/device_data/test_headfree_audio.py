@@ -6,7 +6,7 @@ from __future__ import annotations
 import struct
 
 import pytest
-from fplinux_cli.device_data.audio_profile import prepare_headset_gain_profile
+from fplinux_cli.device_data.audio_profile import prepare_fixed_playback_profile
 
 from tests.small.device_data.headfree_fixtures import headphone_only_headfree_records
 
@@ -27,17 +27,19 @@ def test_headfree_raw_pga_gains_and_processing_remain_distinct_from_headset() ->
     original_downloaded = downloaded.copy()
     original_protected = protected.copy()
 
-    result = prepare_headset_gain_profile(
+    result = prepare_fixed_playback_profile(
         downloaded,
         protected,
         prefix="example",
         machine_compatible=b"example,phone",
+        outputs=("headphones", "speaker"),
         headfree_headphones_only=True,
     )
 
     expected = (
         b"FPAUDIO\0example,phone"
         + b"\0" * 11
+        + b"\x03"
         + bytes.fromhex("04 5f 57 4f 47 3f 37 2f 27 1f")
         + bytes.fromhex("2b00 57 4f 47 3f 37 2f 27 1f 17")
         + bytes.fromhex("1a00 06 5a 52 4a 42 3a 32 2a 22 1a")
@@ -64,11 +66,12 @@ def test_headphone_only_headfree_policy_rejects_another_codec_route(route: int) 
         records[426] = bytes(arm)
 
     with pytest.raises(ValueError, match=r"Headfree.*headphone-only"):
-        prepare_headset_gain_profile(
+        prepare_fixed_playback_profile(
             downloaded,
             protected,
             prefix="example",
             machine_compatible=b"example,phone",
+            outputs=("headphones", "speaker"),
             headfree_headphones_only=True,
         )
 
@@ -83,11 +86,12 @@ def test_headfree_raw_pga_is_not_decoded_as_a_combined_gain_word() -> None:
         records[426] = bytes(arm)
 
     with pytest.raises(ValueError, match=r"Headfree headphone PGA.*supported range"):
-        prepare_headset_gain_profile(
+        prepare_fixed_playback_profile(
             downloaded,
             protected,
             prefix="example",
             machine_compatible=b"example,phone",
+            outputs=("headphones", "speaker"),
             headfree_headphones_only=True,
         )
 
@@ -100,10 +104,11 @@ def test_headphone_only_headfree_still_requires_the_two_fixed_modes_to_agree() -
     protected[426] = bytes(arm)
 
     with pytest.raises(ValueError, match="Headfree NV426 differs"):
-        prepare_headset_gain_profile(
+        prepare_fixed_playback_profile(
             downloaded,
             protected,
             prefix="example",
             machine_compatible=b"example,phone",
+            outputs=("headphones", "speaker"),
             headfree_headphones_only=True,
         )

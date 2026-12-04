@@ -100,6 +100,14 @@ destination = "include/dt-bindings/input/fplinux-keypad.h"
 source = "platforms/shared/linux/overlay/arch/arm/boot/dts/unisoc/fplinux-ram-session.dtsi"
 destination = "arch/arm/boot/dts/unisoc/fplinux-ram-session.dtsi"
 
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/arch/arm/fplinux-ram-gate.c"
+destination = "arch/arm/mach-sc9820e/fplinux-ram-gate.c"
+
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/Documentation/devicetree/bindings/firmware/fplinux,ram-session.yaml"
+destination = "Documentation/devicetree/bindings/firmware/fplinux,ram-session.yaml"
+
 [[linux.appends]]
 source = "platforms/sc9820e/linux/fragments/arch/arm/Kconfig"
 destination = "arch/arm/Kconfig"

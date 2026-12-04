@@ -6,6 +6,7 @@ from __future__ import annotations
 import shlex
 import shutil
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -48,6 +49,8 @@ def _phone(phone: Path, access: card_access.CardAccess, host_key: str, *, entry:
     )
     _file(phone, "proc/device-tree/chosen/fplinux,boot-recipe", "9" * 64 + "\0")
     _file(phone, "proc/device-tree/chosen/fplinux,boot-entry", entry + "\0")
+    _file(phone, "proc/device-tree/fplinux-session/fplinux,features", "\0" * 4)
+    _file(phone, "proc/device-tree/fplinux-session/fplinux,boot-purpose", "\0" * 4)
     _file(phone, "etc/os-release", "BUILD_ID=bbbbbbbbbbbb\n")
     _file(phone, "run/fplinux-card/system/target", "phone\n")
     _file(
@@ -98,9 +101,7 @@ def ssh_card(
     [
         pytest.param(("sd", "correct", None), id="autonomous"),
         pytest.param(("usb", "correct", None), id="usb-assisted"),
-        pytest.param(
-            ("sd", "wrong-host-key", "Host key verification failed"), id="autonomous-pin"
-        ),
+        pytest.param(("sd", "wrong-host-key", "SSH was not authenticated"), id="autonomous-pin"),
         pytest.param(
             ("usb", "wrong-host-key", "does not match the saved card SSH enrollment"),
             id="usb-assisted-pin",
@@ -121,7 +122,7 @@ def ssh_card(
         pytest.param(("sd", "correct-screenshot", None), id="autonomous-screenshot"),
         pytest.param(("usb", "correct-screenshot", None), id="usb-assisted-screenshot"),
         pytest.param(
-            ("sd", "wrong-host-key-screenshot", "Host key verification failed"),
+            ("sd", "wrong-host-key-screenshot", "SSH was not authenticated"),
             id="refuse-screenshot",
         ),
     ],
@@ -158,6 +159,7 @@ def test_card_operation_uses_the_selected_pinned_peer(
         _file(phone, "session-id", session["session_id"] + "\n")
         client_key = server.client_key.with_suffix(".pub").read_text(encoding="ascii").split()[1]
     command = shlex.join([sys.executable, str(_PEER), str(phone)])
+    command = f"touch {shlex.quote(str(phone / 'peer-executed'))}; exec {command}"
     server.authorized_keys.write_text(
         f'command="{command}" ssh-ed25519 {client_key}\n', encoding="ascii"
     )
@@ -176,9 +178,13 @@ def test_card_operation_uses_the_selected_pinned_peer(
     def devices(session: dict[str, Any], **_options: bool) -> list[Path]:
         return [tmp_path / "usb-device"] if session["usb_serial"] == serial else []
 
+    probe_count = 0
+
     def loopback_ssh(
         session: dict[str, Any], remote: str | None = None, *, connect_timeout: int = 5
     ) -> list[str]:
+        nonlocal probe_count
+        probe_count += 1
         argv = ssh_argv(session, remote, connect_timeout=connect_timeout)
         destination = argv.index(f"root@{session['phone_address']}")
         argv[destination] = f"{server.user}@127.0.0.1"
@@ -191,9 +197,25 @@ def test_card_operation_uses_the_selected_pinned_peer(
     device = "competing-link" if scenario == "wrong-route" else "usb0"
     monkeypatch.setattr(transport, "_ip_json", lambda _args: [{"dev": device}])
     monkeypatch.setattr(transport, "ssh_argv", loopback_ssh)
+    if entry == "sd" and scenario.startswith("wrong-host-key"):
+        reacquire = transport.reacquire_card_session
+
+        def single_probe(session: dict[str, Any]) -> dict[str, Any]:
+            return reacquire({**session, "wait_seconds": 2})
+
+        def wait_until_deadline(deadline: float) -> None:
+            time.sleep(max(0, deadline - time.monotonic()))
+
+        monkeypatch.setattr(transport, "reacquire_card_session", single_probe)
+        monkeypatch.setattr(transport, "_retry_pause", wait_until_deadline)
     bundle = ValidatedBundle(
         tmp_path / "bundle",
-        {"target": "phone", "profile": "microsd-uboot", "release_id": _RELEASE},
+        {
+            "target": "phone",
+            "profile": "microsd-uboot",
+            "release_id": _RELEASE,
+            "identity": {"target": {"display_name": "Phone"}},
+        },
         "b" * 64,
         IDENTITY_9,
         None,
@@ -225,13 +247,25 @@ def test_card_operation_uses_the_selected_pinned_peer(
         SelectedConnection(None, data, tmp_path / "logs", None if allow_other_build else bundle),
     )
 
-    error = capsys.readouterr().err
+    captured = capsys.readouterr()
+    error = captured.err
     if diagnostic is None:
         assert status == 0, error
         assert "microSD slot: a" in error
     else:
         assert status == 1
         assert diagnostic in error
+    if entry == "sd" and scenario.startswith("wrong-host-key"):
+        assert "Host key verification failed" not in error
+        assert "Host key verification failed" not in captured.out
+        journals = list((tmp_path / "logs").glob("*/runtime.log"))
+        assert len(journals) == 1
+        journal = journals[0].read_text()
+        probe = journal.partition("SSH reconnect probe stderr:\n")[2].split("\n\n", 1)[0]
+        last_line = probe.splitlines()[-1] if probe else "(no probe stderr recorded)"
+        assert journal.count("Host key verification failed") == 1, f"probe: {last_line}"
+        assert probe_count == 1
+        assert not (phone / "peer-executed").exists()
     assert (phone / "executed").exists() == allow_other_build
     if screenshot and diagnostic is None:
         assert frame.read_bytes() == b"P6\n1 1\n255\n\xff\x00\x00"

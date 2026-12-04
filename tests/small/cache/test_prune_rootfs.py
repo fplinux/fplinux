@@ -16,6 +16,7 @@ from fplinux_cli.artifacts.release import current_release_context
 from fplinux_cli.cache.prune.operations import apply_prune, plan_prune
 from fplinux_cli.environment.definition import environment_artifact_recipe_digest
 from fplinux_cli.environment.state import EnvironmentState, publish_environment_state
+from fplinux_cli.workspace import build_inputs
 
 from tests.small.cache.prune_fixtures import patch_prune_discovery
 
@@ -185,66 +186,6 @@ class RootfsPruneTests:
         assert (len(plan.entries)) == (1)
         assert (plan.entries[0].action) == ("protected")
         assert ("rootfs recipes") in (plan.entries[0].reason)
-
-    @staticmethod
-    def test_partial_device_data_group_protects_existing_rootfs(
-        tmp_path: Path, phone_store_root: Path
-    ) -> None:
-        """A selected but incomplete private group makes the current recipe unknown."""
-        cache = tmp_path / ".cache"
-        public_key = alpine_signing.signing_public_key(cache)
-        public_key.parent.mkdir(parents=True)
-        public_key.write_bytes(b"public-key\n")
-        publish_environment_state(cache, EnvironmentState("a" * 64, "b" * 64, "b" * 64))
-        existing = cache / "rootfs" / ("1" * 64)
-        existing.mkdir(parents=True)
-        phone = phone_store_root / "phone"
-        bluetooth = phone / "groups/bluetooth"
-        bluetooth.mkdir(parents=True)
-        (bluetooth / "present.bin").write_bytes(b"present!")
-        target_config = {
-            "platform": "platform",
-            "linux": {"root": {"kind": "initramfs"}},
-            "display": {"panel": None},
-            "device_data": {
-                "groups": {
-                    "bluetooth": [
-                        {
-                            "source": "present.bin",
-                            "destination": "chip/present.bin",
-                            "size": 8,
-                        },
-                        {
-                            "source": "missing.bin",
-                            "destination": "chip/missing.bin",
-                            "size": 8,
-                        },
-                    ]
-                }
-            },
-        }
-
-        with (
-            patch_prune_discovery("discover_targets", return_value=("phone",)),
-            patch_prune_discovery("discover_profiles", return_value=("default",)),
-            mock.patch.object(prune_alpine, "load_target", return_value=target_config),
-            mock.patch.object(
-                prune_alpine, "load_platform", return_value={"rootfs": {"shared_ram": False}}
-            ),
-            mock.patch.object(prune_alpine, "selected_base_packages", return_value=()),
-            mock.patch.object(prune_alpine, "alpine_rootfs_recipe", return_value="0" * 64),
-            mock.patch.object(
-                prune_alpine,
-                "environment_recipe_digest",
-                return_value="a" * 64,
-            ),
-        ):
-            plan = plan_prune(cache)
-
-        assert (len(plan.entries)) == (1)
-        assert (plan.entries[0].action) == ("protected")
-        assert ("rootfs recipes") in (plan.entries[0].reason)
-        assert existing.exists()
 
     @staticmethod
     def test_current_rootfs_recipes_include_each_declared_profile(
@@ -436,7 +377,8 @@ class RootfsPruneTests:
             directory = device_data / "phone/groups" / group
             directory.mkdir(parents=True)
             (directory / filename).write_bytes(contents)
-        captured = firmware_inputs.capture_external_device_data("phone", groups)
+        phone = device_data / "phone"
+        captured = firmware_inputs.capture_phone_data(groups, phone)
         environment_recipe = environment_artifact_recipe_digest("a" * 64, "b" * 64)
         signing_key = alpine_signing.signing_key_identity(cache)
         profile = "microsd-uboot" if root_kind == "external" else "default"
@@ -488,9 +430,17 @@ class RootfsPruneTests:
             mock.patch.object(prune_alpine, "selected_base_packages", return_value=()),
             mock.patch.object(prune_alpine, "shared_card_packages", return_value=None),
             mock.patch.object(prune_alpine, "environment_recipe_digest", return_value="a" * 64),
+            mock.patch.object(
+                build_inputs,
+                "capture_current_external_device_data",
+                side_effect=lambda *_args, **_kwargs: firmware_inputs.capture_phone_data(
+                    groups, phone
+                ),
+            ) as capture,
         ):
             removed = prune_operations.discard_obsolete_rootfs(cache)
 
+        assert capture.called == (root_kind == "external")
         assert set(removed) == {f"rootfs/{recipe}" for recipe in obsolete}
         assert all((cache / "rootfs" / recipe / "rootfs.cpio").is_file() for recipe in current)
         assert all(not (cache / "rootfs" / recipe).exists() for recipe in obsolete)

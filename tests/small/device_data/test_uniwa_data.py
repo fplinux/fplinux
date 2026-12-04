@@ -21,6 +21,7 @@ def audio_context() -> AudioProfileContext:
     """Use an explicit selected headphone-only Headfree policy."""
     return AudioProfileContext(
         machine_compatible=b"uniwa,v1000-4g",
+        outputs=("headphones", "speaker"),
         speaker_vibration=False,
         speaker_from_headphones=False,
         headfree_headphones_only=True,
@@ -52,7 +53,7 @@ def test_indexed_current_identity_is_prepared_with_matching_fixed_calibration(
     assert bluetooth.originals["uniwa-v1000-4g-bt-config.bin"] == b"current!"
     assert bluetooth.prepared["uniwa-v1000-4g-bt-sprd.bin"] == b"B" * 176
     assert bluetooth.prepared["uniwa-v1000-4g-bt-rf-config.bin"] == b"C" * 252
-    assert result.groups["audio-profile"].prepared["uniwa-v1000-4g-audio-profile.bin"][53:65] == (
+    assert result.groups["audio-profile"].prepared["uniwa-v1000-4g-audio-profile.bin"][54:66] == (
         bytes.fromhex("1a00 06 5a 52 4a 42 3a 32 2a 22 1a")
     )
 
@@ -61,10 +62,11 @@ def test_saved_radio_calibration_must_match_both_fixed_copies(
     uniwa_parser: ModuleType, audio_context: AudioProfileContext
 ) -> None:
     """A valid current calibration record cannot silently replace fitted calibration."""
-    with pytest.raises(ValueError, match="current Bluetooth NV402 differs"):
-        uniwa_parser.prepare_device_data(
-            radio_nand(calibration_mismatch=True), audio=audio_context
-        )
+    result = uniwa_parser.prepare_device_data(
+        radio_nand(calibration_mismatch=True), audio=audio_context
+    )
+    assert "current Bluetooth NV402 differs" in result.unavailable["bluetooth"]
+    assert {"audio-profile", "fm-radio"} <= result.groups.keys()
 
 
 def test_conflicting_fixed_calibration_is_rejected_before_radio_preparation(
@@ -72,8 +74,31 @@ def test_conflicting_fixed_calibration_is_rejected_before_radio_preparation(
     audio_context: AudioProfileContext,
 ) -> None:
     """Current settings do not make disagreeing protected calibration admissible."""
-    with pytest.raises(ValueError, match="Bluetooth NV404 differs between fixed copies"):
-        uniwa_parser.prepare_device_data(radio_nand(protected_mismatch=True), audio=audio_context)
+    result = uniwa_parser.prepare_device_data(
+        radio_nand(protected_mismatch=True), audio=audio_context
+    )
+    assert "Bluetooth NV404 differs between fixed copies" in result.unavailable["bluetooth"]
+    assert {"audio-profile", "fm-radio"} <= result.groups.keys()
+
+
+@pytest.mark.parametrize(
+    ("damage", "unavailable", "available"),
+    [
+        ("bad_audio", "audio-profile", {"bluetooth", "fm-radio"}),
+        ("bad_fm", "fm-radio", {"audio-profile", "bluetooth"}),
+        ("bad_cm4", "bluetooth", {"audio-profile", "fm-radio"}),
+    ],
+)
+def test_corrupt_group_keeps_independent_groups(
+    uniwa_parser: ModuleType,
+    audio_context: AudioProfileContext,
+    damage: str,
+    unavailable: str,
+    available: set[str],
+) -> None:
+    result = uniwa_parser.prepare_device_data(radio_nand(**{damage: True}), audio=audio_context)
+    assert set(result.unavailable) == {unavailable}
+    assert set(result.groups) == available
 
 
 def test_selected_identity_is_written_and_headfree_policy_is_required(
@@ -82,6 +107,7 @@ def test_selected_identity_is_written_and_headfree_policy_is_required(
     """The parser uses its selected context while retaining route admission from fixed records."""
     context = AudioProfileContext(
         machine_compatible=b"example,phone",
+        outputs=("headphones", "speaker"),
         speaker_vibration=False,
         speaker_from_headphones=False,
         headfree_headphones_only=True,
@@ -91,12 +117,14 @@ def test_selected_identity_is_written_and_headfree_policy_is_required(
 
     profile = result.groups["audio-profile"].prepared["uniwa-v1000-4g-audio-profile.bin"]
     assert profile[:32] == b"FPAUDIO\0example,phone" + b"\0" * 11
-    assert profile[53:65] == bytes.fromhex("1a00 06 5a 52 4a 42 3a 32 2a 22 1a")
+    assert profile[54:66] == bytes.fromhex("1a00 06 5a 52 4a 42 3a 32 2a 22 1a")
     integrated = AudioProfileContext(
         machine_compatible=b"example,phone",
+        outputs=("headphones", "speaker"),
         speaker_vibration=False,
         speaker_from_headphones=False,
         headfree_headphones_only=False,
     )
-    with pytest.raises(ValueError, match="Headfree does not select"):
-        uniwa_parser.prepare_device_data(radio_nand(), audio=integrated)
+    result = uniwa_parser.prepare_device_data(radio_nand(), audio=integrated)
+    assert "Headfree does not select" in result.unavailable["audio-profile"]
+    assert {"bluetooth", "fm-radio"} <= result.groups.keys()

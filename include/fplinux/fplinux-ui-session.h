@@ -604,6 +604,8 @@ struct fplinux_ui_session_message {
 	bool vibration;
 	bool standby;
 	unsigned int light_effects;
+	/* CONFIG: hardware availability, independent of process capability. */
+	bool audio_available;
 	/* LIGHT_EFFECT: transient resources; zero clears this connection's effect. */
 	struct fplinux_ui_light_effect light_effect;
 	/* VIBRATE: pause, pulse, pause, pulse... in ms; [] stops. */

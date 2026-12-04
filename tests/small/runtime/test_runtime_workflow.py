@@ -12,19 +12,21 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import pytest
 from fplinux_cli.cli.logs import read_run
+from fplinux_cli.device_data import cache as device_data_cache
 from fplinux_cli.device_data import prepare as device_data_prepare
-from fplinux_cli.runtime import boot, live, nand_backup, phone_data, workflow
+from fplinux_cli.runtime import boot, live, nand_backup, nand_stream, phone_data, workflow
 from fplinux_cli.runtime import bundle as bundle_runtime
 from fplinux_cli.runtime.bundle import ValidatedBundle
 from fplinux_cli.runtime.events import RunLog
-from fplinux_cli.runtime.operations import RunRequest
+from fplinux_cli.runtime.operations import FileTransfer, RunRequest
 from fplinux_cli.runtime.state import exclusive_lock, private_directory
 from fplinux_cli.runtime.windows import host as windows_host
 
+from platforms.ums9117.host import adapter as nand_adapter
 from tests.fixtures.portable_archive import capsule_files
 from tests.windows_host_support import StubWindowsHost, archive_files
 
@@ -81,7 +83,7 @@ def test_nand_identify_reports_unknown_chip_features_and_audits(
             commands.append(command)
             destination.write(_nand_identification_stream(report))
 
-    monkeypatch.setattr(boot, "reconnect_live_bundle", lambda *_args, **_kwargs: (Phone(), {}))
+    monkeypatch.setattr(phone_data, "_reader_connection", lambda *_args, **_kwargs: (Phone(), {}))
     logs = tmp_path / "logs"
     logs.mkdir()
     log = RunLog(logs, protect=lambda _path: None)
@@ -96,6 +98,7 @@ def test_nand_identify_reports_unknown_chip_features_and_audits(
             ),
             tmp_path,
             log,
+            lambda _stage: None,
             action="identify",
             output=None,
             phone_data=None,
@@ -127,6 +130,8 @@ def test_remote_command_can_use_a_live_shell_session_and_journals_its_own_result
         def run_remote(
             self, _session: dict[str, Any], command: str, **_options: object
         ) -> subprocess.CompletedProcess[str]:
+            if "/proc/device-tree/fplinux-session/fplinux,features" in command:
+                return subprocess.CompletedProcess(command, 0, " 00 00 00 0f\n 00 00 00 00\n", "")
             if command.startswith("uname -r;"):
                 return subprocess.CompletedProcess(command, 0, "Linux\ntest-build\n")
             commands.append(command)
@@ -134,7 +139,10 @@ def test_remote_command_can_use_a_live_shell_session_and_journals_its_own_result
 
     runtime: dict[str, Any] = {
         "device_data": None,
+        "service": None,
         "target": "phone",
+        "identity": {"target": {"display_name": "Phone"}},
+        "release_id": "123456789abc",
     }
     admitted = ValidatedBundle(tmp_path, runtime, "a" * 64, "b" * 64, None)
     monkeypatch.setattr(boot, "host_preflight", lambda: None)
@@ -158,35 +166,63 @@ def test_remote_command_can_use_a_live_shell_session_and_journals_its_own_result
     assert run.stages[0].path.name == "runtime.log"
 
 
-def test_manual_nand_backup_preserves_user_display_and_writes_actual_reader_bytes(
+@pytest.mark.parametrize("direction", ["upload", "pull"])
+def test_manual_transfer_keeps_diagnostics_in_private_log(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    direction: Literal["upload", "pull"],
+) -> None:
+    class Phone:
+        def reacquire_bound_session(
+            self, session: dict[str, Any], *, expected_device_identity: str | None
+        ) -> dict[str, Any]:
+            assert expected_device_identity is None
+            return session
+
+        def upload(self, _session: object, _local: str, _remote: str) -> None:
+            print("private /local/file sha256=upload")
+
+        def pull(self, _session: object, _remote: str, _local: str) -> None:
+            print("private /local/file sha256=pull")
+
+    monkeypatch.setattr(
+        live,
+        "read_running_build",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            kernel_release="kernel", build_id="build", card_slot=None
+        ),
+    )
+    transfer = FileTransfer(direction=direction, local=tmp_path / "file", remote="/phone/file")
+    result = live.console_connection(
+        (Phone(), {"target": "phone"}),
+        tmp_path / "data",
+        tmp_path / "logs",
+        admitted=None,
+        transfer=transfer,
+    )
+    output = capsys.readouterr()
+    assert result == 0
+    assert output.out == ""
+    assert "File transfer complete." in output.err
+    assert "sha256=" not in output.err
+    log = next((tmp_path / "logs").glob("*/runtime.log")).read_text()
+    assert f"private /local/file sha256={direction}" in log
+
+
+def test_manual_nand_backup_uses_service_reader_and_selected_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The explicit NAND operation uses the normal session without phone UI commands."""
-    raw = b"0123456789abcdef"
-    report = (
-        "id_bytes=1234\nchip=TEST\npage_main_bytes=1\noob_bytes=1\n"
-        "pages_per_block=4\nblock_count=2\nraw_bytes=16\ngeometry_source=table\n"
-        "feature_a0=0x00000000\nfeature_b0=0x00000000\nfeature_c0=0x00000000\n"
-    )
-    commands: list[str] = []
+    """An explicit diagnostic starts the reader independently of user RAM credentials."""
+    reader: tuple[object, dict[str, object]] = object(), {}
+    observed: list[tuple[object, Path]] = []
+    monkeypatch.setattr(phone_data, "_reader_connection", lambda *_args, **_kwargs: reader)
 
-    class Phone:
-        def stream_remote(
-            self,
-            _session: dict[str, Any],
-            command: str,
-            destination: BinaryIO,
-            *,
-            timeout: float,
-            progress: Callable[[int], None] | None = None,
-        ) -> None:
-            del timeout
-            commands.append(command)
-            destination.write(report.encode() if command.startswith("cat ") else raw)
-            if progress is not None:
-                progress(16)
+    def backup(connect: Callable[[], object], output: Path, **_options: object) -> Path:
+        observed.append((connect(), output))
+        return output
 
-    monkeypatch.setattr(boot, "reconnect_live_bundle", lambda *_args, **_kwargs: (Phone(), {}))
+    monkeypatch.setattr(nand_backup, "backup_nand", backup)
     logs = tmp_path / "logs"
     logs.mkdir()
     log = RunLog(logs, protect=lambda _path: None)
@@ -206,6 +242,7 @@ def test_manual_nand_backup_preserves_user_display_and_writes_actual_reader_byte
             ),
             tmp_path,
             log,
+            lambda _stage: None,
             action="backup",
             output=output,
             phone_data=None,
@@ -213,40 +250,36 @@ def test_manual_nand_backup_preserves_user_display_and_writes_actual_reader_byte
     finally:
         log.close("success")
 
-    assert output.read_bytes() == raw
-    assert commands == [
-        "cat /sys/class/misc/raw-nand/device/geometry 3</dev/raw-nand",
-        "exec dd if=/dev/raw-nand bs=60",
-    ]
+    assert observed == [(reader, output)]
 
 
 @pytest.mark.parametrize(
-    ("saved_input", "retain_reader", "chip_id"),
+    ("retain_reader", "chip_id"),
     [
-        ("canonical", False, "e521"),
-        ("explicit", False, "e521"),
-        ("explicit-without-receipt", False, "e521"),
-        ("canonical", True, "e521"),
-        ("canonical", True, "c881"),
+        (False, "e521"),
+        (True, "e521"),
+        (True, "c881"),
     ],
-    ids=["saved-ram", "imported-ram", "old-spi-dump", "saved-card", "different-card-nand"],
+    ids=["saved-ram", "saved-card", "different-card-nand"],
 )
-def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_preparation(
+def test_saved_backup_preparation_preserves_failure_and_reader_state(
     saved_backup_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
-    saved_input: str,
     chip_id: str,
     *,
     retain_reader: bool,
 ) -> None:
-    """Real orchestration resumes a saved backup while extraction and SSH are controlled."""
+    """A cached reader remains under its normal policy after extraction failure."""
     tmp_path = saved_backup_workspace
     data = tmp_path / "data"
     reader = data / "reader/session"
     reader.mkdir(parents=True)
     store = tmp_path / "phone-store"
     store.mkdir()
-    saved = store / "nand.bin" if saved_input == "canonical" else tmp_path / "saved.bin"
+    generation = store / ".nand.bin.pairs/g-00000000"
+    generation.mkdir(parents=True)
+    (generation.parent / "current").write_text("g-00000000\n")
+    saved = generation / "nand.bin"
     with saved.open("wb") as writer:
         writer.truncate(138412032)
         writer.write(b"radio")
@@ -255,8 +288,10 @@ def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_p
     saved.with_name(f"{saved.name}.json").write_text(
         json.dumps(
             {
+                "format_version": 1,
+                "interface": "spi",
                 "id_bytes": "e521",
-                "chip": "controlled chip",
+                "chip": "controlled-chip",
                 "page_main_bytes": 2048,
                 "oob_bytes": 64,
                 "pages_per_block": 64,
@@ -269,9 +304,6 @@ def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_p
         ),
         encoding="utf-8",
     )
-    if saved_input == "explicit-without-receipt":
-        saved.with_name(f"{saved.name}.json").unlink()
-    from_dump = None if saved_input == "canonical" else saved
     phases: list[str] = []
     extraction_phases: list[str] = []
     original_error = OSError("controlled extraction unavailable")
@@ -318,9 +350,13 @@ def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_p
         *,
         session_root: Path,
         prepared_data_sha256: str | None,
+        features: int,
+        boot_purpose: int,
     ) -> tuple[Phone, dict[str, Any]]:
         assert session_root == reader
-        assert prepared_data_sha256 is not None
+        assert prepared_data_sha256 is None
+        assert features == 0
+        assert boot_purpose == 1
         return phone, {}
 
     def extract(
@@ -330,10 +366,13 @@ def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_p
         _tools: device_data_prepare.DeviceDataTools,
         *,
         replace: bool,
+        snapshot: object,
     ) -> Path:
-        assert backup == store / "nand.bin"
+        assert snapshot is not None
+        assert backup.name == "nand.bin"
+        assert backup.parent.parent == store / ".nand.bin.pairs"
         assert not replace
-        extraction_phases.append(phases[-1])
+        extraction_phases.append(log.stage)
         if len(extraction_phases) == 1:
             raise original_error
         destination.mkdir()
@@ -344,12 +383,13 @@ def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_p
 
     runtime: dict[str, Any] = {
         "target": "phone",
-        "identity": {"target": {"compatible": "test,phone"}},
+        "identity": {
+            "target": {"compatible": "test,phone"},
+            "platform": {"name": "ums9117"},
+        },
         "host_tools": {},
         "adapter_dependencies": [],
         "nand": {
-            "id": 0x21E5,
-            "raw_page_bytes": 2112,
             "acquisition_recipe": "a" * 64,
             "raw_device": "/dev/raw-nand",
         },
@@ -361,17 +401,27 @@ def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_p
             "ecc_module": None,
             "groups": {"bluetooth": [{"source": "radio.bin", "destination": "radio.bin"}]},
             "required_groups": ["bluetooth"],
+            "marlin2_features": None,
             "audio_policy": {
                 "speaker_vibration": False,
                 "speaker_from_headphones": False,
                 "headfree_headphones_only": False,
+                "outputs": [],
             },
         },
     }
     admitted = ValidatedBundle(tmp_path, runtime, "a" * 64, "b" * 64, None)
     monkeypatch.setattr(boot, "reconnect_live_bundle", reconnect)
     monkeypatch.setattr(boot, "run_bundle", unexpected_boot)
+    monkeypatch.setattr(phone_data, "load_adapter", lambda _path: nand_adapter)
     monkeypatch.setattr(device_data_prepare, "prepare_from_nand", extract)
+    monkeypatch.setattr(
+        device_data_cache,
+        "selected_preparation",
+        lambda _spec, _tools, destination, _record: (
+            SimpleNamespace(groups={}, unavailable={}) if destination.is_dir() else None
+        ),
+    )
 
     def geometry(transport: object, _session: object, raw_device: str) -> str:
         assert retain_reader
@@ -383,7 +433,7 @@ def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_p
             "geometry_source=table\nfeature_a0=0x00\nfeature_b0=0x00\nfeature_c0=0x00\n"
         )
 
-    monkeypatch.setattr(nand_backup, "read_geometry_report", geometry)
+    monkeypatch.setattr(nand_stream, "read_geometry_report", geometry)
     logs = tmp_path / "logs"
     logs.mkdir()
     log = RunLog(logs, protect=lambda _path: None)
@@ -396,7 +446,6 @@ def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_p
                     log,
                     lambda _stage: None,
                     store=store,
-                    from_dump=from_dump,
                     replace=False,
                     loader_trace=False,
                     retain_reader=retain_reader,
@@ -411,7 +460,6 @@ def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_p
                 log,
                 lambda _stage: None,
                 store=store,
-                from_dump=from_dump,
                 replace=False,
                 loader_trace=False,
                 retain_reader=retain_reader,
@@ -425,21 +473,13 @@ def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_p
             log,
             lambda _stage: None,
             store=store,
-            from_dump=from_dump,
             replace=False,
             loader_trace=False,
             retain_reader=retain_reader,
         )
-        assert reader_used is True
+        assert reader_used.reader_used
     finally:
         log.close("success")
-    if saved_input == "explicit-without-receipt":
-        receipt = json.loads((store / "nand.bin.json").read_text(encoding="utf-8"))
-        assert receipt["id_bytes"] == "e521"
-        assert receipt["sha256"] == digest
-        assert receipt["target"] == "phone"
-        assert receipt["acquisition_recipe"] == "a" * 64
-
     assert extraction_phases == ["extracting", "extracting"]
     expected_phases = ["waiting", "extracting", "error", "waiting", "extracting"]
     if not retain_reader:
@@ -452,22 +492,23 @@ def test_saved_backup_reconnects_reader_before_extraction_and_preserves_failed_p
 
 @pytest.mark.parametrize("platform", ["linux", "win32"])
 @pytest.mark.parametrize("failure", [None, "storage", "handoff"])
-def test_first_nand_launch_reboots_the_reader_after_preparation(
+def test_cached_nand_launch_reboots_a_ready_reader_without_an_extra_action(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str | None, platform: str
 ) -> None:
     """Keep reader access until a checked restart reaches the normal RAM session."""
     data = tmp_path / "data"
-    events = tmp_path / "events.jsonl"
     store = tmp_path / "phone-store"
     reader_session = data / "reader/session"
     capsule = b"prepared normal RAM capsule"
-    runtime = {
+    runtime: dict[str, Any] = {
         "target": "phone",
         "profile": None,
         "build_type": "release",
+        "release_id": "123456789abc",
         "assets": {"warm-fdl1": "assets/warm.bin"},
         "identity": {"target": {"display_name": "Test phone"}},
         "adapter": {"boot_instructions": "Connect the powered-off phone"},
+        "device_data": {"groups": {"bluetooth": {}}, "marlin2_features": None},
     }
     admitted = ValidatedBundle(tmp_path, runtime, "a" * 64, "b" * 64, None)
     spec = SimpleNamespace(nand={}, required_declarations=("bluetooth",))
@@ -501,7 +542,7 @@ def test_first_nand_launch_reboots_the_reader_after_preparation(
         _log: RunLog,
         emit: Callable[[str], None],
         **options: object,
-    ) -> bool:
+    ) -> phone_data.PreparationResult:
         assert options["defer_reader_finish"] is True
         assert options["retain_reader"] is False
         reader_session.mkdir(parents=True)
@@ -509,7 +550,7 @@ def test_first_nand_launch_reboots_the_reader_after_preparation(
         for stage in ("waiting-for-device", "ssh-ready", "complete"):
             emit(stage)
         (store / "nand.bin").write_bytes(b"verified backup")
-        return True
+        return phone_data.PreparationResult(reader_used=True, selected={})
 
     def reconnect(_bundle: ValidatedBundle, **options: object) -> tuple[Reader, dict[str, str]]:
         assert options["session_root"] == reader_session
@@ -552,33 +593,27 @@ def test_first_nand_launch_reboots_the_reader_after_preparation(
     monkeypatch.setattr(os, "isatty", lambda _fd: False)
     monkeypatch.setattr(phone_data, "device_data_spec", lambda *_args: spec)
     monkeypatch.setattr(phone_data, "prepare_phone_data", prepare)
-    monkeypatch.setattr(phone_data, "selected_phone_data", lambda *_args: {})
+    monkeypatch.setattr(phone_data, "selected_phone_data", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(phone_data, "selected_capsule", lambda _selected: capsule)
     monkeypatch.setattr(boot, "reconnect_live_bundle", reconnect)
     monkeypatch.setattr(boot, "boot_connection", load)
 
-    status = workflow.run_phone(
-        RunRequest(phone_data=store, events=events), tmp_path, data, tmp_path / "logs"
-    )
-    recorded = [json.loads(line)["event"] for line in events.read_text().splitlines()]
+    status = workflow.run_phone(RunRequest(phone_data=store), tmp_path, data, tmp_path / "logs")
+    journal = next((tmp_path / "logs").glob("*/run.json"))
+    text = (journal.parent / "runtime.log").read_text()
     assert storage_checks == [True]
     assert (store / "nand.bin").read_bytes() == b"verified backup"
-    assert recorded[:2] == ["waiting-for-device", "reader-ready"]
+    assert "The phone-data preparation system is ready." in text
     assert len(requested) == (0 if failure == "storage" else 1)
     if failure is None:
         assert status == 0
         assert not (data / "reader").exists()
-        assert recorded[2:] == [
-            "waiting-for-restart",
-            "restart-requested",
-            "ssh-ready",
-            "complete",
-        ]
+        assert "Waiting for the preparation system to restart" in text
+        assert '"event":"action-complete"' in text
     else:
         assert status == 1
         assert (reader_session / "key").read_bytes() == b"reader credentials"
-        assert "complete" not in recorded
-        assert recorded[-1] == "failure"
+        assert '"event":"action-complete"' not in text
 
 
 @pytest.mark.parametrize(
@@ -589,7 +624,7 @@ def test_first_nand_launch_reboots_the_reader_after_preparation(
         pytest.param("ums9117", True, id="ums9117-optional-calibration"),
     ],
 )
-def test_windows_direct_boot_reuses_its_transport_capsule_identity(
+def test_windows_direct_boot_reuses_only_selected_phone_data_identity(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     platform_name: str,
@@ -619,6 +654,7 @@ def test_windows_direct_boot_reuses_its_transport_capsule_identity(
             "originals_parser": "optional_data.py",
             "ecc_module": None,
             "required_groups": [],
+            "marlin2_features": None,
             "groups": {
                 "audio-profile": [
                     {"source": "audio.bin", "destination": "fplinux/audio.bin", "size": 3}
@@ -628,10 +664,11 @@ def test_windows_direct_boot_reuses_its_transport_capsule_identity(
                 "speaker_vibration": False,
                 "speaker_from_headphones": False,
                 "headfree_headphones_only": False,
+                "outputs": [],
             },
             "preparation_recipe": "c" * 64,
         }
-    capsules: list[bytes] = []
+    capsules: list[bytes | None] = []
     capsule_paths: list[Path] = []
     boot_hashes: list[str | None] = []
     reconnect_hashes: list[str | None] = []
@@ -694,9 +731,11 @@ def test_windows_direct_boot_reuses_its_transport_capsule_identity(
         prepared_data_sha256: str | None,
         **_options: object,
     ) -> tuple[Phone, dict[str, Any]]:
-        assert device_data is not None
-        capsule_paths.append(device_data)
-        capsules.append(device_data.read_bytes())
+        if device_data is None:
+            capsules.append(None)
+        else:
+            capsule_paths.append(device_data)
+            capsules.append(device_data.read_bytes())
         boot_hashes.append(prepared_data_sha256)
         return phone, {"status": "ready"}
 
@@ -706,17 +745,26 @@ def test_windows_direct_boot_reuses_its_transport_capsule_identity(
         session_root: Path,
         prepared_data_sha256: str | None,
         required: bool = False,
+        features: int,
+        boot_purpose: int,
     ) -> tuple[Phone, dict[str, Any]] | None:
         del required
+        assert features == (0 if with_optional_data else 15)
+        assert boot_purpose == 0
         assert session_root == data / "session"
         reconnect_hashes.append(prepared_data_sha256)
         return (phone, {"status": "ready"}) if capsules else None
 
     monkeypatch.setattr(workflow, "os", SimpleNamespace(name="nt", isatty=lambda _fd: False))
-    monkeypatch.setattr(phone_data, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(windows_host, "WindowsHost", WindowsAcl)
     monkeypatch.setattr(boot, "run_bundle", start_phone)
     monkeypatch.setattr(boot, "reconnect_live_bundle", live_phone)
+    if with_optional_data:
+        monkeypatch.setattr(
+            phone_data,
+            "prepare_phone_data",
+            lambda *_args, **_kwargs: phone_data.PreparationResult(reader_used=False, selected={}),
+        )
     store = tmp_path / "phone-store"
     try:
         for _ in range(2):
@@ -733,45 +781,26 @@ def test_windows_direct_boot_reuses_its_transport_capsule_identity(
         assert not (data / "reader").exists()
         assert not list(data.glob(".boot-*"))
         assert len(capsules) == 1
-        assert capsule_files(capsules[0]) == {"etc/fplinux/usb-transport": b"rndis\n"}
-        assert not capsule_paths[0].exists()
-        expected_identity = hashlib.sha256(capsules[0]).hexdigest()
+        if with_optional_data:
+            assert capsules[0] is not None
+            assert capsule_files(capsules[0]) == {}
+            assert not capsule_paths[0].exists()
+            expected_identity = hashlib.sha256(capsules[0]).hexdigest()
+        else:
+            assert capsules[0] is None
+            expected_identity = None
         assert boot_hashes == [expected_identity]
-        assert (
-            phone_data.prepared_content_identity(tmp_path, runtime, phone_data=store)
-            == expected_identity
-        )
-
         assert reconnect_hashes == [expected_identity, expected_identity]
-        if platform_name == "ums9117":
-            phone_data.run_nand(
-                admitted,
-                data,
-                log,
-                action="identify",
-                output=None,
-                phone_data=store,
-            )
-            assert reconnect_hashes == [
-                expected_identity,
-                expected_identity,
-                expected_identity,
-            ]
-            assert len(commands) == 1
     finally:
         log.close("success")
 
 
 def test_linux_qin_content_identity_does_not_add_a_transport_capsule(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A direct SC9820E boot remains free of supplemental UMS transport data."""
     monkeypatch.setattr(workflow, "os", SimpleNamespace(name="posix"))
-    monkeypatch.setattr(phone_data, "os", SimpleNamespace(name="posix"))
-    runtime = {"device_data": None, "identity": {"platform": {"name": "sc9820e"}}}
-
-    assert phone_data.prepared_content_identity(tmp_path, runtime) is None
+    assert phone_data.content_identity(phone_data.selected_capsule(None)) is None
 
 
 def test_system_card_boot_uses_stage0_and_skips_existing_ram_reader(
@@ -790,6 +819,7 @@ def test_system_card_boot_uses_stage0_and_skips_existing_ram_reader(
             "target": "phone",
             "profile": "microsd-uboot",
             "build_type": "release",
+            "release_id": "123456789abc",
         },
         "a" * 64,
         "b" * 64,
@@ -797,17 +827,20 @@ def test_system_card_boot_uses_stage0_and_skips_existing_ram_reader(
     )
     actions: list[str] = []
 
-    def reconnect(
+    def reconnect(  # noqa: PLR0913 -- match the reconnect boundary.
         bundle: ValidatedBundle,
         *,
         session_root: Path,
         prepared_data_sha256: str | None,
         required: bool,
+        features: int,
+        boot_purpose: int,
     ) -> None:
         assert bundle is admitted
         assert session_root == data / "session"
         assert prepared_data_sha256 is None
         assert not required
+        assert features == boot_purpose == 0
         actions.append("reconnect")
 
     def load(
@@ -823,7 +856,6 @@ def test_system_card_boot_uses_stage0_and_skips_existing_ram_reader(
     monkeypatch.setattr(workflow, "host_preflight", lambda: None)
     monkeypatch.setattr(workflow, "admit_bundle", lambda _bundle: admitted)
     monkeypatch.setattr(workflow, "os", SimpleNamespace(isatty=lambda _fd: False))
-    monkeypatch.setattr(phone_data, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(boot, "reconnect_live_bundle", reconnect)
     monkeypatch.setattr(boot, "boot_connection", load)
 
@@ -865,5 +897,10 @@ def test_bundle_admission_hashes_the_image_once_and_reconnect_reuses_its_context
     if host == "nt":
         monkeypatch.setattr(windows_host, "WindowsHost", lambda: StubWindowsHost({}))
 
-    assert boot.reconnect_live_bundle(admitted, session_root=tmp_path / "session") is None
+    assert (
+        boot.reconnect_live_bundle(
+            admitted, session_root=tmp_path / "session", features=15, boot_purpose=0
+        )
+        is None
+    )
     assert image_reads == [image]

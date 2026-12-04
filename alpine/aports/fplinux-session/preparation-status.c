@@ -22,6 +22,11 @@ static const char *const stage_names[] = {
 	[FPLINUX_PREPARATION_CARD_WRITING] = "card-writing",
 	[FPLINUX_PREPARATION_CARD_VERIFYING] = "card-verifying",
 	[FPLINUX_PREPARATION_CARD_READY] = "card-ready",
+	[FPLINUX_PREPARATION_IDENTIFYING] = "identifying",
+	[FPLINUX_PREPARATION_CARD_CONSENT] = "card-consent",
+	[FPLINUX_PREPARATION_CARD_SELECTING] = "card-selecting",
+	[FPLINUX_PREPARATION_CARD_SYNCING] = "card-syncing",
+	[FPLINUX_PREPARATION_CARD_PENDING] = "card-pending",
 };
 
 bool fplinux_preparation_parse_stage(const char *name,
@@ -37,16 +42,25 @@ bool fplinux_preparation_parse_stage(const char *name,
 	return false;
 }
 
-bool fplinux_preparation_is_busy(enum fplinux_preparation_stage stage)
+bool fplinux_preparation_is_busy(const struct fplinux_preparation_status *status)
 {
+	enum fplinux_preparation_stage stage = status->stage;
+
 	return stage == FPLINUX_PREPARATION_WAITING ||
 	       stage == FPLINUX_PREPARATION_EXTRACTING ||
-	       stage == FPLINUX_PREPARATION_CARD_SENDING;
+	       ((stage == FPLINUX_PREPARATION_CARD_SENDING ||
+		 stage == FPLINUX_PREPARATION_CARD_WRITING ||
+		 stage == FPLINUX_PREPARATION_CARD_VERIFYING) && !status->total) ||
+	       stage == FPLINUX_PREPARATION_IDENTIFYING ||
+	       stage == FPLINUX_PREPARATION_CARD_CONSENT ||
+	       stage == FPLINUX_PREPARATION_CARD_SELECTING ||
+	       stage == FPLINUX_PREPARATION_CARD_SYNCING;
 }
 
 bool fplinux_preparation_has_counts(enum fplinux_preparation_stage stage)
 {
 	return stage == FPLINUX_PREPARATION_READING ||
+	       stage == FPLINUX_PREPARATION_CARD_SENDING ||
 	       stage == FPLINUX_PREPARATION_CARD_WRITING ||
 	       stage == FPLINUX_PREPARATION_CARD_VERIFYING;
 }
@@ -95,7 +109,10 @@ static bool parse_status(const char *text, size_t size,
 	    !fplinux_preparation_parse_stage(json_object_get_string(stage),
 					     &parsed.stage))
 		goto done;
-	if (fplinux_preparation_has_counts(parsed.stage)) {
+	if (parsed.stage == FPLINUX_PREPARATION_READING ||
+	    (fplinux_preparation_has_counts(parsed.stage) &&
+	     (json_object_object_get_ex(object, "completed", &stage) ||
+	      json_object_object_get_ex(object, "total", &stage)))) {
 		if (!read_count(object, "completed", &parsed.completed) ||
 		    !read_count(object, "total", &parsed.total) ||
 		    !parsed.total || parsed.completed > parsed.total)
@@ -170,7 +187,7 @@ bool fplinux_preparation_write(const char *path,
 	json_object_object_add(
 		object, "stage",
 		json_object_new_string(stage_names[status->stage]));
-	if (fplinux_preparation_has_counts(status->stage)) {
+	if (fplinux_preparation_has_counts(status->stage) && status->total) {
 		json_object_object_add(
 			object, "completed",
 			json_object_new_uint64(status->completed));

@@ -255,6 +255,13 @@ dispatch_volume_step(struct fplinux_session *session,
 				     control->key_level :
 				     session->audio.volume[class].desired;
 	unsigned int next = stepped_volume(level, step);
+
+	if (!session->audio_available) {
+		if (process)
+			fplinux_session_setting_error(process, message,
+						      "unavailable");
+		return false;
+	}
 	if (process && control->preview_active) {
 		fplinux_session_setting_error(process, message, "busy");
 		return false;

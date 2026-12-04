@@ -7,12 +7,16 @@ from __future__ import annotations
 import struct
 from typing import TYPE_CHECKING
 
-from fplinux_cli.device_data.audio_profile import AUDIO_RECORD_SIZES, prepare_headset_gain_profile
+from fplinux_cli.device_data.audio_profile import (
+    AUDIO_RECORD_SIZES,
+    prepare_fixed_playback_profile,
+)
 from fplinux_cli.device_data.formats import (
     DeviceDataPreparation,
     PhysicalNand,
     fixed_nv_records,
     nv_checksum,
+    prepare_group,
     redundant_vbm_partitions,
 )
 
@@ -96,31 +100,51 @@ def prepare_device_data(
     nand: PhysicalNand, *, audio: AudioProfileContext
 ) -> DeviceDataPreparation:
     """Retain matching fixed data, saved Wi-Fi identity and current Bluetooth settings."""
-    partitions = redundant_vbm_partitions(nand, _VBM_COPY_OFFSETS, REQUIRED_PARTITIONS)
-    required_sizes = {**AUDIO_RECORD_SIZES, **RADIO_RECORD_SIZES}
-    downloaded = fixed_nv_records(nand.partition_bytes(partitions[DOWNLOADED_NV]), required_sizes)
-    protected = fixed_nv_records(nand.partition_bytes(partitions[PROTECT_NV]), required_sizes)
-    bluetooth_settings = read_running_nv_record(
-        nand,
-        partitions[RUNNING_NV],
-        identifier=401,
-        size=8,
-        virtual_blocks=_RUNNING_NV_VIRTUAL_BLOCKS,
-    )
-    profile = prepare_headset_gain_profile(
-        downloaded,
-        protected,
-        prefix=_PREFIX,
-        machine_compatible=audio.machine_compatible,
-        speaker_vibration=audio.speaker_vibration,
-        speaker_from_headphones=audio.speaker_from_headphones,
-        headfree_headphones_only=audio.headfree_headphones_only,
-    )
-    radio = _prepare_radio_firmware(
-        radio_image(nand, partitions[WCN_CODE]),
-        nand.partition_bytes(partitions[RUNNING_NV]),
-        downloaded,
-        protected,
-        bluetooth_settings=bluetooth_settings,
-    )
-    return DeviceDataPreparation(groups={"audio-profile": profile, "wcn-firmware": radio})
+    result = DeviceDataPreparation({})
+
+    def profile() -> PreparedGroup:
+        requirements = {key: REQUIRED_PARTITIONS[key] for key in (DOWNLOADED_NV, PROTECT_NV)}
+        partitions = redundant_vbm_partitions(nand, _VBM_COPY_OFFSETS, requirements)
+        downloaded = fixed_nv_records(
+            nand.partition_bytes(partitions[DOWNLOADED_NV]), AUDIO_RECORD_SIZES
+        )
+        protected = fixed_nv_records(
+            nand.partition_bytes(partitions[PROTECT_NV]), AUDIO_RECORD_SIZES
+        )
+        return prepare_fixed_playback_profile(
+            downloaded,
+            protected,
+            prefix=_PREFIX,
+            machine_compatible=audio.machine_compatible,
+            outputs=audio.outputs,
+            speaker_vibration=audio.speaker_vibration,
+            speaker_from_headphones=audio.speaker_from_headphones,
+            headfree_headphones_only=audio.headfree_headphones_only,
+        )
+
+    def radio() -> PreparedGroup:
+        partitions = redundant_vbm_partitions(nand, _VBM_COPY_OFFSETS, REQUIRED_PARTITIONS)
+        downloaded = fixed_nv_records(
+            nand.partition_bytes(partitions[DOWNLOADED_NV]), RADIO_RECORD_SIZES
+        )
+        protected = fixed_nv_records(
+            nand.partition_bytes(partitions[PROTECT_NV]), RADIO_RECORD_SIZES
+        )
+        bluetooth_settings = read_running_nv_record(
+            nand,
+            partitions[RUNNING_NV],
+            identifier=401,
+            size=8,
+            virtual_blocks=_RUNNING_NV_VIRTUAL_BLOCKS,
+        )
+        return _prepare_radio_firmware(
+            radio_image(nand, partitions[WCN_CODE]),
+            nand.partition_bytes(partitions[RUNNING_NV]),
+            downloaded,
+            protected,
+            bluetooth_settings=bluetooth_settings,
+        )
+
+    prepare_group(result, "audio-profile", profile)
+    prepare_group(result, "wcn-firmware", radio)
+    return result

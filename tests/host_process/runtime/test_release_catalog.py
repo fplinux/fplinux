@@ -60,6 +60,7 @@ def archive(tmp_path: Path) -> Path:
         runtime = json.dumps({**_RELEASE, "target": target}).encode()
         contents = {
             "ramboot.bin": image + b" shared",
+            "service/ramboot.bin": b"service " + image,
             "runtime-manifest.json": runtime,
             "tools/phone-helper": b"helper",
         }
@@ -90,6 +91,7 @@ def archive(tmp_path: Path) -> Path:
             "name": name,
             "files": {
                 "ramboot.bin": [_write_object(archive, image), suffix],
+                "service/ramboot.bin": [_write_object(archive, b"service " + image)],
                 "runtime-manifest.json": [_write_object(archive, runtime)],
                 "tools/phone-helper": ["tools/phone-helper"],
                 "build-manifest.json": [_write_object(archive, build)],
@@ -183,7 +185,7 @@ def _record(result: subprocess.CompletedProcess[str]) -> dict[str, Any]:
         (("verify", "--profile", "microsd-uboot"), 1, "No known live phone connection"),
     ],
 )
-def test_release_entry_validates_profile_without_creating_state(
+def test_release_entry_validates_profile_and_logs_selected_action(
     archive: Path,
     portable_archive: PortableArchive,
     arguments: tuple[str, ...],
@@ -217,7 +219,8 @@ def test_release_entry_validates_profile_without_creating_state(
     assert result.returncode == status, (result.stdout, result.stderr)
     assert message in result.stdout + result.stderr
     assert "--boot" not in result.stdout
-    assert not (archive / "runtime data").exists()
+    logs = list((archive / "runtime data").rglob("runtime.log"))
+    assert len(logs) == (1 if arguments[0] == "verify" and status == 1 else 0)
     assert not list(archive.rglob("__pycache__"))
 
 
@@ -430,6 +433,16 @@ def test_menu_selects_one_model_and_uses_its_exact_bundle_and_runtime_status(
     assert next_action["bundle"] == action["bundle"]
 
 
+def test_menu_and_command_select_same_ram_request(archive: Path) -> None:
+    command = _launch(archive, "run", "opal")
+    menu = _launch(archive, terminal="2\n1\n")
+
+    assert command.returncode == menu.returncode == 23
+    assert "Start in RAM without phone data" not in menu.stdout
+    assert _record(menu) == _record(command)
+    assert _record(command)["requested_profile"] is None
+
+
 def test_explicit_console_uses_cwd_relative_runtime_overrides_without_reading_menu(
     archive: Path,
 ) -> None:
@@ -494,78 +507,95 @@ def test_cached_bundle_rejects_changed_shared_host_file(archive: Path) -> None:
     result = _launch(archive, "run", "jade")
 
     assert result.returncode != 23
-    assert "tools/phone-helper SHA256 differs" in result.stderr
+    assert "Could not prepare or verify the selected runtime" in result.stderr
     assert "RUNTIME ACTION" not in result.stdout
 
 
-def test_supported_model_menu_selects_card_writer_with_interactive_consent(archive: Path) -> None:
+def test_supported_model_menu_does_not_authorize_card_write_without_tty(archive: Path) -> None:
     result = _launch(archive, terminal="1\n2\n")
 
-    assert result.returncode == 23, (result.stdout, result.stderr)
+    assert result.returncode == 1, (result.stdout, result.stderr)
     assert (
+        "  1. Start from microSD\n"
         "  2. Install on microSD\n"
-        "  3. Start from microSD\n"
-        "  4. Update microSD\n"
-        "  5. Select a previous microSD build\n"
+        "  3. Update microSD\n"
+        "  4. Start in RAM\n"
+        "  5. Recover microSD after a failed update\n"
         "  6. Shut down the running microSD system\n"
     ) in result.stdout
-    action = _record(result)
-    assert action["target"] == "jade"
-    assert action["action"] == "install"
-    assert action["erase_card"] is None
-    assert "confirm_card_action" in action["confirm"]
+    assert "interactive confirmation" in result.stderr
+    assert "RUNTIME ACTION" not in result.stdout
 
 
-def test_update_and_rollback_select_the_same_kit_from_command_and_menu(archive: Path) -> None:
+def test_card_inspection_materializes_service_image_without_card_assets(archive: Path) -> None:
+    catalog = json.loads((archive / "targets.json").read_bytes())
+    card_object = catalog["targets"]["jade"]["files"]["card/boot.xz"][0]
+    (archive / card_object).unlink()
+
+    result = _launch(archive, "card", "inspect", "jade")
+
+    assert result.returncode == 23, (result.stdout, result.stderr)
+    bundle = Path(_record(result)["bundle"])
+    assert (bundle / "service/ramboot.bin").read_bytes() == b"service Jade"
+    assert not (bundle / "card").exists()
+
+
+def test_catalog_rejects_missing_service_image_before_opening_menu(archive: Path) -> None:
+    path = archive / "targets.json"
+    catalog = json.loads(path.read_bytes())
+    del catalog["targets"]["jade"]["files"]["service/ramboot.bin"]
+    path.write_text(json.dumps(catalog), encoding="utf-8")
+
+    result = _launch(archive, terminal="0\n")
+
+    assert result.returncode == 1
+    assert "no service RAM image: jade" in result.stderr
+    assert "Select your phone model" not in result.stdout
+
+
+def test_card_inspection_rejects_changed_service_payload(archive: Path) -> None:
+    catalog = json.loads((archive / "targets.json").read_bytes())
+    image = catalog["targets"]["jade"]["files"]["service/ramboot.bin"][0]
+    (archive / image).write_bytes(b"different service")
+
+    result = _launch(archive, "card", "inspect", "jade")
+
+    assert result.returncode == 1
+    assert "Could not prepare or verify the selected runtime" in result.stderr
+    assert "RUNTIME ACTION" not in result.stdout
+
+
+def test_update_and_rollback_reject_removed_card_selectors(archive: Path) -> None:
     cid = "a" * 32
     previous = "123456789abc"
     update = _launch(archive, "card", "update", "jade", "--card", cid)
     warm = _launch(archive, "card", "update", "jade", "--card", cid, "--warm-restart")
     rollback = _launch(archive, "card", "rollback", "jade", "--card", cid, "--build-id", previous)
-    menu = _launch(archive, terminal=f"1\n5\n{previous}\n")
-
-    assert update.returncode == warm.returncode == rollback.returncode == menu.returncode == 23
-    for result in (update, warm, rollback, menu):
-        operation = _record(result)
-        assert operation["target"] == "jade"
-        bundle = Path(operation["bundle"])
-        assert (bundle / "card/apks/Packages.adb").is_file()
-        assert (bundle / "card/apk-state.tar").read_bytes() == b"Selected APK state"
-    assert _record(update)["action"] == "update"
-    assert _record(update)["card_cid"] == cid
-    assert _record(update)["warm_restart"] is False
-    assert _record(warm) == {**_record(update), "warm_restart": True}
-    assert _record(rollback)["action"] == _record(menu)["action"] == "rollback"
-    assert _record(rollback)["build_id"] == _record(menu)["build_id"] == previous
+    assert update.returncode == warm.returncode == rollback.returncode == 2
+    assert all("unrecognized arguments" in result.stderr for result in (update, warm, rollback))
 
 
 def test_card_change_requires_explicit_consent_before_materializing(archive: Path) -> None:
     missing = _launch(archive, "card", "update", "jade")
-    malformed = _launch(
-        archive, "card", "rollback", "jade", "--card", "a" * 32, "--build-id", "old"
-    )
+    malformed = _launch(archive, "card", "rollback", "jade", "--build-id", "old")
     warm_without_cid = _launch(archive, "card", "update", "jade", "--warm-restart")
 
     assert missing.returncode == malformed.returncode == warm_without_cid.returncode == 2
-    assert "card update requires --card CID" in missing.stderr
+    assert "card update requires interactive confirmation" in missing.stderr
     assert "12 lowercase hexadecimal digits" in malformed.stderr
-    assert "with an explicit --card CID" in warm_without_cid.stderr
+    assert "unrecognized arguments: --warm-restart" in warm_without_cid.stderr
     assert not (archive / "runtime data").exists()
 
 
-def test_only_successful_menu_install_prompts_to_close(archive: Path) -> None:
-    menu = _launch(archive, terminal="1\n2\n\n", action_status=0)
-    command = _launch(
-        archive, "card", "install", "jade", "--erase-card", "a" * 32, action_status=0
-    )
-
-    assert menu.returncode == command.returncode == 0
-    assert "Press Enter to close the launcher." in menu.stdout
-    assert "Press Enter" not in command.stdout
+def test_scripted_menu_cannot_confirm_install(archive: Path) -> None:
+    menu = _launch(archive, terminal="1\n2\nyes\n", action_status=0)
+    assert menu.returncode == 1
+    assert "interactive confirmation" in menu.stderr
+    assert "RUNTIME ACTION" not in menu.stdout
 
 
 def test_card_start_and_verify_select_stage0_and_leave_default_ram_workflow(archive: Path) -> None:
-    menu = _launch(archive, terminal="1\n3\n")
+    menu = _launch(archive, terminal="1\n1\n")
     boot = _launch(archive, "run", "jade", "--profile", "microsd-uboot")
     console = _launch(archive, "console", "jade", "--profile", "microsd-uboot")
     verify = _launch(archive, "verify", "jade", "--profile", "microsd-uboot")
@@ -617,20 +647,19 @@ def test_console_shutdown_selects_the_archive_system_card_and_rejects_ram_only_t
     assert _record(menu) == action
 
 
-def test_programmatic_card_boot_preserves_event_sink_and_runtime_status(
+def test_programmatic_card_boot_preserves_trace_and_runtime_status(
     archive: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    events = archive.parent / "loader events.jsonl"
-
-    def phone_workflow(request: RunRequest, bundle: Path, _data: Path, _logs: Path) -> int:
+    def phone_workflow(
+        request: RunRequest, bundle: Path, _data: Path, _logs: Path, **_options: object
+    ) -> int:
         assert (bundle / "ramboot.bin").read_bytes() == b"Jade microSD Stage0"
-        assert request.events == events
         assert request.loader_trace is True
         return 29
 
     monkeypatch.setenv("FPLINUX_DATA_DIR", "runtime data")
     monkeypatch.setattr(workflow, "run_phone", phone_workflow)
-    request = RunRequest(target="jade", profile="microsd-uboot", events=events, loader_trace=True)
+    request = RunRequest(target="jade", profile="microsd-uboot", loader_trace=True)
     paths = release_catalog.archive_operation_paths(
         archive, release_catalog.load_catalog(archive), request
     )
@@ -644,7 +673,9 @@ def test_card_start_rejects_ram_build_recipe_for_the_same_phone(archive: Path) -
     board = catalog["targets"]["jade"]
     board["microsd"] = {
         "files": {
-            name: parts for name, parts in board["files"].items() if not name.startswith("card/")
+            name: parts
+            for name, parts in board["files"].items()
+            if not name.startswith(("card/", "service/"))
         },
         "executables": board["executables"],
     }
@@ -653,8 +684,10 @@ def test_card_start_rejects_ram_build_recipe_for_the_same_phone(archive: Path) -
     result = _launch(archive, "run", "jade", "--profile", "microsd-uboot")
 
     assert result.returncode == 1
-    assert "phone model jade and boot profile" in result.stderr
-    assert not (archive / "runtime data").exists()
+    assert "Could not prepare or verify the selected runtime" in result.stderr
+    logs = list((archive / "runtime data").rglob("runtime.log"))
+    assert len(logs) == 1
+    assert "phone model jade and boot profile" in logs[0].read_text()
 
 
 @pytest.mark.parametrize("member", ["card/boot.xz", "card/apk-state.tar"])
@@ -706,35 +739,32 @@ def test_explicit_card_commands_require_a_supported_model_and_install_consent(
     unsupported = _launch(archive, "card", "inspect", "opal")
 
     assert missing.returncode == 2
-    assert "requires --erase-card CID" in missing.stderr
+    assert "requires interactive confirmation" in missing.stderr
     assert unsupported.returncode == 2
     assert "invalid choice" in unsupported.stderr
     assert not (archive / "runtime data").exists()
 
     inspected = _launch(archive, "card", "inspect", "jade")
     assert inspected.returncode == 23
-    assert f"SD card {'c' * 32} (6 MiB) at /dev/mmcblk0" in inspected.stdout
+    assert "SD card: 6 MiB" in inspected.stderr
     installed = _launch(archive, "card", "install", "jade", "--erase-card", "a" * 32)
-    assert installed.returncode == 23
-    assert _record(installed)["erase_card"] == "a" * 32
-    assert _record(installed)["confirm"] is None
+    assert installed.returncode == 2
+    assert "unrecognized arguments: --erase-card" in installed.stderr
 
 
 def test_card_inspect_materializes_ram_without_the_system_card_objects(archive: Path) -> None:
     catalog = json.loads((archive / "targets.json").read_bytes())
     files = catalog["targets"]["jade"]["files"]
-    card_objects = {}
     for relative, parts in files.items():
         if relative.startswith("card/"):
             for part in parts:
                 path = archive / part
-                card_objects[path] = path.read_bytes()
                 path.unlink()
 
     inspected = _launch(archive, "card", "inspect", "jade")
 
     assert inspected.returncode == 23, (inspected.stdout, inspected.stderr)
-    assert f"SD card {'c' * 32} (6 MiB) at /dev/mmcblk0" in inspected.stdout
+    assert "SD card: 6 MiB" in inspected.stderr
     action = _record(inspected)
     bundle = Path(action["bundle"])
     assert action["target"] == "jade"
@@ -744,27 +774,8 @@ def test_card_inspect_materializes_ram_without_the_system_card_objects(archive: 
     assert (bundle / "build-manifest.json").read_bytes() == manifest
     assert not (bundle / "card").exists()
 
-    installed = _launch(archive, "card", "install", "jade", "--erase-card", "a" * 32)
 
-    assert installed.returncode == 1
-    assert "the extracted release is missing archive member" in installed.stderr
-    assert "RUNTIME ACTION" not in installed.stdout
-
-    for path, contents in card_objects.items():
-        path.write_bytes(contents)
-    retried = _launch(archive, "card", "install", "jade", "--erase-card", "a" * 32)
-
-    assert retried.returncode == 23, (retried.stdout, retried.stderr)
-    install_action = _record(retried)
-    assert install_action["data"] == action["data"]
-    assert install_action["logs"] == action["logs"]
-    install_bundle = Path(install_action["bundle"])
-    assert (install_bundle / "build-manifest.json").read_bytes() == manifest
-    assert (install_bundle / "card/layout.json").read_bytes() == b"Selected card layout"
-    assert (install_bundle / "card/default-apps").read_bytes() == b"fplinux-notes\n"
-
-
-def test_prepare_passes_phone_data_and_dump_options_to_the_selected_model(archive: Path) -> None:
+def test_prepare_passes_phone_data_options_to_the_selected_model(archive: Path) -> None:
     result = _launch(
         archive,
         "prepare",
@@ -772,10 +783,6 @@ def test_prepare_passes_phone_data_and_dump_options_to_the_selected_model(archiv
         "opal",
         "--phone-data",
         "phone originals",
-        "--from-dump",
-        "backup.bin",
-        "--events",
-        "events.jsonl",
         "--replace",
         "--loader-trace",
     )
@@ -787,8 +794,8 @@ def test_prepare_passes_phone_data_and_dump_options_to_the_selected_model(archiv
     assert action["replace"] is True
     assert action["loader_trace"] is True
     assert action["phone_data"] == str(archive.parent / "phone originals")
-    assert action["from_dump"] == str(archive.parent / "backup.bin")
-    assert action["events"] == "events.jsonl"
+    assert "from_dump" not in action
+    assert "events" not in action
 
 
 @pytest.mark.parametrize(
@@ -817,7 +824,7 @@ def test_prepare_passes_phone_data_and_dump_options_to_the_selected_model(archiv
             ("run", "jade", "--profile", "microsd-uboot", "--from-dump", "backup.bin"),
             "",
             2,
-            "uses the phone data already on the card",
+            "unrecognized arguments: --from-dump",
         ),
         (
             ("verify", "--profile", "microsd-uboot", "--phone-data", "another-phone"),
@@ -856,7 +863,11 @@ def test_wrong_archive_bytes_fail_before_dispatch_and_restored_input_can_retry(
     result = _launch(archive, "run", "opal")
 
     assert result.returncode == 1, (result.stdout, result.stderr)
-    assert "ramboot.bin SHA256 or size differs from the build manifest" in result.stderr
+    assert "Could not prepare or verify the selected runtime" in result.stderr
+    assert "SHA256" not in result.stderr
+    logs = list((archive / "runtime data").rglob("runtime.log"))
+    assert len(logs) == 1
+    assert "ramboot.bin SHA256 or size differs from the build manifest" in logs[0].read_text()
     assert "RUNTIME ACTION" not in result.stdout
     assert not list((archive / "runtime data/runtime/archive-bundles").iterdir())
 

@@ -186,6 +186,8 @@ void ums9117_boot_main(const struct ums9117_boot_board *board)
 	size_t zimage_bytes = ums9117_bootstrap_zimage_size();
 	size_t dtb_bytes = ums9117_bootstrap_dtb_size();
 	uint8_t session_id[FPLINUX_HANDOFF_SESSION_ID_BYTES];
+	uint32_t flags;
+	uint32_t personalized_flags;
 	int has_display = board->display_width != 0;
 
 	fprintf(stderr,
@@ -221,15 +223,22 @@ void ums9117_boot_main(const struct ums9117_boot_board *board)
 		ums9117_boot_fail(4, "BAD DTB SIZE");
 	record_stage(4, "COPY DTB");
 	ums9117_bootstrap_copy_dtb(FPLINUX_BOOT_LAYOUT_DTB_PHYS, dtb_bytes);
-	record_stage(4, "COPY INITRAMFS");
-	load_initramfs(dtb_bytes);
-	record_stage(4, "INITRAMFS READY");
 	record_stage(4, "SESSION VERIFY");
-	session_status = ums9117_bootstrap_personalize_dtb(
-		FPLINUX_BOOT_LAYOUT_DTB_PHYS, dtb_bytes, session_id);
+	session_status = ums9117_bootstrap_session_mode(&flags);
 	if (session_status != UMS9117_BOOTSTRAP_SESSION_OK)
 		ums9117_boot_fail(
 			9, ums9117_bootstrap_session_error(session_status));
+	record_stage(4, "COPY INITRAMFS");
+	load_initramfs(dtb_bytes);
+	record_stage(4, "INITRAMFS READY");
+	session_status = ums9117_bootstrap_personalize_dtb(
+		FPLINUX_BOOT_LAYOUT_DTB_PHYS, dtb_bytes, session_id,
+		&personalized_flags);
+	if (session_status != UMS9117_BOOTSTRAP_SESSION_OK)
+		ums9117_boot_fail(
+			9, ums9117_bootstrap_session_error(session_status));
+	if (personalized_flags != flags)
+		ums9117_boot_fail(9, "SESSION MODE");
 	record_stage(4, "SESSION READY");
 
 	record_stage(5, "PREPARE LINUX");

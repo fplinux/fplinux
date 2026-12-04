@@ -13,6 +13,7 @@
 #include <linux/completion.h>
 #include <linux/err.h>
 #include <linux/ktime.h>
+#include <linux/of.h>
 #include <linux/workqueue.h>
 #include <hci_uart.h>
 #include <net/bluetooth/hci_core.h>
@@ -69,6 +70,28 @@ static struct {
 	const u8 *fm_reply_on_write;
 	size_t fm_reply_on_write_bytes;
 } fake;
+
+static u32 session_features = 15;
+
+struct device_node *of_find_node_by_path(const char *path)
+{
+	assert(!strcmp(path, "/fplinux-session"));
+	return (struct device_node *)&fake;
+}
+
+int of_property_read_u32(const struct device_node *node, const char *name,
+			 u32 *value)
+{
+	assert(node == (struct device_node *)&fake);
+	assert(!strcmp(name, "fplinux,features"));
+	*value = session_features;
+	return 0;
+}
+
+void of_node_put(struct device_node *node)
+{
+	assert(node == (struct device_node *)&fake);
+}
 
 /*
  * A seek sweeps 87.5-108.0 MHz in 0.1 MHz steps and may answer seconds after
@@ -434,6 +457,24 @@ static void stop(void)
 	assert(fake.radio_register_count == 1 &&
 	       fake.radio_unregister_count == 1);
 	assert(!(fake.owners & (1U << UMS9117_CM4_BLUETOOTH)));
+}
+
+static void fm_registration_requires_audio_and_fm(void)
+{
+	static const u32 disabled_masks[] = { 0, 1, 2, 3, 4, 6, 10 };
+	size_t i;
+
+	for (i = 0; i < sizeof(disabled_masks) / sizeof(disabled_masks[0]);
+	     ++i) {
+		session_features = disabled_masks[i];
+		start();
+		assert(fake.register_count == 1);
+		assert(!fake.radio && !fake.radio_register_count);
+		ums9117_hci_runtime_unregister();
+		assert(fake.unregister_count == 1 &&
+		       !fake.radio_unregister_count);
+	}
+	session_features = 15;
 }
 
 static void data_still_flows(void)
@@ -920,6 +961,7 @@ static void restarted_transport_discards_a_partial_prologue_event(void)
 
 int main(void)
 {
+	fm_registration_requires_audio_and_fm();
 	active_connection_is_preserved();
 	controller_initialization_is_not_interrupted();
 	failed_prepare_reopens_admission();

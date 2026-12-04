@@ -106,7 +106,6 @@ def test_archive_rejects_omitted_adapter_dependency(tmp_path: Path) -> None:
     runtime_path = root / "runtime-manifest.json"
     runtime = json.loads(runtime_path.read_text())
     runtime["adapter_dependencies"] = []
-    del runtime["sha256"]["scripts/fplinux_cli/fdt.py"]
     refresh_archive(root, runtime)
 
     with pytest.raises(SystemExit, match="dependencies differ from the platform declaration"):

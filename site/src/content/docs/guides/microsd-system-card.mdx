@@ -23,50 +23,50 @@ Back up any files you want to keep. Installation replaces the card's partition t
 
 ## Install using the phone
 
-Insert the microSD card in the powered-off phone and leave it installed throughout the session. Open `Run.cmd` on Windows or `sh Run.sh` on Linux from the extracted [Release ZIP](/fplinux/guides/standalone-archive/). Choose your phone and **Install on microSD**. Connect only when prompted. The launcher displays the card it found and asks before erasing it.
+Insert the microSD card in the powered-off phone and leave it installed until safe shutdown. On BQ the slot is under the battery. Hot swapping is unsupported. Open `Run.cmd` on Windows or `sh Run.sh` on Linux from the extracted [Release ZIP](/fplinux/guides/standalone-archive/). Choose your phone and **Install on microSD**. Connect only when prompted.
 
-FPLinux prepares the phone data on the PC and reuses a compatible saved backup. The installer shows the space for shared files and the system, then writes and verifies the system and your phone's data from the same RAM session. It installs the [initial applications](/fplinux/guides/packages/) from the release's signed catalogue before making the card bootable. Wait for the success message and power off the phone before booting the card.
+FPLinux prepares the phone data on the PC and reuses a compatible saved backup. If a full fresh backup is needed, follow the instructions to safely end the reader and repeat the installation. Before writing, the installer shows the card size, warns that the whole card will be erased and lists available and unavailable features. Give one interactive Y/N confirmation for that result. A partial or empty set of phone-data groups can leave some features unavailable. The installer uses the release's signed catalogue before making the card bootable. Wait for verification, synchronization and confirmed unmount before powering off the phone. A terminal is required to authorize a write; refusal, EOF or cancellation does not start the writer.
 
 The installer also sets up SSH for your user account on the installing PC. Save the connection command it prints. The private client key and the card's SSH host key pin are saved together with `ssh_config` under `$XDG_DATA_HOME/fplinux/cards/` on Linux (`~/.local/share/fplinux/cards/` by default) or `%LOCALAPPDATA%\FPLinux\cards\` on Windows. Each installation has its own directory under the target ID and card CID. The files stay available after you close the launcher or reboot the computer.
 
-For commands without the menu, first inspect the card with the exact target ID. `inspect` reports the card's CID and capacity from the RAM reader. Keep the phone powered and connected while running the install command. Replace `CID` with the identifier printed by `inspect`.
+For commands without the menu, use the exact target ID. The reader uses the one detected microSD card and asks for confirmation in the terminal.
 
 ```bat title="Windows PC"
-Run.cmd card inspect inoi-240-modern-4g
-Run.cmd card install inoi-240-modern-4g --erase-card CID
+Run.cmd card install inoi-240-modern-4g
 ```
 
 ```sh title="Linux PC"
-sh Run.sh card inspect inoi-240-modern-4g
-sh Run.sh card install inoi-240-modern-4g --erase-card CID
+sh Run.sh card install inoi-240-modern-4g
 ```
 
-Add `--from-dump FILE` to import a backup for this handset. The source checkout uses the same installer with locally built card files:
+The source checkout uses the same installer with locally built card files:
 
 ```sh
 ./fplinux card install inoi-240-modern-4g
 ```
 
-Use `./fplinux card inspect inoi-240-modern-4g` to discover the card before passing `--erase-card CID` in a non-interactive checkout session. Inspection builds only the RAM profile. In these examples, replace `inoi-240-modern-4g` with the exact target ID, such as `xiaomi-qin-1s-plus` for Qin.
+In these examples, replace `inoi-240-modern-4g` with the exact target ID, such as `xiaomi-qin-1s-plus` for Qin.
 
-## Update or roll back from the PC
+## Update or recover from the PC
 
-Boot a freshly installed card once and wait for the graphical session to become ready. For an update, power off the phone with the card fitted and open the extracted ZIP for the new release. Choose your model and **Update microSD**. Connect when prompted and confirm the displayed CID. The update keeps your files, SSH access and application choices. Applications you removed stay removed. New applications in the initial selection are available in the [APK catalogue](/fplinux/guides/packages/). If a selected package cannot be installed from the new release, the update stops before writing to the card.
+Boot a freshly installed card once and wait for the graphical session to become ready. For an update, power off the phone with the card fitted and open the extracted ZIP for the new release. Choose your model and **Update microSD**. Connect when prompted and confirm the operation in the terminal. The update keeps your files, SSH access and application choices. Applications you removed stay removed. New applications in the initial selection are available in the [APK catalogue](/fplinux/guides/packages/). If a selected package cannot be installed from the new release, the update stops before writing to the card.
 
-The card has two slots, A and B. An update writes the new boot image and system to the other slot, leaving the current slot available for rollback. If the reader cannot restore your additional APK selections, it names the selections that prevent the update.
+The card has two slots, A and B. An update writes and verifies the new system, boot image, calibrations and firmware together in the inactive slot before selecting it for a trial boot. The update must be for the same target and a strictly newer release; repeating the identical installed bundle is a no-op. If the reader cannot restore your additional APK selections, it names the selections that prevent the update.
 
-For a rollback, choose **Select a previous microSD build** and enter its confirmed build ID. `verify TARGET --profile microsd-uboot` reports the build ID and mounted slot of the running system. Keep the previous build ID before updating so you can select it from the RAM reader even if the new build cannot boot.
+Before the new system's first durable successful-boot confirmation, recovery can select the previous confirmed slot if the trial fails. A fresh installation has no previous slot. Recovery does not read NAND or require the saved backup and does not erase shared data. It is not a general downgrade: after confirmation, returning to an older release is unsupported. Slots do not snapshot shared files, settings or application data.
 
-After an unexpected loss of power, Linux replays the system partition's journal when the phone starts from the card. The RAM reader also replays the journal before checking the installed applications for an update.
+The reader inspects the card without replaying a dirty ext4 journal before consent. If it cannot reliably determine the installed contents, it stops; restore the filesystem through a confirmed recovery path before trying again. If the new set would lose a previously available feature, the launcher shows the difference and requires separate consent before writing.
 
 The same actions are available as commands, for example on Linux:
 
 ```sh title="Linux PC"
-sh Run.sh card update inoi-240-modern-4g --card CID
-sh Run.sh card rollback inoi-240-modern-4g --card CID --build-id ID
+sh Run.sh card update inoi-240-modern-4g
+sh Run.sh card rollback inoi-240-modern-4g --build-id ID
 ```
 
-Use `Run.cmd` on Windows or `./fplinux` from a source checkout with the same arguments. Wait for the writer to finish and unmount the card before powering off the reader.
+For recovery, `ID` is the previous confirmed build ID, not an arbitrary older build. Record it before updating; `verify TARGET --profile microsd-uboot` reports the running build ID. Use `Run.cmd` on Windows or `./fplinux` from a source checkout with the same arguments. Wait for the writer to finish and unmount the card before powering off the reader.
+
+If the connection is lost after writing starts but before confirmed unmount, the write outcome is unknown. Do not disconnect USB or power, and do not restart the writer or phone. Check the already-running authenticated reader without writing. `card inspect` can report a busy writer, mounts, journal replay needs and, when reading is safe, the visible slot and confirmation. It does not replay the journal, prove completion or establish that power can safely be removed. If the state cannot be checked, the outcome remains unknown.
 
 ## Boot from the card
 
@@ -156,7 +156,7 @@ When [reconnecting](/fplinux/use/connect/) or [checking the running build](/fpli
 
 ## What persists
 
-Everything on the ext4 root survives a cold start: installed [packages](/fplinux/guides/packages/), Bluetooth pairing records and your files. Files in RAM filesystems such as `/tmp` do not.
+Installed [packages](/fplinux/guides/packages/), Bluetooth pairing records and your files on the card survive a cold start. Files in RAM filesystems such as `/tmp` do not. During a trial update, shared user state remains protected until the new system confirms its first successful boot.
 
 ## Shared files
 
@@ -164,7 +164,7 @@ Open **Files → Places → Shared files** to connect the FAT32 data folder of t
 
 Files verifies that the FAT32 partition and the running ext4 root are on the same system card before offering the folder.
 
-The stock firmware can open the same `Shared` folder if it supports the system card's partition layout. Shut down before switching systems. If the stock firmware asks to format the card, cancel the prompt. Leave the boot files outside `Shared` in place. Updates and rollbacks preserve the shared folder.
+The stock firmware can open the same `Shared` folder if it supports the system card's partition layout. Shut down before switching systems. If the stock firmware asks to format the card, cancel the prompt. Leave the boot files outside `Shared` in place. Updates and recovery preserve the shared folder.
 
 To disconnect the folder in FPLinux, close the apps that use it and choose **Disconnect shared files** in Places. The card stays in the phone while FPLinux runs.
 

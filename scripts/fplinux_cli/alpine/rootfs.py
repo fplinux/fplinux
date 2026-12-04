@@ -233,10 +233,13 @@ def build_rootfs(  # noqa: PLR0913 -- the selected rootfs inputs stay explicit.
     root_kind: Literal["initramfs", "external"] = "initramfs",
     card_profile: str | None = None,
     ram_base_packages: tuple[str, ...] | None = None,
+    service: bool = False,
 ) -> tuple[Path, Path, str, dict[str, Path]]:
     """Build the selected root filesystem and its APKs."""
     if display_brightness_recipe is not None and display_brightness is None:
         fail("display brightness recipe requires a projected board policy")
+    if service and (bundle_packages or ram_base_packages is not None):
+        fail("A service root cannot use a bundle catalogue or a shared user root")
     environment_recipe = os.environ.get("FPLINUX_ENVIRONMENT_ARTIFACT_RECIPE", "")
     release = current_release_context()
     signing_private_key, signing_public_key, signing_key_identity = _ensure_apk_signing_key()
@@ -258,6 +261,7 @@ def build_rootfs(  # noqa: PLR0913 -- the selected rootfs inputs stay explicit.
         display_brightness_recipe=display_brightness_recipe,
         root_kind=root_kind,
         card_profile=card_profile,
+        service=service,
     )
     recipe = rootfs_state.layered_rootfs_recipe(recipe, ram_base_recipe)
     overlap = set(packages) & set(applications)
@@ -434,12 +438,16 @@ def build_rootfs(  # noqa: PLR0913 -- the selected rootfs inputs stay explicit.
             _install_default_soundfont(root, root_kind=root_kind)
             _install_display_brightness(root, display_brightness)
             _stamp_release(root, release, card_profile=card_profile)
+            if service:
+                link = root / "etc/runlevels/default/fplinux-preparation"
+                link.symlink_to("/etc/init.d/fplinux-preparation")
             _verify_alpine_rootfs(
                 root,
                 installed_packages,
                 firmware=firmware,
                 runtime_packages=alpine_lock.runtime_package_names(lock, runtime_names),
                 display_brightness=display_brightness,
+                service=service,
             )
             _normalize_rootfs(root)
             _write_rootfs_cpio(root, staging / rootfs_state.ROOTFS_NAME)

@@ -16,6 +16,7 @@ from fplinux_cli.artifacts.release_identity import ReleaseContext
 from fplinux_cli.build import __main__ as build_stages
 from fplinux_cli.build import inputs as build_source_inputs
 from fplinux_cli.build import process as build_process
+from fplinux_cli.device_data.inputs import capture_phone_data
 from fplinux_cli.manifests.platforms import load_platform
 from fplinux_cli.manifests.targets import load_target
 from fplinux_cli.reporting.run import RunReporter
@@ -43,12 +44,16 @@ def firmware_workspace(qin_firmware: QinFirmwareContext, profile: str | None) ->
     target["device_data"]["groups"] = qin_firmware.groups
     release = ReleaseContext("012345abcdef", "1.0.0", None, "012345abcdef" + "0" * 52)
     data_root = qin_firmware.root / "managed"
+    phone = qin_firmware.root / "data/fplinux/phones" / qin_firmware.target / "phone"
+    # Admission is separate from the snapshot and build-stage delivery under test.
+    prepared_firmware = capture_phone_data(qin_firmware.groups, phone)
     with mock.patch.object(build_inputs, "load_target", return_value=target):
         snapshot = build_inputs.target_workspace_snapshot(
             qin_firmware.target,
             profile,
             release_context=release,
             selected_data_root=data_root,
+            prepared_firmware=prepared_firmware,
         )
         workspace = staging.stage_workspace_snapshot(snapshot, selected_data_root=data_root)
     # A later valid selection must not alter an already staged build's inputs.

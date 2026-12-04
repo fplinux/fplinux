@@ -66,6 +66,49 @@ def observed_device_identity(lines: Sequence[str]) -> str | None:
     return _decode_device_identity(kernel_release, boot_recipe)
 
 
+def read_boot_features(connection: tuple[Any, dict[str, Any]]) -> tuple[int, int]:
+    """Read the authenticated guest's fixed-width feature mask and boot purpose."""
+    transport, session = connection
+    result = transport.run_remote(
+        session,
+        "set -e\n"
+        "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,features\n"
+        "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,boot-purpose",
+        capture_output=True,
+        shared=True,
+        timeout=10,
+    )
+    lines = result.stdout.splitlines()
+    if result.returncode or len(lines) != 2:
+        fail("Cannot verify the running phone's boot features and purpose")
+    values = []
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 4 or any(re.fullmatch(r"[0-9a-fA-F]{2}", v) is None for v in fields):
+            fail("Cannot verify the running phone's boot features and purpose")
+        values.append(int("".join(fields), 16))
+    features, purpose = values
+    if features & ~0xF or purpose not in (0, 1):
+        fail("Cannot verify the running phone's boot features and purpose")
+    return features, purpose
+
+
+def require_boot_features(
+    connection: tuple[Any, dict[str, Any]],
+    *,
+    expected_features: int | None,
+    expected_boot_purpose: int | None,
+) -> None:
+    """Check both independent guest properties against the selected boot."""
+    if expected_features is None and expected_boot_purpose is None:
+        return
+    features, purpose = read_boot_features(connection)
+    if (expected_features is not None and features != expected_features) or (
+        expected_boot_purpose is not None and purpose != expected_boot_purpose
+    ):
+        fail("The running phone has different boot features or purpose")
+
+
 class CardBootEntry(StrEnum):
     """Boot entry used by an enrolled system card."""
 
@@ -188,6 +231,46 @@ def read_running_build(
 
 class ConnectionLostError(Exception):
     """Interactive SSH failed or its authenticated USB device disappeared."""
+
+
+class ReconnectObservation(StrEnum):
+    """Last established endpoint state during a reconnect attempt."""
+
+    UNKNOWN = "unknown"
+    USB_ABSENT = "usb-absent"
+    NETWORK_NOT_READY = "network-not-ready"
+    SSH_NOT_AUTHENTICATED = "ssh-not-authenticated"
+
+
+def reconnect_probe_stderr(value: str | bytes | None) -> str:
+    """Keep a bounded SSH probe diagnostic, including partial subprocess output."""
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    return value[-8192:] if value and value.strip() else ""
+
+
+class ReconnectFailure(SystemExit):
+    """A saved endpoint could not be authenticated."""
+
+    def __init__(
+        self, message: str, observation: ReconnectObservation, diagnostic: str = ""
+    ) -> None:
+        """Keep private SSH details separate from the user-facing reason."""
+        super().__init__(message)
+        self.observation = observation
+        self.diagnostic = diagnostic
+
+
+class ReconnectTimeout(ReconnectFailure):
+    """The saved endpoint did not reconnect before the deadline."""
+
+    def __init__(self, observation: ReconnectObservation, diagnostic: str = "") -> None:
+        """Keep the last trustworthy transport observation for the caller."""
+        super().__init__(
+            "the current phone connection did not reconnect before the deadline",
+            observation,
+            diagnostic,
+        )
 
 
 class SessionResumedError(Exception):

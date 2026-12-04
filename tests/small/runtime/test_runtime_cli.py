@@ -10,9 +10,96 @@ from unittest import mock
 import pytest
 from fplinux_cli.runtime import cli, workflow
 from fplinux_cli.runtime import live as live_runtime
+from fplinux_cli.runtime.card_update import CardFeatureChange
+from fplinux_cli.runtime.operations import BundlePaths, CardRequest, execute_operation
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+def test_removed_ram_option_fails_before_runtime_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["fplinux.py", "run", "--without-phone-data"])
+    with mock.patch.object(workflow, "run_phone") as run, pytest.raises(SystemExit) as stopped:
+        cli.main(bundle_root=tmp_path)
+    assert stopped.value.code == 2
+    assert "unrecognized arguments: --without-phone-data" in capsys.readouterr().err
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["run", "phone", "--events", "events.jsonl"],
+        ["run", "phone", "--from-dump", "nand.bin"],
+        ["card", "install", "phone", "--erase-card", "a" * 32],
+        ["card", "update", "phone", "--card", "a" * 32],
+        ["card", "update", "phone", "--warm-restart"],
+    ],
+)
+def test_removed_runtime_options_are_rejected(arguments: list[str]) -> None:
+    parser = cli.argument_parser(targets=["phone"], card_targets=["phone"])
+    with pytest.raises(SystemExit) as stopped:
+        parser.parse_args(arguments)
+    assert stopped.value.code == 2
+
+
+def test_card_install_confirmation_requires_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fplinux_cli.runtime.card import SdCard  # noqa: PLC0415
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(
+        "builtins.input", lambda _prompt: pytest.fail("must not read scripted yes")
+    )
+    assert not cli.confirm_card_action(SdCard("/dev/mmcblk0", 8_000_000), 0, action="install")
+
+
+@pytest.mark.parametrize(("answer", "accepted"), [("yes", True), ("no", False), ("", False)])
+def test_feature_loss_requires_its_own_explicit_confirmation(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    answer: str,
+    *,
+    accepted: bool,
+) -> None:
+    change = CardFeatureChange(
+        active_slot="A",
+        active_build_id="123456789abc",
+        active_fit_sha256="b" * 64,
+        active_manifest_sha256="c" * 64,
+        candidate_manifest_sha256="d" * 64,
+        previous_features=15,
+        candidate_features=9,
+        previous_groups=("audio-profile", "bluetooth", "fm-radio"),
+        candidate_groups=("audio-profile",),
+    )
+    monkeypatch.setattr("builtins.input", lambda _prompt: answer)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    assert cli.confirm_feature_loss(change) is accepted
+    message = capsys.readouterr().err
+    assert "Bluetooth, FM" in message
+    assert "a" * 32 not in message
+    assert "123456789abc" in message
+
+
+def test_card_cid_does_not_supply_feature_loss_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fplinux_cli.runtime import card  # noqa: PLC0415
+
+    captured: list[object] = []
+
+    def run(*_args: object, **options: object) -> int:
+        captured.append(options["confirm_feature_loss"])
+        return 0
+
+    monkeypatch.setattr(card, "run_card", run)
+    request = CardRequest(action="update")
+    assert execute_operation(request, BundlePaths(tmp_path, tmp_path, tmp_path)) == 0
+    assert captured == [None]
 
 
 def test_warm_restart_rejects_nand_preparation_before_dispatch(
@@ -31,7 +118,7 @@ def test_warm_restart_rejects_nand_preparation_before_dispatch(
         cli.main(bundle_root=tmp_path)
 
     assert stopped.value.code == 2
-    assert "requires the existing RAM session and prepared phone data" in capsys.readouterr().err
+    assert "unrecognized arguments: --from-dump" in capsys.readouterr().err
     run.assert_not_called()
 
 
@@ -78,6 +165,7 @@ def test_console_dispatches_to_saved_connection_without_starting_phone(
         verify_only=False,
         shutdown=False,
         connection=None,
+        log=None,
     )
 
 
@@ -132,6 +220,7 @@ def test_verify_dispatches_only_to_strict_saved_connection(
         verify_only=True,
         shutdown=False,
         connection=None,
+        log=None,
     )
 
 

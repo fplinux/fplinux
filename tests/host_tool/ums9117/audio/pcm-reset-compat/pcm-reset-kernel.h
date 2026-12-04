@@ -124,6 +124,7 @@ void pcm_reset_log(const char *format, ...);
 #define dev_info_once(dev, ...) ((void)(dev))
 #define dev_dbg(dev, ...) ((void)(dev))
 bool device_property_read_bool(struct device *dev, const char *name);
+int device_property_read_u32(struct device *dev, const char *name, u32 *value);
 bool device_property_present(struct device *dev, const char *name);
 int device_property_read_string(struct device *dev, const char *name,
 				const char **value);

@@ -4,12 +4,10 @@
 from __future__ import annotations
 
 import contextlib
-import errno
 import hashlib
 import io
 import json
 import os
-import stat
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -22,10 +20,10 @@ from fplinux_cli import common
 from fplinux_cli.cli import nand
 from fplinux_cli.device_data import nand_backup
 from fplinux_cli.device_data.nand_geometry import NandGeometry
-from fplinux_cli.device_data.prepare import dump_page_bytes
 from fplinux_cli.runtime import bundle_session
 from fplinux_cli.runtime.data_paths import checkout_runtime_root
-from fplinux_cli.runtime.nand_backup import backup_nand, parse_geometry_report
+from fplinux_cli.runtime.nand_backup import backup_nand
+from fplinux_cli.runtime.nand_stream import UnsupportedSpiNand, parse_geometry_report
 
 from tests import ROOT
 from tests.small.command_fixtures import (
@@ -59,9 +57,9 @@ def _geometry_report(  # noqa: PLR0913 -- each reported value stays visible at t
         f"block_count={block_count}\n"
         f"raw_bytes={raw_bytes}\n"
         f"geometry_source={source}\n"
-        "feature_a0=0x00000000\n"
-        "feature_b0=0x00000010\n"
-        "feature_c0=0x00000000\n"
+        "feature_a0=0x00\n"
+        "feature_b0=0x10\n"
+        "feature_c0=0x00\n"
     )
 
 
@@ -161,8 +159,17 @@ class NandDestination:
     """Private local paths for one raw backup and its checked geometry receipt."""
 
     directory: Path
-    destination: Path
-    receipt: Path
+    logical: Path
+
+    @property
+    def destination(self) -> Path:
+        """Use the selected generation when one has been published."""
+        return nand_backup.resolve_managed_backup(self.logical) or self.logical
+
+    @property
+    def receipt(self) -> Path:
+        """Locate the receipt for the selected backup."""
+        return nand_backup.backup_receipt_path(self.destination)
 
     def backup(
         self,
@@ -175,7 +182,7 @@ class NandDestination:
         with contextlib.redirect_stdout(io.StringIO()) as stdout:
             backup_nand(
                 lambda: (phone, {"session_id": "selected"}),
-                self.destination,
+                self.logical,
                 target=target,
                 nand=SPI_READER if declaration is None else {**SPI_READER, **declaration},
             )
@@ -194,8 +201,7 @@ def nand_destination(tmp_path: Path) -> Iterator[NandDestination]:
         directory = Path(temporary.name)
         resources.enter_context(mock.patch("fplinux_cli.reporting.run.ROOT", directory))
         destination = directory / "nand.raw"
-        receipt = directory / "nand.raw.json"
-        yield NandDestination(directory, destination, receipt)
+        yield NandDestination(directory, destination)
 
 
 class NandBackupTests:
@@ -362,13 +368,15 @@ class NandBackupTests:
         payload = bytes(range(256)) * 8 + b"O" * 128
         phone = FakePhone(ONE_PAGE_128_OOB, payload)
 
-        output = nand_destination.backup(phone, declaration={"id": 0xB1A1, "raw_page_bytes": 2176})
+        output = nand_destination.backup(phone)
 
         digest = hashlib.sha256(payload).hexdigest()
         assert (nand_destination.destination.read_bytes()) == (payload)
         assert (nand_destination.destination.stat().st_mode & 0o777) == (0o600)
         assert (json.loads(nand_destination.receipt.read_text(encoding="utf-8"))) == (
             {
+                "format_version": 1,
+                "interface": "spi",
                 "id_bytes": "a1b1",
                 "chip": "demo-128",
                 "page_main_bytes": 2048,
@@ -387,7 +395,6 @@ class NandBackupTests:
         assert (digest) in (output)
         assert ("NAND backup saved:") in (output)
         assert ("verified") not in (output)
-        assert (list(nand_destination.directory.glob(".nand.raw.*"))) == ([])
 
     @pytest.mark.parametrize(
         ("id_bytes", "chip", "oob_bytes", "raw_bytes"),
@@ -430,6 +437,8 @@ class NandBackupTests:
             digest.update(block)
         assert len(phone.raw_reads()) == 1
         assert json.loads(nand_destination.receipt.read_bytes()) == {
+            "format_version": 1,
+            "interface": "spi",
             "id_bytes": id_bytes,
             "chip": chip,
             "page_main_bytes": 2048,
@@ -455,43 +464,6 @@ class NandBackupTests:
 
         assert (nand_destination.destination.read_bytes()) == (previous)
         assert (nand_destination.receipt.read_bytes()) == (previous_receipt)
-        assert (list(nand_destination.directory.glob(".nand.raw.*"))) == ([])
-
-    def test_receipt_write_failure_leaves_complete_replacement_without_stale_geometry(
-        self,
-        nand_destination: NandDestination,
-    ) -> None:
-        """A local receipt I/O failure cannot bind the previous digest to the new image."""
-        nand_destination.backup(FakePhone(ONE_PAGE_128_OOB, b"P" * 2176))
-        replacement = b"N" * 2176
-        real_fsync = os.fsync
-
-        def fail_receipt_sync(descriptor: int) -> None:
-            # Inject a full-disk writeback failure after the new image is present.
-            if (
-                stat.S_ISREG(os.fstat(descriptor).st_mode)
-                and nand_destination.destination.read_bytes() == replacement
-            ):
-                raise OSError(errno.ENOSPC, "No space left on device")
-            real_fsync(descriptor)
-
-        with (
-            mock.patch.object(os, "fsync", side_effect=fail_receipt_sync),
-            pytest.raises(OSError, match="No space left on device"),
-        ):
-            nand_destination.backup(FakePhone(ONE_PAGE_128_OOB, replacement))
-
-        assert (nand_destination.destination.read_bytes()) == (replacement)
-        assert (nand_destination.destination.stat().st_mode & 0o777) == (0o600)
-        assert not (nand_destination.receipt.exists())
-        geometry = nand_backup.read_backup_geometry(nand_destination.destination, replacement)
-        assert (geometry) is None
-        assert (
-            dump_page_bytes("demo-phone", {"id": 0xB1A1, "raw_page_bytes": 2176}, geometry)
-        ) == (2176)
-        with pytest.raises(SystemExit, match="declares no NAND chip"):
-            dump_page_bytes("new-phone", {"raw_device": "/dev/ums9117-nand-raw"}, geometry)
-        assert (list(nand_destination.directory.glob(".nand.raw.*"))) == ([])
 
     def test_unidentified_chip_is_refused_before_any_page_is_read(
         self, nand_destination: NandDestination
@@ -499,7 +471,7 @@ class NandBackupTests:
         """An unknown chip reports its ID bytes but never produces a guessed-size image."""
         phone = FakePhone(UNKNOWN_CHIP, b"must not be read")
 
-        with pytest.raises(SystemExit, match="does not identify this NAND chip: id_bytes=c8c1"):
+        with pytest.raises(UnsupportedSpiNand, match="c8c1"):
             nand_destination.backup(phone)
 
         assert (phone.raw_reads()) == ([])
@@ -507,29 +479,31 @@ class NandBackupTests:
         assert not (nand_destination.receipt.exists())
 
     @pytest.mark.parametrize(
-        ("declared_id", "declared_raw_page_bytes"),
+        ("id_bytes", "chip", "page_bytes"),
         [
-            pytest.param(0xB1A1, 2176, id="different-id-and-page-size"),
-            pytest.param(0xB1A1, 2112, id="different-id-same-page-size"),
-            pytest.param(0x21E5, 2176, id="different-page-size"),
+            pytest.param("a1b1", "FM25LG01B", 2176, id="a1b1"),
+            pytest.param("cd61", "F35UQA001G", 2112, id="cd61"),
+            pytest.param("c881", "GD5F1GM7RExxG", 2176, id="c881"),
         ],
     )
-    def test_chip_or_page_geometry_mismatch_is_refused_before_reading_or_publication(
-        self, nand_destination: NandDestination, declared_id: int, declared_raw_page_bytes: int
+    def test_spi_reader_uses_reported_geometry_without_board_chip_pin(
+        self, nand_destination: NandDestination, id_bytes: str, chip: str, page_bytes: int
     ) -> None:
-        """A target's declared chip is an expectation that the device must meet."""
-        phone = FakePhone(ONE_PAGE_64_OOB, b"must not be read")
-        with pytest.raises(
-            SystemExit,
-            match="reported id_bytes=e521 with 2112-byte pages; target declares",
-        ):
-            nand_destination.backup(
-                phone,
-                declaration={"id": declared_id, "raw_page_bytes": declared_raw_page_bytes},
-            )
-        assert phone.raw_reads() == []
-        assert not nand_destination.destination.exists()
-        assert not nand_destination.receipt.exists()
+        """Accept supported chips using the reader's reported geometry."""
+        report = _geometry_report(
+            id_bytes=id_bytes,
+            chip=chip,
+            page_main_bytes=2048,
+            oob_bytes=page_bytes - 2048,
+            pages_per_block=1,
+            block_count=1,
+            raw_bytes=page_bytes,
+        )
+        phone = FakePhone(report, b"P" * page_bytes)
+        nand_destination.backup(phone)
+        assert len(phone.raw_reads()) == 1
+        assert nand_destination.destination.read_bytes() == b"P" * page_bytes
+        assert json.loads(nand_destination.receipt.read_text())["id_bytes"] == id_bytes
 
     @pytest.mark.parametrize(
         "case",
@@ -651,6 +625,8 @@ def backup_receipt() -> Iterator[BackupReceipt]:
         backup.write_bytes(raw)
         receipt = directory / "saved.bin.json"
         record: dict[str, object] = {
+            "format_version": 1,
+            "interface": "spi",
             "id_bytes": "e521",
             "chip": "demo-64",
             "page_main_bytes": 4,
@@ -668,10 +644,10 @@ def backup_receipt() -> Iterator[BackupReceipt]:
 class BackupReceiptTests:
     """Bind a saved geometry receipt to the exact bytes it describes."""
 
-    def test_explicit_import_publishes_exact_bytes_and_current_compatibility_identity(
+    def test_admitted_bytes_publish_with_the_supplied_acquisition_identity(
         self, backup_receipt: BackupReceipt
     ) -> None:
-        """An admitted import uses the same private raw publication and receipt contract."""
+        """The pair writer retains the supplied identity and exact bytes."""
         geometry = NandGeometry("e521", "demo-64", 4, 2, 2, 2, 24)
         result = nand_backup.save_backup_bytes(
             backup_receipt.backup,
@@ -680,11 +656,14 @@ class BackupReceiptTests:
             target="demo-phone",
             acquisition_recipe="b" * 64,
         )
-        assert result == backup_receipt.backup
+        assert result == nand_backup.resolve_managed_backup(backup_receipt.backup)
         assert result.read_bytes() == backup_receipt.raw
         assert result.stat().st_mode & 0o777 == 0o600
-        assert backup_receipt.receipt.stat().st_mode & 0o777 == 0o600
-        assert json.loads(backup_receipt.receipt.read_bytes()) == {
+        receipt = nand_backup.backup_receipt_path(result)
+        assert receipt.stat().st_mode & 0o777 == 0o600
+        assert json.loads(receipt.read_bytes()) == {
+            "format_version": 1,
+            "interface": "spi",
             "id_bytes": "e521",
             "chip": "demo-64",
             "page_main_bytes": 4,
@@ -719,7 +698,6 @@ class BackupReceiptTests:
             )
         assert backup_receipt.backup.read_bytes() == previous
         assert backup_receipt.receipt.read_bytes() == previous_receipt
-        assert list(backup_receipt.directory.glob(".saved.bin.*")) == []
 
     def test_receipt_returns_the_recorded_geometry_or_nothing_when_absent(
         self, backup_receipt: BackupReceipt
@@ -808,14 +786,14 @@ class BackupReceiptTests:
             mock.patch("fplinux_cli.reporting.run.ROOT", backup_receipt.directory),
             contextlib.redirect_stdout(io.StringIO()),
         ):
-            backup_nand(
+            selected = backup_nand(
                 lambda: (FakePhone(ONE_PAGE_64_OOB, payload), {}),
                 backup_receipt.backup,
                 target="demo-phone",
                 nand=SPI_READER,
             )
 
-        assert (nand_backup.read_backup_geometry(backup_receipt.backup, payload)) == (
+        assert (nand_backup.read_backup_geometry(selected, payload)) == (
             NandGeometry(
                 id_bytes="e521",
                 chip="demo-64",

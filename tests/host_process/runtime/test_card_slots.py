@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+import tempfile
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -13,7 +15,6 @@ from tests import ROOT
 from tests.process import run_process
 
 if TYPE_CHECKING:
-    from pathlib import Path
     from subprocess import CompletedProcess
 
 _WRITER = ROOT / "scripts/fplinux_cli/runtime/card-slots.sh"
@@ -36,10 +37,29 @@ def _write_pair(card: Path, slot: str, build: str) -> None:
 
 
 def _run(
-    card: Path, action: str, build: str, *extra: str, target: str = _TARGET
+    card: Path, action: str, build: str | None = None, *extra: str, target: str = _TARGET
 ) -> CompletedProcess[str]:
+    if action == "activate" and not extra:
+        # The public update prepares a separate pair before activating it.
+        for slot in ("a", "b"):
+            pair = card / "system" / slot
+            release = pair / "root/etc/os-release"
+            if release.exists() and f"BUILD_ID={build}\n" in release.read_text():
+                with tempfile.TemporaryDirectory(dir=card) as temporary:
+                    candidate = Path(temporary) / "pair"
+                    shutil.copytree(pair, candidate, symlinks=True)
+                    return _run(card, action, build, str(candidate), target=target)
     return run_process(
-        ["sh", str(_WRITER), str(card), str(card / "disk.img"), target, action, build, *extra],
+        [
+            "sh",
+            str(_WRITER),
+            str(card),
+            str(card / "disk.img"),
+            target,
+            action,
+            *([build] if build is not None else []),
+            *extra,
+        ],
         name=f"{action} a system card slot",
         timeout=10,
     )
@@ -134,12 +154,55 @@ def test_ready_pair_survives_update_and_rollback(installed_card: Path) -> None:
     assert _run(card, "rollback", _B).returncode == 1
     assert _run(card, "activate", _B).returncode == 0
     assert _run(card, "confirm", _B, "b").returncode == 0
-    assert _run(card, "rollback", _A).returncode == 0
-    _verify_slot(card, "a", _A, 5)
+    assert _run(card, "rollback", _A).returncode == 1
+    _verify_slot(card, "a", _A, 1)
     _verify_slot(card, "a", _A, 3, secondary=True)
     _verify_slot(card, "b", _B, 4)
     assert saved.read_bytes() == b"same note across system changes\n"
     assert old_fit.read_bytes() == old_bytes
+
+
+def test_slot_status_requires_the_selected_intact_pair_and_reports_confirmation(
+    installed_card: Path,
+) -> None:
+    card = installed_card
+    before = _record_at(card, "a")
+    pending = _run(card, "status", _A, "a")
+    assert pending.returncode == 0, pending.stderr
+    assert pending.stdout == "pending\n"
+    assert _record_at(card, "a") == before
+    assert not (card / "system/a/ready").exists()
+    assert _run(card, "status", _A, "b").returncode == 1
+    assert _run(card, "confirm", _A, "a").returncode == 0
+    confirmed = _run(card, "status", _A, "a")
+    assert confirmed.returncode == 0, confirmed.stderr
+    assert confirmed.stdout == "confirmed\n"
+    _write_raw(card, _FIT["a"], b"!")
+    assert _run(card, "status", _A, "a").returncode == 1
+
+
+def test_inspect_reports_selected_pair_without_changing_boot_records(installed_card: Path) -> None:
+    """KEEP: read-only inspection observes a pending or confirmed pair without selection."""
+    card = installed_card
+    before = (card / "disk.img").read_bytes()
+    pending = _run(card, "inspect")
+    assert pending.returncode == 0, pending.stderr
+    assert pending.stdout == f"Selected slot: a; build: {_A}; FIT: verified; ready: pending\n"
+    assert (card / "disk.img").read_bytes() == before
+    assert not (card / "system/a/ready").exists()
+    assert _run(card, "confirm", _A, "a").returncode == 0
+    before = (card / "disk.img").read_bytes()
+    ready = (card / "system/a/ready").read_bytes()
+    confirmed = _run(card, "inspect")
+    assert confirmed.returncode == 0, confirmed.stderr
+    assert confirmed.stdout == f"Selected slot: a; build: {_A}; FIT: verified; ready: confirmed\n"
+    assert (card / "disk.img").read_bytes() == before
+    assert (card / "system/a/ready").read_bytes() == ready
+    mismatch = _run(card, "inspect", target="another-phone")
+    assert mismatch.returncode == 1
+    assert "belongs to another target" in mismatch.stderr
+    assert (card / "disk.img").read_bytes() == before
+    assert (card / "system/a/ready").read_bytes() == ready
 
 
 @pytest.mark.parametrize(
@@ -235,7 +298,7 @@ def test_rollback_recovers_when_the_active_pair_fit_is_missing(installed_card: P
     _verify_slot(card, "b", _B, 2)
 
 
-def test_corrupted_newest_fit_falls_back_to_older_confirmed_slot(installed_card: Path) -> None:
+def test_corrupted_pending_fit_requires_explicit_recovery(installed_card: Path) -> None:
     card = installed_card
     assert _run(card, "confirm", _A, "a").returncode == 0
     _write_pair(card, "b", _B)
@@ -243,10 +306,26 @@ def test_corrupted_newest_fit_falls_back_to_older_confirmed_slot(installed_card:
     _write_raw(card, _FIT["b"] + 7, b"!")
     assert _run(card, "confirm", _B, "b").returncode == 1
     assert _run(card, "rollback", _A).returncode == 0
-    _verify_slot(card, "a", _A, 1)
+    _verify_slot(card, "a", _A, 3, secondary=True)
     assert _record_at(card, "b") == _boot_record(2, f"FIT for {_B}".encode())
     assert _run(card, "activate", _B).returncode == 0
-    _verify_slot(card, "b", _B, 3)
+    _verify_slot(card, "b", _B, 4)
+
+
+def test_corrupted_confirmed_fit_does_not_allow_rollback(installed_card: Path) -> None:
+    card = installed_card
+    assert _run(card, "confirm", _A, "a").returncode == 0
+    _write_pair(card, "b", _B)
+    assert _run(card, "activate", _B).returncode == 0
+    assert _run(card, "confirm", _B, "b").returncode == 0
+    _write_raw(card, _FIT["b"] + 7, b"!")
+    before = _record_at(card, "a", secondary=True)
+
+    result = _run(card, "rollback", _A)
+
+    assert result.returncode == 1
+    assert "already been confirmed" in result.stderr
+    assert _record_at(card, "a", secondary=True) == before
 
 
 @pytest.mark.parametrize("location", ["ext4", "raw"])
@@ -274,24 +353,18 @@ def test_torn_rollback_preserves_the_target_record_and_can_be_retried(
     assert _run(card, "confirm", _A, "a").returncode == 0
     _write_pair(card, "b", _B)
     assert _run(card, "activate", _B).returncode == 0
-    assert _run(card, "confirm", _B, "b").returncode == 0
-    assert _run(card, "rollback", _A).returncode == 0
-    assert _run(card, "rollback", _B).returncode == 0
     card_faults.setenv("CARD_TEST_FAILURE", "torn-record")
 
     result = _run(card, "rollback", _A)
 
     assert result.returncode == 1
     assert "Cannot write the system card boot record" in result.stderr
-    assert _record_at(card, "a") != _boot_record(1, f"FIT for {_A}".encode())
-    _verify_slot(card, "a", _A, 3, secondary=True)
+    _verify_slot(card, "a", _A, 1)
     _verify_slot(card, "b", _B, 2)
-    _verify_slot(card, "b", _B, 4, secondary=True)
-    assert _run(card, "confirm", _B, "b").returncode == 0
 
     card_faults.delenv("CARD_TEST_FAILURE")
     assert _run(card, "rollback", _A).returncode == 0
-    _verify_slot(card, "a", _A, 5)
+    _verify_slot(card, "a", _A, 1)
     _verify_slot(card, "a", _A, 3, secondary=True)
 
 
@@ -313,9 +386,11 @@ def test_update_replaces_only_the_inactive_slot_after_checking_candidate_identit
     staging = card / "system/.update"
     candidate = staging / "pair"
     (candidate / "base-world").write_bytes(b"alpine-base\n")
+    (candidate / "personal.manifest").write_bytes(b"features=0\n{}\n")
     (staging / "board.sha256").write_bytes(b"")
     fit_sha = hashlib.sha256(f"FIT for {_B}".encode()).hexdigest()
     board_sha = hashlib.sha256(b"").hexdigest()
+    manifest_sha = hashlib.sha256(b"features=0\n{}\n").hexdigest()
     publish = [
         "sh",
         str(_UPDATE),
@@ -326,6 +401,8 @@ def test_update_replaces_only_the_inactive_slot_after_checking_candidate_identit
         _B,
         fit_sha,
         board_sha,
+        manifest_sha,
+        "1.0.1",
     ]
     saved_fit = card / "system/b/FPLINUX.ITB"
 
@@ -343,7 +420,7 @@ def test_update_replaces_only_the_inactive_slot_after_checking_candidate_identit
     _write_raw(card, _SECOND_RECORD["b"], stale)
 
     release = candidate / "root/etc/os-release"
-    release.write_bytes(b"BUILD_ID=0123456789ab\n")
+    release.write_bytes(b"VERSION_ID=1.0.1\nBUILD_ID=0123456789ab\n")
     result = run_process(publish, name="reject a mismatched replacement root", timeout=10)
     assert result.returncode == 1
     assert "prepared pair belongs to another build" in result.stderr
@@ -352,7 +429,7 @@ def test_update_replaces_only_the_inactive_slot_after_checking_candidate_identit
     _verify_slot(card, "b", previous, 2)
     assert _record_at(card, "b", secondary=True) == stale
 
-    new_release = f"BUILD_ID={_B}\nFPLINUX_SYSTEM_CARD_PROFILE=microsd-uboot\n"
+    new_release = f"VERSION_ID=1.0.1\nBUILD_ID={_B}\nFPLINUX_SYSTEM_CARD_PROFILE=microsd-uboot\n"
     release.write_text(new_release, encoding="ascii")
     result = run_process(publish, name="publish the prepared pair", timeout=10)
     assert result.returncode == 0, result.stderr
@@ -369,7 +446,7 @@ def test_update_replaces_only_the_inactive_slot_after_checking_candidate_identit
     result = run_process(publish, name="retry the already selected update", timeout=10)
     assert result.returncode == 0, result.stderr
     _verify_slot(card, "b", _B, 4)
-    publish[-2] = "0" * 64
+    publish[-4] = "0" * 64
     result = run_process(publish, name="reject a different FIT for the selected build", timeout=10)
     assert result.returncode == 1
     assert "active build has a different personalized FIT" in result.stderr

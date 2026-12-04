@@ -22,7 +22,11 @@ from fplinux_cli.common import is_sha256
 from fplinux_cli.runtime.connection import (
     BOOT_IDENTITY_COMMAND,
     ConnectionLostError,
+    ReconnectObservation,
+    ReconnectTimeout,
     observed_device_identity,
+    reconnect_probe_stderr,
+    require_boot_features,
 )
 from fplinux_cli.runtime.events import LoaderTimeout
 from fplinux_cli.runtime.ssh import commands, material
@@ -145,12 +149,20 @@ class WindowsTransport:
         )
 
     def send_remote(
-        self, session: dict[str, Any], command: str, write: Callable[[IO[bytes]], None]
+        self,
+        session: dict[str, Any],
+        command: str,
+        write: Callable[[IO[bytes]], None],
+        *,
+        progress: Callable[[str, int | None, int | None], None] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        """Send input to one authenticated SSH command and capture its result."""
+        """Send input and optionally observe validated writer progress on a reader thread."""
         self._require_bound(session)
         return commands.run_with_input(
-            self._ssh_arguments(session, command), write, creationflags=console_creation_flags()
+            self._ssh_arguments(session, command),
+            write,
+            creationflags=console_creation_flags(),
+            progress=progress,
         )
 
     def run_shell(self, session: dict[str, Any]) -> int:
@@ -236,7 +248,14 @@ class WindowsTransport:
                     + (f": {detail}" if detail else "")
                 )
 
-    def upload(self, session: dict[str, Any], local_name: str, remote_name: str) -> None:
+    def upload(
+        self,
+        session: dict[str, Any],
+        local_name: str,
+        remote_name: str,
+        *,
+        diagnostic: Callable[[str], None] | None = None,
+    ) -> None:
         """Stream binary stdin, then verify and publish the staged file on the phone."""
         remote = commands.remote_path(remote_name, "upload destination")
         self._require_bound(session)
@@ -297,7 +316,11 @@ class WindowsTransport:
                     + (f": {detail}" if detail else "")
                 )
 
-        print(f"upload verified: {local} ({size} bytes, sha256={digest}) -> {remote}", flush=True)
+        detail = f"upload verified: {local} ({size} bytes, sha256={digest}) -> {remote}"
+        if diagnostic is None:
+            print(detail, flush=True)
+        else:
+            diagnostic(detail)
 
     def authenticate(  # noqa: PLR0913 -- SSH policy and optional USB port stay explicit.
         self,
@@ -308,12 +331,17 @@ class WindowsTransport:
         scan_host_key: bool = True,
         events: Callable[[str], None] | None = None,
         usb_location: str | None = None,
+        expected_features: int | None = None,
+        expected_boot_purpose: int | None = None,
     ) -> None:
         """Pin a key only after USB binding, then verify RAM and kernel identities."""
         deadline = time.monotonic() + timeout
         pinned = not scan_host_key
+        reconnecting = pinned and events is None and usb_location is None
         rndis_seen = False
         network_ready = False
+        observation = ReconnectObservation.UNKNOWN
+        diagnostic = ""
 
         def report_rndis() -> None:
             nonlocal rndis_seen
@@ -321,8 +349,8 @@ class WindowsTransport:
                 rndis_seen = True
                 events("linux-usb")
 
-        def current_interface() -> int | None:
-            nonlocal network_ready
+        def current_interface(*, authenticated: bool = False) -> int | None:
+            nonlocal network_ready, observation
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
@@ -332,6 +360,17 @@ class WindowsTransport:
             index = bound_interface(
                 snapshot, session, on_rndis=report_rndis, usb_location=usb_location
             )
+            if reconnecting:
+                if index is not None:
+                    observation = (
+                        ReconnectObservation.UNKNOWN
+                        if authenticated
+                        else ReconnectObservation.SSH_NOT_AUTHENTICATED
+                    )
+                else:
+                    usb_observation = self._reconnect_usb_observation(session, deadline)
+                    if usb_observation is not None:
+                        observation = usb_observation
             if events is not None and index is not None and not network_ready:
                 network_ready = True
                 events("linux-network")
@@ -391,6 +430,9 @@ class WindowsTransport:
                 if remaining <= 0:
                     continue
                 connect_timeout = max(1, min(5, int(remaining)))
+            except subprocess.TimeoutExpired:
+                continue
+            try:
                 result = subprocess.run(
                     self._ssh_arguments(
                         session,
@@ -404,9 +446,13 @@ class WindowsTransport:
                     check=False,
                     creationflags=console_creation_flags(),
                 )
-            except subprocess.TimeoutExpired:
+            except subprocess.TimeoutExpired as error:
+                if reconnecting:
+                    diagnostic = reconnect_probe_stderr(error.stderr) or diagnostic
                 continue
             if result.returncode:
+                if reconnecting:
+                    diagnostic = reconnect_probe_stderr(result.stderr) or diagnostic
                 time.sleep(0.5)
                 continue
             lines = result.stdout.splitlines()
@@ -416,15 +462,23 @@ class WindowsTransport:
                 fail(
                     "The authenticated phone returned another kernel build identity or boot recipe"
                 )
+            observation = ReconnectObservation.UNKNOWN
             try:
-                if current_interface() != index:
+                if current_interface(authenticated=True) != index:
                     continue
             except subprocess.TimeoutExpired:
                 continue
+            require_boot_features(
+                (self, {**session, "status": "ready"}),
+                expected_features=expected_features,
+                expected_boot_purpose=expected_boot_purpose,
+            )
             if session["status"] != "ready":
                 session["status"] = "ready"
                 write_session(self.host, Path(session["directory"]), session)
             return
+        if reconnecting:
+            raise ReconnectTimeout(observation, diagnostic)
         port = " on the selected physical USB port" if usb_location is not None else ""
         message = (
             f"The exact USB RNDIS and authenticated SSH endpoint{port} "
@@ -433,6 +487,69 @@ class WindowsTransport:
         if events is None:
             fail(message)
         raise LoaderTimeout(f"FPLinux: {message}")
+
+    def _reconnect_usb_observation(
+        self, session: dict[str, Any], deadline: float
+    ) -> ReconnectObservation | None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        snapshot = self.host.ps("devices.ps1", timeout=min(20, remaining))
+        devices = exact_usb_devices(snapshot, session["vendor_id"], session["product_id"])
+        matching = [
+            device
+            for device in devices
+            if device.rsplit("\\", 1)[-1].lower() == session["usb_serial"].lower()
+        ]
+        if len(matching) > 1:
+            fail("Multiple USB devices match this saved connection")
+        return (
+            ReconnectObservation.NETWORK_NOT_READY if matching else ReconnectObservation.USB_ABSENT
+        )
+
+    def reacquire_card_session(self, session: dict[str, Any]) -> dict[str, Any]:
+        """Wait for the enrolled USB network and its existing pinned SSH endpoint."""
+        deadline = time.monotonic() + self.wait_seconds
+        observation = ReconnectObservation.UNKNOWN
+        diagnostic = ""
+        for path in ("directory", "private_key", "known_hosts"):
+            self.host.require_private(Path(session[path]))
+        while time.monotonic() < deadline:
+            try:
+                remaining = deadline - time.monotonic()
+                snapshot = self.host.network_snapshot(session, timeout=min(20, remaining))
+                index = bound_interface(snapshot, session)
+                if index is None:
+                    usb_observation = self._reconnect_usb_observation(session, deadline)
+                    if usb_observation is not None:
+                        observation = usb_observation
+                    time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+                    continue
+                observation = ReconnectObservation.SSH_NOT_AUTHENTICATED
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                connect_timeout = max(1, min(5, int(remaining)))
+            except subprocess.TimeoutExpired:
+                continue
+            try:
+                result = subprocess.run(
+                    self._ssh_arguments(session, "true", connect_timeout=connect_timeout),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=min(connect_timeout + 1, remaining),
+                    check=False,
+                    creationflags=console_creation_flags(),
+                )
+            except subprocess.TimeoutExpired as error:
+                diagnostic = reconnect_probe_stderr(error.stderr) or diagnostic
+                continue
+            if result.returncode == 0:
+                return session
+            diagnostic = reconnect_probe_stderr(result.stderr) or diagnostic
+            time.sleep(min(0.5, max(0, deadline - time.monotonic())))
+        raise ReconnectTimeout(observation, diagnostic)
 
     def _validate_saved_session(
         self, value: object, directory: Path, *, target: str

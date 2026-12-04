@@ -22,8 +22,15 @@ from typing import TYPE_CHECKING, Any
 from fplinux_cli.runtime.ssh import session as ssh_session
 from fplinux_cli.runtime.ssh import transport as ssh_transport
 
-from .bundle import adapter_path, fail, host_preflight, load_adapter
-from .connection import SessionResumedError
+from .bundle import (
+    adapter_path,
+    boots_system_card,
+    fail,
+    host_preflight,
+    load_adapter,
+    service_bundle,
+)
+from .connection import SessionResumedError, require_boot_features
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -56,6 +63,36 @@ class RestartSource:
         return "running system card" if self.mode == "system-card" else "RAM session"
 
 
+class _ReaderReturnedError(Exception):
+    """A saved reader appeared before the cold RAM loader acquired BootROM."""
+
+    def __init__(self, session: dict[str, Any]) -> None:
+        super().__init__("The saved reader is available")
+        self.session = session
+
+
+def _boot_bundle(
+    admitted: ValidatedBundle, *, features: int, boot_purpose: int
+) -> ValidatedBundle:
+    """Select the artifact for the explicit handoff without changing the admitted manifest."""
+    if type(features) is not int or not 0 <= features <= 0xF:
+        fail("Boot features must be a four-bit mask")
+    if type(boot_purpose) is not int or boot_purpose not in (0, 1):
+        fail("Boot purpose must select the user or reader image")
+    if boots_system_card(admitted.runtime):
+        if features or boot_purpose:
+            fail("System-card bootstrap does not accept RAM features or reader purpose")
+        return admitted
+    if boot_purpose == 1:
+        if features:
+            fail("The service reader cannot enable user features")
+        return service_bundle(admitted)
+    service = admitted.runtime["service"]
+    if service is not None and admitted.runtime["image"] == service["image"]:
+        fail("The service image cannot be used for a user RAM boot")
+    return admitted
+
+
 def prepare_usb_access(bundle: Path) -> None:
     """Install the phone access rules without replacing existing local rules."""
     if USB_RULES_FILE.exists():
@@ -71,7 +108,8 @@ def prepare_usb_access(bundle: Path) -> None:
         [sudo, "install", "-m", "0644", str(rules), str(USB_RULES_FILE)],
         [sudo, udevadm, "control", "--reload-rules"],
     ):
-        result = subprocess.run(command, check=False)
+        # Keep helper output out of the shell data stream without hiding sudo prompts.
+        result = subprocess.run(command, check=False, stdout=2)
         if result.returncode:
             fail("Phone USB access setup was not completed; restart the launcher to try again")
 
@@ -79,15 +117,16 @@ def prepare_usb_access(bundle: Path) -> None:
 @contextmanager
 def _watch_previous_connection(
     previous: tuple[Any, dict[str, Any]] | None,
+    reader: tuple[Any, dict[str, Any]] | None = None,
 ) -> Iterator[tuple[Callable[[], None] | None, Callable[[], None]]]:
     """Observe the old USB device without delaying a native BootROM listener."""
     cancelled = threading.Event()
-    if previous is None:
+    if previous is None and reader is None:
         yield None, cancelled.set
         return
-    transport, session = previous
 
-    def observe() -> bool:
+    def observe(connection: tuple[Any, dict[str, Any]]) -> bool:
+        transport, session = connection
         while not cancelled.is_set():
             try:
                 if transport.usb_present(session, cancelled=cancelled.is_set):
@@ -97,12 +136,20 @@ def _watch_previous_connection(
             cancelled.wait(0.25)
         return False
 
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="fplinux-usb") as executor:
-        future = executor.submit(observe)
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="fplinux-usb") as executor:
+        future = executor.submit(observe, previous) if previous is not None else None
+        reader_future = executor.submit(observe, reader) if reader is not None else None
 
         def resume_if_present() -> None:
-            if future.done() and future.result():
-                raise SessionResumedError(session)
+            if (
+                reader is not None
+                and reader_future is not None
+                and reader_future.done()
+                and reader_future.result()
+            ):
+                raise _ReaderReturnedError(reader[1])
+            if previous is not None and future is not None and future.done() and future.result():
+                raise SessionResumedError(previous[1])
 
         try:
             yield resume_if_present, cancelled.set
@@ -121,15 +168,31 @@ def run_bundle(  # noqa: PLR0913 -- boot inputs and their resource destinations 
     loader_trace: bool = False,
     log: Path,
     restart_from: RestartSource | None = None,
+    features: int,
+    boot_purpose: int,
 ) -> tuple[Any, dict[str, Any]]:
     """Select a returning Linux session or a positively detected fresh BootROM."""
+    admitted = _boot_bundle(admitted, features=features, boot_purpose=boot_purpose)
+    if boot_purpose == 1 and (device_data is not None or prepared_data_sha256 is not None):
+        fail("The service reader cannot receive prepared device data")
     previous = (
         saved_bundle_connection(admitted, session_root=session_root)
         if restart_from is None
         else None
     )
-    resumed: tuple[Any, dict[str, Any]]
-    with _watch_previous_connection(previous) as (on_wait, stop_watching):
+    reader = None
+    if boot_purpose == 0 and restart_from is None and not boots_system_card(admitted.runtime):
+        reader_root = session_root.parent / "reader" / "session"
+        if reader_root.exists():
+            reader = saved_bundle_connection(service_bundle(admitted), session_root=reader_root)
+    resumed: tuple[Any, dict[str, Any]] | None = None
+    returned_reader: tuple[Any, dict[str, Any]] | None = None
+    watcher = (
+        _watch_previous_connection(previous, reader)
+        if reader is not None
+        else _watch_previous_connection(previous)
+    )
+    with watcher as (on_wait, stop_watching):
 
         def progress(stage: str) -> None:
             if stage in {"device-found", "ram-loader-start"}:
@@ -148,15 +211,36 @@ def run_bundle(  # noqa: PLR0913 -- boot inputs and their resource destinations 
                 log=log,
                 on_wait=on_wait,
                 restart_from=restart_from,
+                features=features,
+                boot_purpose=boot_purpose,
             )
+        except _ReaderReturnedError as found:
+            if reader is None:
+                raise
+            returned_reader = reader[0], found.session
         except SessionResumedError as found:
             if previous is None:
                 raise
             resumed = previous[0], found.session
         else:
             return connection
+    if returned_reader is not None:
+        reconnect_saved_connection(
+            service_bundle(admitted),
+            returned_reader,
+            prepared_data_sha256=None,
+            features=0,
+            boot_purpose=1,
+        )
+        fail("A phone session in another mode is running; safely shut it down first")
+    if resumed is None:
+        fail("The previous phone session could not be resumed")
     connection = reconnect_saved_connection(
-        admitted, resumed, prepared_data_sha256=prepared_data_sha256
+        admitted,
+        resumed,
+        prepared_data_sha256=prepared_data_sha256,
+        features=features,
+        boot_purpose=boot_purpose,
     )
     emit("session-resumed")
     return connection
@@ -245,6 +329,8 @@ def _run_new_bundle(  # noqa: PLR0913 -- the waiting observer preserves the admi
     log: Path,
     on_wait: Callable[[], None] | None = None,
     restart_from: RestartSource | None = None,
+    features: int,
+    boot_purpose: int,
 ) -> tuple[Any, dict[str, Any]]:
     """Load RAM and keep keys only when the authenticated handoff succeeds."""
     host_preflight()
@@ -277,6 +363,8 @@ def _run_new_bundle(  # noqa: PLR0913 -- the waiting observer preserves the admi
             session_root=session_root,
             loader_trace=loader_trace,
             on_wait=on_wait,
+            features=features,
+            boot_purpose=boot_purpose,
             **windows_options,
         )
     image = bundle / runtime["image"]
@@ -301,6 +389,8 @@ def _run_new_bundle(  # noqa: PLR0913 -- the waiting observer preserves the admi
             runtime_root=session_root,
             bundle_generation=admitted.generation,
             prepared_data_sha256=prepared_data_sha256,
+            features=features,
+            boot_purpose=boot_purpose,
         )
         if not USB_RULES_FILE.exists():
             emit("usb-access-setup")
@@ -320,6 +410,8 @@ def _run_new_bundle(  # noqa: PLR0913 -- the waiting observer preserves the admi
             events=emit,
             device_data=device_data,
             output=output,
+            features=features,
+            boot_purpose=boot_purpose,
             **platform_options,
         )
         if previous_boot_id is not None:
@@ -370,8 +462,11 @@ def reconnect_saved_connection(
     connection: tuple[Any, dict[str, Any]],
     *,
     prepared_data_sha256: str | None = None,
+    features: int,
+    boot_purpose: int,
 ) -> tuple[Any, dict[str, Any]]:
     """Authenticate the original keys, RAM identity and selected build after a replug."""
+    admitted = _boot_bundle(admitted, features=features, boot_purpose=boot_purpose)
     transport, session = connection
     if transport is ssh_transport:
         ssh_session.require_prepared_content(
@@ -386,17 +481,26 @@ def reconnect_saved_connection(
     session = transport.reacquire_bound_session(
         session, expected_device_identity=admitted.device_identity
     )
+    if not boots_system_card(admitted.runtime):
+        require_boot_features(
+            (transport, session),
+            expected_features=features,
+            expected_boot_purpose=boot_purpose,
+        )
     return transport, session
 
 
-def reconnect_live_bundle(
+def reconnect_live_bundle(  # noqa: PLR0913 -- saved identity and boot policy are distinct inputs.
     admitted: ValidatedBundle,
     *,
     session_root: Path,
     prepared_data_sha256: str | None = None,
     required: bool = False,
+    features: int,
+    boot_purpose: int,
 ) -> tuple[Any, dict[str, Any]] | None:
     """Wait for a requested saved session; otherwise probe its current USB presence."""
+    admitted = _boot_bundle(admitted, features=features, boot_purpose=boot_purpose)
     connection = saved_bundle_connection(admitted, session_root=session_root)
     if connection is None:
         if required:
@@ -406,7 +510,11 @@ def reconnect_live_bundle(
     if not required and not transport.usb_present(session):
         return None
     return reconnect_saved_connection(
-        admitted, connection, prepared_data_sha256=prepared_data_sha256
+        admitted,
+        connection,
+        prepared_data_sha256=prepared_data_sha256,
+        features=features,
+        boot_purpose=boot_purpose,
     )
 
 
@@ -423,6 +531,8 @@ def boot_connection(  # noqa: PLR0913 -- loaded content and owned session/log ro
     prepared_data_sha256: str | None,
     loader_trace: bool,
     restart_from: RestartSource | None = None,
+    features: int,
+    boot_purpose: int,
 ) -> tuple[Any, dict[str, Any]]:
     resumed = False
 
@@ -443,6 +553,8 @@ def boot_connection(  # noqa: PLR0913 -- loaded content and owned session/log ro
             loader_trace=loader_trace,
             log=log.path,
             restart_from=restart_from,
+            features=features,
+            boot_purpose=boot_purpose,
         )
     if not resumed:
         sync_clock(connection, log)

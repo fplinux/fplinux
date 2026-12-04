@@ -261,8 +261,9 @@ def test_audio_preparation_rejects_processing_the_runtime_cannot_represent(  # n
     struct.pack_into("<I", processing, 2136 + 4 * word, value)
     qin_audio_originals["vbc_eq"] = bytes(processing)
 
-    with pytest.raises(ValueError, match=error):
-        qin_parser.prepare_from_originals(qin_audio_originals, audio=qin_audio_context)
+    result = qin_parser.prepare_from_originals(qin_audio_originals, audio=qin_audio_context)
+    assert result.groups == {}
+    assert error in result.unavailable["audio-profile"]
 
 
 def test_audio_preparation_rejects_a_truncated_profile(
@@ -272,8 +273,9 @@ def test_audio_preparation_rejects_a_truncated_profile(
 ) -> None:
     """The selected output mode and complete coefficient extent define admission."""
     qin_audio_originals["vbc_eq"] = qin_audio_originals["vbc_eq"][:-1]
-    with pytest.raises(ValueError, match="truncated"):
-        qin_parser.prepare_from_originals(qin_audio_originals, audio=qin_audio_context)
+    result = qin_parser.prepare_from_originals(qin_audio_originals, audio=qin_audio_context)
+    assert result.groups == {}
+    assert "truncated" in result.unavailable["audio-profile"]
 
 
 def test_audio_preparation_rejects_a_record_for_another_output_mode(
@@ -286,8 +288,9 @@ def test_audio_preparation_rejects_a_record_for_another_output_mode(
     processing[2104:2113] = b"Headphone"
     qin_audio_originals["vbc_eq"] = bytes(processing)
 
-    with pytest.raises(ValueError, match="does not match its mode"):
-        qin_parser.prepare_from_originals(qin_audio_originals, audio=qin_audio_context)
+    result = qin_parser.prepare_from_originals(qin_audio_originals, audio=qin_audio_context)
+    assert result.groups == {}
+    assert "does not match its mode" in result.unavailable["audio-profile"]
 
 
 def test_audio_preparation_rejects_a_route_the_driver_does_not_own(
@@ -300,8 +303,9 @@ def test_audio_preparation_rejects_a_route_the_driver_does_not_own(
         b"MainMICADCL", b"AuxMICADCL"
     )
 
-    with pytest.raises(ValueError, match="microphone route"):
-        qin_parser.prepare_from_originals(qin_audio_originals, audio=qin_audio_context)
+    result = qin_parser.prepare_from_originals(qin_audio_originals, audio=qin_audio_context)
+    assert result.groups == {}
+    assert "microphone route" in result.unavailable["audio-profile"]
 
 
 @pytest.mark.parametrize("change", ["missing", "unknown", "mixed"])

@@ -22,7 +22,17 @@ from tests import ROOT
 from tests.bundle_support import file_record
 from tests.fixtures import portable_archive as archive_fixtures
 from tests.fixtures.executables import install_python_script
-from tests.fixtures.portable_archive import capsule_files
+from tests.fixtures.portable_archive import (
+    capsule_files,
+    selected_fixture_backup,
+)
+from tests.host_process.runtime.test_autonomous_archive import (
+    AutonomousArchive,
+    _acquire_phone_data,
+)
+from tests.host_process.runtime.test_autonomous_archive import (
+    autonomous_archive as autonomous_archive,  # noqa: PLC0414 -- pytest fixture export.
+)
 from tests.process import run_process
 
 if TYPE_CHECKING:
@@ -116,12 +126,15 @@ def _refresh_archive_closure(root: Path) -> None:
 
 
 @pytest.fixture
-def autonomous_runner_archive(portable_archive: PortableArchive) -> AutonomousRunnerArchive:
+def autonomous_runner_archive(autonomous_archive: AutonomousArchive) -> AutonomousRunnerArchive:
     """Prepare phone data, then replace only external discovery and tool boundaries."""
-    archive = portable_archive
-    prepared = archive.run_entrypoint("fplinux.py", "prepare", "--from-dump", str(archive.dump))
-    assert prepared.returncode == 0, prepared.stderr
+    _acquire_phone_data(autonomous_archive)
+    archive = autonomous_archive.prepared
     root = archive.root
+    shutil.copyfile(
+        ROOT / "scripts/fplinux_cli/runtime/boot.py",
+        root / "scripts/fplinux_cli/runtime/boot.py",
+    )
     boundary = root / "boundary"
     boundary.mkdir()
     (boundary / "bootrom").touch()
@@ -196,7 +209,7 @@ def test_prepared_phone_data_reaches_bridge_with_owned_log_and_archive_session(
     ):
         assert output in log
         assert output not in result.stdout + result.stderr
-    assert "controlled interactive shell output" in result.stdout
+    assert result.stdout == "controlled interactive shell output\n"
     assert "controlled interactive shell output" not in log
 
 
@@ -205,7 +218,7 @@ def test_first_run_rejects_a_corrupted_ram_image_before_privileged_usb_setup(
 ) -> None:
     """A new archive's backup boot must admit its image before installing host rules."""
     archive = autonomous_runner_archive
-    backup = archive.prepared.phone_store() / "nand.bin"
+    backup = selected_fixture_backup(archive.prepared.phone_store())
     backup_stat = backup.stat()
     shutil.rmtree(archive.phone)
     image = archive.root / "image/ramboot.bin"
@@ -216,14 +229,15 @@ def test_first_run_rejects_a_corrupted_ram_image_before_privileged_usb_setup(
     result = archive.run()
 
     assert result.returncode == 1
-    assert "runtime closure differs from its immutable build manifest" in result.stderr
+    assert "Could not prepare or verify the selected runtime" in result.stderr
     assert not (archive.root / "boundary/usb-access.rules").exists()
     assert not (archive.root / "boundary/rules-reloaded").exists()
     assert not (archive.root / "boundary/ram-loads.txt").exists()
     assert backup.stat() == backup_stat
     log = max(archive.logs.rglob("*.log")).read_text()
+    assert "runtime closure differs from its immutable build manifest" in log
     assert "usb-access-setup" not in log
-    assert "Setting up USB access" not in result.stdout + log
+    assert "Setting up USB access" not in result.stderr + log
 
 
 @pytest.fixture
@@ -248,14 +262,15 @@ def test_live_archive_session_reopens_shell_without_another_ram_load(
     result = archive.run()
 
     assert result.returncode == 0, result.stderr
-    assert "Connecting to the running phone..." in result.stdout
-    assert "Starting FPLinux with your saved phone data..." not in result.stdout
+    assert "Connecting to the running phone..." in result.stderr
+    assert "Starting FPLinux..." not in result.stderr
+    assert result.stdout == "controlled interactive shell output\n"
     assert archive.shells() == [saved_session, saved_session]
     assert (archive.root / "boundary/ram-loads.txt").read_text() == "RAM load\n"
     assert (archive.root / "boundary/loaded-image.bin").read_bytes() == loaded_image
 
 
-def test_explicit_repreparation_refuses_the_previous_live_phone_without_another_load(
+def test_removed_dump_import_leaves_the_live_phone_and_prepared_data_unchanged(
     live_runner_archive: AutonomousRunnerArchive, tmp_path: Path
 ) -> None:
     """Prepared bytes change through the public preparation action while old RAM stays live."""
@@ -265,16 +280,15 @@ def test_explicit_repreparation_refuses_the_previous_live_phone_without_another_
     with backup.open("wb") as stream:
         stream.truncate(138412032)
         stream.write(b"other")
-
     prepared = archive.run_direct("prepare", "--replace", "--from-dump", str(backup))
-    assert prepared.returncode == 0, prepared.stderr
-    assert (archive.phone / "groups/bluetooth/radio.bin").read_bytes() == b"other"
+    assert prepared.returncode == 2, prepared.stderr
+    assert "unrecognized arguments: --from-dump" in prepared.stderr
+    assert (archive.phone / "groups/bluetooth/radio.bin").read_bytes() == b"radio"
 
     stopped = archive.run()
 
-    assert stopped.returncode == 1
-    assert "different prepared phone data" in stopped.stderr
-    assert archive.shells() == [saved_session]
+    assert stopped.returncode == 0, stopped.stderr
+    assert archive.shells() == [saved_session, saved_session]
     assert (archive.root / "boundary/ram-loads.txt").read_text() == "RAM load\n"
 
 
@@ -350,7 +364,7 @@ def test_reconnect_identity_or_endpoint_failure_stops_without_fallback_boot(
 
     assert result.returncode == 1
     assert error in result.stderr
-    assert "Starting FPLinux with your saved phone data..." not in result.stdout
-    assert "Connect the powered-off phone" not in result.stdout
+    assert "Starting FPLinux..." not in result.stderr
+    assert "Connect the powered-off phone" not in result.stderr
     assert archive.shells() == [saved_session]
     assert (archive.root / "boundary/ram-loads.txt").read_text() == "RAM load\n"

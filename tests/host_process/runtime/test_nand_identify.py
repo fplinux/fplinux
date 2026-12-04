@@ -138,6 +138,8 @@ def _local_identification(
             "target": "phone",
             "profile": None,
             "build_type": "release",
+            "release_id": "123456789abc",
+            "identity": {"target": {"display_name": "Test phone"}},
             "device_data": None,
             "nand": {"raw_device": str(raw)},
         },

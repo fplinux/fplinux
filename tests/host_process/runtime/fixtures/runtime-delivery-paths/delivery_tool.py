@@ -10,6 +10,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,29 @@ def _ssh_session() -> dict[str, Any]:
         raise SystemExit(message)
     session: dict[str, Any] = json.loads(key.with_name("session.json").read_text())
     return session
+
+
+def _boot_features(boundary: Path, session: dict[str, Any]) -> tuple[int, int]:
+    image = (boundary / "loaded-image.bin").read_bytes()
+    identity = bytes.fromhex(session["session_id"])
+    position = image.find(identity)
+    start = position - 16
+    record = image[start : start + 512] if start >= 0 else b""
+    if (
+        position < 16
+        or image.find(identity, position + 1) != -1
+        or len(record) != 512
+        or record[:8] != b"FPLSESS\0"
+        or int.from_bytes(record[12:16], "little") != 512
+        or int.from_bytes(record[508:512], "little") != zlib.crc32(record[:508])
+    ):
+        message = "controlled boot session record is invalid"
+        raise SystemExit(message)
+    flags = int.from_bytes(record[8:12], "little")
+    if flags & ~0x1F or (flags & 0x10 and flags & 0x0F):
+        message = "controlled boot session features are invalid"
+        raise SystemExit(message)
+    return flags & 0x0F, int(bool(flags & 0x10))
 
 
 def _preparation_status(command: str, boundary: Path) -> None:
@@ -57,8 +81,16 @@ def _ssh(boundary: Path) -> None:
     if command == "fplinux-session-id":
         print(session["session_id"])
     elif command.startswith("uname -r && "):
-        print("6.18.42-fplinux-1212121212121212")
-        print("12" * 32)
+        _, purpose = _boot_features(boundary, session)
+        print("6.18.42-fplinux-" + ("34" if purpose else "12") * 8)
+        print(("56" if purpose else "12") * 32)
+    elif command == (
+        "set -e\n"
+        "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,features\n"
+        "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,boot-purpose"
+    ):
+        for value in _boot_features(boundary, session):
+            print(" ".join(f"{byte:02x}" for byte in value.to_bytes(4, "big")))
     elif command.startswith("fplinux-clock "):
         with (boundary / "clock-commands").open("a", encoding="ascii") as stream:
             stream.write(command + "\n")
@@ -120,14 +152,41 @@ def main() -> None:
         if not image.is_relative_to(data):
             message = "controlled RAM loader received an image outside its private phone store"
             raise SystemExit(message)
+        shutil.copyfile(image, boundary / "loaded-image.bin")
+        images = boundary / "images"
+        images.mkdir(exist_ok=True)
+        shutil.copyfile(image, images / f"{len(list(images.iterdir())) + 1}.bin")
         with (boundary / "ram-loader-options.jsonl").open("a", encoding="ascii") as stream:
             stream.write(json.dumps(sys.argv[1:3]) + "\n")
         print("controlled RAM loader output", flush=True)
     elif tool == "libc_server.exe":
+        loaded_image = (boundary / "loaded-image.bin").read_bytes()
+        record = loaded_image[1024:1536]
+        if (
+            len(record) != 512
+            or record[:8] != b"FPLSESS\0"
+            or int.from_bytes(record[12:16], "little") != 512
+            or int.from_bytes(record[508:512], "little") != zlib.crc32(record[:508])
+        ):
+            message = "controlled bridge received an invalid session record"
+            raise SystemExit(message)
+        flags = int.from_bytes(record[8:12], "little")
+        if flags & ~0x1F or (flags & 0x10 and flags & 0x0F):
+            message = "controlled bridge received invalid boot flags"
+            raise SystemExit(message)
+        reader = bool(flags & 0x10)
+        capsule = Path.cwd() / "device-data.cpio"
+        if capsule.is_file() == reader:
+            message = "controlled bridge received the wrong capsule for the boot purpose"
+            raise SystemExit(message)
+        boots = boundary / "bridge-boots.jsonl"
+        number = len(boots.read_text().splitlines()) + 1 if boots.exists() else 1
         capsules = boundary / "capsules"
         capsules.mkdir(exist_ok=True)
-        number = len(list(capsules.iterdir())) + 1
-        shutil.copyfile(Path.cwd() / "device-data.cpio", capsules / f"{number}.cpio")
+        if not reader:
+            shutil.copyfile(capsule, capsules / f"{number}.cpio")
+        with boots.open("a", encoding="ascii") as stream:
+            stream.write(json.dumps({"purpose": int(reader), "capsule": not reader}) + "\n")
         (boundary / "bootrom").unlink()
         (boundary / "linux-usb").mkdir()
         print("controlled bridge output", flush=True)

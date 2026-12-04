@@ -16,7 +16,12 @@ _RAW_PAGE = 2112
 
 
 def radio_nand(
-    *, calibration_mismatch: bool = False, protected_mismatch: bool = False
+    *,
+    calibration_mismatch: bool = False,
+    protected_mismatch: bool = False,
+    bad_audio: bool = False,
+    bad_fm: bool = False,
+    bad_cm4: bool = False,
 ) -> PhysicalNand:
     """Keep current identity before old physical copies, with agreeing logical indices.
 
@@ -44,11 +49,15 @@ def radio_nand(
         image[position + 2048 : position + 2080] = spare
 
     audio, protected_audio = headphone_only_headfree_records()
+    if bad_audio:
+        protected_audio[425] = b"\x00"
     fixed = {401: b"A" * 8, 402: b"B" * 176, 404: b"C" * 252, 419: bytes(range(128))}
     protected = fixed | protected_audio
     if protected_mismatch:
         protected[404] = b"D" + b"C" * 251
-    put_main(0, cm4_firmware(initial_retention=False))
+    if bad_fm:
+        protected[419] = b"!" * 128
+    put_main(0, b"\0" * 4096 if bad_cm4 else cm4_firmware(initial_retention=False))
     put_main(1, nv1(tuple(sorted((fixed | audio).items()))))
     put_main(2, nv1(tuple(sorted(protected.items()))))
     table = vbm_table(

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import signal
@@ -139,13 +138,13 @@ def _launch_to_invitation(  # noqa: PLR0913 -- host, model, action and attempt i
     target: str,
     *,
     attempt: int,
+    invitation: str,
     action: tuple[str, ...] = ("run",),
 ) -> None:
-    events = scope / f"smoke-events-{attempt}.jsonl"
     output = scope / f"smoke-output-{attempt}.txt"
     target_at = 2 if action[0] == "card" else 1
     operation = [*action[:target_at], target, *action[target_at:]]
-    command = [*_native_launcher(host), *operation, "--events", str(events)]
+    command = [*_native_launcher(host), *operation]
     environment = _smoke_environment(root)
     environment.update(TMP=str(scope / "temp"), TEMP=str(scope / "temp"))
     creation_flags = 0
@@ -166,23 +165,24 @@ def _launch_to_invitation(  # noqa: PLR0913 -- host, model, action and attempt i
         try:
             deadline = time.monotonic() + 120
             while time.monotonic() < deadline:
-                lines = events.read_text(encoding="utf-8").splitlines() if events.is_file() else []
-                records = [json.loads(line) for line in lines if line.endswith("}")]
-                names = {record["event"] for record in records}
-                if "device-found" in names:
+                observed = output.read_text(encoding="utf-8", errors="replace")
+                if "Phone detected..." in observed:
                     fail("native archive smoke found a phone; disconnect it before this check")
-                if any(record["target"] != target for record in records):
-                    fail(f"native launcher reported another target instead of {target}")
-                if "waiting-for-device" in names:
-                    break
                 if process.poll() is not None:
                     failure = "native launcher exited before its invitation"
+                    break
+                if any(
+                    line.endswith("\n") and line.rstrip("\r\n") == invitation
+                    for line in observed.splitlines(keepends=True)
+                ):
                     break
                 time.sleep(0.1)
             else:
                 failure = "native launcher did not reach its no-phone invitation"
         finally:
             _stop_launcher(process, host)
+    if "Phone detected..." in output.read_text(encoding="utf-8", errors="replace"):
+        fail("native archive smoke found a phone; disconnect it before this check")
     if failure is not None:
         diagnostic = output.read_text(errors="replace").strip()
         if diagnostic:
@@ -194,6 +194,7 @@ def _launch_to_invitation(  # noqa: PLR0913 -- host, model, action and attempt i
 
 def _smoke_target(root: Path, host: str, catalog: ReleaseCatalog, target: str) -> None:
     runtime = read_target_manifest(root, catalog, target)
+    invitation = runtime["adapter"]["boot_instructions"]
     scope = target_runtime_root(data_root(root, environment={}), root, target)
     storage_paths = [scope, scope / "logs", scope / "session", scope / "temp"]
     if runtime["device_data"] is not None:
@@ -202,7 +203,7 @@ def _smoke_target(root: Path, host: str, catalog: ReleaseCatalog, target: str) -
         path.mkdir(parents=True, exist_ok=True)
     storage_probe = Path(__file__).with_name("smoke") / "storage.py"
     for attempt in (1, 2):
-        _launch_to_invitation(root, host, scope, target, attempt=attempt)
+        _launch_to_invitation(root, host, scope, target, attempt=attempt, invitation=invitation)
         result = subprocess.run(
             [
                 *_native_python(root, host),
@@ -220,9 +221,18 @@ def _smoke_target(root: Path, host: str, catalog: ReleaseCatalog, target: str) -
         if result.returncode:
             fail(f"native storage creation/reopening failed: {root.name}: {target}")
     if "card/layout.json" in catalog.targets[target].files:
-        _launch_to_invitation(root, host, scope, target, attempt=3, action=("card", "inspect"))
         _launch_to_invitation(
-            root, host, scope, target, attempt=4, action=("run", "--profile", "microsd-uboot")
+            root, host, scope, target, attempt=3, invitation=invitation, action=("card", "inspect")
+        )
+        card_runtime = read_target_manifest(root, catalog, target, microsd=True)
+        _launch_to_invitation(
+            root,
+            host,
+            scope,
+            target,
+            attempt=4,
+            invitation=card_runtime["adapter"]["boot_instructions"],
+            action=("run", "--profile", "microsd-uboot"),
         )
 
 

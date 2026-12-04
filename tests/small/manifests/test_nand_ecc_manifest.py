@@ -10,13 +10,11 @@ from fplinux_cli import common
 from fplinux_cli.manifests import targets
 
 
-def test_declared_bch12_format_preserves_the_chip_expectation() -> None:
-    """A selected correction format retains the identity used for backup admission."""
+def test_declared_bch12_format_does_not_pin_the_spi_chip() -> None:
+    """The reader chooses SPI geometry independently of the correction policy."""
     raw = common.load_toml(common.ROOT / "targets/nokia-ta1618/target.toml")
     expected = {
         "raw_device": "/dev/ums9117-nand-raw",
-        "id": 0x81C8,
-        "raw_page_bytes": 2176,
         "ecc_format": "ums9117-bch12",
     }
     raw["nand"] = {key: value for key, value in expected.items() if key != "raw_device"}
@@ -42,22 +40,22 @@ def test_nand_parser_can_make_its_data_optional_for_ram_boot(*, fitted: bool) ->
     ("fields", "message"),
     [
         (
-            {"ecc_format": "ums9117-bch12"},
-            "requires both id and raw_page_bytes for a declared chip",
+            {"id": 0x81C8, "raw_page_bytes": 2176, "ecc_format": "ums9117-bch12"},
+            "SPI geometry is selected by the reader",
         ),
         (
-            {"id": 0x81C8, "raw_page_bytes": 2112, "ecc_format": "ums9117-bch12"},
-            "1088- or 2176-byte UMS9117 pages",
+            {"raw_page_bytes": 2112, "ecc_format": "ums9117-bch12"},
+            "SPI geometry is selected by the reader",
         ),
         (
-            {"id": 0x81C8, "raw_page_bytes": 2176, "ecc_format": "unknown"},
+            {"ecc_format": "unknown"},
             "ECC requires ums9117-bch12 with 1088- or 2176-byte UMS9117 pages",
         ),
     ],
-    ids=["missing-chip", "other-geometry", "unknown-format"],
+    ids=["pinned-chip", "pinned-geometry", "unknown-format"],
 )
 def test_unsupported_nand_correction_is_rejected(fields: dict[str, object], message: str) -> None:
-    """Unknown formats and incomplete geometry cannot select a correction path."""
+    """Unknown correction formats and fixed SPI geometry are rejected."""
     raw = common.load_toml(common.ROOT / "targets/nokia-ta1618/target.toml")
     raw["nand"] = fields
     with (

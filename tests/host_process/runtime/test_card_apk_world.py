@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
+import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -18,6 +20,7 @@ if TYPE_CHECKING:
     from subprocess import CompletedProcess
 
 RESTORE = Path(__file__).resolve().parents[3] / "scripts/fplinux_cli/runtime/card-apk-world.sh"
+VERIFY_INSTALLED = Path(__file__).with_name("fixtures") / "card-install/verify-installed.sh"
 pytestmark = pytest.mark.skipif(
     not all(shutil.which(command) for command in ("apk", "openssl")),
     reason="native apk and openssl are required for the staged APK transaction",
@@ -192,6 +195,58 @@ def test_factory_install_adds_only_explicit_defaults_to_world(
         assert not (share / "fixture-alias").exists()
     else:
         assert _installed(candidate).read_bytes() == original_database
+
+
+@pytest.mark.skipif(shutil.which("busybox") is None, reason="the card installer needs BusyBox")
+def test_installer_accepts_metadata_changed_by_successful_apk_transaction(
+    card_packages: CardPackages, tmp_path: Path
+) -> None:
+    mounted = tmp_path / "mounted"
+    slot = mounted / "system/a"
+    slot.mkdir(parents=True)
+    (slot / "root").symlink_to(card_packages.staged, target_is_directory=True)
+    staging = tmp_path / "verify-staging"
+    staging.mkdir()
+    work = tmp_path / "verify-work"
+    work.mkdir()
+    with tarfile.open(staging / "personal.tar", "w", format=tarfile.USTAR_FORMAT):
+        pass
+    files = {
+        "./etc/apk/world": _world(card_packages.staged).read_bytes(),
+        "./lib/apk/db/installed": _installed(card_packages.staged).read_bytes(),
+    }
+    (staging / "installed.sha256").write_text(
+        "".join(
+            f"{hashlib.sha256(data).hexdigest()}  system/a/root/{name}\n"
+            for name, data in files.items()
+        ),
+        encoding="ascii",
+    )
+
+    def verify(phase: str) -> CompletedProcess[str]:
+        return _run(
+            "sh",
+            VERIFY_INSTALLED,
+            RESTORE.with_name("card-install-verify.sh"),
+            mounted,
+            staging,
+            work,
+            phase,
+            check=False,
+        )
+
+    verified = verify("full")
+    assert verified.returncode == 0, verified.stdout + verified.stderr
+    defaults = tmp_path / "defaults"
+    defaults.write_text("fixture-app\n", encoding="ascii")
+    result = card_packages.select("install", source=defaults)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _world(card_packages.staged).read_bytes() != files["./etc/apk/world"]
+    assert _installed(card_packages.staged).read_bytes() != files["./lib/apk/db/installed"]
+    verified = verify("full")
+    assert verified.returncode != 0, verified.stdout + verified.stderr
+    verified = verify("after-apk")
+    assert verified.returncode == 0, verified.stdout + verified.stderr
 
 
 @pytest.mark.parametrize(
@@ -385,9 +440,9 @@ def test_package_selection_rejects_unavailable_packages_without_installing(
 
 
 @pytest.mark.skipif(shutil.which("busybox") is None, reason="the update script needs BusyBox")
-@pytest.mark.parametrize("board_intact", [True, False], ids=["intact-board", "modified-board"])
+@pytest.mark.parametrize("damage", ["none", "before-apk", "after-apk", "after-apk-firmware"])
 def test_publish_verifies_the_board_before_restoring_the_selected_apk(
-    card_packages: CardPackages, tmp_path: Path, *, board_intact: bool
+    card_packages: CardPackages, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, damage: str
 ) -> None:
     target = "nokia-ta1618"
     old_build = "111111111111"
@@ -395,8 +450,12 @@ def test_publish_verifies_the_board_before_restoring_the_selected_apk(
     active = card_packages.active
     staged = card_packages.staged
     for pair, build in ((active, old_build), (staged.parent, new_build)):
-        (pair / "root/etc/os-release").write_text(f"BUILD_ID={build}\n", encoding="ascii")
+        (pair / "root/etc/os-release").write_text(
+            f"BUILD_ID={build}\nVERSION_ID=1.0\n", encoding="ascii"
+        )
         (pair / "FPLINUX.ITB").write_bytes(f"FIT for {build}\n".encode())
+    manifest = b"phone data manifest\n"
+    (staged.parent / "personal.manifest").write_bytes(manifest)
     device = tmp_path / "disk.img"
     with device.open("wb") as disk:
         disk.truncate(32 * 1024 * 1024)
@@ -414,15 +473,32 @@ def test_publish_verifies_the_board_before_restoring_the_selected_apk(
     original_database = _installed(active / "root").read_bytes()
     board_file = staged / "etc/board.conf"
     board_file.write_bytes(b"brightness=8\n")
+    firmware = staged / "lib/firmware/device.bin"
+    firmware.parent.mkdir(parents=True, exist_ok=True)
+    firmware.write_bytes(b"personal firmware\n")
+    firmware.chmod(0o600)
     staged_world = _world(staged).read_bytes()
     staged_database = _installed(staged).read_bytes()
     board_records = "".join(
         f"{hashlib.sha256(path.read_bytes()).hexdigest()}  ./{path.relative_to(staged)}\n"
-        for path in (_world(staged), _installed(staged), board_file)
+        for path in (_world(staged), _installed(staged), board_file, firmware)
     ).encode("ascii")
     (staged.parent.parent / "board.sha256").write_bytes(board_records)
-    if not board_intact:
+    if damage == "before-apk":
         board_file.write_bytes(b"brightness=4\n")
+    elif damage in {"after-apk", "after-apk-firmware"}:
+        apk = shutil.which("apk")
+        assert apk is not None
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        (tools / "apk").symlink_to(
+            Path(__file__).with_name("fixtures") / "card-update/apk-tamper.sh"
+        )
+        monkeypatch.setenv("FPLINUX_TEST_APK", apk)
+        monkeypatch.setenv(
+            "FPLINUX_TEST_BOARD", str(firmware if damage == "after-apk-firmware" else board_file)
+        )
+        monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
 
     published = _run(
         "sh",
@@ -434,6 +510,8 @@ def test_publish_verifies_the_board_before_restoring_the_selected_apk(
         new_build,
         hashlib.sha256(b"FIT for 222222222222\n").hexdigest(),
         hashlib.sha256(board_records).hexdigest(),
+        hashlib.sha256(manifest).hexdigest(),
+        "1.0",
         check=False,
     )
 
@@ -443,17 +521,24 @@ def test_publish_verifies_the_board_before_restoring_the_selected_apk(
     with device.open("rb") as disk:
         disk.seek(2 * 1024 * 1024)
         new_record = disk.read(512)
-    if not board_intact:
+    if damage != "none":
         assert published.returncode == 1
         assert "prepared board files failed verification" in published.stderr
         assert new_record == bytes(512)
         assert not selected.exists()
-        assert _world(staged).read_bytes() == staged_world
-        assert _installed(staged).read_bytes() == staged_database
+        if damage == "before-apk":
+            assert _world(staged).read_bytes() == staged_world
+            assert _installed(staged).read_bytes() == staged_database
+        else:
+            assert _world(staged).read_bytes() != staged_world
+            assert _installed(staged).read_bytes() != staged_database
+            damaged_file = firmware if damage == "after-apk-firmware" else board_file
+            assert damaged_file.read_text() == "changed after APK\n"
         return
     assert published.returncode == 0, published.stderr
     assert new_record.startswith(b"FPLBOOT1 0000000002 ")
     assert (selected / "root/etc/board.conf").read_bytes() == b"brightness=8\n"
     assert (selected / "base-world").read_bytes() == staged_world
     assert b"fixture-app\n" in _world(selected / "root").read_bytes()
+    assert _installed(selected / "root").read_bytes() != staged_database
     assert (selected / "root/usr/share/fixture/fixture-app").read_text() == "2.0-r0"

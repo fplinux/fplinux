@@ -65,12 +65,23 @@ def _current_rootfs_recipes(cache: Path) -> frozenset[str] | None:
         recipes: set[str] = set()
         for target, target_config, platform in _current_targets():
             brightness_recipe = display_brightness_recipe(target, target_config)
-            device_data_groups = target_config["device_data"]["groups"]
-            device_data = firmware_inputs.capture_external_device_data(
-                target,
-                device_data_groups,
-            )
             root_kind = target_config["linux"]["root"]["kind"]
+            device_data = {}
+            if firmware_inputs.rootfs_receives_firmware(root_kind=root_kind):
+                from fplinux_cli.workspace.build_inputs import (  # noqa: PLC0415
+                    capture_current_external_device_data,
+                )
+
+                selected = capture_current_external_device_data(
+                    target,
+                    target_config,
+                    build_type=target_config.get("build_type", "release"),
+                    cache=cache,
+                    release_context=release,
+                )
+                if selected is None:
+                    return None
+                device_data = selected
             card_profile = target_config["profile"] if root_kind == "external" else None
             firmware = (
                 firmware_inputs.rootfs_firmware_inputs(device_data)

@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+node=/proc/device-tree/fplinux-session
+purpose=$(od -An -v -t x1 "$node/fplinux,boot-purpose" 2>/dev/null | tr -d ' \n')
+[ "$purpose" = 00000000 ] || exit 1
+value=$(od -An -v -t x1 "$node/fplinux,features" 2>/dev/null | tr -d ' \n')
+case "$value" in
+0000000[0-9a-f]) ;;
+*) exit 1 ;;
+esac
+features=$((0x$value))
+[ "$#" -gt 0 ] || exit 1
+for feature; do
+	case "$feature" in
+	audio) bit=1 ;;
+	bluetooth) bit=2 ;;
+	fm) bit=4 ;;
+	wifi) bit=8 ;;
+	*) exit 1 ;;
+	esac
+	[ $((features & bit)) -ne 0 ] || exit 1
+done

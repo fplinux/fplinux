@@ -40,14 +40,12 @@ def _emmc_acquisition(
         "scripts/fplinux_cli/runtime/emmc_files.py",
         "scripts/fplinux_cli/runtime/emmc-files/collect.sh",
         "scripts/fplinux_cli/device_data/emmc.py",
-        "scripts/fplinux_cli/device_data/emmc-files/read_files.py",
     )
     record = {
         "reader": emmc,
         "host": {relative: sha256_file(source_root / relative) for relative in host_sources},
         "kernel": {relative: sha256_file(source) for relative, source in kernel_paths.items()},
         "device_tree": tree,
-        "python_reader": _emmc_python_inputs(source_catalog_root),
     }
     return sha256_bytes(canonical_json_bytes(record))
 
@@ -75,7 +73,7 @@ def acquisition_recipe(
     if nand is None:
         fail("NAND acquisition requires a declared reader")
     host_sources = (
-        "scripts/fplinux_cli/runtime/nand_backup.py",
+        "scripts/fplinux_cli/runtime/nand_stream.py",
         "scripts/fplinux_cli/device_data/nand_geometry.py",
     )
     catalog_root = source_root if source_catalog_root is None else source_catalog_root
@@ -96,23 +94,6 @@ def acquisition_recipe(
         "device_tree": tree,
     }
     return sha256_bytes(canonical_json_bytes(record))
-
-
-def _emmc_python_inputs(root: Path) -> dict[str, Any]:
-    """Bind saved-image extraction to its pinned originals and pure-package projection."""
-    from fplinux_cli.build.host_tools.phone_data import preparation_sources  # noqa: PLC0415
-
-    return {
-        "sources": {
-            source.id: {
-                "version": source.version,
-                "algorithm": source.algorithm,
-                "checksum": source.checksum,
-            }
-            for source in preparation_sources(root)
-        },
-        "projection": sha256_file(root / "scripts/fplinux_cli/build/host_tools/phone_data.py"),
-    }
 
 
 def preparation_recipe(
@@ -147,6 +128,4 @@ def preparation_recipe(
         "required_groups": config.get("device_data", {}).get("required_groups", list(groups)),
         "sources": sources,
     }
-    if config.get("emmc") is not None:
-        record["python_reader"] = _emmc_python_inputs(source_root)
     return sha256_bytes(canonical_json_bytes(record))

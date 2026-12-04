@@ -6,7 +6,7 @@ pkgdesc="Bluetooth profiles and object-push transfers for FPLinux"
 url="https://www.bluez.org/"
 arch="armv7"
 license="GPL-2.0-or-later AND BSD-2-Clause AND MIT"
-depends="dbus dbus-daemon-launch-helper fplinux-bluez-glib"
+depends="dbus dbus-daemon-launch-helper fplinux-base fplinux-bluez-glib"
 provides="bluez=$pkgver-r$pkgrel bluez-obexd=$pkgver-r$pkgrel bluez-openrc=$pkgver-r$pkgrel obexd"
 replaces="bluez bluez-obexd bluez-openrc"
 makedepends_build="autoconf automake clang23 libtool lld23 pkgconf llvm23"
@@ -16,6 +16,7 @@ options="!check"
 source="
 	@source:aport_bluez_5_88_tar_xz@
 	bluetooth.initd
+	org.bluez.service
 	org.bluez.obex.service
 	modules-load.conf
 	005-hostname-Use-phone-class-for-handhelds.patch
@@ -112,7 +113,7 @@ package() {
 		"$pkgdir/usr/share/dbus-1/system.d/bluetooth.conf"
 	install -Dm644 "$builddir/obexd/src/obex.conf" \
 		"$pkgdir/usr/share/dbus-1/system.d/obex.conf"
-	install -Dm644 "$builddir/src/org.bluez.service" \
+	install -Dm644 "$srcdir/org.bluez.service" \
 		"$pkgdir/usr/share/dbus-1/system-services/org.bluez.service"
 	install -Dm644 "$srcdir/org.bluez.obex.service" \
 		"$pkgdir/usr/share/dbus-1/system-services/org.bluez.obex.service"
@@ -135,8 +136,9 @@ dev() {
 	depends="$pkgname-libs=$pkgver-r$pkgrel"
 }
 sha512sums="
-1f1d21332571c35d1f0bdec1d0443718564b2f27fdac644ee4ac0ec1533ccb95b9e353c1603cb13d84bb6bcea5b7af4747e7675e1963fa8bd873fa67a7d9dfc9  bluetooth.initd
-ee2658ce53f8d7133a4ba3ca9323fd5a6ab49b81d35935199fb1106cf5786e09cb2550520b8af09e6dcfb6f1b0ef1621b9003a9aeec84a1487883e62e10adfa3  org.bluez.obex.service
+295f73728d35ef8e1b736fd6b089996181a36f098da1f977618ceb5acce877d21979b6edd4bbbc694dbbc7918c429c609b776dabca2d8a10edaf6a462844f841  bluetooth.initd
+c5c52d0a3f3ec3426e4f3d80c52b6a466243785e4d564481105db8d08c9eba56bd392a88ee41323b2e46aa5d04790e751b9eb7c3a0a7d4beb36e4de6e6cbed31  org.bluez.service
+0d300a92fd82edd6faa599140aa9b979670c16174ea261179a6729ee12c8e0a57d1770cffe816e5fb5c8750d62d92f7c24b3ea95e56541ec45f61fbc070960b2  org.bluez.obex.service
 c9465dfb69d7cb50b992b13d92bd6d9595f770a0a4afe2199bb00a4f01aaa56c43b113ef8785fb6684279196e893f4aefa91df7367f5bed814c73a71b4e973a7  modules-load.conf
 6ff76666bdea7cd4993834a39237f05a2d7def9af6035510e443af7aac67ffed8f5113af39694f830fb36c119d2a5eef2326e23e54c3a2057001c2362617865a  005-hostname-Use-phone-class-for-handhelds.patch
 4a0e61985a381a0902417ea88c0d867c9d714a098e802f728dbc4931af2e53ea3d6384a81c7b9df6d71cb5d968b011bf791a47a5c5e199fd68ff651101c01aa8  fix-endianness.patch

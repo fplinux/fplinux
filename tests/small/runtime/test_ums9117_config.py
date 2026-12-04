@@ -59,7 +59,7 @@ def test_loader_serves_only_the_selected_capsule_and_releases_its_directory(
 
     with ADAPTER.payload_directory(
         tmp_path,
-        device_data=capsule if capsule_layout == "external" else None,
+        device_data=capsule if capsule_layout != "absent" else None,
     ) as served:
         observed = {path.name: path.read_bytes() for path in served.iterdir()}
         expected = {} if capsule_layout == "absent" else {"device-data.cpio": b"firmware capsule"}
@@ -69,6 +69,12 @@ def test_loader_serves_only_the_selected_capsule_and_releases_its_directory(
     assert not served.exists()
     if capsule_layout != "absent":
         assert capsule.read_bytes() == b"firmware capsule"
+
+
+def test_reader_does_not_serve_unselected_bundle_capsule(tmp_path: Path) -> None:
+    (tmp_path / "device-data.cpio").write_bytes(b"private user data")
+    with ADAPTER.payload_directory(tmp_path, device_data=None) as served:
+        assert list(served.iterdir()) == []
 
 
 def test_loader_releases_served_capsule_after_consumer_failure(

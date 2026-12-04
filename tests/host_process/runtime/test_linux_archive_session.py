@@ -69,7 +69,8 @@ def test_archive_ready_reconnect_preserves_current_and_parallel_prepared_session
     candidate_before = {path.name: path.read_bytes() for path in candidate_directory.iterdir()}
     image = Path(session["image"])
     image.write_bytes(b"private personalized payload")
-    monkeypatch.setattr(ssh_transport, "_usb_devices", lambda _session: [Path("/usb/phone")])
+    usb_devices = mock.Mock(return_value=[Path("/usb/phone")])
+    monkeypatch.setattr(ssh_transport, "_usb_devices", usb_devices)
     monkeypatch.setattr(ssh_transport, "_ncm_interface", lambda _device, _mac: "usb1")
     monkeypatch.setattr(ssh_transport, "_network_ready", lambda _interface, _session: True)
     identity = session["session_id"]
@@ -86,6 +87,7 @@ def test_archive_ready_reconnect_preserves_current_and_parallel_prepared_session
     )
 
     ready = ssh_transport.reacquire_bound_session(session, expected_device_identity=IDENTITY_9)
+    usb_devices.assert_called_once_with(session, require_absence_proof=True)
     ssh_session.finish_session(session)
     loaded = ssh_session.load_saved_session("phone", runtime_root=root)
 

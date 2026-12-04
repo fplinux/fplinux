@@ -26,6 +26,7 @@
 		firmware-name = "qin1splus-audio-profile.bin";
 		interrupt-parent = <&pmic>;
 		interrupts = <6 IRQ_TYPE_LEVEL_HIGH>;
+		fplinux,required-features = <1>;
 		sprd,aon-syscon = <&aon_apb>;
 		sprd,clock-stable = <&capture_stable>;
 		sprd,digital-codec = <&capture_aud>;

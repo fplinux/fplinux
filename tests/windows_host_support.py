@@ -6,7 +6,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -137,8 +136,7 @@ def native_process_transport(directory: Path) -> WindowsTransport:
     tools.mkdir()
     for name in ("ssh", "keyscan"):
         destination = tools / name
-        shutil.copyfile(ROOT / "tests/fixtures/ssh_transport/windows_peer.py", destination)
-        destination.chmod(0o755)
+        install_python_script(ROOT / "tests/fixtures/ssh_transport/windows_peer.py", destination)
     return WindowsTransport(
         StubWindowsHost(endpoint_snapshot()),
         {"ssh": tools / "ssh", "keyscan": tools / "keyscan"},
@@ -190,6 +188,7 @@ def archive_files(directory: Path, *, platform: str = "ums9117", card_boot: bool
     runtime = runtime_manifest()
     if card_boot:
         runtime["profile"] = "microsd-uboot"
+        runtime["service"] = None
     files = {"tools/spd_dump.exe": b"synthetic native loader\n"}
     runtime["host_tools"] = {"loader": "tools/spd_dump.exe"}
     if platform == "sc9820e":
@@ -248,6 +247,11 @@ def archive_files(directory: Path, *, platform: str = "ums9117", card_boot: bool
         )
     else:
         raise ValueError(platform)
+    if not card_boot:
+        service = runtime["service"]
+        service["personalization"] = dict(runtime["personalization"])
+        service["regions"] = runtime["adapter"].get("regions")
+        files["service/ramboot.bin"] = files["image/ramboot.bin"]
     config = {
         "platform": platform,
         "linux": {"root": {"kind": "external" if card_boot else "initramfs"}},

@@ -64,8 +64,11 @@ class HandoffTransportTests:
             *,
             expected_device_identity: str,
             on_linux_usb: Callable[[], None],
+            expected_features: int | None = None,
+            expected_boot_purpose: int | None = None,
             ready: dict[str, str] = ready,
         ) -> object:
+            assert (expected_features, expected_boot_purpose) == (None, None)
             on_linux_usb()
             ssh_transport.require_device_identity(ready, expected_device_identity)
             return ready
@@ -106,13 +109,16 @@ class HandoffTransportTests:
         events: list[str] = []
         transport = mock.Mock()
 
-        def bound_session(
+        def bound_session(  # noqa: PLR0913 -- match the authentication boundary.
             session: object,
             *,
             expected_device_identity: str,
             on_linux_usb: Callable[[], None],
+            expected_features: int | None = None,
+            expected_boot_purpose: int | None = None,
             failure: str | None = failure,
         ) -> object:
+            assert (expected_features, expected_boot_purpose) == (None, None)
             assert expected_device_identity == IDENTITY_9
             on_linux_usb()
             if failure == "authentication":

@@ -320,6 +320,7 @@ static const char *const field_names[] = {
 	"background_audio",
 	"vibration",
 	"standby",
+	"audio_available",
 	"pattern",
 	"repeat",
 	"applied",
@@ -2816,7 +2817,8 @@ bool fplinux_ui_session_send(int fd,
 	    (message->tasks_view &&
 	     message->type != FPLINUX_UI_SESSION_ACTIVE) ||
 	    ((message->audio || message->background_audio ||
-	      message->vibration || message->standby) &&
+	      message->vibration || message->standby ||
+	      message->audio_available) &&
 	     message->type != FPLINUX_UI_SESSION_CONFIG) ||
 	    (message->background_audio && !message->audio) ||
 	    ((message->pattern_count || message->repeat) &&
@@ -2962,6 +2964,9 @@ bool fplinux_ui_session_send(int fd,
 			json_object_new_int(message->storage_error));
 	}
 	if (message->type == FPLINUX_UI_SESSION_CONFIG) {
+		json_object_object_add(
+			object, "audio_available",
+			json_object_new_boolean(message->audio_available));
 		json_object_object_add(object, "audio",
 				       json_object_new_boolean(message->audio));
 		json_object_object_add(
@@ -3322,6 +3327,11 @@ int fplinux_ui_session_receive(int fd,
 	if (valid && json_object_object_get_ex(object, "standby", &field))
 		valid = type == FPLINUX_UI_SESSION_CONFIG &&
 			get_bool(object, "standby", &message->standby);
+	if (valid &&
+	    json_object_object_get_ex(object, "audio_available", &field))
+		valid = type == FPLINUX_UI_SESSION_CONFIG &&
+			get_bool(object, "audio_available",
+				 &message->audio_available);
 	if (valid)
 		valid = get_task_fields(object, type, message);
 	if (valid)

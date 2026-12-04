@@ -10,7 +10,7 @@ from fplinux_cli.device_data import inputs, store
 from fplinux_cli.device_data.formats import AudioProfileContext
 from fplinux_cli.device_data.original_files import save_original_files
 from fplinux_cli.device_data.prepare import DeviceDataSpec, DeviceDataTools, prepare_from_originals
-from fplinux_cli.runtime import boot, workflow
+from fplinux_cli.runtime import boot, phone_data, workflow
 from fplinux_cli.runtime.bundle import ValidatedBundle
 from fplinux_cli.runtime.operations import RunRequest
 
@@ -120,18 +120,41 @@ def test_build_capture_rejects_a_store_writer_and_then_reads_the_complete_group(
     """Build input capture shares the publication lock and returns fixed admitted bytes."""
     directory = isolated_user_paths / ("other-phone" if explicit else "data/fplinux/phones/phone")
     root = directory if explicit else None
-    group = directory / "phone/groups/bluetooth"
-    group.mkdir(parents=True)
-    (group / "controller.bin").write_bytes(b"radio")
+    directory.mkdir(parents=True)
     groups = {
         "bluetooth": [{"source": "controller.bin", "destination": "chip/radio.bin", "size": 5}]
     }
+    spec = DeviceDataSpec(
+        target="phone",
+        parser=None,
+        originals_parser=ROOT / "tests/fixtures/original-files/firmware_parser.py",
+        groups=groups,
+        audio=AudioProfileContext(
+            machine_compatible=b"test,phone",
+            speaker_vibration=False,
+            speaker_from_headphones=False,
+            headfree_headphones_only=False,
+        ),
+        preparation_recipe="b" * 64,
+    )
+    manifest = save_original_files(
+        "phone",
+        {"bluetooth--controller.bin": b"radio"},
+        directory / "originals",
+        acquisition_recipe=None,
+    )
+    prepare_from_originals(spec, manifest, directory / "phone", DeviceDataTools())
+    group = directory / "phone/groups/bluetooth"
     with (
         store.locked_phone_store("phone", root=root),
         pytest.raises(SystemExit, match="data is being updated"),
     ):
-        inputs.capture_external_device_data("phone", groups, root=root)
-    captured = inputs.capture_external_device_data("phone", groups, root=root)
+        inputs.capture_external_device_data(
+            "phone", groups, root=root, spec=spec, tools=DeviceDataTools()
+        )
+    captured = inputs.capture_external_device_data(
+        "phone", groups, root=root, spec=spec, tools=DeviceDataTools()
+    )
     (group / "controller.bin").write_bytes(b"later")
     assert captured["bluetooth"][0].contents == b"radio"
 
@@ -146,6 +169,7 @@ def test_launcher_and_store_locks_can_have_independent_lifetimes(
         "audio-profile": [{"source": "audio.bin", "destination": "audio.bin", "size": 23}]
     }
     audio_policy = {
+        "outputs": [],
         "speaker_vibration": False,
         "speaker_from_headphones": False,
         "headfree_headphones_only": False,
@@ -156,7 +180,13 @@ def test_launcher_and_store_locks_can_have_independent_lifetimes(
         parser=None,
         originals_parser=ROOT / parser,
         groups=groups,
-        audio=AudioProfileContext(b"test,phone", **audio_policy),
+        audio=AudioProfileContext(
+            b"test,phone",
+            outputs=(),
+            speaker_vibration=False,
+            speaker_from_headphones=False,
+            headfree_headphones_only=False,
+        ),
         preparation_recipe="b" * 64,
     )
     with store.locked_phone_store("phone") as directory:
@@ -171,10 +201,15 @@ def test_launcher_and_store_locks_can_have_independent_lifetimes(
         "target": "phone",
         "profile": None,
         "build_type": "release",
-        "identity": {"target": {"display_name": "Test phone", "compatible": "test,phone"}},
+        "release_id": "123456789abc",
+        "identity": {
+            "target": {"display_name": "Test phone", "compatible": "test,phone"},
+            "platform": {"name": "sc9820e"},
+        },
         "host_tools": {},
         "nand": None,
         "emmc": {
+            "raw_device": "/dev/mmcblk1",
             "acquisition_recipe": "a" * 64,
             "files": [
                 {
@@ -192,6 +227,7 @@ def test_launcher_and_store_locks_can_have_independent_lifetimes(
             "required_groups": ["audio-profile"],
             "preparation_recipe": "b" * 64,
             "audio_policy": audio_policy,
+            "marlin2_features": None,
         },
     }
     admitted = ValidatedBundle(ROOT, runtime, "a" * 64, "b" * 64, None)
@@ -206,23 +242,31 @@ def test_launcher_and_store_locks_can_have_independent_lifetimes(
             """Capture prepared bytes while this terminal retains its launcher lock."""
             sessions.append(session)
             assert sessions == [{"status": "ready"}]
-            captured = inputs.capture_external_device_data("phone", groups)
+            selected_spec = phone_data.device_data_spec(ROOT, runtime)
+            assert selected_spec is not None
+            captured = inputs.capture_external_device_data(
+                "phone", groups, spec=selected_spec, tools=DeviceDataTools()
+            )
             assert captured["audio-profile"][0].contents == b"encoded:source settings"
             assert workflow.run_phone(RunRequest(), ROOT, data, logs) == 1
             assert "Another launcher is already open" in capsys.readouterr().err
             return 0
 
-    def connect(
+    def connect(  # noqa: PLR0913 -- match the reconnect boundary.
         selected: ValidatedBundle,
         *,
         session_root: Path,
         prepared_data_sha256: str | None,
         required: bool,
+        features: int,
+        boot_purpose: int,
     ) -> tuple[Phone, dict[str, Any]]:
         assert selected is admitted
         assert session_root == data / "session"
         assert prepared_data_sha256 is not None
         assert not required
+        assert features == 1
+        assert boot_purpose == 0
         return Phone(), {"status": "ready"}
 
     monkeypatch.setattr(workflow, "admit_bundle", lambda _bundle: admitted)

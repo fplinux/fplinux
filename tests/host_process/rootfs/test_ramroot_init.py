@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import shutil
-import stat
 from pathlib import Path
 from uuid import UUID
 
@@ -40,10 +39,10 @@ def install_shell(root: Path) -> None:
         pytest.param(None, None, None, id="board-mount-failure"),
     ],
 )
-def test_runtime_configuration_survives_initial_root_handoff(
+def test_firmware_but_not_old_configuration_survives_initial_root_handoff(
     tmp_path: Path, marker: bytes | None, transport: bytes | None, *, board_layer: bool | None
 ) -> None:
-    """A board mount joins the writable root before it receives firmware and configuration."""
+    """A board mount joins the writable root before it receives firmware."""
     root = tmp_path / "initial-root"
     root.mkdir()
     install_shell(root)
@@ -94,28 +93,16 @@ def test_runtime_configuration_survives_initial_root_handoff(
         return
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
-    transport_line = (
-        "transport=absent\n" if transport is None else f"transport={transport.decode('ascii')}"
-    )
-    preparation_line = "preparation=absent\n" if marker is None else "preparation=1\n"
     assert result.stdout == (
         "system-init\n"
         "argument=first-start\n"
         "argument=--no-console\n"
-        f"{transport_line}"
-        f"{preparation_line}"
+        "transport=absent\n"
+        "preparation=absent\n"
     )
     copied = newroot / "etc/fplinux"
-    if transport is None:
-        assert not (copied / "usb-transport").exists()
-    else:
-        assert (copied / "usb-transport").read_bytes() == transport
-        assert stat.S_IMODE((copied / "usb-transport").stat().st_mode) == 0o640
-    if marker is None:
-        assert not (copied / "preparation").exists()
-    else:
-        assert (copied / "preparation").read_bytes() == b"1\n"
-        assert stat.S_IMODE((copied / "preparation").stat().st_mode) == 0o600
+    assert not (copied / "usb-transport").exists()
+    assert not (copied / "preparation").exists()
     assert not (copied / "bootstrap-only").exists()
     assert (newroot / "lib/firmware/device.bin").read_bytes() == b"phone firmware\n"
     overlay = (root / "run/overlay-options").read_text(encoding="ascii").strip().split(",")

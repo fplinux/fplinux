@@ -8,6 +8,7 @@ import json
 import os
 import struct
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from unittest import mock
 
@@ -22,14 +23,13 @@ from fplinux_cli.artifacts.bundles import (
 from fplinux_cli.artifacts.release_identity import ReleaseContext
 from fplinux_cli.build import inputs as inputs_build
 from fplinux_cli.build import publish as publish_build
+from fplinux_cli.build.bootstrap.result import BootstrapBuild
 from fplinux_cli.build.runtime import runtime_source_files
 from fplinux_cli.runtime.bundle import admit_bundle
 
 from tests.fdt import binary_tree
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from fplinux_cli.build.bootstrap.result import PayloadRegion
 
 
@@ -67,6 +67,25 @@ class PublicationInputs:
         asset_outputs: dict[str, tuple[str, str]] | None = None,
     ) -> Path:
         """Publish the configured fixture through the builder entry point."""
+        service_boot = None
+        if self.target_config["linux"]["root"]["kind"] == "initramfs":
+            service_boot = publish_build.ServiceBoot(
+                bootstrap=BootstrapBuild(
+                    image=self.work / "service-ramboot.bin",
+                    map=self.ramboot_map,
+                    personalization={
+                        "offset": 1024,
+                        "bytes": 512,
+                        "template_sha256": hashlib.sha256(bytes(512)).hexdigest(),
+                    },
+                ),
+                rootfs=self.work / "service-rootfs/rootfs.cpio",
+                rootfs_output=self.work / "service-rootfs",
+                rootfs_recipe="3" * 64,
+                device_identity="6" * 64,
+                kbuild_receipt={"recipe": "4" * 64, "sha256": "5" * 64},
+                dtb=self.dtb,
+            )
         with mock.patch.dict(os.environ, self.environment, clear=False):
             return publish_build.publish_bundle(
                 target="demo",
@@ -114,6 +133,7 @@ class PublicationInputs:
                 ),
                 bundle_apks=self.bundle_apks,
                 payload_regions=payload_regions,
+                service_boot=service_boot,
             )
 
     def staging_directories(self) -> list[Path]:
@@ -151,7 +171,11 @@ def publication_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Publi
     write("scripts/fplinux_cli/runtime/events.py", b"# bundled events helper\n")
     write("scripts/fplinux_cli/manifests/identity.py", b"# identity contract\n")
     write("scripts/fplinux_cli/runtime/ssh/transport.py", b"# bundled SSH helper\n")
-    write("platforms/demo/host/adapter.py", b"ADAPTER = 'demo'\n")
+    adapter = (Path(__file__).parent / "fixtures/publication-adapter/adapter.py").read_bytes()
+    write("platforms/demo/host/adapter.py", adapter)
+    write("platforms/ums9117/host/adapter.py", adapter)
+    linux_source = Path(__file__).resolve().parents[2] / "platforms/ums9117/build/linux.py"
+    write("platforms/ums9117/build/linux.py", linux_source.read_bytes())
     write("THIRD_PARTY_NOTICES.md", b"notices\n")
     asset_lock = write("assets.lock.toml", b"[asset]\n")
     write("assets/pin.bin", b"asset\n", root=work)
@@ -200,11 +224,14 @@ def publication_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Publi
     write(".config", b"CONFIG_TEST=y\n", root=kernel)
     write("device-data.cpio", b"prepared device data\n", root=work)
     ramboot = write("ramboot.bin", b"ramboot\n", root=work)
+    write("service-ramboot.bin", b"service ramboot\n", root=work)
     ramboot_map = write("ramboot.map", b"map\n", root=work)
     rootfs_output = work / "rootfs"
     rootfs_recipe = "d" * 64
     rootfs = write("rootfs.cpio", b"logical composition\n", root=rootfs_output)
     initramfs = write("initramfs.cpio", b"boot archive\n", root=rootfs_output)
+    write("service-rootfs/rootfs.cpio", b"service rootfs\n", root=work)
+    write("service-rootfs/initramfs.cpio", b"service initramfs\n", root=work)
     bundle_apks = {
         "fplinux-base-ui": write(
             "packages/fplinux-base-ui-1-r0.apk",
@@ -250,11 +277,6 @@ def publication_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Publi
             "runtime_tools": {"loader": "loader"},
         },
     }
-    write(
-        "platforms/demo/host/adapter.py",
-        b"def runtime_dependencies(groups, *, fitted):\n"
-        b"    return {'runtime': (), 'preparation': ()}\n",
-    )
     runtime_sources = runtime_source_files("demo", target_config, root=root)
     for source in runtime_sources.values():
         if not source.exists():
@@ -282,7 +304,7 @@ def publication_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Publi
     monkeypatch.setattr(
         publish_build,
         "trusted_receipt_identity",
-        mock.Mock(return_value={"recipe": rootfs_recipe, "sha256": "8" * 64}),
+        lambda _output, recipe: {"recipe": recipe, "sha256": "8" * 64},
     )
     monkeypatch.setattr(publish_build, "signing_key_identity", mock.Mock(return_value="7" * 64))
     return PublicationInputs(
@@ -346,6 +368,23 @@ class BuilderPublicationTests:
         assert admitted.runtime["release_id"] == "1234567890ab"
         assert admitted.runtime["source_commit"] == source_commit
         assert admitted.runtime["source_snapshot"] == "1234567890ab" + "a" * 52
+        assert (published / "service/ramboot.bin").read_bytes() == b"service ramboot\n"
+        assert admitted.runtime["service"]["image"] == "service/ramboot.bin"
+        assert admitted.runtime["service"]["device_identity"] == "6" * 64
+        assert admitted.runtime["service"]["rootfs_receipt"] == {
+            "recipe": "3" * 64,
+            "sha256": "8" * 64,
+        }
+        assert admitted.runtime["service"]["kbuild_receipt"] == {
+            "recipe": "4" * 64,
+            "sha256": "5" * 64,
+        }
+        assert (published / "debug/service-rootfs.cpio").read_bytes() == b"service rootfs\n"
+        assert (published / "debug/service-initramfs.cpio").read_bytes() == b"service initramfs\n"
+        assert (
+            admitted.runtime["sha256"]["service/ramboot.bin"]
+            == hashlib.sha256(b"service ramboot\n").hexdigest()
+        )
 
     def test_raw_image_regions_and_external_initramfs_have_actual_published_paths(
         self, publication_inputs: PublicationInputs
@@ -458,11 +497,13 @@ class BuilderPublicationTests:
                 "identity",
                 "transport",
                 "image",
+                "service",
                 "addresses",
                 "usb",
                 "personalization",
                 "assets",
                 "adapter",
+                "adapter_dependencies",
                 "host_tools",
                 "nand",
                 "emmc",
@@ -504,7 +545,9 @@ class BuilderPublicationTests:
             assert not (published / launcher).exists()
             assert launcher not in manifest["files"]
             assert launcher not in runtime["sha256"]
-        assert (published / "platforms/demo/host/adapter.py").read_bytes() == b"ADAPTER = 'demo'\n"
+        assert (published / "platforms/demo/host/adapter.py").read_bytes() == (
+            Path(__file__).parent / "fixtures/publication-adapter/adapter.py"
+        ).read_bytes()
         assert not (published / "runner").exists()
 
     @pytest.mark.parametrize("root_kind", ["initramfs", "external"])
@@ -528,6 +571,8 @@ class BuilderPublicationTests:
         published = publication_inputs.publish()
         assert (published / "device-data.cpio").exists() is (root_kind == "initramfs")
         runtime = json.loads((published / "runtime-manifest.json").read_bytes())
+        assert (published / "service/ramboot.bin").exists() is (root_kind == "initramfs")
+        assert (runtime["service"] is not None) is (root_kind == "initramfs")
         assert runtime["device_data"] is None
         assert runtime["nand"]["raw_device"] == "/dev/raw-nand"
         assert len(runtime["nand"]["acquisition_recipe"]) == 64
@@ -546,6 +591,7 @@ class BuilderPublicationTests:
             "speaker_vibration": False,
             "speaker_from_headphones": False,
             "headfree_headphones_only": False,
+            "outputs": ["headphones", "speaker"],
         }
         config["nand"] = {"raw_device": "/dev/raw-nand"}
         for source in runtime_source_files("demo", config, root=publication_inputs.root).values():
@@ -566,8 +612,11 @@ class BuilderPublicationTests:
                 "speaker_vibration": False,
                 "speaker_from_headphones": False,
                 "headfree_headphones_only": False,
+                "outputs": ["headphones", "speaker"],
             },
             "ecc_module": None,
+            "fitted": False,
+            "marlin2_features": None,
             "preparation_recipe": descriptor["preparation_recipe"],
         }
         assert len(descriptor["preparation_recipe"]) == 64

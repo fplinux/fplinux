@@ -16,7 +16,7 @@ struct fplinux_session_wireless_state {
 struct fplinux_session_wireless;
 
 /* Discovery and all network operations run on the worker. */
-struct fplinux_session_wireless *fplinux_session_wireless_create(void);
+struct fplinux_session_wireless *fplinux_session_wireless_create(bool radio);
 /* Remove the fd watch first. Waits for any accepted operation to finish. */
 void fplinux_session_wireless_destroy(struct fplinux_session_wireless *wireless);
 int fplinux_session_wireless_fd(const struct fplinux_session_wireless *wireless);

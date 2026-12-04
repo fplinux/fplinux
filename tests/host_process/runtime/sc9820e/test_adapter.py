@@ -112,9 +112,17 @@ def test_adapter_observes_exact_fixed_command_and_requires_kernel_identity(
         "ssh-ready",
         "complete",
     ]
-    commands = (tmp_path / "ssh-commands").read_text(encoding="utf-8").splitlines()
-    assert len(commands) == 1
+    commands = [
+        json.loads(line)
+        for line in (tmp_path / "ssh-commands").read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(commands) == 2
     assert commands[0].startswith("uname -r && ")
+    assert commands[1] == (
+        "set -e\n"
+        "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,features\n"
+        "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,boot-purpose"
+    )
 
 
 @pytest.mark.parametrize(

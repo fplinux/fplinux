@@ -80,12 +80,17 @@ int main(int argc, char **argv)
 	if (strcmp(argv[1], "unaligned") == 0)
 		++record;
 	else if (strcmp(argv[1], "copy") != 0 &&
+		 strcmp(argv[1], "initrd-first") != 0 &&
 		 strcmp(argv[1], "no-output") != 0)
 		return 2;
 	if (!read_fixture("record.bin", record, 512) ||
 	    !read_fixture("tree.bin", tree, 2048))
 		return 2;
 	memcpy(record_before, record_storage, sizeof(record_before));
+	if (strcmp(argv[1], "initrd-first") == 0 &&
+	    !ums9117_boot_session_set_initrd(tree, tree_bytes, 0x81000000U,
+					     0x81001000U))
+		return 1;
 	status = ums9117_boot_session_copy_to_dtb(
 		record, record_bytes, tree, tree_bytes,
 		strcmp(argv[1], "no-output") == 0 ? NULL : session_id);

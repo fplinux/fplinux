@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import shutil
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -44,6 +46,30 @@ class SharedExtraction:
             ),
         )
 
+    def write_receipt(self, *, oob_bytes: int = 64) -> None:
+        """Describe the current complete fixture bytes as a v1 SPI acquisition."""
+        with self.backup.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        self.backup.with_name("nand.bin.json").write_text(
+            json.dumps(
+                {
+                    "format_version": 1,
+                    "interface": "spi",
+                    "target": "nokia-ta1618",
+                    "acquisition_recipe": "a" * 64,
+                    "id_bytes": "e521",
+                    "chip": "controlled-chip",
+                    "page_main_bytes": 2048,
+                    "oob_bytes": oob_bytes,
+                    "pages_per_block": 64,
+                    "block_count": 1024,
+                    "raw_bytes": (2048 + oob_bytes) * 64 * 1024,
+                    "sha256": digest,
+                }
+            ),
+            encoding="utf-8",
+        )
+
 
 @pytest.fixture
 def shared_extraction(tmp_path: Path) -> SharedExtraction:
@@ -64,6 +90,7 @@ def shared_extraction(tmp_path: Path) -> SharedExtraction:
         parser=parser,
         audio=AudioProfileContext(
             machine_compatible=b"nokia,ta1618",
+            outputs=("headphones", "speaker"),
             speaker_vibration=False,
             speaker_from_headphones=False,
             headfree_headphones_only=False,

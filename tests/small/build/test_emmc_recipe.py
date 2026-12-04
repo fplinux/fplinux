@@ -133,6 +133,7 @@ def emmc_inputs(tmp_path: Path) -> EmmcInputs:
             "speaker_vibration": False,
             "speaker_from_headphones": False,
             "headfree_headphones_only": False,
+            "outputs": [],
         },
     }
     root = tmp_path / "source"
@@ -149,10 +150,6 @@ def emmc_inputs(tmp_path: Path) -> EmmcInputs:
         source.parent.mkdir(parents=True, exist_ok=True)
         if not source.exists():
             source.write_bytes(b"SOURCE = 'original'\n")
-    projector = root / "scripts/fplinux_cli/build/host_tools/phone_data.py"
-    projector.parent.mkdir(parents=True)
-    projector.write_bytes(b"def project():\n    return 'original'\n")
-    (root / "sources.lock.toml").write_bytes((ROOT / "sources.lock.toml").read_bytes())
     linux = tmp_path / "linux"
     for relative in (
         "drivers/mmc/host/sdhci.c",
@@ -224,7 +221,6 @@ def test_emmc_acquisition_uses_captured_platform_without_shipping_it(
         "scripts/fplinux_cli/runtime/emmc_files.py",
         "scripts/fplinux_cli/runtime/emmc-files/collect.sh",
         "scripts/fplinux_cli/device_data/emmc.py",
-        "scripts/fplinux_cli/device_data/emmc-files/read_files.py",
     ):
         destination = delivered / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -246,9 +242,7 @@ def test_emmc_acquisition_uses_captured_platform_without_shipping_it(
     "change",
     [
         "collector",
-        "child-reader",
-        "projection",
-        "pin",
+        "host-reader",
         "mmc",
         "clock",
         "regulator",
@@ -262,9 +256,7 @@ def test_emmc_originals_miss_after_acquisition_behavior_changes(
     before = emmc_inputs.acquisition()
     paths = {
         "collector": emmc_inputs.root / "scripts/fplinux_cli/runtime/emmc-files/collect.sh",
-        "child-reader": emmc_inputs.root
-        / "scripts/fplinux_cli/device_data/emmc-files/read_files.py",
-        "projection": emmc_inputs.root / "scripts/fplinux_cli/build/host_tools/phone_data.py",
+        "host-reader": emmc_inputs.root / "scripts/fplinux_cli/runtime/emmc_files.py",
         "mmc": emmc_inputs.linux / "drivers/mmc/core/block.c",
         "clock": emmc_inputs.linux / "drivers/clk/sprd/sc9820e-sdio-clock.c",
         "regulator": emmc_inputs.linux / "drivers/regulator/sc2721-regulator.c",
@@ -273,15 +265,12 @@ def test_emmc_originals_miss_after_acquisition_behavior_changes(
         paths[change].write_bytes(b"changed acquisition behavior\n")
     elif change == "voltage":
         emmc_inputs.dtb.write_bytes(emmc_tree(voltage=2800000))
-    elif change == "pin":
-        lock = emmc_inputs.root / "sources.lock.toml"
-        lock.write_text(lock.read_text().replace('version = "1.4.1"', 'version = "1.4.2"'))
     else:
         emmc_inputs.config["emmc"]["files"][0]["max_bytes"] = 101
     assert emmc_inputs.acquisition() != before
 
 
-@pytest.mark.parametrize("change", ["parser", "resource", "reader", "projection", "pin"])
+@pytest.mark.parametrize("change", ["parser", "resource"])
 def test_emmc_preparation_misses_after_admitted_input_behavior_changes(
     emmc_inputs: EmmcInputs, change: str
 ) -> None:
@@ -289,23 +278,16 @@ def test_emmc_preparation_misses_after_admitted_input_behavior_changes(
     paths = {
         "parser": "targets/phone/device-data/phone_data.py",
         "resource": "targets/phone/device-data/rf-fields.tsv",
-        "reader": "scripts/fplinux_cli/device_data/emmc-files/read_files.py",
-        "projection": "scripts/fplinux_cli/build/host_tools/phone_data.py",
     }
-    if change in paths:
-        (emmc_inputs.root / paths[change]).write_bytes(b"changed preparation behavior\n")
-    else:
-        lock = emmc_inputs.root / "sources.lock.toml"
-        lock.write_text(lock.read_text().replace('version = "1.4.1"', 'version = "1.4.2"'))
+    (emmc_inputs.root / paths[change]).write_bytes(b"changed preparation behavior\n")
     assert emmc_inputs.preparation() != before
 
 
 def test_emmc_preparation_ignores_unselected_catalog_records(emmc_inputs: EmmcInputs) -> None:
     before = emmc_inputs.preparation()
     acquisition = emmc_inputs.acquisition()
-    lock = emmc_inputs.root / "sources.lock.toml"
-    with lock.open("a") as output:
-        output.write('\n[unrelated_test_source]\nversion = "unrelated"\n')
+    unrelated = emmc_inputs.root / "unrelated.txt"
+    unrelated.write_text("unrelated source\n")
     assert emmc_inputs.preparation() == before
     assert emmc_inputs.acquisition() == acquisition
 

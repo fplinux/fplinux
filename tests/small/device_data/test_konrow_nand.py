@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 _AUDIO = AudioProfileContext(
     b"konrow,senior-280-plus",
+    outputs=("headphones",),
     speaker_vibration=False,
     speaker_from_headphones=False,
     headfree_headphones_only=False,
@@ -37,7 +38,9 @@ def konrow_parser() -> ModuleType:
     return module
 
 
-def _nand(*, map_sources: tuple[int, int], change_gain: bool = False) -> PhysicalNand:
+def _nand(
+    *, map_sources: tuple[int, int], change_gain: bool = False, change_unused: bool = False
+) -> PhysicalNand:
     records, _protected = nokia_audio_records()
     arm = bytearray(records[426])
     struct.pack_into("<H", arm, 20, 0x0012)
@@ -45,7 +48,9 @@ def _nand(*, map_sources: tuple[int, int], change_gain: bool = False) -> Physica
     downloaded = nv1(tuple(records.items()))
     if change_gain:
         struct.pack_into("<H", arm, 70, 72)
-        records[426] = bytes(arm)
+    if change_unused:
+        arm[500] ^= 1
+    records[426] = bytes(arm)
     protected = nv1(tuple(records.items()))
 
     entries = struct.pack("<IHHHIHHH", 0x10000001, 0x100, 1, 1, 0x1000000F, 0x100, 2, 2)
@@ -68,11 +73,63 @@ def test_matching_nv_copies_prepare_headphones_with_replacements_elsewhere(
     prepared = konrow_parser.prepare_device_data(_nand(map_sources=(5, 5)), audio=_AUDIO)
     assert prepared.groups["audio-profile"].prepared == {
         "konrow280plus-audio-profile.bin": (
-            b"FPAUDHP\0konrow,senior-280-plus\0\0"
+            b"FPAUDIO\0konrow,senior-280-plus\0\0\x01"
             + bytes.fromhex("06 47 42 3d 37 32 2c 26 20 1a")
             + FITTED_NOKIA_PROCESSING_SECTION[:241]
         )
     }
+
+
+def test_nv_copies_may_differ_in_unused_headset_fields(konrow_parser: ModuleType) -> None:
+    """Konrow compares normalized playback, not every byte in the selected mode."""
+    result = konrow_parser.prepare_device_data(
+        _nand(map_sources=(5, 5), change_unused=True), audio=_AUDIO
+    )
+    assert result.groups["audio-profile"].prepared["konrow280plus-audio-profile.bin"][32] == 1
+
+
+def test_indexed_original_prepares_from_one_volume(konrow_parser: ModuleType) -> None:
+    """A complete indexed original is admitted without a second physical NV source."""
+    records, _protected = nokia_audio_records()
+    arm = bytearray(records[426])
+    struct.pack_into("<H", arm, 20, 0x12)
+    records[426] = bytes(arm)
+
+    def checksum(data: bytes) -> int:
+        padded = data + bytes(len(data) % 2)
+        total = sum(struct.unpack(f"<{len(padded) // 2}H", padded))
+        return 0xFFFF - ((total - 1) % 0xFFFF + 1) if total else 0xFFFF
+
+    volume = bytearray(32768)
+    header = struct.pack("<IIHHHHHHBB", 0x53544E56, 0, 425, 440, 64, 512, 16, 16, 1, 1)
+    volume[: len(header)] = header
+    volume[512 : 512 + len(header)] = header
+    index = bytearray(512)
+    address = 2048
+    for identifier, payload in records.items():
+        record_fields = struct.pack("<HHI", identifier, len(payload), 1)
+        record = (
+            struct.pack("<HH", checksum(record_fields), checksum(payload))
+            + record_fields
+            + payload
+        )
+        volume[address : address + len(record)] = record
+        entry_fields = struct.pack("<HIII", len(payload), address, 0, 0)
+        offset = (identifier - 425) * 16
+        index[offset : offset + 16] = struct.pack("<H", checksum(entry_fields)) + entry_fields
+        address += len(record)
+    volume[1024:1536] = index
+    volume[1536:2048] = index
+
+    originals = {"indexed-nv.bin": bytes(volume)}
+    result = konrow_parser.prepare_from_originals(originals, audio=_AUDIO)
+    group = result.groups["audio-profile"]
+    assert group.originals == originals
+    assert group.prepared["konrow280plus-audio-profile.bin"] == (
+        b"FPAUDIO\0konrow,senior-280-plus\0\0\x01"
+        + bytes.fromhex("06 47 42 3d 37 32 2c 26 20 1a")
+        + FITTED_NOKIA_PROCESSING_SECTION[:241]
+    )
 
 
 @pytest.mark.parametrize(
@@ -87,8 +144,9 @@ def test_matching_nv_copies_prepare_headphones_with_replacements_elsewhere(
 def test_ambiguous_fixed_nv_is_rejected(
     konrow_parser: ModuleType, map_sources: tuple[int, int], *, change_gain: bool, message: str
 ) -> None:
-    with pytest.raises(ValueError, match=message):
-        konrow_parser.prepare_device_data(
-            _nand(map_sources=map_sources, change_gain=change_gain),
-            audio=_AUDIO,
-        )
+    result = konrow_parser.prepare_device_data(
+        _nand(map_sources=map_sources, change_gain=change_gain),
+        audio=_AUDIO,
+    )
+    assert message in result.unavailable["audio-profile"]
+    assert result.groups == {}

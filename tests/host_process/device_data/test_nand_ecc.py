@@ -14,7 +14,13 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 import pytest
-from fplinux_cli.device_data.formats import PhysicalNand, RequiredPartition
+from fplinux_cli.device_data.formats import (
+    DeviceDataPreparation,
+    PhysicalNand,
+    PreparedGroup,
+    RequiredPartition,
+    prepare_group,
+)
 from fplinux_cli.device_data.partitions import discover_partitions
 
 from tests import ROOT
@@ -221,7 +227,7 @@ def test_read_inside_one_sector_excludes_a_corrupt_sector_on_the_same_page(
     )
 
     assert _nand(raw, ecc_module, correction_process).main_bytes(1124, 8) == b"selected"
-    with pytest.raises(ValueError, match="unexpected BCH record stream"):
+    with pytest.raises(RuntimeError, match="unexpected BCH record stream"):
         _nand(raw, ecc_module, correction_process).main_bytes(0, 8)
 
 
@@ -260,7 +266,7 @@ def test_native_rejection_is_reported_with_the_selected_main_offset(
         correction_process,
         records=b"B" * 1024 + b"2" * 21,
         corrected=b"",
-        exit_status=1,
+        exit_status=3,
         diagnostic="uncorrectable codeword\n",
     )
 
@@ -281,8 +287,57 @@ def test_short_native_output_cannot_be_returned_as_a_complete_projection(
         corrected=b"b" * 1023,
     )
 
-    with pytest.raises(ValueError, match="incomplete main-area projection"):
+    with pytest.raises(RuntimeError, match="incomplete main-area projection"):
         _nand(raw, ecc_module, correction_process).main_bytes(1124, 8)
+
+
+@pytest.mark.parametrize(
+    ("status", "diagnostic"),
+    [(1, "cannot read or write NAND ECC stream"), (2, "invalid command line")],
+)
+def test_native_process_failure_is_not_a_media_rejection(
+    ecc_module: ModuleType, correction_process: Path, status: int, diagnostic: str
+) -> None:
+    raw = _raw_page(b"A" * 1024, b"B" * 1024, b"1" * 21, b"2" * 21)
+    _child_response(
+        correction_process,
+        records=b"B" * 1024 + b"2" * 21,
+        corrected=b"",
+        exit_status=status,
+        diagnostic=diagnostic,
+    )
+    with pytest.raises(RuntimeError, match=diagnostic):
+        _nand(raw, ecc_module, correction_process).main_bytes(1124, 8)
+
+
+@pytest.mark.parametrize("status", [1, 3], ids=["tool-failure", "uncorrectable-media"])
+def test_ecc_failure_only_records_unavailable_for_uncorrectable_media(
+    ecc_module: ModuleType, correction_process: Path, status: int
+) -> None:
+    raw = _raw_page(b"A" * 1024, b"B" * 1024, b"1" * 21, b"2" * 21)
+    _child_response(
+        correction_process,
+        records=b"B" * 1024 + b"2" * 21,
+        corrected=b"",
+        exit_status=status,
+        diagnostic="decoder rejected record",
+    )
+    nand = _nand(raw, ecc_module, correction_process)
+    result = DeviceDataPreparation(
+        {"audio-profile": PreparedGroup({"audio": b"saved"}, {"audio": b"profile"})}
+    )
+
+    def extract_radio() -> PreparedGroup:
+        return PreparedGroup({"radio": nand.main_bytes(1124, 8)}, {"radio": b"prepared"})
+
+    if status == 1:
+        with pytest.raises(RuntimeError, match="decoder rejected record"):
+            prepare_group(result, "bluetooth", extract_radio)
+        assert result.unavailable == {}
+    else:
+        prepare_group(result, "bluetooth", extract_radio)
+        assert "decoder rejected record" in result.unavailable["bluetooth"]
+    assert set(result.groups) == {"audio-profile"}
 
 
 def test_windows_executable_name_returns_the_controlled_corrected_slice(

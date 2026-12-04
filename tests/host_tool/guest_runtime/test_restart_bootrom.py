@@ -40,7 +40,7 @@ def executable(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 str(ROOT / "alpine/aports/fplinux-base/fplinux-restart-bootrom.c"),
                 str(ROOT / "lib/fplinux-shared/fplinux-cli.c"),
                 str(ROOT / "tests/host_tool/guest_runtime/restart-bootrom-peer.c"),
-                "-Wl,--wrap=fopen,--wrap=open,--wrap=stat,--wrap=lstat,--wrap=geteuid",
+                "-Wl,--wrap=fopen,--wrap=open,--wrap=stat,--wrap=geteuid",
                 "-Wl,--wrap=sync,--wrap=nanosleep,--wrap=syscall,--wrap=execl",
             ],
             name="link the BootROM restart helper and its host peer",
@@ -53,6 +53,7 @@ def executable(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 def ram_session(tmp_path: Path) -> Path:
     """Model a normal RAM boot with only the project-managed zram swap active."""
     (tmp_path / "compatible").write_bytes(b"fixture,phone\0sprd,ums9117\0")
+    (tmp_path / "boot-purpose").write_bytes(bytes(4))
     (tmp_path / "mountinfo").write_text(RAM_MOUNT, encoding="ascii")
     (tmp_path / "swaps").write_text(SWAP_HEADER + RAM_SWAP, encoding="ascii")
     return tmp_path
@@ -64,7 +65,7 @@ def test_preflight_is_silent_and_restart_acknowledges_before_reset(
 ) -> None:
     options = ["--reader"] if reader else []
     if reader:
-        (ram_session / "preparation").write_text("1\n", encoding="ascii")
+        (ram_session / "boot-purpose").write_bytes(b"\0\0\0\1")
     checked = run_process(
         [str(executable), *options, "--check"],
         name="check a safe RAM boot",
@@ -92,7 +93,15 @@ def test_preflight_is_silent_and_restart_acknowledges_before_reset(
         pytest.param(
             "compatible", "sprd,ums9117-other\0", "requires UMS9117", id="other-platform"
         ),
-        pytest.param("preparation", "1\n", "unavailable in the RAM reader", id="reader"),
+        pytest.param("boot-purpose", "\0\0\0\1", "unavailable in the RAM reader", id="reader"),
+        pytest.param("boot-purpose", "\0\0\1", "cannot verify the RAM session", id="short-role"),
+        pytest.param(
+            "boot-purpose", "\0\0\0\0\0", "cannot verify the RAM session", id="long-role"
+        ),
+        pytest.param(
+            "boot-purpose", "\0\0\0\2", "cannot verify the RAM session", id="unknown-role"
+        ),
+        pytest.param("boot-purpose", None, "cannot verify the RAM session", id="missing-role"),
         pytest.param("unprivileged", "", "requires root", id="unprivileged"),
         pytest.param(
             "mountinfo", RAM_MOUNT + CARD_MOUNT, "unmount the microSD", id="aliased-mount"
@@ -133,7 +142,7 @@ def test_reader_preflight_and_restart_require_a_supported_reader(
 ) -> None:
     if not has_bootrom_capability:
         (ram_session / "compatible").unlink()
-        (ram_session / "preparation").write_text("1\n", encoding="ascii")
+        (ram_session / "boot-purpose").write_bytes(b"\0\0\0\1")
     for options in (["--check"], []):
         result = run_process(
             [str(executable), "--reader", *options],
@@ -250,7 +259,7 @@ def test_restart_mode_matches_the_booted_profile(
 def test_reader_restart_rechecks_storage_after_acknowledgement(
     executable: Path, ram_session: Path, path: str, contents: str, diagnostic: str
 ) -> None:
-    (ram_session / "preparation").write_text("1\n", encoding="ascii")
+    (ram_session / "boot-purpose").write_bytes(b"\0\0\0\1")
     (ram_session / path).write_text(contents, encoding="ascii")
     result = run_process(
         [str(executable), "--reader"],

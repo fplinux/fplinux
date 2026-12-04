@@ -5,11 +5,13 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import struct
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from fplinux_cli.common import is_sha256, read_json_object
+from fplinux_cli.fdt import FdtError, parse_fdt
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -60,6 +62,7 @@ class CardLayout:
 
     target: str
     release_id: str
+    release_version: str
     boot_offset: int
     boot_size: int
     root_offset: int
@@ -99,11 +102,14 @@ def read_card_layout(card_dir: Path) -> CardLayout:
         raise CardKitError("Cannot read the release card layout")
     target = record.get("target")
     release_id = record.get("release_id")
+    release_version = record.get("release_version")
     if (
         not isinstance(target, str)
         or not target
         or not isinstance(release_id, str)
         or not release_id
+        or not isinstance(release_version, str)
+        or re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", release_version) is None
     ):
         raise CardKitError("Card layout lacks a phone model or release identity")
     disk_signature = record.get("disk_signature")
@@ -112,6 +118,7 @@ def read_card_layout(card_dir: Path) -> CardLayout:
     layout = CardLayout(
         target=target,
         release_id=release_id,
+        release_version=release_version,
         boot_offset=_layout_integer(record, "boot_offset", alignment=_MIB),
         boot_size=_layout_integer(record, "boot_size", alignment=_MIB),
         root_offset=_layout_integer(record, "root_offset", alignment=_MIB),
@@ -176,3 +183,33 @@ def locate_fit_ramdisk(fit: bytes, ramdisk: bytes) -> tuple[int, int]:
     hash_offset = _unique_offset(fit, hashlib.sha256(ramdisk).digest())
     verify_fit_slot(fit, ramdisk, data_offset, hash_offset)
     return data_offset, hash_offset
+
+
+def personalize_fit_features(fit: bytes, feature_mask: int) -> bytes:
+    """Set the early feature cell in the verified inline card DTB and update its FIT hash."""
+    if type(feature_mask) is not int or not 0 <= feature_mask <= 0xF:
+        raise CardKitError("Invalid card feature mask")
+    try:
+        outer = parse_fdt(fit, allow_structure_padding=True).property_ranges
+        dtb_range = outer["/images/fdt"]["data"]
+        digest_range = outer["/images/fdt/hash"]["value"]
+        if fit[outer["/images/fdt/hash"]["algo"]] != b"sha256\0":
+            raise CardKitError("Invalid inline device tree hash algorithm in the release FIT")
+        dtb = fit[dtb_range]
+        if fit[digest_range] != hashlib.sha256(dtb).digest():
+            raise CardKitError("Invalid inline device tree SHA-256 in the release FIT")
+        inner = parse_fdt(dtb, allow_structure_padding=True).property_ranges
+        session = inner["/fplinux-session"]
+        feature_range = session["fplinux,features"]
+        purpose_range = session["fplinux,boot-purpose"]
+        if dtb[feature_range] != bytes(4) or dtb[purpose_range] != bytes(4):
+            raise CardKitError("The card device tree has an invalid session template")
+        if dtb_range.start is None or feature_range.start is None:
+            raise CardKitError("The release FIT has an invalid inline device tree")
+        offset = dtb_range.start + feature_range.start
+        result = bytearray(fit)
+        result[offset : offset + 4] = struct.pack(">I", feature_mask)
+        result[digest_range] = hashlib.sha256(result[dtb_range]).digest()
+        return bytes(result)
+    except (FdtError, KeyError) as error:
+        raise CardKitError("The release FIT has an invalid inline device tree") from error

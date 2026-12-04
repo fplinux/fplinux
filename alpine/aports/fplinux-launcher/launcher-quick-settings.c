@@ -204,7 +204,8 @@ static void show_rows(struct fplinux_launcher_quick_settings *quick)
 	if (!quick->list)
 		return;
 	rows[count++] = FPLINUX_LAUNCHER_QUICK_SETTING_BRIGHTNESS;
-	rows[count++] = FPLINUX_LAUNCHER_QUICK_SETTING_VOLUME;
+	if (fplinux_ui_audio_available(quick->ui))
+		rows[count++] = FPLINUX_LAUNCHER_QUICK_SETTING_VOLUME;
 	if (quick->wifi_status.power != FPLINUX_UI_WIFI_UNAVAILABLE)
 		rows[count++] = FPLINUX_LAUNCHER_QUICK_SETTING_WIFI;
 	if (quick->bluetooth_power.available)

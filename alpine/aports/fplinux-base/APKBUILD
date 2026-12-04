@@ -14,7 +14,7 @@ replaces_priority=100
 options="!check"
 source="fstab inittab interfaces hostname issue os-release fplinux-zram.initd
 	fplinux-devices.initd
-	fplinux-accounts
+	fplinux-accounts guest-feature guest-service.sh guest-activation
 	doas.conf
 	fplinux-brightness.initd
 	fplinux-kmsg.c fplinux-cli.c fplinux-cli.h
@@ -68,6 +68,12 @@ package() {
 		"$pkgdir/etc/init.d/fplinux-devices"
 	install -Dm755 "$srcdir/fplinux-accounts" \
 		"$pkgdir/usr/libexec/fplinux/accounts"
+	install -Dm755 "$srcdir/guest-feature" \
+		"$pkgdir/usr/libexec/fplinux/guest-feature"
+	install -Dm644 "$srcdir/guest-service.sh" \
+		"$pkgdir/usr/libexec/fplinux/guest-service.sh"
+	install -Dm755 "$srcdir/guest-activation" \
+		"$pkgdir/usr/libexec/fplinux/guest-activation"
 	install -d -m 0750 "$pkgdir/etc/doas.d"
 	install -m 0640 "$srcdir/doas.conf" "$pkgdir/etc/doas.d/fplinux.conf"
 
@@ -103,6 +109,9 @@ c78d6b9b4995a018827d2a36fec591310cc90fe3e1e31d9ac9ca3c1dbac7d10445e46f19cce2c312
 d94e93733a6df7c6e04f559675d93c54241fb7809caee9a6134d3d829d0011d3e6b65c3cb88e20f1f1ec9a8ff5fb956436c49545161b799fb1daafd82d2cdd52  fplinux-zram.initd
 420a449f3934b0ba6b96941562e57364a624faec724dc98dd3367f0545757c77efed62a8badb5a914d1f8ad1a5612437e62c9cced758a528761c73dd891040e9  fplinux-devices.initd
 648194a0ce8521a1d2de12e20ffd611147ec6528b6e377f6fadd5bc4b1383ac1296e750b4fe2b8837317427f8360821c6aee03df0ad44030db91e96dd204fac1  fplinux-accounts
+86ac9cd43fd97305fe3efef45797c7309c31aa783b3ab5eff22acb6d61d4e461da227e5b1f4d20dc4e9e0c358db13dcda74011d3f5c7b2488941bbcba3d4c05a  guest-feature
+44b56c52de4fdd24867e2af863d5f5fd49554fb2b0b7163cc46c5e48ea0d3771253b8a2f7248a3ac25f59234bcbb12961390849ef0e5e7727224674536255aa5  guest-service.sh
+64daf71dd7ad3aea343501dcc590dfd3d7cc3d5a2ef5f63e56eca89bec2c6ebaad7aeb8bfffeb688248d05f03db92bf2cb0f510f0170f0b27199b66b4e8c0fde  guest-activation
 7403357e16f60ab348a11bdfe18b9ddf4954ba82bdc8f0df500421573e1271c8b95dd1f0e93d89b39ee6dbed481c44b40b1d41fc839dd86fba58646f872d61c7  doas.conf
 14adb002d72cc77bdf106c2d3ec4e655c20ed34710af77e6c613a4f3cd1543eca381ff99946c8cba68a27883ffee537839dae1603b135498f856a331cf1a8240  fplinux-brightness.initd
 61ac67c34c4879c58956b59ca4ba3806b11bb04be2200c9010f1c8772b223a947678c2450611a69ea23d4eb0afa2508a6ca75c8eee5842dd5b1ae3dbbd25a596  fplinux-kmsg.c
@@ -115,5 +124,5 @@ b24bf4a754f4afb0314899c0ab3e444015e476298cdb7c2231541a9d065081e4ce3af8ff9149422c
 0baf730d5808e7a468e9badab3abafaaacd0385e89f0a59f0c5cba5523ad86cccc795d44ac7af8ef337d1ad5fa146cc64662415da50bc1357cba771e17876cd1  fplinux-brightness-wire.c
 a201d36dadfba0139ad8b07c432475c8457f66f94e91bf71d6e5918b9d10b6239dd0ade9e6b90b7c4eb0355143c4b996a010f2fcfd4f54544c52dda311b6f0c3  fplinux-brightness-wire.h
 724c6b464ca56d711b60530e85277e3f006c8042e48b1220b2e4dcc9a0f1e6892f362a8847420d5edaafce9f4b31d4831c5982bfde7f30514e4a533a30943fef  fplinux-vt-guardian.c
-9ce30302136422a0e5c0f91da8550f484960a35619567bc4205ed47a704d278bb16105b73b69937ee986bb6e932b2cc69f05efc6086c92fb503e3754e9c43359  fplinux-restart-bootrom.c
+421c1c94c462b64e46709ca88b360f73ae904a37341d12f48b990813b3d185cc01195d0810a12c797d65eeac71c2ee60a11042d3128b6c2c763bafe51877cf0b  fplinux-restart-bootrom.c
 "

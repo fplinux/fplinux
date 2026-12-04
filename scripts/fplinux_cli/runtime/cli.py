@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -29,6 +30,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection
 
     from .card import SdCard
+    from .card_update import CardFeatureChange
     from .operations import CardAction, Operation
 
 
@@ -42,18 +44,6 @@ def _add_phone_data_argument(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_loader_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--from-dump",
-        type=Path,
-        metavar="PATH",
-        help="prepare phone data from this NAND or eMMC user-area backup",
-    )
-    parser.add_argument(
-        "--events",
-        type=Path,
-        metavar="PATH",
-        help="write fresh-load progress as JSON lines, replacing this file",
-    )
     parser.add_argument(
         "--loader-trace",
         action="store_true",
@@ -150,8 +140,6 @@ def session_request(options: argparse.Namespace) -> RunRequest | LiveRequest:
             target=target,
             profile=profile,
             phone_data=options.phone_data,
-            from_dump=options.from_dump,
-            events=options.events,
             loader_trace=options.loader_trace,
             warm_restart=options.warm_restart,
         )
@@ -201,26 +189,22 @@ def add_card_commands(
         "update", help="install a release alongside the currently booted slot"
     )
     rollback = actions.add_parser("rollback", help="select a previously confirmed system build")
-    install.add_argument(
-        "--erase-card", metavar="CID", help="allow erasing the card with this identifier"
-    )
     inspect.add_argument(
         "--card", metavar="CID", help="select the enrolled card to use with --warm-restart"
     )
-    for command in (update, rollback):
-        command.add_argument("--card", metavar="CID", help="select the exact SD card to change")
-    for command in (inspect, update):
-        command.add_argument(
-            "--warm-restart",
-            action="store_true",
-            help="restart the system booted from the enrolled --card into the RAM reader",
-        )
+    inspect.add_argument(
+        "--warm-restart",
+        action="store_true",
+        help="restart the system booted from the enrolled --card into the RAM reader",
+    )
     rollback.add_argument(
         "--build-id", required=True, metavar="ID", help="previous confirmed build"
     )
     for command in (inspect, install, update, rollback):
         command.add_argument("target", choices=sorted(targets), metavar="TARGET")
-        _add_phone_data_argument(command)
+        needs_data = command in (install, update)
+        if needs_data:
+            _add_phone_data_argument(command)
         _add_loader_arguments(command)
     return inspect, install, update, rollback
 
@@ -229,12 +213,9 @@ def card_request(options: argparse.Namespace) -> CardRequest:
     """Read a card action without selecting any device or build."""
     return CardRequest(
         target=options.target,
-        phone_data=options.phone_data,
-        from_dump=options.from_dump,
-        events=options.events,
+        phone_data=getattr(options, "phone_data", None),
         loader_trace=options.loader_trace,
         action=options.card_action,
-        erase_card=getattr(options, "erase_card", None),
         card_cid=getattr(options, "card", None),
         build_id=getattr(options, "build_id", None),
         warm_restart=getattr(options, "warm_restart", False),
@@ -258,7 +239,9 @@ def argument_parser(
     identify = nand_actions.add_parser("identify", help="identify the fitted NAND chip")
     backup = nand_actions.add_parser("backup", help="save a complete NAND backup")
     backup.add_argument(
-        "output", type=Path, help="backup file; a receipt is saved beside it as FILE.json"
+        "output",
+        type=Path,
+        help="logical backup destination; the effective image and receipt paths are printed",
     )
     card_commands = add_card_commands(commands, card_targets)
     other_commands = (prepare, identify, backup)
@@ -315,8 +298,6 @@ def operation_request(parser: argparse.ArgumentParser, options: argparse.Namespa
         return PrepareRequest(
             target=target,
             phone_data=options.phone_data,
-            from_dump=options.from_dump,
-            events=options.events,
             loader_trace=options.loader_trace,
             replace=options.replace,
         )
@@ -342,14 +323,42 @@ def main(*, bundle_root: Path) -> None:
     raise SystemExit(execute_operation(request, BundlePaths(bundle, data, logs)))
 
 
-def confirm_card_action(card: SdCard, *, action: CardAction) -> bool:
+def confirm_card_action(card: SdCard, feature_mask: int | None, *, action: CardAction) -> bool:
     """Ask the interactive user about the exact card that was discovered."""
+    if not sys.stdin.isatty():
+        return False
     try:
         if action == "install":
-            prompt = f"Erase all data on SD card {card.cid} and install FPLinux?"
+            from .phone_data import describe_features  # noqa: PLC0415 -- install confirmation.
+
+            features = describe_features(feature_mask or 0)
+            prompt = (
+                f"Install FPLinux on the {card.bytes} byte microSD? "
+                f"All data will be erased. {features}"
+            )
         else:
-            prompt = f"Apply the requested {action} to SD card {card.cid}?"
+            prompt = f"Apply the requested {action} to the microSD?"
         answer = input(f"{prompt} [y/N] ")
+    except EOFError:
+        return False
+    return answer.strip().lower() in {"y", "yes"}
+
+
+def confirm_feature_loss(change: CardFeatureChange) -> bool:
+    """Ask separately about the demonstrated lost functions."""
+    names = ("audio", "Bluetooth", "FM", "Wi-Fi")
+    lost = change.previous_features & ~change.candidate_features
+    features = ", ".join(name for bit, name in enumerate(names) if lost & (1 << bit))
+    print(
+        f"Update would disable {features or 'no listed functions'} on the microSD "
+        f"(active build {change.active_build_id}).",
+        file=sys.stderr,
+        flush=True,
+    )
+    if not sys.stdin.isatty():
+        return False
+    try:
+        answer = input("Continue with this feature loss? [y/N] ")
     except EOFError:
         return False
     return answer.strip().lower() in {"y", "yes"}

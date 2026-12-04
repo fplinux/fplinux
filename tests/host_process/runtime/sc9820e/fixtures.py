@@ -86,6 +86,8 @@ def session_tree(
                 "fplinux-session",
                 [
                     ("compatible", b"fplinux,ram-session\0"),
+                    ("fplinux,features", b"\0" * 4),
+                    ("fplinux,boot-purpose", b"\0" * 4),
                     ("fplinux,session-id", b"\xc3" * 32),
                     ("fplinux,ssh-client-key", b"\xb2" * 68),
                     ("fplinux,usb-session", b"\xd4" * 256),

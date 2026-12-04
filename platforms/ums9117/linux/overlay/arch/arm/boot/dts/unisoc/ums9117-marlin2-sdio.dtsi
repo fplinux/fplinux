@@ -16,6 +16,7 @@
 		ranges;
 		#address-cells = <1>;
 		#size-cells = <1>;
+		fplinux,required-any-feature = <14>;
 
 		radio_sdio1: mmc@20400000 {
 			compatible = "sprd,ums9117-sdio";

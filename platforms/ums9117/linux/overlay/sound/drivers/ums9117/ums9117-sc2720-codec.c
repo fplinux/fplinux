@@ -386,7 +386,7 @@ struct ums9117_sc2720_codec {
 	/* Requested outputs; enabled playback opens them. */
 	unsigned int outputs;
 	u16 pa_word;
-	bool headphones_only;
+	unsigned int allowed_outputs;
 	bool speaker_muted;
 	/* The vibrate tone keeps the PA open and open headphones muted. */
 	bool vibration;
@@ -885,13 +885,6 @@ static int ums9117_sc2720_codec_apply_volume(struct ums9117_sc2720_codec *codec,
 				  SC2720_HP_GAIN_MASK, gain);
 }
 
-void ums9117_sc2720_codec_get_volume(struct ums9117_sc2720_codec *codec,
-				     unsigned int *left, unsigned int *right)
-{
-	*left = codec->volume_left;
-	*right = codec->volume_right;
-}
-
 int ums9117_sc2720_codec_set_volume(struct ums9117_sc2720_codec *codec,
 				    unsigned int left, unsigned int right)
 {
@@ -1165,7 +1158,7 @@ int ums9117_sc2720_codec_set_vibration(struct ums9117_sc2720_codec *codec,
 	int restore_ret;
 	int ret;
 
-	if (vibration && codec->headphones_only)
+	if (vibration && !(codec->allowed_outputs & UMS9117_SC2720_OUTPUT_SPEAKER))
 		return -EOPNOTSUPP;
 	if (codec->vibration == vibration)
 		return 0;
@@ -1489,7 +1482,7 @@ int ums9117_sc2720_codec_set_outputs(struct ums9117_sc2720_codec *codec,
 
 	if (outputs & ~UMS9117_SC2720_OUTPUT_MASK)
 		return -EINVAL;
-	if (codec->headphones_only && (outputs & UMS9117_SC2720_OUTPUT_SPEAKER))
+	if (outputs & ~codec->allowed_outputs)
 		return -EOPNOTSUPP;
 	if (codec->enabled && codec->pa_open && codec->pa_word != pa_word) {
 		ret = close_pa(codec);
@@ -1513,7 +1506,7 @@ int ums9117_sc2720_codec_prepare(struct ums9117_sc2720_codec *codec,
 
 	if (outputs & ~UMS9117_SC2720_OUTPUT_MASK)
 		return -EINVAL;
-	if (codec->headphones_only && (outputs & UMS9117_SC2720_OUTPUT_SPEAKER))
+	if (outputs & ~codec->allowed_outputs)
 		return -EOPNOTSUPP;
 	if (codec->prepared)
 		return ums9117_sc2720_codec_set_outputs(codec, outputs,
@@ -1683,7 +1676,7 @@ static void ums9117_sc2720_codec_release(void *data)
 
 bool ums9117_sc2720_codec_has_speaker(const struct ums9117_sc2720_codec *codec)
 {
-	return !codec->headphones_only;
+	return !!(codec->allowed_outputs & UMS9117_SC2720_OUTPUT_SPEAKER);
 }
 
 static int get_external_speaker(struct ums9117_sc2720_codec *codec)
@@ -1733,17 +1726,19 @@ static int get_external_speaker(struct ums9117_sc2720_codec *codec)
 	return 0;
 }
 
-struct ums9117_sc2720_codec *ums9117_sc2720_codec_create(struct device *dev)
+struct ums9117_sc2720_codec *ums9117_sc2720_codec_create(struct device *dev,
+							 unsigned int outputs)
 {
 	struct ums9117_sc2720_codec *codec;
 	int ret;
 
+	if (!outputs || (outputs & ~UMS9117_SC2720_OUTPUT_MASK))
+		return ERR_PTR(-EINVAL);
 	codec = devm_kzalloc(dev, sizeof(*codec), GFP_KERNEL);
 	if (!codec)
 		return ERR_PTR(-ENOMEM);
 	codec->dev = dev;
-	codec->headphones_only =
-		device_property_read_bool(dev, "fplinux,headphones-only");
+	codec->allowed_outputs = outputs;
 	if (device_property_read_bool(dev, "fplinux,headphone-fed-speaker")) {
 		ret = get_external_speaker(codec);
 		if (ret)

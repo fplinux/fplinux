@@ -17,10 +17,8 @@ import pytest
 from fplinux_cli.artifacts.release_identity import release_context_from_fields
 from fplinux_cli.packaging.boot_components import BOOT_COMPONENTS
 from fplinux_cli.packaging.universal import HostArchive
-from fplinux_cli.runtime import boot, phone_data
 from fplinux_cli.runtime.operations import (
     BundlePaths,
-    CardRequest,
     PrepareRequest,
     execute_operation,
 )
@@ -34,7 +32,6 @@ from tests.fixtures.portable_archive import refresh_archive
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from typing import Any
 
     from tests.fixtures.portable_archive import PortableArchive
 
@@ -83,11 +80,13 @@ def _universal_zip(bundle: Path, output: Path) -> None:
 
 
 def _use_saved_backup(portable_archive: PortableArchive, store: Path) -> None:
-    store.mkdir()
-    os.link(portable_archive.dump, store / "nand.bin")
+    pair = store / ".nand.bin.pairs/g-fixture1"
+    pair.mkdir(parents=True)
+    (pair.parent / "current").write_text("g-fixture1\n", encoding="ascii")
+    os.link(portable_archive.dump, pair / "nand.bin")
     shutil.copyfile(
         portable_archive.dump.with_name(f"{portable_archive.dump.name}.json"),
-        store / "nand.bin.json",
+        pair / "nand.bin.json",
     )
 
 
@@ -139,8 +138,8 @@ def test_fixed_bundle_prepares_with_its_sealed_platform_package(
     assert (store / "phone/groups/audio-profile/audio.bin").read_bytes() == b"sealed!"
 
 
-def test_checkout_card_prepares_from_selected_bundle_not_loaded_checkout_package(
-    portable_archive: PortableArchive, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_checkout_prepares_from_selected_bundle_not_loaded_checkout_package(
+    portable_archive: PortableArchive, tmp_path: Path
 ) -> None:
     checkout_module = importlib.import_module("platforms.ums9117.host.device_data.fm_radio")
     bundle = portable_archive.root
@@ -149,20 +148,6 @@ def test_checkout_card_prepares_from_selected_bundle_not_loaded_checkout_package
     shutil.copytree(bundle, second_bundle)
     _select_platform_parser(second_bundle, b"second!")
 
-    class Phone:
-        def run_remote(
-            self, _session: dict[str, Any], command: str, **_options: object
-        ) -> subprocess.CompletedProcess[str]:
-            if "/sys/block/mmcblk" in command:
-                return subprocess.CompletedProcess(
-                    command, 0, f"/dev/mmcblk0 {'a' * 32} 8192\n", ""
-                )
-            return subprocess.CompletedProcess(command, 0, "", "")
-
-    connection: tuple[Phone, dict[str, Any]] = (Phone(), {})
-    monkeypatch.setattr(phone_data, "_reader_connection", lambda *_args, **_kwargs: connection)
-    monkeypatch.setattr(phone_data, "_verify_reader_backup", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(boot, "reconnect_live_bundle", lambda *_args, **_kwargs: connection)
     original_path = sys.path.copy()
     original_finders = sys.meta_path.copy()
     for index, (selected, expected) in enumerate(
@@ -170,7 +155,7 @@ def test_checkout_card_prepares_from_selected_bundle_not_loaded_checkout_package
     ):
         store = portable_archive.root.parent / f"checkout-phone-store-{index}"
         _use_saved_backup(portable_archive, store)
-        request = CardRequest(action="inspect", phone_data=store)
+        request = PrepareRequest(phone_data=store)
 
         assert (
             execute_operation(
@@ -223,7 +208,7 @@ def test_parser_failure_restores_imports_without_publishing_phone_data(
         assert "platform module is not in the selected bundle" in output.err
     else:
         assert status == 130
-        assert "Cancelled." in output.out
+        assert "Cancelled." in output.err
     assert not (store / "phone").exists()
     assert (
         importlib.import_module("platforms.ums9117.host.device_data.fm_radio") is checkout_module
@@ -247,5 +232,14 @@ def test_changed_platform_module_is_rejected_before_phone_data_is_opened(
     )
 
     assert status == 1
-    assert f"{_PLATFORM_MODULE} SHA256 mismatch" in capsys.readouterr().err
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "Could not prepare or verify the selected runtime" in output.err
+    assert _PLATFORM_MODULE not in output.err
+    assert str(bundle) not in output.err
+    logs = list((tmp_path / "logs").glob("*/runtime.log"))
+    assert len(logs) == 1
+    assert output.err.count(str(logs[0])) == 1
+    assert f"{_PLATFORM_MODULE} SHA256 mismatch" in logs[0].read_text()
+    assert json.loads((logs[0].parent / "run.json").read_text())["status"] == "failed"
     assert not store.exists()

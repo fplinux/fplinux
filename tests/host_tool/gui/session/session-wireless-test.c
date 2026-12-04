@@ -604,6 +604,7 @@ static void forget_while_powered_off(struct fplinux_session_wireless *wireless)
 int main(int argc, char **argv)
 {
 	struct fplinux_session_wireless *wireless;
+	struct fplinux_ui_wifi_state wifi;
 	struct timespec start, end;
 	int notification_fd;
 
@@ -613,7 +614,24 @@ int main(int argc, char **argv)
 	require(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC,
 			   0, events) == 0,
 		"fake link notification socket");
-	wireless = fplinux_session_wireless_create();
+	atomic_store(&network.interfaces, 1);
+	atomic_store(&network.wireless, 1);
+	wireless = fplinux_session_wireless_create(false);
+	require(wireless != NULL, "create wireless backend without radio");
+	wait_notification(wireless);
+	expect_state(wireless, false, false, false, 0);
+	require(fplinux_session_wireless_request(wireless, true) == 0,
+		"disabled radio request is received");
+	require(finish(wireless) == ENODEV, "disabled radio rejects power on");
+	fplinux_session_wireless_wifi_state(wireless, &wifi);
+	require(wifi.power == FPLINUX_UI_WIFI_UNAVAILABLE,
+		"disabled radio is not presented as an off switch");
+	require(!atomic_load(&network.up) && !radio_starts(),
+		"disabled radio does not change the interface or start a service");
+	fplinux_session_wireless_destroy(wireless);
+	atomic_store(&network.interfaces, 0);
+	atomic_store(&network.wireless, 0);
+	wireless = fplinux_session_wireless_create(true);
 	require(wireless != NULL, "create wireless backend");
 	notification_fd = fplinux_session_wireless_fd(wireless);
 	wait_notification(wireless);

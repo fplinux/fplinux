@@ -23,14 +23,7 @@ offline_card_boot() {
 }
 
 read_usb_transport() {
-	usb_transport_value=$2
-	if [ -z "$usb_transport_value" ]; then
-		if [ ! -e "$1" ]; then
-			printf 'ncm\n'
-			return
-		fi
-		usb_transport_value=$(cat "$1") || return 1
-	fi
+	usb_transport_value=$1
 	case "$usb_transport_value" in
 	ncm | rndis) printf '%s\n' "$usb_transport_value" ;;
 	*)

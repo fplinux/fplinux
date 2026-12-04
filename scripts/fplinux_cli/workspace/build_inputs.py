@@ -22,7 +22,6 @@ from fplinux_cli.build.bootstrap.stage import load_boot_producer
 from fplinux_cli.build.display import display_adapter_source, shared_panel_projection
 from fplinux_cli.build.inputs import selected_build_sources
 from fplinux_cli.build.runtime import (
-    device_data_descriptor,
     runtime_host_tools,
     runtime_needs_nand_ecc,
     runtime_source_files,
@@ -356,7 +355,6 @@ def _captured_source_declarations(  # noqa: PLR0913 -- boot and host selections 
     target: str,
     platform_name: str,
     *,
-    selected_target: dict[str, Any],
     uboot_source: str | None,
     nand_ecc: bool,
     profile: str | None,
@@ -379,13 +377,6 @@ def _captured_source_declarations(  # noqa: PLR0913 -- boot and host selections 
             )
         ),
     }
-    if selected_target.get("emmc") is not None and device_data_descriptor(target, selected_target):
-        # The provider is staged only for selected eMMC bundles.
-        from fplinux_cli.build.host_tools.phone_data import (  # noqa: PLC0415
-            PREPARATION_SOURCES,
-        )
-
-        source_names.update(PREPARATION_SOURCES.values())
     boot = load_boot_producer(ROOT, platform_name)
     asset_file = files.get(f"platforms/{platform_name}/loader/assets.lock.toml")
     boot_sources, assets = boot.source_declarations(
@@ -413,6 +404,76 @@ def _captured_source_declarations(  # noqa: PLR0913 -- boot and host selections 
         }
     )
     return sources, declarations
+
+
+def capture_current_external_device_data(  # noqa: PLR0913 -- current source and store selections.
+    target: str,
+    target_config: dict[str, Any],
+    *,
+    build_type: str,
+    cache: Path,
+    phone_data: Path | None = None,
+    release_context: ReleaseContext | None = None,
+) -> dict[str, tuple[firmware_inputs.FirmwareInput, ...]] | None:
+    """Select personal inputs only through a current, admitted RAM reader bundle.
+
+    None means the reader identity could not be established; callers that discard
+    cached builds must conservatively retain them in that case.
+    """
+    from fplinux_cli.artifacts.bundles import (  # noqa: PLC0415
+        BundleStateError,
+        resolve_current_bundle,
+        validate_bundle_files,
+    )
+    from fplinux_cli.build.phone_data import preparation_recipe  # noqa: PLC0415
+    from fplinux_cli.build.reuse import build_identity, manifest_matches_identity  # noqa: PLC0415
+    from fplinux_cli.device_data.store import phone_store_directory  # noqa: PLC0415
+    from fplinux_cli.environment.definition import environment_recipe_digest  # noqa: PLC0415
+    from fplinux_cli.environment.state import load_environment_state  # noqa: PLC0415
+    from fplinux_cli.runtime.bundle import admit_bundle  # noqa: PLC0415
+    from fplinux_cli.runtime.bundle_session import bundle_manifest  # noqa: PLC0415
+    from fplinux_cli.runtime.phone_data import (  # noqa: PLC0415
+        _phone_data_tools,
+        device_data_spec,
+    )
+
+    groups = target_config["device_data"]["groups"]
+    if not groups:
+        return {}
+    store = phone_store_directory(target, root=phone_data)
+    phone = store / "phone"
+    if not phone.exists() and not phone.is_symlink():
+        return {}
+    try:
+        snapshot = target_workspace_snapshot(
+            target,
+            build_type=build_type,
+            include_device_data=False,
+            release_context=release_context,
+            selected_data_root=cache,
+        )
+        state = load_environment_state(cache, environment_recipe_digest())
+        identity = build_identity(snapshot, state, cache)
+        bundle = resolve_current_bundle(cache / "out", target, build_type=build_type)
+        manifest = bundle_manifest(bundle)
+        if not manifest_matches_identity(manifest, identity):
+            return None
+        validate_bundle_files(bundle.path, manifest.get("files"))
+        admitted = admit_bundle(bundle.path)
+        spec = device_data_spec(admitted.root, admitted.runtime)
+        if (
+            spec is None
+            or spec.target != target
+            or spec.groups != groups
+            or spec.preparation_recipe
+            != preparation_recipe(target, target_config, source_root=ROOT)
+        ):
+            return None
+        return firmware_inputs.capture_external_device_data(
+            target, groups, root=phone_data, spec=spec, tools=_phone_data_tools(admitted)
+        )
+    except BundleStateError, OSError, UnicodeError, ValueError, KeyError, TypeError, SystemExit:
+        return None
 
 
 def target_workspace_snapshot(  # noqa: PLR0913 -- target, build context and personal inputs are distinct.
@@ -445,7 +506,6 @@ def target_workspace_snapshot(  # noqa: PLR0913 -- target, build context and per
         causal_files,
         target,
         target_config["platform"],
-        selected_target=target_config,
         uboot_source=(
             target_config["uboot"]["source"] if target_config["uboot"]["kind"] == "full" else None
         ),
@@ -471,16 +531,21 @@ def target_workspace_snapshot(  # noqa: PLR0913 -- target, build context and per
             causal_files[relative] = captured
         else:
             auxiliary_files.append(captured)
-    device_data_groups = target_config["device_data"]["groups"]
     build_uses_device_data = firmware_inputs.rootfs_receives_firmware(
         root_kind=target_config["linux"]["root"]["kind"],
     )
     captured_groups = {}
     if include_device_data and build_uses_device_data:
         captured_groups = (
-            firmware_inputs.capture_external_device_data(
-                target, device_data_groups, root=phone_data
+            capture_current_external_device_data(
+                target,
+                target_config,
+                build_type=build_type,
+                cache=cache,
+                phone_data=phone_data,
+                release_context=release_context,
             )
+            or {}
             if prepared_firmware is None
             else prepared_firmware
         )

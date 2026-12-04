@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, override
@@ -25,10 +25,11 @@ from fplinux_cli.device_data.cpio import create_device_data_initramfs
 from fplinux_cli.runtime import state
 from fplinux_cli.runtime.connection import (
     ConnectionLostError,
+    ReconnectObservation,
+    ReconnectTimeout,
     SessionResumedError,
     read_running_build,
 )
-from fplinux_cli.runtime.events import record_events
 from fplinux_cli.runtime.windows import boot as windows_boot
 from fplinux_cli.runtime.windows import bundle as windows_bundle
 from fplinux_cli.runtime.windows import host as windows_host
@@ -1124,8 +1125,9 @@ def test_saved_usb_presence_is_independent_of_network_readiness(
     assert transport.usb_present(current) is present
     assert now == 0
     if present:
-        with pytest.raises(SystemExit, match="did not become ready before the deadline"):
+        with pytest.raises(ReconnectTimeout) as error:
             transport.reacquire_bound_session(current, expected_device_identity=IDENTITY_12)
+        assert error.value.observation == ReconnectObservation.NETWORK_NOT_READY
         assert now >= 3
     assert Path(saved["known_hosts"]).read_bytes() == pinned
 
@@ -1156,8 +1158,9 @@ def test_ambiguous_saved_phone_connections_stop_before_authentication(
         transport.load_saved_session("test-phone", session_root=tmp_path / "data/session")
 
 
+@pytest.mark.parametrize(("features", "purpose", "flags"), [(0, 0, 0), (5, 0, 5), (0, 1, 16)])
 def test_session_network_avoids_host_routes_and_saved_sessions(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, features: int, purpose: int, flags: int
 ) -> None:
     """Real session publication and personalization preserve collision avoidance."""
     archive = tmp_path / "archive"
@@ -1201,7 +1204,12 @@ def test_session_network_avoids_host_routes_and_saved_sessions(
 
     events: list[str] = []
     session = windows_session.prepare_session(
-        host, bundle, session_root=archive / "data/session", events=events.append
+        host,
+        bundle,
+        session_root=archive / "data/session",
+        events=events.append,
+        features=features,
+        boot_purpose=purpose,
     )
 
     assert events == ["network-preparation", "session-preparation", "payload-preparation"]
@@ -1217,9 +1225,28 @@ def test_session_network_avoids_host_routes_and_saved_sessions(
     assert (archive / bundle.runtime["image"]).read_bytes() == original_image
     assert personalized[:1024] == original_image[:1024]
     assert personalized[1536:] == original_image[1536:]
+    assert personalized[1032:1036] == flags.to_bytes(4, "little")
     assert personalized[1040:1072] == b"i" * 32
     assert b"host_address=192.168.0.1\n" in personalized[1204:1460]
     assert b"phone_address=192.168.0.2\n" in personalized[1204:1460]
+
+
+@pytest.mark.parametrize(("features", "purpose"), [(1, 0), (0, 1)])
+def test_card_session_rejects_non_neutral_flags_before_creating_state(
+    tmp_path: Path, features: int, purpose: int
+) -> None:
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    original = session_preparation_bundle(archive)
+    bundle = replace(original, runtime={**original.runtime, "profile": "microsd-uboot"})
+    host = StubWindowsHost({"routes": []})
+    session_root = archive / "data/session"
+
+    with pytest.raises(SystemExit, match="neutral session record"):
+        windows_session.prepare_session(
+            host, bundle, session_root=session_root, features=features, boot_purpose=purpose
+        )
+    assert not session_root.exists()
 
 
 def test_failed_key_generation_discards_only_the_new_session(
@@ -1431,19 +1458,26 @@ def test_windows_loader_processes_receive_private_capsule_and_retain_one_archive
         events: object = None,
         session_root: Path,
         prepared_data_sha256: str | None = None,
+        features: int = 0,
+        boot_purpose: int = 0,
     ) -> dict[str, Any]:
         del events, session_root, prepared_data_sha256
+        assert (features, boot_purpose) == (0, 0)
         return session
 
-    def authenticated(
+    def authenticated(  # noqa: PLR0913 -- match the transport authentication boundary.
         _transport: windows_transport.WindowsTransport,
         selected: dict[str, Any],
         *,
         expected_device_identity: str,
         timeout: int,
         events: Callable[[str], None] | None = None,
+        usb_location: str | None = None,
+        expected_features: int | None = None,
+        expected_boot_purpose: int | None = None,
     ) -> None:
-        del expected_device_identity, timeout, events
+        del expected_device_identity, timeout, events, usb_location
+        assert (expected_features, expected_boot_purpose) == (0, 0)
         selected["status"] = "ready"
 
     monkeypatch.setattr(windows_boot, "prepare_session", prepared_session)
@@ -1518,7 +1552,11 @@ def test_two_boots_retain_one_ready_session_and_failed_next_boot_preserves_its_k
         "keyscan": "tests/fixtures/ssh_transport/windows_peer.py",
     }.items():
         install_python_script(ROOT / source, bundle.tools[role])
-    runtime = {**bundle.runtime, "profile": profile}
+    runtime = {**bundle.runtime, "profile": profile, "sha256": dict(bundle.runtime["sha256"])}
+    if profile == "microsd-uboot":
+        runtime["service"] = None
+        del runtime["sha256"]["service/ramboot.bin"]
+        (archive / "service/ramboot.bin").unlink()
     for relative in runtime["sha256"]:
         runtime["sha256"][relative] = hashlib.sha256((archive / relative).read_bytes()).hexdigest()
     runtime_path = archive / "runtime-manifest.json"
@@ -1622,11 +1660,10 @@ def test_two_boots_retain_one_ready_session_and_failed_next_boot_preserves_its_k
         assert json.loads(bridge_payload.read_text()) == {
             "device-data.cpio": b"controlled capsule".hex()
         }
-        assert not any(field.startswith(b"transport=") for field in usb_fields)
     else:
         assert json.loads(bridge_payload.read_text()) == {}
-        assert usb_fields[-1] == b"transport=rndis"
         assert second["prepared_data_sha256"] is None
+    assert usb_fields[-1] == b"transport=rndis"
     assert not first_directory.exists()
     second_directory = Path(second["directory"])
     assert list((archive / "data/session").glob("*/session.json")) == [
@@ -1695,10 +1732,9 @@ def prepare_sc9820e_windows_boot(
     monkeypatch.setenv("FPLINUX_TEST_ACTIVE_SESSION", str(active))
     monkeypatch.setenv("FPLINUX_TEST_SC9820E_UPLOADS", str(trace))
     monkeypatch.setenv("FPLINUX_TEST_KERNEL", "6.12.0-fplinux-1212121212121212")
+    monkeypatch.setenv("FPLINUX_TEST_BOOT_FEATURES", "0" if card_boot else "5")
     events: list[str] = []
     snapshot = endpoint_snapshot()
-    adapter = snapshot["adapters"][0]
-    address = adapter["addresses"][0]
 
     class ArchiveWindowsHost(StubWindowsHost):
         """Supply the generated session's USB ancestry, DHCP lease and selected device."""
@@ -1725,7 +1761,11 @@ def prepare_sc9820e_windows_boot(
                 )
                 return {"devices": devices}
             assert script == "network.ps1"
+            if not snapshot["adapters"]:
+                return snapshot
             session = json.loads(Path(active.read_text()).read_text())
+            adapter = snapshot["adapters"][0]
+            address = adapter["addresses"][0]
             adapter["mac"] = session["host_mac"]
             adapter["lineage"][-1] = (
                 f"USB\\VID_{session['vendor_id']:04X}&PID_{session['product_id']:04X}\\"
@@ -1746,7 +1786,7 @@ def prepare_sc9820e_windows_boot(
     monkeypatch.setattr(windows_boot, "WindowsHost", lambda: host)
     capsule = archive / "data/phone/device-data.cpio"
     capsule.parent.mkdir(parents=True)
-    capsule.write_bytes(create_device_data_initramfs({}, usb_transport="rndis"))
+    capsule.write_bytes(create_device_data_initramfs({}))
     canonical = {
         relative: (archive / relative).read_bytes()
         for relative in (bundle.runtime["image"], *bundle.runtime["assets"].values())
@@ -1775,6 +1815,7 @@ def test_sc9820e_windows_boot_uploads_the_ordered_ram_chain_and_authenticates(
         events=case.progress,
         log=root / "logs/run.log",
         prepared_data_sha256=hashlib.sha256(capsule).hexdigest(),
+        features=5,
     )
 
     observed = json.loads(case.trace.read_text())
@@ -1783,6 +1824,7 @@ def test_sc9820e_windows_boot_uploads_the_ordered_ram_chain_and_authenticates(
     image = bytes.fromhex(observed["image"])
     slot = case.bundle.runtime["personalization"]["offset"]
     record = image[slot : slot + 512]
+    assert record[8:12] == b"\5\0\0\0"
     expected_tree = binary_tree(
         [("decoy", b"\xa1" * 64 + b"\xc3" * 32 + b"\xb2" * 68 + b"\xd4" * 256)],
         [
@@ -1799,6 +1841,8 @@ def test_sc9820e_windows_boot_uploads_the_ordered_ram_chain_and_authenticates(
                 "fplinux-session",
                 [
                     ("compatible", b"fplinux,ram-session\0"),
+                    ("fplinux,features", b"\0\0\0\5"),
+                    ("fplinux,boot-purpose", b"\0" * 4),
                     ("fplinux,session-id", bytes.fromhex(session["session_id"])),
                     ("fplinux,ssh-client-key", record[112:180]),
                     ("fplinux,usb-session", record[180:436]),
@@ -1816,7 +1860,7 @@ def test_sc9820e_windows_boot_uploads_the_ordered_ram_chain_and_authenticates(
         "dtb.bin": expected_tree,
         "initramfs.bin": initramfs,
     }
-    assert capsule_files(uploads["initramfs.bin"][8:]) == {"etc/fplinux/usb-transport": b"rndis\n"}
+    assert capsule_files(uploads["initramfs.bin"][8:]) == {}
     assert observed["argv"] == [
         "--ready-ack",
         "--wait",
@@ -1904,6 +1948,7 @@ def test_qin_windows_card_boot_uploads_entry_and_session_then_authenticates(
     record = uploads["session.bin"]
     assert len(record) == 512
     assert record[:8] == b"FPLSESS\0"
+    assert record[8:12] == b"\0" * 4
     assert record[16:48].hex() == session["session_id"]
     assert b"transport=rndis\n" in record[180:436]
     argv = observed["argv"]
@@ -1948,13 +1993,11 @@ def test_windows_handoff_failure_records_last_confirmed_stage(
     failure: str,
     confirmed: list[str],
 ) -> None:
-    """Write the production event stream with controlled PnP and real SSH child results."""
+    """Report the confirmed progress with controlled PnP and real SSH child results."""
     case = sc9820e_windows_boot
     root = case.bundle.root
-    event_path = tmp_path / "events.jsonl"
     ssh_rejected = tmp_path / "ssh-rejected"
     adapter = case.snapshot["adapters"][0]
-    cause = "timeout"
     message = "did not become ready"
     if failure == "adapter-missing":
         case.snapshot["adapters"].clear()
@@ -1962,13 +2005,11 @@ def test_windows_handoff_failure_records_last_confirmed_stage(
         adapter["addresses"][0]["state"] = "Tentative"
     elif failure == "bad-route":
         case.snapshot["routes"][1]["index"] = adapter["index"]
-        cause = "command-failed"
         message = "unexpectedly has a default route"
     elif failure == "ssh-refused":
         monkeypatch.setenv("FPLINUX_TEST_AUTH_REJECTED", str(ssh_rejected))
     else:
         monkeypatch.setenv("FPLINUX_TEST_KERNEL", "6.12.0-fplinux-ffffffffffffffff")
-        cause = "command-failed"
         message = "another kernel build identity"
 
     # Skip retry sleeps while real child execution still counts against the deadline.
@@ -1985,45 +2026,20 @@ def test_windows_handoff_failure_records_last_confirmed_stage(
     )
     case.bundle.runtime["usb"]["linux_gadget"]["wait_seconds"] = 2
 
-    def boot_with_events() -> None:
-        with record_events(
-            event_path,
-            target=case.bundle.runtime["target"],
-            profile=case.bundle.runtime["profile"],
-            build_type=case.bundle.runtime["build_type"],
-        ) as events:
-
-            def progress(stage: str) -> None:
-                case.progress(stage)
-                events.emit(stage)
-
-            windows_boot.boot_archive(
-                case.bundle,
-                case.capsule,
-                session_root=root / "data/session",
-                events=progress,
-                log=root / "logs/run.log",
-            )
-
     with pytest.raises(SystemExit, match=message):
-        boot_with_events()
+        windows_boot.boot_archive(
+            case.bundle,
+            case.capsule,
+            session_root=root / "data/session",
+            events=case.progress,
+            log=root / "logs/run.log",
+        )
 
-    raw = event_path.read_text()
-    records = [json.loads(line) for line in raw.splitlines()]
-    stages = [record["event"] for record in records]
-    assert stages[stages.index("linux-transition") :] == [
+    assert case.events[case.events.index("linux-transition") :] == [
         "linux-transition",
         *confirmed,
-        "failure",
     ]
-    assert records[-1]["stage"] == (confirmed[-1] if confirmed else "linux-transition")
-    assert records[-1]["cause"] == cause
-    assert records[-1]["exit_status"] == 1
     assert not list((root / "data/session").iterdir())
-    assert "id_ed25519" not in raw
-    assert "ssh-ed25519" not in raw
-    if failure == "ssh-refused":
-        assert ssh_rejected.read_text() not in raw
 
 
 @pytest.mark.parametrize("failure", ["loader", "authentication", "cancellation"])

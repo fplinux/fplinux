@@ -390,6 +390,7 @@ void sc9820e_card_boot(void)
 
 	if (fplinux_session_validate(record, FPLINUX_SESSION_BYTES) !=
 		    FPLINUX_SESSION_OK ||
+	    fplinux_session_le32(record + FPLINUX_SESSION_FLAGS_OFFSET) != 0 ||
 	    !session_serial_matches(record) ||
 	    load_fit(fit, &fit_bytes, &slot) ||
 	    !select_fit(fit, fit_bytes, &kernel, &dtb, &initramfs) ||

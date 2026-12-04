@@ -242,7 +242,7 @@ def test_archive_manifest_read_error_is_reported_without_traceback(
     monkeypatch.setattr(live, "host_preflight", lambda: None)
 
     def unreadable(_path: Path) -> dict[str, Any]:
-        message = "manifest unavailable"
+        message = "manifest unavailable: /private/bundle sha256=secret"
         raise OSError(message)
 
     monkeypatch.setattr(live, "load_runtime_manifest", unreadable)
@@ -250,10 +250,15 @@ def test_archive_manifest_read_error_is_reported_without_traceback(
 
     assert result == 1
     output = capsys.readouterr()
-    assert "FPLinux: manifest unavailable" in output.err
+    assert "Could not prepare or verify the selected runtime" in output.err
+    assert "/private/bundle" not in output.err
+    assert "sha256=secret" not in output.err
     assert "Traceback" not in output.err
     run_dir = next((tmp_path / "logs").iterdir())
-    assert "manifest unavailable" in (run_dir / "runtime.log").read_text()
+    assert (
+        "manifest unavailable: /private/bundle sha256=secret"
+        in (run_dir / "runtime.log").read_text()
+    )
     assert json.loads((run_dir / "run.json").read_text())["status"] == "failed"
     assert not (tmp_path / "runtime.log").exists()
 
@@ -263,9 +268,18 @@ def test_strict_console_reports_rejected_build_without_running_any_remote_comman
 ) -> None:
     phone = Phone()
     admitted = ValidatedBundle(
-        tmp_path, {"target": "phone", "device_data": None}, "a" * 64, "b" * 64, None
+        tmp_path,
+        {
+            "target": "phone",
+            "device_data": None,
+            "identity": {"target": {"display_name": "Phone"}},
+            "release_id": "123456789abc",
+        },
+        "a" * 64,
+        "b" * 64,
+        None,
     )
-    monkeypatch.setattr(live, "_prepared_identity", lambda *_args: None)
+    monkeypatch.setattr(live, "_prepared_identity", lambda *_args: (None, 15))
 
     def reject(*_args: object, **_kwargs: object) -> None:
         message = "different build"
@@ -290,9 +304,18 @@ def test_strict_shell_rechecks_source_and_phone_data_before_replug(
 ) -> None:
     phone = Phone()
     admitted = ValidatedBundle(
-        tmp_path, {"target": "phone", "device_data": None}, "a" * 64, "b" * 64, None
+        tmp_path,
+        {
+            "target": "phone",
+            "device_data": None,
+            "identity": {"target": {"display_name": "Phone"}},
+            "release_id": "123456789abc",
+        },
+        "a" * 64,
+        "b" * 64,
+        None,
     )
-    identities = iter(["old-data", "changed-data"])
+    identities = iter([("old-data", 15), ("changed-data", 15)])
     revalidations: list[str] = []
     monkeypatch.setattr(live, "_prepared_identity", lambda *_args: next(identities))
     monkeypatch.setattr(
@@ -332,12 +355,17 @@ def test_shutdown_reports_the_read_only_receipt_poweroff_reply_and_usb_observati
     phone = Phone(present=usb_present)
     admitted = ValidatedBundle(
         tmp_path,
-        {"target": "phone", "profile": "microsd-uboot", "release_id": "012345abcdef"},
+        {
+            "target": "phone",
+            "profile": "microsd-uboot",
+            "release_id": "012345abcdef",
+            "identity": {"target": {"display_name": "Phone"}},
+        },
         "a" * 64,
         "b" * 64,
         None,
     )
-    monkeypatch.setattr(live, "_prepared_identity", lambda *_args: None)
+    monkeypatch.setattr(live, "_prepared_identity", lambda *_args: (None, 0))
     metadata = (
         "uname -r; sed -n 's/^BUILD_ID=//p' /etc/os-release"
         " && /usr/libexec/fplinux/card-boot inspect"
@@ -403,7 +431,12 @@ def test_shutdown_never_requests_poweroff_without_the_expected_read_only_receipt
     phone = Phone()
     admitted = ValidatedBundle(
         tmp_path,
-        {"target": "phone", "profile": "microsd-uboot", "release_id": "012345abcdef"},
+        {
+            "target": "phone",
+            "profile": "microsd-uboot",
+            "release_id": "012345abcdef",
+            "identity": {"target": {"display_name": "Phone"}},
+        },
         "a" * 64,
         "b" * 64,
         None,
@@ -455,12 +488,17 @@ def test_shutdown_rejects_an_unsupported_or_mismatched_build_before_remote_comma
     phone = Phone()
     admitted = ValidatedBundle(
         tmp_path,
-        {"target": "phone", "profile": profile, "release_id": "012345abcdef"},
+        {
+            "target": "phone",
+            "profile": profile,
+            "release_id": "012345abcdef",
+            "identity": {"target": {"display_name": "Phone"}},
+        },
         "a" * 64,
         "b" * 64,
         None,
     )
-    monkeypatch.setattr(live, "_prepared_identity", lambda *_args: None)
+    monkeypatch.setattr(live, "_prepared_identity", lambda *_args: (None, 0))
     status = live.console_connection(
         (phone, {"target": "phone", "generation": "c" * 64, "prepared_data_sha256": None}),
         tmp_path / "data",

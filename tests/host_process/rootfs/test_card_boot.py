@@ -108,3 +108,143 @@ def test_boot_rejects_backing_from_a_different_device(card_root: Path) -> None:
     result = _run(card_root, f"{_BOOT} inspect")
     assert result.returncode == 1
     assert "mounted root does not match" in result.stderr
+
+
+def _trial_card(root: Path) -> None:
+    trial = root / "run/fplinux-card-trial"
+    trial.mkdir()
+    (trial / "directories").write_text(
+        "home/fplinux 700\netc/fplinux/card-access 700\n"
+        "var/lib/fplinux 755\nvar/lib/bluetooth 700\n",
+        encoding="ascii",
+    )
+    for directory in (
+        "run/fplinux-card/data/home/fplinux",
+        "run/fplinux-card/data/etc/fplinux/card-access",
+        "run/fplinux-card/data/var/lib/fplinux/root-ssh",
+        "run/fplinux-card/data/var/lib/bluetooth",
+        "home/fplinux",
+        "etc/fplinux/card-access",
+        "var/lib/fplinux/root-ssh",
+        "var/lib/bluetooth",
+        "root/.ssh",
+    ):
+        (root / directory).mkdir(parents=True, exist_ok=True)
+    (root / "bin/busybox").unlink()
+    shutil.copyfile(
+        ROOT / "tests/host_process/rootfs/fixtures/card-trial-busybox.sh", root / "bin/busybox"
+    )
+    (root / "bin/busybox").chmod(0o755)
+    accounts = root / "usr/libexec/fplinux/accounts"
+    shutil.copyfile(ROOT / "tests/host_process/rootfs/fixtures/card-trial-accounts.sh", accounts)
+    accounts.chmod(0o755)
+    _write(root, "run/fplinux-gui/ready", b"ready\n")
+    with (root / "proc/self/mountinfo").open("ab") as mountinfo:
+        mountinfo.write(b"42 41 179:10 /data /run/fplinux-card/data ro - ext4 /dev/mmcblk1p2 rw\n")
+
+
+def test_trial_enables_persistent_mounts_only_after_confirmation(card_root: Path) -> None:
+    _trial_card(card_root)
+    result = _run(card_root, f"{_BOOT} confirm")
+
+    assert result.returncode == 0, result.stderr
+    calls = (card_root / "run/trial-calls").read_text().splitlines()
+    assert calls[:2] == ["sync -f /run/fplinux-card/system"] * 2
+    assert calls[2:] == [
+        "umount -l /run/fplinux-card/data",
+        "mount --bind /run/fplinux-card/data/home/fplinux /home/fplinux",
+        "mount --bind /run/fplinux-card/data/etc/fplinux/card-access /etc/fplinux/card-access",
+        "mount --bind /run/fplinux-card/data/var/lib/fplinux /var/lib/fplinux",
+        "mount --bind /run/fplinux-card/data/var/lib/bluetooth /var/lib/bluetooth",
+        "mount --bind /run/fplinux-card/data/var/lib/fplinux/root-ssh /root/.ssh",
+        "accounts",
+        "blockdev --setrw /dev/mmcblk1p1",
+        "blockdev --getro /dev/mmcblk1p1",
+    ]
+    assert (card_root / _CARD / "b/ready").is_file()
+    assert (card_root / "run/fplinux-card-trial/released").is_file()
+
+
+@pytest.mark.parametrize(
+    "mount",
+    [
+        b"42 41 179:10 /other /run/fplinux-card/data ro - ext4 /dev/mmcblk1p2 rw\n",
+        b"42 41 179:10 /data /run/fplinux-card/data ro - ext4 /dev/mmcblk2p2 rw\n",
+        b"42 41 179:18 /data /run/fplinux-card/data ro - ext4 /dev/mmcblk1p2 rw\n",
+        b"42 41 179:10 /data /run/fplinux-card/data ro - tmpfs /dev/mmcblk1p2 rw\n",
+        (
+            b"42 41 179:10 /data /run/fplinux-card/data ro - ext4 /dev/mmcblk1p2 rw\n"
+            b"43 42 179:10 /data /run/fplinux-card/data ro - ext4 /dev/mmcblk1p2 rw\n"
+        ),
+    ],
+    ids=("wrong-root", "wrong-partition", "wrong-device", "wrong-filesystem", "stacked"),
+)
+def test_trial_refuses_unexpected_data_mount(card_root: Path, mount: bytes) -> None:
+    _trial_card(card_root)
+    mountinfo = card_root / "proc/self/mountinfo"
+    original = mountinfo.read_bytes().splitlines(keepends=True)
+    mountinfo.write_bytes(b"".join(original[:-1]) + mount)
+
+    result = _run(card_root, f"{_BOOT} confirm")
+
+    assert result.returncode != 0
+    assert "trial system data mount" in result.stderr
+    assert (card_root / _CARD / "b/ready").is_file()
+    assert (card_root / "run/trial-calls").read_text().splitlines() == [
+        "sync -f /run/fplinux-card/system",
+        "sync -f /run/fplinux-card/system",
+    ]
+    assert not (card_root / "run/fplinux-card-trial/released").exists()
+
+
+def test_trial_without_data_mount_can_complete_release(card_root: Path) -> None:
+    _trial_card(card_root)
+    mountinfo = card_root / "proc/self/mountinfo"
+    mountinfo.write_bytes(b"".join(mountinfo.read_bytes().splitlines(keepends=True)[:-1]))
+
+    result = _run(card_root, f"{_BOOT} confirm")
+
+    assert result.returncode == 0, result.stderr
+    calls = (card_root / "run/trial-calls").read_text().splitlines()
+    assert not any(call.startswith("umount ") for call in calls)
+    assert (card_root / "run/fplinux-card-trial/released").is_file()
+
+
+def test_trial_without_gui_ready_keeps_trial_mounts_closed(card_root: Path) -> None:
+    _trial_card(card_root)
+    (card_root / "run/fplinux-gui/ready").unlink()
+
+    result = _run(card_root, f"{_BOOT} confirm")
+
+    assert result.returncode != 0
+    assert "graphical phone session" in result.stderr
+    assert not (card_root / "run/trial-calls").exists()
+    assert not (card_root / _CARD / "b/ready").exists()
+
+
+def test_failed_confirmation_sync_keeps_trial_mounts_closed(card_root: Path) -> None:
+    _trial_card(card_root)
+    (card_root / "run/fail-confirm-sync").touch()
+    result = _run(card_root, f"{_BOOT} confirm")
+
+    assert result.returncode != 0
+    assert "Cannot flush the system card" in result.stderr
+    assert (card_root / "run/trial-calls").read_text().splitlines() == [
+        "sync -f /run/fplinux-card/system",
+        "sync -f /run/fplinux-card/system",
+    ]
+    assert not (card_root / "run/fplinux-card-trial/released").exists()
+
+
+def test_trial_accounts_failure_does_not_mark_release_complete(card_root: Path) -> None:
+    _trial_card(card_root)
+    (card_root / "run/fail-card-accounts").touch()
+
+    result = _run(card_root, f"{_BOOT} confirm")
+
+    assert result.returncode != 0
+    assert "Cannot connect the confirmed system accounts" in result.stderr
+    assert (card_root / _CARD / "b/ready").is_file()
+    calls = (card_root / "run/trial-calls").read_text().splitlines()
+    assert calls[-1] == "accounts"
+    assert not (card_root / "run/fplinux-card-trial/released").exists()

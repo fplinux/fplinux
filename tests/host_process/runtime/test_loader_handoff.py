@@ -8,7 +8,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import pytest
 
@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class LoaderHandoff:
-    """Bundle, event and private session files owned by one loader invocation."""
+    """Bundle, callback observations and private session files for one invocation."""
 
     root: Path
 
@@ -42,17 +42,16 @@ class LoaderHandoff:
             timeout=15,
         )
 
-    def events(self) -> list[dict[str, Any]]:
-        """Read the consumer-visible JSONL records after one bounded invocation."""
-        return [
-            json.loads(line)
-            for line in (self.root / "events.jsonl").read_text(encoding="utf-8").splitlines()
-        ]
+    def stages(self) -> list[str]:
+        """Read the test observer's internal callback stages."""
+        return (self.root / "loader-stages").read_text(encoding="utf-8").splitlines()
 
     def commands(self) -> list[str]:
         """Read commands seen by the separate SSH executable."""
         path = self.root / "ssh-commands.txt"
-        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
 
 
 @pytest.fixture
@@ -75,7 +74,7 @@ class LoaderHandoffProcessTests:
         assert (shell["pid"]) != (
             int((loader_handoff.root / "runner.pid").read_text(encoding="ascii"))
         )
-        assert ([event["event"] for event in shell["events"]]) == (
+        assert shell["stages"] == (
             [
                 "waiting-for-device",
                 "device-found",
@@ -89,9 +88,14 @@ class LoaderHandoffProcessTests:
                 "complete",
             ]
         )
-        assert (loader_handoff.events()) == (shell["events"])
+        assert loader_handoff.stages() == shell["stages"]
         assert loader_handoff.commands()[0].startswith("uname -r && ")
-        assert (loader_handoff.commands()[1]) == ("root@10.23.45.2")
+        assert loader_handoff.commands()[1] == (
+            "set -e\n"
+            "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,features\n"
+            "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,boot-purpose"
+        )
+        assert (loader_handoff.commands()[2]) == ("root@10.23.45.2")
         assert (
             len(list(loader_handoff.root.glob("runtime/fplinux/sessions/*/client_ed25519")))
         ) == (1)
@@ -103,11 +107,16 @@ class LoaderHandoffProcessTests:
         """The ready session credentials remain after the loader returns normally."""
         result = loader_handoff.run_loader("noninteractive")
         assert (result.returncode) == (0), result.stderr
-        names = [event["event"] for event in loader_handoff.events()]
+        names = loader_handoff.stages()
         assert (names[-2:]) == (["ssh-ready", "complete"])
         assert (names.count("complete")) == (1)
         assert not ((loader_handoff.root / "shell.json").exists())
-        assert (len(loader_handoff.commands())) == (1)
+        assert len(loader_handoff.commands()) == 2
+        assert loader_handoff.commands()[1] == (
+            "set -e\n"
+            "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,features\n"
+            "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,boot-purpose"
+        )
         assert ("No interactive terminal is attached") in (result.stdout)
         assert (
             len(list(loader_handoff.root.glob("runtime/fplinux/sessions/*/client_ed25519")))
@@ -124,12 +133,10 @@ class LoaderHandoffProcessTests:
         """Authentication or kernel identity failure cannot become a successful load."""
         result = loader_handoff.run_loader(mode)
         assert (result.returncode) == (1), result.stderr
-        events = loader_handoff.events()
-        assert (events[-1]["event"]) == ("failure")
-        assert (events[-1]["stage"]) == ("linux-usb")
-        assert (events[-1]["exit_status"]) == (1)
-        assert ("complete") not in ([event["event"] for event in events])
-        assert ("ssh-ready") not in ([event["event"] for event in events])
+        stages = loader_handoff.stages()
+        assert stages[-1] == "linux-usb"
+        assert "complete" not in stages
+        assert "ssh-ready" not in stages
         assert not ((loader_handoff.root / "shell.json").exists())
         commands = loader_handoff.commands()
         if mode == "authentication-failure":

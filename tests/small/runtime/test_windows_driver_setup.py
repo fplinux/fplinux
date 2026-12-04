@@ -357,8 +357,11 @@ def test_native_usb_acquisition_controls_progress_and_driver_setup(
         events: object = None,
         session_root: Path,
         prepared_data_sha256: str | None = None,
+        features: int = 0,
+        boot_purpose: int = 0,
     ) -> dict[str, str]:
         del events, session_root, prepared_data_sha256
+        assert (features, boot_purpose) == (0, 0)
         return {"directory": str(directory), "image": str(image)}
 
     monkeypatch.setattr(windows_boot, "prepare_session", prepared_session)

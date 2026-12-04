@@ -195,7 +195,11 @@ class InspectCli:
         }
         runtime = json.dumps({**release, "target": "example", "profile": None}).encode()
         payload = b"abc"
-        bundle = {"runtime-manifest.json": runtime, "payload.bin": payload}
+        bundle = {
+            "runtime-manifest.json": runtime,
+            "payload.bin": payload,
+            "service/ramboot.bin": b"service RAM image",
+        }
         manifest = {
             **release,
             "target": "example",
@@ -307,9 +311,28 @@ def test_bundle_comparison_reports_stale_source_and_unavailable_environment(
         | {"FPLINUX_DATA_DIR": str(cache), "XDG_DATA_HOME": str(tmp_path / "other")},
         timeout=30,
     )
-    assert selected.returncode == 1
-    assert str(phone / "phone") in selected.stderr
-    assert "declared input directory is missing or invalid" in selected.stderr
+    without_data = run_process(
+        [
+            str(ROOT / "fplinux"),
+            "inspect",
+            "bundle",
+            "nokia-ta1618",
+            "--profile",
+            "microsd-uboot",
+            "--current-source",
+            "--without-device-data",
+        ],
+        name="compare card bundle without phone data",
+        cwd=ROOT,
+        env=os.environ | {"FPLINUX_DATA_DIR": str(cache)},
+        timeout=30,
+    )
+    assert selected.returncode == without_data.returncode == 0, selected.stderr
+    assert selected.stdout == without_data.stdout
+    assert "profile: microsd-uboot\n" in selected.stdout
+    assert "workspace: stale\n" in selected.stdout
+    assert "bundle freshness: stale\n" in selected.stdout
+    assert (phone / "phone").read_text() == "not a prepared directory"
 
     rejected = run_process(
         [str(ROOT / "fplinux"), "inspect", "bundle", "nokia-ta1618", "--phone-data", str(phone)],

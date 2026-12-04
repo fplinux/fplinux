@@ -32,12 +32,8 @@ def configfs_root(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def run_transport(
-    root: Path, contents: str | None, *, session: str = ""
-) -> subprocess.CompletedProcess[str]:
+def run_transport(root: Path, session: str) -> subprocess.CompletedProcess[str]:
     """Source production shell code while replacing the external ConfigFS boundary."""
-    if contents is not None:
-        (root / "usb-transport").write_text(contents)
     return subprocess.run(
         ["sh", str(CASE), str(TRANSPORT), str(root), session],
         env={"PATH": f"{root / 'bin'}:/usr/bin:/bin", "LC_ALL": "C"},
@@ -48,12 +44,10 @@ def run_transport(
     )
 
 
-@pytest.mark.parametrize("contents", [None, "ncm\n"], ids=["absent", "explicit-ncm"])
-def test_default_ncm_is_the_only_function_and_keeps_session_addresses(
-    configfs_root: Path, contents: str | None
+def test_explicit_ncm_is_the_only_function_and_keeps_session_addresses(
+    configfs_root: Path,
 ) -> None:
-    """NCM remains the default without enabling Microsoft descriptors."""
-    result = run_transport(configfs_root, contents)
+    result = run_transport(configfs_root, "ncm")
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == "ncm\n"
@@ -75,7 +69,7 @@ def test_rndis_advertises_microsoft_compatible_id_and_keeps_session_addresses(
     configfs_root: Path,
 ) -> None:
     """The sole function advertises its RNDIS OS identifier through the selected config."""
-    result = run_transport(configfs_root, "rndis\n")
+    result = run_transport(configfs_root, "rndis")
 
     assert result.returncode == 0, result.stderr
     assert result.stdout == "rndis\n"
@@ -102,7 +96,7 @@ def test_rndis_advertises_microsoft_compatible_id_and_keeps_session_addresses(
 
 def test_unknown_transport_stops_before_function_creation(configfs_root: Path) -> None:
     """An unsupported selection cannot silently choose a different host transport."""
-    result = run_transport(configfs_root, "ecm\n")
+    result = run_transport(configfs_root, "ecm")
 
     assert result.returncode != 0
     assert "unsupported USB transport: ecm" in result.stderr
@@ -110,22 +104,7 @@ def test_unknown_transport_stops_before_function_creation(configfs_root: Path) -
     assert not any(path.is_symlink() for path in (configfs_root / "gadget/configs/c.1").iterdir())
 
 
-@pytest.mark.parametrize(
-    ("configured", "session", "status", "functions"),
-    [
-        ("ncm\n", "rndis", 0, ["rndis.usb0"]),
-        ("rndis\n", "ncm", 0, ["ncm.usb0"]),
-        ("ncm\n", "ecm", 1, []),
-    ],
-)
-def test_selected_session_transport_overrides_the_root_filesystem(
-    configfs_root: Path, configured: str, session: str, status: int, functions: list[str]
-) -> None:
-    result = run_transport(configfs_root, configured, session=session)
-
-    assert result.returncode == status, result.stderr
-    assert (configfs_root / "usb-transport").read_text() == configured
-    configuration = configfs_root / "gadget/configs/c.1"
-    assert [path.name for path in configuration.iterdir() if path.is_symlink()] == functions
-    if status:
-        assert "unsupported USB transport: ecm" in result.stderr
+def test_missing_transport_does_not_default_to_ncm(configfs_root: Path) -> None:
+    result = run_transport(configfs_root, "")
+    assert result.returncode != 0
+    assert not any((configfs_root / "gadget/functions").iterdir())

@@ -6,7 +6,7 @@ from __future__ import annotations
 import struct
 
 import pytest
-from fplinux_cli.device_data.audio_profile import prepare_headset_gain_profile
+from fplinux_cli.device_data.audio_profile import prepare_fixed_playback_profile
 
 from tests.small.device_data.audio_expected import FITTED_NOKIA_PROCESSING_SECTION
 from tests.small.device_data.audio_fixtures import headphone_fed_records, nokia_audio_records
@@ -24,6 +24,7 @@ EXPECTED_PROCESSING = (
 EXPECTED_PROFILE = (
     b"FPAUDIO\0bq,2830l"
     + b"\0" * 16
+    + b"\x03"
     + bytes.fromhex("07 6f 66 5d 54 4b 42 39 30 27")
     + bytes.fromhex("0000 60 58 50 48 40 38 30 28 20")
     + bytes.fromhex("0000 07 50 49 42 3b 34 2d 26 1f 18")
@@ -40,16 +41,17 @@ class HeadphoneFedAudioTests:
         original_downloaded = downloaded.copy()
         original_protected = protected.copy()
 
-        result = prepare_headset_gain_profile(
+        result = prepare_fixed_playback_profile(
             downloaded,
             protected,
             prefix="bq-2830l-tank-connect-max",
             machine_compatible=b"bq,2830l",
+            outputs=("headphones", "speaker"),
             speaker_from_headphones=True,
         )
 
         assert result.prepared == {"bq-2830l-tank-connect-max-audio-profile.bin": EXPECTED_PROFILE}
-        assert len(EXPECTED_PROFILE) == 788
+        assert len(EXPECTED_PROFILE) == 789
         assert result.originals == {
             "bq-2830l-tank-connect-max-nv425.bin": original_downloaded[425],
             "bq-2830l-tank-connect-max-nv426.bin": original_downloaded[426],
@@ -71,16 +73,17 @@ class HeadphoneFedAudioTests:
         original_downloaded = downloaded.copy()
         original_protected = protected.copy()
 
-        result = prepare_headset_gain_profile(
+        result = prepare_fixed_playback_profile(
             downloaded,
             protected,
             prefix="bq-2830l-tank-connect-max",
             machine_compatible=b"bq,2830l",
+            outputs=("headphones", "speaker"),
             speaker_from_headphones=True,
         )
 
         assert result.prepared["bq-2830l-tank-connect-max-audio-profile.bin"][32:] == (
-            bytes.fromhex("07 47 42 3d 37 32 2c 26 20 1a")
+            bytes.fromhex("03 07 47 42 3d 37 32 2c 26 20 1a")
             + bytes.fromhex("0000 38 34 30 2c 28 24 20 1c 1b")
             + bytes.fromhex("0000 07 4e 47 3b 35 2f 2a 24 1f 1a")
             + FITTED_NOKIA_PROCESSING_SECTION
@@ -104,11 +107,12 @@ class HeadphoneFedAudioTests:
             records[426] = bytes(arm)
 
         with pytest.raises(ValueError, match=rf"{mode_name}.*headphone-only"):
-            prepare_headset_gain_profile(
+            prepare_fixed_playback_profile(
                 downloaded,
                 protected,
                 prefix="bq-2830l-tank-connect-max",
                 machine_compatible=b"bq,2830l",
+                outputs=("headphones", "speaker"),
                 speaker_from_headphones=True,
             )
 
@@ -134,11 +138,12 @@ class HeadphoneFedAudioTests:
             records[426] = bytes(arm)
 
         with pytest.raises(ValueError, match="share the Headset headphone PGA"):
-            prepare_headset_gain_profile(
+            prepare_fixed_playback_profile(
                 downloaded,
                 protected,
                 prefix="bq-2830l-tank-connect-max",
                 machine_compatible=b"bq,2830l",
+                outputs=("headphones", "speaker"),
                 speaker_from_headphones=True,
             )
 
@@ -164,11 +169,12 @@ class HeadphoneFedAudioTests:
         protected[record_id] = bytes(record)
 
         with pytest.raises(ValueError, match=error):
-            prepare_headset_gain_profile(
+            prepare_fixed_playback_profile(
                 downloaded,
                 protected,
                 prefix="bq-2830l-tank-connect-max",
                 machine_compatible=b"bq,2830l",
+                outputs=("headphones", "speaker"),
                 speaker_from_headphones=True,
             )
 
@@ -177,11 +183,12 @@ class HeadphoneFedAudioTests:
         downloaded, protected = headphone_fed_records()
 
         with pytest.raises(ValueError, match=r"Handsfree.*speaker-only"):
-            prepare_headset_gain_profile(
+            prepare_fixed_playback_profile(
                 downloaded,
                 protected,
                 prefix="bq-2830l-tank-connect-max",
                 machine_compatible=b"bq,2830l",
+                outputs=("headphones", "speaker"),
             )
 
     def test_headphone_fed_speakers_cannot_also_request_speaker_vibration(self) -> None:
@@ -189,11 +196,25 @@ class HeadphoneFedAudioTests:
         downloaded, protected = headphone_fed_records()
 
         with pytest.raises(ValueError, match="vibrate tone"):
-            prepare_headset_gain_profile(
+            prepare_fixed_playback_profile(
                 downloaded,
                 protected,
                 prefix="bq-2830l-tank-connect-max",
                 machine_compatible=b"bq,2830l",
+                outputs=("headphones", "speaker"),
                 speaker_from_headphones=True,
                 speaker_vibration=True,
+            )
+
+    def test_headphone_fed_speaker_requires_the_headphone_gain_section(self) -> None:
+        """Speaker-only payloads have no headphone PGA for this physical topology."""
+        downloaded, protected = headphone_fed_records()
+        with pytest.raises(ValueError, match="requires headphone output"):
+            prepare_fixed_playback_profile(
+                downloaded,
+                protected,
+                prefix="bq-2830l-tank-connect-max",
+                machine_compatible=b"bq,2830l",
+                outputs=("speaker",),
+                speaker_from_headphones=True,
             )

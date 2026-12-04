@@ -14,6 +14,7 @@ import pytest
 from fplinux_cli import common
 from fplinux_cli.cli import device_data as cli
 from fplinux_cli.device_data import prepare
+from fplinux_cli.device_data.cache import selected_preparation
 from fplinux_cli.device_data.formats import (
     AudioProfileContext,
     DeviceDataPreparation,
@@ -21,6 +22,7 @@ from fplinux_cli.device_data.formats import (
     PreparedGroup,
 )
 from fplinux_cli.device_data.inputs import capture_phone_data
+from fplinux_cli.device_data.nand_backup import read_backup_record
 from fplinux_cli.device_data.nand_geometry import NandGeometry
 from fplinux_cli.environment import definition
 from fplinux_cli.environment import runtime as environment_runtime
@@ -33,7 +35,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 TARGET = "demo-phone"
-RAW_DUMP = b"controlled physical NAND backup"
+RAW_DUMP = b"controlled physical NAND backup!"
 DECLARED_NAND = {"raw_device": "/dev/demo-nand-raw", "id": 0x21E5, "raw_page_bytes": 2112}
 
 
@@ -65,6 +67,25 @@ def phone_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PhoneData:
     """Own short captured NAND and replace only complete-dump admission and parser loading."""
     backup = tmp_path / "nand.bin"
     backup.write_bytes(RAW_DUMP)
+    backup.with_name("nand.bin.json").write_text(
+        json.dumps(
+            {
+                "format_version": 1,
+                "interface": "parallel",
+                "target": TARGET,
+                "acquisition_recipe": "a" * 64,
+                "id_bytes": "e521",
+                "chip": "test",
+                "page_main_bytes": 3,
+                "oob_bytes": 1,
+                "pages_per_block": 4,
+                "block_count": 2,
+                "raw_bytes": len(RAW_DUMP),
+                "sha256": hashlib.sha256(RAW_DUMP).hexdigest(),
+            }
+        ),
+        encoding="utf-8",
+    )
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
@@ -94,7 +115,15 @@ def phone_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> PhoneData:
             headfree_headphones_only=False,
         ),
         preparation_recipe="a" * 64,
-        nand=DECLARED_NAND,
+        nand={
+            "interface": "parallel",
+            "id": 0x21E5,
+            "raw_page_bytes": 4,
+            "page_main_bytes": 3,
+            "oob_bytes": 1,
+            "pages_per_block": 4,
+            "block_count": 2,
+        },
     )
     monkeypatch.setattr(
         PhysicalNand,
@@ -214,6 +243,42 @@ def test_explicit_reprepare_replaces_all_groups_without_accumulating_source_copi
     assert list(phone_data.root.glob("**/nand.bin")) == [phone_data.backup]
 
 
+def test_reprepare_removes_failed_group_and_reuses_its_outcome(
+    phone_data: PhoneData, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    phone_data.prepare()
+    result = DeviceDataPreparation(
+        {"audio-profile": phone_data.groups["audio-profile"]},
+        {"bluetooth": "damaged radio"},
+    )
+    monkeypatch.setattr(
+        prepare,
+        "_load_device_data_parser",
+        lambda _target, _path: SimpleNamespace(prepare_device_data=lambda *_args, **_kw: result),
+    )
+
+    phone_data.prepare(replace=True)
+
+    assert not (phone_data.phone / "groups/bluetooth").exists()
+    backup = read_backup_record(phone_data.backup, RAW_DUMP)
+    assert backup is not None
+    selected = selected_preparation(
+        phone_data.spec, prepare.DeviceDataTools(), phone_data.phone, backup
+    )
+    assert selected is not None
+    assert set(selected.groups) == {"audio-profile"}
+    assert selected.unavailable == {"bluetooth": "damaged radio"}
+    assert (
+        selected_preparation(
+            replace(phone_data.spec, preparation_recipe="c" * 64),
+            prepare.DeviceDataTools(),
+            phone_data.phone,
+            backup,
+        )
+        is None
+    )
+
+
 def test_install_error_restores_previous_phone_data(
     phone_data: PhoneData, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -242,9 +307,10 @@ def test_saved_dump_without_declared_geometry_never_reaches_the_parser(
     phone_data: PhoneData,
 ) -> None:
     """An unknown page layout needs a reader receipt and cannot be inferred from file size."""
+    phone_data.backup.with_name("nand.bin.json").unlink()
     unknown = replace(phone_data.spec, nand={"raw_device": "/dev/demo-nand-raw"})
 
-    with pytest.raises(SystemExit, match="declares no NAND chip and the backup has no"):
+    with pytest.raises(SystemExit, match="requires a NAND backup geometry receipt"):
         prepare.prepare_from_nand(
             unknown, phone_data.backup, phone_data.phone, prepare.DeviceDataTools()
         )
@@ -270,7 +336,7 @@ def test_target_without_groups_rejects_explicit_preparation_before_build_or_sour
 
     monkeypatch.setattr(cli, "build", unexpected_build)
     with pytest.raises(SystemExit, match="not supported for target demo-phone"):
-        cli.prepare_device_data(TARGET, from_dump=None, jobs=1)
+        cli.prepare_device_data(TARGET, jobs=1)
     assert not managed.exists()
     assert not personal.exists()
 
@@ -295,56 +361,6 @@ def test_preparation_publishes_only_selected_independent_groups(
     assert {path.name for path in (phone_data.phone / "groups").iterdir()} == set(group_names)
 
 
-@pytest.mark.parametrize("explicit", [False, True], ids=["default-store", "explicit-phone"])
-def test_saved_source_cli_imports_canonical_backup_without_loading_a_phone(
-    phone_data: PhoneData,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    *,
-    explicit: bool,
-) -> None:
-    """The shared store retains the admitted source and prepared outputs for later launches."""
-    monkeypatch.setattr(cli, "ROOT", phone_data.root)
-    monkeypatch.setattr(reporting, "ROOT", phone_data.root)
-    config: dict[str, Any] = {
-        "platform": "demo",
-        "identity": {"compatible": "demo,phone"},
-        "audio_policy": {
-            "speaker_vibration": False,
-            "speaker_from_headphones": False,
-            "headfree_headphones_only": False,
-        },
-        "device_data": {"parser": "device_data.py", "groups": dict(phone_data.spec.groups)},
-        "nand": DECLARED_NAND,
-    }
-    monkeypatch.setattr(cli, "load_target", lambda _target: config)
-    monkeypatch.setattr(cli, "preparation_recipe", lambda *_args, **_kwargs: "a" * 64)
-
-    def reject_phone(*_arguments: object, **_options: object) -> None:
-        pytest.fail("saved-source preparation must not build or load a phone")
-
-    for name in ("build", "prepare_target", "prepare_host_tool"):
-        monkeypatch.setattr(cli, name, reject_phone)
-
-    selected = phone_data.root / "other-phone" if explicit else None
-    cli.prepare_device_data(TARGET, from_dump=phone_data.backup, jobs=2, phone_data=selected)
-
-    default = phone_data.root / "data/fplinux/phones/demo-phone/phone"
-    phone = default if selected is None else selected / "phone"
-    assert (phone / "groups/bluetooth/radio.bin").read_bytes() == b"radio"
-    assert phone_data.backup.read_bytes() == RAW_DUMP
-    assert (phone.parent / "nand.bin").read_bytes() == RAW_DUMP
-    assert (phone.parent / "nand.bin").stat().st_mode & 0o777 == 0o600
-    assert not (phone.parent / "nand.bin.json").exists()
-    output = capsys.readouterr().out
-    assert "./fplinux run demo-phone" in output
-    assert "./fplinux build demo-phone" not in output
-    assert "rebuild that card with its selected profile" in output
-    if selected is not None:
-        assert not default.exists()
-        assert f"./fplinux run demo-phone --phone-data {selected}" in output
-
-
 def test_unprepared_environment_nested_build_failure_leaves_no_running_receipt(
     phone_data: PhoneData,
     monkeypatch: pytest.MonkeyPatch,
@@ -364,6 +380,7 @@ def test_unprepared_environment_nested_build_failure_leaves_no_running_receipt(
             "platform": "demo",
             "identity": {"compatible": "demo,phone"},
             "audio_policy": {
+                "outputs": ["headphones", "speaker"],
                 "speaker_vibration": False,
                 "speaker_from_headphones": False,
                 "headfree_headphones_only": False,
@@ -395,7 +412,7 @@ def test_unprepared_environment_nested_build_failure_leaves_no_running_receipt(
     monkeypatch.setattr(cli, "prepare_target", reject_load)
 
     with pytest.raises(SystemExit) as raised:
-        reporting.run_entrypoint(lambda: cli.prepare_device_data(TARGET, from_dump=None, jobs=1))
+        reporting.run_entrypoint(lambda: cli.prepare_device_data(TARGET, jobs=1))
 
     assert raised.value.code == 1
     assert capsys.readouterr().err.count("run ./fplinux setup demo-phone") == 1
@@ -407,8 +424,6 @@ def test_unprepared_environment_nested_build_failure_leaves_no_running_receipt(
 @pytest.mark.parametrize(
     ("nand", "receipt", "expected"),
     [
-        (DECLARED_NAND, None, 2112),
-        ({"id": 0xB1A1, "raw_page_bytes": 2176}, None, 2176),
         (None, NandGeometry("e521", "demo", 2048, 64, 64, 1024, 138412032), 2112),
         (
             {"raw_device": "/dev/ums9117-nand-raw"},
@@ -432,9 +447,9 @@ def test_dump_page_size_comes_from_receipt_or_declared_chip(
 @pytest.mark.parametrize(
     ("nand", "receipt", "message"),
     [
-        ({"raw_device": "/dev/demo"}, None, "declares no NAND"),
+        ({"raw_device": "/dev/demo"}, None, "requires a NAND backup geometry receipt"),
         (
-            DECLARED_NAND,
+            {"interface": "parallel", "id": 0x21E5, "raw_page_bytes": 2112},
             NandGeometry("a1b1", "demo", 2048, 128, 64, 1024, 142606336),
             "reported id_bytes=a1b1",
         ),
@@ -484,6 +499,8 @@ def test_konrow_physical_dump_requires_matching_receipt(
         with backup.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         receipt = {
+            "format_version": 1,
+            "interface": "parallel",
             "id_bytes": "98ba",
             "chip": "test-nand",
             "page_main_bytes": 1024,
@@ -503,6 +520,7 @@ def test_konrow_physical_dump_requires_matching_receipt(
         groups={},
         audio=AudioProfileContext(
             machine_compatible=b"konrow,senior-280-plus",
+            outputs=("headphones",),
             speaker_vibration=False,
             speaker_from_headphones=False,
             headfree_headphones_only=False,
@@ -520,14 +538,8 @@ def test_konrow_physical_dump_requires_matching_receipt(
     )
 
     if error is not None:
-        saved = tmp_path / "saved.bin"
-        saved.write_bytes(b"previous backup")
         with pytest.raises(SystemExit, match=error):
-            prepare.import_phone_backup(
-                spec, prepare.DeviceDataTools(), backup, saved, acquisition_recipe="b" * 64
-            )
-        assert saved.read_bytes() == b"previous backup"
-        assert not saved.with_suffix(".bin.json").exists()
+            prepare.read_physical_nand(spec, backup, prepare.DeviceDataTools())
         return
 
     nand = prepare.read_physical_nand(spec, backup, prepare.DeviceDataTools())

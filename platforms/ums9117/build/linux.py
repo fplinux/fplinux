@@ -15,7 +15,7 @@ from fplinux_cli.build.device_tree import (
 )
 from fplinux_cli.common import fail
 from fplinux_cli.device_data.nand_geometry import nand_interface
-from fplinux_cli.manifests.values import exact_table, firmware_array, integer_value
+from fplinux_cli.manifests.values import exact_table, firmware_array
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -26,7 +26,6 @@ if TYPE_CHECKING:
         """Board selections for the generated read-only NAND node."""
 
         interface: Literal["spi", "parallel"]
-        expected_id: int | None
 
 
 _SPDX_TAG = "SPDX" + "-License-Identifier"
@@ -98,32 +97,16 @@ def nand_acquisition_tree(dtb: Path) -> dict[str, dict[str, str]]:
 
 def linux_nand_policy(nand: object, linux: Mapping[str, Any]) -> LinuxNand | None:
     """Resolve only the NAND fields that can affect the board's device tree."""
-    name = "target linux nand_expected_id"
-    has_id_check = "nand_expected_id" in linux
+    if "nand_expected_id" in linux:
+        fail("target linux nand_expected_id is not supported")
     if nand is None:
-        if has_id_check:
-            fail(f"{name} requires a declared UMS9117 SPI NAND reader")
         return None
     if not isinstance(nand, dict):
         fail("target nand must be a table")
     interface = nand_interface(nand)
     if "interface" in nand and nand["interface"] != interface:
         fail("target nand interface must be spi or parallel")
-    if not has_id_check:
-        return {"interface": interface, "expected_id": None}
-    if interface != "spi":
-        fail(f"{name} requires a declared UMS9117 SPI NAND reader")
-    expected_id = linux["nand_expected_id"]
-    if "id" in nand:
-        if expected_id != "declared":
-            fail(f'{name} must use "declared" to reuse nand.id')
-        expected_id = nand["id"]
-    elif expected_id == "declared":
-        fail(f'{name} cannot use "declared" without nand.id')
-    return {
-        "interface": interface,
-        "expected_id": integer_value(expected_id, name, bounds=(0, 0xFFFF)),
-    }
+    return {"interface": interface}
 
 
 def peer_linux_inputs(raw: dict[str, Any], config: dict[str, Any]) -> None:
@@ -143,7 +126,7 @@ def peer_linux_inputs(raw: dict[str, Any], config: dict[str, Any]) -> None:
 
 
 def _nand_dtsi(nand: LinuxNand) -> bytes:
-    """Project the selected read-only reader and optional SPI ID check."""
+    """Project the selected read-only reader."""
     lines = ['#include "ums9117-nand-readonly.dtsi"']
     if nand["interface"] == "spi":
         compatible = "fplinux,ums9117-nandc-ro"
@@ -151,21 +134,21 @@ def _nand_dtsi(nand: LinuxNand) -> bytes:
     else:
         compatible = "fplinux,ums9117-nandc-parallel-ro"
     lines.extend(["", "&nandc {", f'\tcompatible = "{compatible}";'])
-    expected_id = nand["expected_id"]
-    if expected_id is not None:
-        lines.append(f"\tfplinux,nand-id = <0x{expected_id:08x}>;")
     lines.extend(["};", ""])
     return "\n".join(lines).encode("ascii")
 
 
-def _audio_policy_dtsi(policy: dict[str, bool]) -> bytes:
-    """Project the three audio topology choices into DT properties."""
+def _audio_policy_dtsi(policy: dict[str, Any]) -> bytes:
+    """Project the declared audio outputs and topology into DT properties."""
     fields = (
         ("headfree_headphones_only", "fplinux,headfree-headphones-only"),
         ("speaker_from_headphones", "fplinux,headphone-fed-speaker"),
         ("speaker_vibration", "fplinux,speaker-vibration"),
     )
-    properties = "".join(
+    outputs = policy["outputs"]
+    mask = (1 if "headphones" in outputs else 0) | (2 if "speaker" in outputs else 0)
+    properties = f"\tfplinux,audio-outputs = <{mask}>;\n" if mask else ""
+    properties += "".join(
         f"\t{property_name};\n" for field, property_name in fields if policy[field]
     )
     return (f"// {_SPDX_TAG}: GPL-2.0-only\n" + "&audio {\n" + properties + "};\n").encode("ascii")

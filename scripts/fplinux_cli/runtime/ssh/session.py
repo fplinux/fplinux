@@ -26,6 +26,7 @@ from .material import (
     mac_pair,
     public_key_body,
     session_block,
+    session_flags,
     usb_config,
 )
 
@@ -232,8 +233,11 @@ def prepare_session(  # noqa: PLR0913 -- bundle identity and runtime destination
     runtime_root: Path,
     bundle_generation: str,
     prepared_data_sha256: str | None,
+    features: int = 0,
+    boot_purpose: int = 0,
 ) -> dict[str, Any]:
     """Create keys, addressing and one mode-0600 personalized image copy."""
+    session_flags(features=features, boot_purpose=boot_purpose)
     if TARGET_NAME.fullmatch(target) is None:
         fail(f"invalid target name: {target}")
     root = _selected_runtime_root(runtime_root)
@@ -312,6 +316,8 @@ def prepare_session(  # noqa: PLR0913 -- bundle identity and runtime destination
             rng_seed,
             key_body,
             usb_config(usb_serial, network, host_mac, device_mac, transport="ncm"),
+            features=features,
+            boot_purpose=boot_purpose,
         )
         copy_personalized_image(image, personalized_image, personalization, block)
     except BaseException:

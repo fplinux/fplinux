@@ -10,10 +10,12 @@ maintainers:
   - FPLinux contributors <313246064+fplinux-dev@users.noreply.github.com>
 
 description: |
-  The FPLinux RAM loader supplies per-boot host identity and USB configuration
+  This node carries the feature mask and boot purpose to Linux. For a RAM
+  session, the loader supplies per-boot host identity and USB configuration
   to the bootstrap in a fixed session record. Before handing control to Linux,
   the bootstrap validates that record and replaces the marker values in this
-  node. Consumers must treat the properties as opaque fixed-size byte arrays.
+  node. The identity and USB properties are opaque fixed-size byte arrays.
+  An autonomous card boot omits these three transient properties.
 
 properties:
   $nodename:
@@ -40,11 +42,25 @@ properties:
     maxItems: 256
     description: NUL-padded USB session configuration for this RAM run.
 
+  fplinux,features:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 15
+    description: Available audio, Bluetooth, FM and Wi-Fi capabilities as bits 0 to 3.
+
+  fplinux,boot-purpose:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [0, 1]
+    description: User or card boot (0), or internal reader (1).
+
 required:
   - compatible
-  - fplinux,ssh-client-key
-  - fplinux,session-id
-  - fplinux,usb-session
+  - fplinux,features
+  - fplinux,boot-purpose
+
+dependencies:
+  fplinux,ssh-client-key: ["fplinux,session-id", "fplinux,usb-session"]
+  fplinux,session-id: ["fplinux,ssh-client-key", "fplinux,usb-session"]
+  fplinux,usb-session: ["fplinux,ssh-client-key", "fplinux,session-id"]
 
 additionalProperties: false
 
@@ -82,5 +98,7 @@ examples:
                 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4
                 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4 d4
             ];
+            fplinux,features = <0>;
+            fplinux,boot-purpose = <0>;
         };
     };

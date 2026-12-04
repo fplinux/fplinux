@@ -536,6 +536,7 @@ SUBPACKAGE_APORTS = {
     "fplinux-runtime-media-dev": "fplinux-runtime-media",
     "fplinux-sbc-dev": "fplinux-sbc",
     "fplinux-session-openrc": "fplinux-session",
+    "fplinux-session-preparation": "fplinux-session",
     "fplinux-showcase-gpu": "fplinux-showcase",
     "fplinux-text-shaping-dev": "fplinux-text-shaping",
     "fplinux-ui-dev": "fplinux-ui",

@@ -85,6 +85,37 @@ def bootstrap_context(tmp_path: Path) -> BootstrapContext:
     return BootstrapContext(tmp_path)
 
 
+def test_ram_layout_counts_only_selected_capsule_with_alignment(tmp_path: Path) -> None:
+    kernel = tmp_path / "zImage"
+    kernel.write_bytes(b"kernel")
+    initramfs = tmp_path / "initramfs"
+    initramfs.write_bytes(b"rootfs")
+    stale = tmp_path / "device-data.cpio"
+    stale.write_bytes(b"stale payload must not affect the reader")
+    capsule = tmp_path / "selected.cpio"
+    capsule.write_bytes(b"x")
+    layout = {"kernel_load": 0x80000000, "kernel_size": 0x200000, "fdt_load": 0x8020000A}
+
+    def inputs(device_data: Path | None) -> bootstrap_stage.BootstrapInputs:
+        return bootstrap_stage.BootstrapInputs(
+            work=tmp_path,
+            zimage=kernel,
+            dtb=tmp_path / "dtb",
+            device_data_initramfs=device_data,
+        )
+
+    # The platform layout guard owns this size boundary before compilation.
+    check_ram_payload = BOOT._check_ram_payload  # noqa: SLF001
+    check_ram_payload(inputs(None), initramfs, layout)
+    check_ram_payload(inputs(capsule), initramfs, layout)
+    capsule.write_bytes(b"12345")
+    with pytest.raises(SystemExit, match="initramfs and device data do not fit"):
+        check_ram_payload(inputs(capsule), initramfs, layout)
+    capsule.unlink()
+    with pytest.raises(SystemExit, match=r"selected\.cpio"):
+        check_ram_payload(inputs(capsule), initramfs, layout)
+
+
 class BootstrapRecipeTests:
     """Hash only inputs copied or selected by ``build_bootstrap``."""
 
@@ -357,7 +388,7 @@ class BootstrapRecipeTests:
         zimage = bootstrap_context.write("kernel/zImage", b"kernel payload\n")
         dtb = bootstrap_context.write("kernel/target.dtb", b"device tree\n")
         root = bootstrap_context.write("rootfs/initramfs.cpio", b"RAM root\n")
-        bootstrap_context.write("work/device-data.cpio", b"device data\n")
+        capsule = bootstrap_context.write("work/device-data.cpio", b"device data\n")
         work = bootstrap_context.root / "work"
         bootstrap_context.target_config["bootstrap"].update(source=source, lcd_config=selected)
         with (
@@ -380,7 +411,11 @@ class BootstrapRecipeTests:
                     bootstrap_context.platform,
                 ),
                 bootstrap_stage.BootstrapInputs(
-                    work=work, zimage=zimage, dtb=dtb, rootfs_output=root.parent
+                    work=work,
+                    zimage=zimage,
+                    dtb=dtb,
+                    rootfs_output=root.parent,
+                    device_data_initramfs=capsule,
                 ),
             )
         panel = work / "bootstrap/vendor/runtime/lcd_config.h"

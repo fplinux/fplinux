@@ -15,11 +15,11 @@
 #define UMS9117_AUDIO_PROFILE_MAGIC_SIZE 8U
 #define UMS9117_AUDIO_PROFILE_COMPATIBLE_SIZE 24U
 /*
- * The header is followed by the speaker section, the combined headphone and
- * speaker section, the playback processing and, on boards with speaker
- * vibration, the vibrate tone. Each output section starts with its PA word;
- * the combined section then adds its headphone PGA level before the gains.
+ * The header is followed by gains and processing for each available route,
+ * in headphone, speaker, combined order, then the optional vibrate tone.
  */
+#define UMS9117_AUDIO_PROFILE_HEADPHONE_BYTES \
+	(sizeof(u8) + UMS9117_AUDIO_PROFILE_LEVEL_COUNT)
 #define UMS9117_AUDIO_PROFILE_SPEAKER_BYTES \
 	(sizeof(u16) + UMS9117_AUDIO_PROFILE_LEVEL_COUNT)
 #define UMS9117_AUDIO_PROFILE_COMBINED_BYTES \
@@ -35,8 +35,6 @@
 	 UMS9117_AUDIO_ALC_WORD_COUNT * sizeof(u16) +                    \
 	 UMS9117_AUDIO_DAC_RATE_COUNT * UMS9117_AUDIO_EQ_SECTION_COUNT * \
 		 UMS9117_AUDIO_PROFILE_EQ_SECTION_BYTES)
-#define UMS9117_AUDIO_PROFILE_PROCESSING_BYTES \
-	(3 * UMS9117_AUDIO_PROFILE_ROUTE_PROCESSING_BYTES)
 /* Oscillator pairs for each DAC rate, then level, fall, rise and hold. */
 #define UMS9117_AUDIO_PROFILE_VIBRATE_TONE_BYTES \
 	(2 * UMS9117_AUDIO_DAC_RATE_COUNT * sizeof(u32) + 5 * sizeof(u16))
@@ -52,16 +50,10 @@ static const u8 ums9117_audio_profile_magic[UMS9117_AUDIO_PROFILE_MAGIC_SIZE] = 
 	'F', 'P', 'A', 'U', 'D', 'I', 'O', '\0'
 };
 
-/* A headphone-only profile has one processing route after the same header. */
-static const u8 headphone_profile_magic[UMS9117_AUDIO_PROFILE_MAGIC_SIZE] = {
-	'F', 'P', 'A', 'U', 'D', 'H', 'P', '\0'
-};
-
 struct ums9117_audio_profile_data {
 	u8 magic[UMS9117_AUDIO_PROFILE_MAGIC_SIZE];
 	u8 compatible[UMS9117_AUDIO_PROFILE_COMPATIBLE_SIZE];
-	u8 headphone_pga;
-	u8 dac_gain[UMS9117_AUDIO_PROFILE_LEVEL_COUNT];
+	u8 outputs;
 };
 
 static int parse_vibrate_tone(const u8 *data,
@@ -157,41 +149,38 @@ static int parse_dac_processing(const u8 *data,
 }
 
 int ums9117_audio_profile_parse(const char *machine_compatible, const u8 *bytes,
-				size_t size, bool headphones_only,
+				size_t size, unsigned int outputs,
 				bool speaker_vibration,
 				struct ums9117_audio_profile *profile)
 {
 	u8 compatible[UMS9117_AUDIO_PROFILE_COMPATIBLE_SIZE] = {};
 	const struct ums9117_audio_profile_data *data;
-	const u8 *processing;
-	const u8 *combined;
-	const u8 *speaker;
-	const u8 *magic;
+	const u8 *next;
 	size_t compatible_length;
 	size_t expected_size;
 	u8 combined_pga;
 	int ret;
 
-	if (headphones_only) {
-		if (speaker_vibration)
-			return -EINVAL;
-		magic = headphone_profile_magic;
-		expected_size = sizeof(*data) +
-				UMS9117_AUDIO_PROFILE_ROUTE_PROCESSING_BYTES;
-	} else {
-		magic = ums9117_audio_profile_magic;
-		expected_size = sizeof(*data) +
-				UMS9117_AUDIO_PROFILE_SPEAKER_BYTES +
-				UMS9117_AUDIO_PROFILE_COMBINED_BYTES +
-				UMS9117_AUDIO_PROFILE_PROCESSING_BYTES;
-		if (speaker_vibration)
-			expected_size +=
-				UMS9117_AUDIO_PROFILE_VIBRATE_TONE_BYTES;
-	}
+	if (!outputs || (outputs & ~UMS9117_SC2720_OUTPUT_MASK) ||
+	    (speaker_vibration && !(outputs & UMS9117_SC2720_OUTPUT_SPEAKER)))
+		return -EINVAL;
+	expected_size = sizeof(*data);
+	if (outputs & UMS9117_SC2720_OUTPUT_HEADPHONES)
+		expected_size += UMS9117_AUDIO_PROFILE_HEADPHONE_BYTES +
+				 UMS9117_AUDIO_PROFILE_ROUTE_PROCESSING_BYTES;
+	if (outputs & UMS9117_SC2720_OUTPUT_SPEAKER)
+		expected_size += UMS9117_AUDIO_PROFILE_SPEAKER_BYTES +
+				 UMS9117_AUDIO_PROFILE_ROUTE_PROCESSING_BYTES;
+	if (outputs == UMS9117_SC2720_OUTPUT_MASK)
+		expected_size += UMS9117_AUDIO_PROFILE_COMBINED_BYTES +
+				 UMS9117_AUDIO_PROFILE_ROUTE_PROCESSING_BYTES;
+	if (speaker_vibration)
+		expected_size += UMS9117_AUDIO_PROFILE_VIBRATE_TONE_BYTES;
 	if (size != expected_size)
 		return -EINVAL;
 	data = (const struct ums9117_audio_profile_data *)bytes;
-	if (memcmp(data->magic, magic, UMS9117_AUDIO_PROFILE_MAGIC_SIZE))
+	if (memcmp(data->magic, ums9117_audio_profile_magic,
+		   UMS9117_AUDIO_PROFILE_MAGIC_SIZE) || data->outputs != outputs)
 		return -EINVAL;
 	compatible_length = strlen(machine_compatible);
 	if (compatible_length >= sizeof(compatible))
@@ -199,69 +188,64 @@ int ums9117_audio_profile_parse(const char *machine_compatible, const u8 *bytes,
 	memcpy(compatible, machine_compatible, compatible_length);
 	if (memcmp(data->compatible, compatible, sizeof(compatible)))
 		return -EINVAL;
-	if (!headphone_pga_valid(data->headphone_pga))
-		return -EINVAL;
-	ret = parse_dac_gains(data->dac_gain, profile->dac_gain);
-	if (ret)
-		return ret;
-	profile->codec_volume = data->headphone_pga - 1U;
-	if (headphones_only) {
-		ret = parse_dac_processing(bytes + sizeof(*data),
-					   &profile->headphone_processing);
+	next = bytes + sizeof(*data);
+	if (outputs & UMS9117_SC2720_OUTPUT_HEADPHONES) {
+		if (!headphone_pga_valid(*next))
+			return -EINVAL;
+		profile->codec_volume = *next++ - 1U;
+		ret = parse_dac_gains(next, profile->dac_gain);
 		if (ret)
 			return ret;
-		profile->fitted = true;
-		return 0;
+		next += UMS9117_AUDIO_PROFILE_LEVEL_COUNT;
 	}
-
-	speaker = bytes + sizeof(*data);
-	profile->speaker_pa_word = get_unaligned_le16(speaker);
-	if (profile->speaker_pa_word > UMS9117_AUDIO_PROFILE_PA_WORD_MAX)
-		return -EINVAL;
-	ret = parse_dac_gains(speaker + sizeof(u16), profile->speaker_dac_gain);
-	if (ret)
-		return ret;
-
-	combined = speaker + UMS9117_AUDIO_PROFILE_SPEAKER_BYTES;
-	profile->combined_pa_word = get_unaligned_le16(combined);
-	if (profile->combined_pa_word > UMS9117_AUDIO_PROFILE_PA_WORD_MAX)
-		return -EINVAL;
-	combined_pga = combined[sizeof(u16)];
-	if (!headphone_pga_valid(combined_pga))
-		return -EINVAL;
-	profile->combined_codec_volume = combined_pga - 1U;
-	ret = parse_dac_gains(combined + sizeof(u16) + sizeof(u8),
-			      profile->combined_dac_gain);
-	if (ret)
-		return ret;
-
-	processing = combined + UMS9117_AUDIO_PROFILE_COMBINED_BYTES;
-	ret = parse_dac_processing(processing, &profile->headphone_processing);
-	if (ret)
-		return ret;
-	ret = parse_dac_processing(
-		processing + UMS9117_AUDIO_PROFILE_ROUTE_PROCESSING_BYTES,
-		&profile->speaker_processing);
-	if (ret)
-		return ret;
-	ret = parse_dac_processing(
-		processing + 2 * UMS9117_AUDIO_PROFILE_ROUTE_PROCESSING_BYTES,
-		&profile->combined_processing);
-	if (ret)
-		return ret;
-
-	if (speaker_vibration) {
-		ret = parse_vibrate_tone(
-			processing + UMS9117_AUDIO_PROFILE_PROCESSING_BYTES,
-			&profile->vibrate_tone);
+	if (outputs & UMS9117_SC2720_OUTPUT_SPEAKER) {
+		profile->speaker_pa_word = get_unaligned_le16(next);
+		if (profile->speaker_pa_word > UMS9117_AUDIO_PROFILE_PA_WORD_MAX)
+			return -EINVAL;
+		next += sizeof(u16);
+		ret = parse_dac_gains(next, profile->speaker_dac_gain);
 		if (ret)
 			return ret;
+		next += UMS9117_AUDIO_PROFILE_LEVEL_COUNT;
 	}
-	profile->fitted = true;
+	if (outputs == UMS9117_SC2720_OUTPUT_MASK) {
+		profile->combined_pa_word = get_unaligned_le16(next);
+		if (profile->combined_pa_word > UMS9117_AUDIO_PROFILE_PA_WORD_MAX)
+			return -EINVAL;
+		next += sizeof(u16);
+		combined_pga = *next++;
+		if (!headphone_pga_valid(combined_pga))
+			return -EINVAL;
+		profile->combined_codec_volume = combined_pga - 1U;
+		ret = parse_dac_gains(next, profile->combined_dac_gain);
+		if (ret)
+			return ret;
+		next += UMS9117_AUDIO_PROFILE_LEVEL_COUNT;
+	}
+	if (outputs & UMS9117_SC2720_OUTPUT_HEADPHONES) {
+		ret = parse_dac_processing(next, &profile->headphone_processing);
+		if (ret)
+			return ret;
+		next += UMS9117_AUDIO_PROFILE_ROUTE_PROCESSING_BYTES;
+	}
+	if (outputs & UMS9117_SC2720_OUTPUT_SPEAKER) {
+		ret = parse_dac_processing(next, &profile->speaker_processing);
+		if (ret)
+			return ret;
+		next += UMS9117_AUDIO_PROFILE_ROUTE_PROCESSING_BYTES;
+	}
+	if (outputs == UMS9117_SC2720_OUTPUT_MASK) {
+		ret = parse_dac_processing(next, &profile->combined_processing);
+		if (ret)
+			return ret;
+		next += UMS9117_AUDIO_PROFILE_ROUTE_PROCESSING_BYTES;
+	}
+	if (speaker_vibration)
+		return parse_vibrate_tone(next, &profile->vibrate_tone);
 	return 0;
 }
 
-int ums9117_audio_profile_load(struct device *dev, bool headphones_only,
+int ums9117_audio_profile_load(struct device *dev, unsigned int outputs,
 			       bool speaker_vibration,
 			       struct ums9117_audio_profile *profile)
 {
@@ -270,14 +254,10 @@ int ums9117_audio_profile_load(struct device *dev, bool headphones_only,
 	const char *firmware_name;
 	int ret;
 
-	if (!device_property_present(dev, "firmware-name"))
-		return 0;
 	ret = device_property_read_string(dev, "firmware-name", &firmware_name);
 	if (ret)
 		return dev_err_probe(dev, ret, "invalid audio firmware name\n");
 	ret = request_firmware(&firmware, firmware_name, dev);
-	if (ret == -ENOENT)
-		return 0;
 	if (ret)
 		return dev_err_probe(dev, ret, "cannot load audio profile\n");
 
@@ -289,7 +269,7 @@ int ums9117_audio_profile_load(struct device *dev, bool headphones_only,
 				     "cannot read machine compatible\n");
 	}
 	ret = ums9117_audio_profile_parse(machine_compatible, firmware->data,
-					  firmware->size, headphones_only,
+					  firmware->size, outputs,
 					  speaker_vibration, profile);
 	release_firmware(firmware);
 	if (ret)

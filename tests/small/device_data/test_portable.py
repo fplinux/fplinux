@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import shutil
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -26,31 +25,13 @@ if TYPE_CHECKING:
     from tests.small.device_data.portable_fixtures import SharedExtraction
 
 
-@pytest.mark.parametrize("geometry_source", ["target", "receipt"])
 def test_relocated_parser_publishes_all_groups_and_keeps_the_backup(
-    shared_extraction: SharedExtraction, geometry_source: str
+    shared_extraction: SharedExtraction,
 ) -> None:
     extraction = shared_extraction
     with extraction.backup.open("rb") as stream:
         original_digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if geometry_source == "receipt":
-        receipt = {
-            "target": "nokia-ta1618",
-            "acquisition_recipe": "a" * 64,
-            "id_bytes": "e521",
-            "chip": "controlled chip",
-            "page_main_bytes": 2048,
-            "oob_bytes": 64,
-            "pages_per_block": 64,
-            "block_count": 1024,
-            "raw_bytes": 138412032,
-            "sha256": original_digest,
-        }
-        extraction.backup.with_name("nand.bin.json").write_text(
-            json.dumps(receipt), encoding="utf-8"
-        )
-        extraction = replace(extraction, spec=replace(extraction.spec, nand=None))
-
+    extraction.write_receipt()
     phone = extraction.prepare()
 
     assert (phone / "groups/bluetooth/radio.bin").read_bytes() == b"radio"
@@ -68,21 +49,21 @@ def test_relocated_parser_publishes_all_groups_and_keeps_the_backup(
         (
             "speaker_vibration",
             inoi_audio_records,
-            822,
+            823,
             bytes.fromhex("07 6c 61 56 4b 41 37 2d 23 1b 1a00 39 35 31 2d 29 21 1d 19 17"),
             INOI_VIBRATE_TONE_SECTION,
         ),
         (
             "speaker_from_headphones",
             headphone_fed_records,
-            788,
+            789,
             bytes.fromhex("07 6f 66 5d 54 4b 42 39 30 27 0000 60 58 50 48 40 38 30 28 20"),
             b"",
         ),
         (
             "headfree_headphones_only",
             headphone_only_headfree_records,
-            788,
+            789,
             bytes.fromhex("04 5f 57 4f 47 3f 37 2f 27 1f 2b00 57 4f 47 3f 37 2f 27 1f 17"),
             b"",
         ),
@@ -134,12 +115,14 @@ def test_shared_profile_uses_selected_identity_and_audio_policy(  # noqa: PLR091
         ),
     )
 
+    extraction.write_receipt()
     phone = extraction.prepare()
 
     profile = (phone / "groups/audio-profile/example-audio-profile.bin").read_bytes()
     assert profile[:32] == b"FPAUDIO\0nokia,ta1618" + b"\0" * 12
-    assert profile[32:53] == expected_gains
-    assert profile[788:] == expected_tone
+    assert profile[32] == 3
+    assert profile[33:54] == expected_gains
+    assert profile[789:] == expected_tone
 
 
 def test_incomplete_backup_is_rejected_before_publication(
@@ -147,9 +130,7 @@ def test_incomplete_backup_is_rejected_before_publication(
 ) -> None:
     shared_extraction.backup.write_bytes(b"incomplete NAND backup")
 
-    with pytest.raises(
-        SystemExit, match="expected a complete 138412032-byte physical NAND backup"
-    ):
+    with pytest.raises(SystemExit, match="requires a NAND backup geometry receipt"):
         shared_extraction.prepare()
 
     assert not shared_extraction.phone.exists()

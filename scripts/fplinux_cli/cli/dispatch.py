@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
 
+    from fplinux_cli.runtime.operations import RunRequest
+
 
 def _list_check_scopes(check_parser: argparse.ArgumentParser, scopes: list[str]) -> None:
     """Print the fixed check-scope registry without touching cache state."""
@@ -43,8 +45,6 @@ def _nand_backup_action(
     )
 
 
-def command_action(
-    args: argparse.Namespace,
 def _setup_with_toolchain_resources(
     action: Callable[..., object], *, jobs: int | None, memory_mib: int | None
 ) -> object:
@@ -62,6 +62,8 @@ def _setup_with_toolchain_resources(
     return action(toolchain_jobs=selected_jobs, toolchain_memory_mib=selected_memory_mib)
 
 
+def command_action(
+    args: argparse.Namespace,
     check_parser: argparse.ArgumentParser,
 ) -> Callable[[], object]:
     """Bind parsed command arguments to one deferred command invocation."""
@@ -180,12 +182,12 @@ def _setup_with_toolchain_resources(
             fail("setup --host requires TARGET")
         if args.site and args.force:
             fail("setup --force cannot be combined with --site")
-        from fplinux_cli.environment.setup import (  # noqa: PLC0415 -- selected backend.
-            prepare_setup,
         toolchain_jobs = getattr(args, "toolchain_jobs", None)
         toolchain_memory_mib = getattr(args, "toolchain_memory_mib", None)
         if args.site and (toolchain_jobs is not None or toolchain_memory_mib is not None):
             fail("setup toolchain options cannot be combined with --site")
+        from fplinux_cli.environment.setup import (  # noqa: PLC0415 -- selected backend.
+            prepare_setup,
         )
 
         action = partial(
@@ -197,8 +199,6 @@ def _setup_with_toolchain_resources(
             force=args.force,
             offline=args.offline,
         )
-    elif args.command == "dependencies":
-        if args.dependencies_command == "create":
         if not args.site:
             action = partial(
                 _setup_with_toolchain_resources,
@@ -206,6 +206,8 @@ def _setup_with_toolchain_resources(
                 jobs=toolchain_jobs,
                 memory_mib=toolchain_memory_mib,
             )
+    elif args.command == "dependencies":
+        if args.dependencies_command == "create":
             from fplinux_cli.dependencies.workflow import (  # noqa: PLC0415 -- selected backend.
                 create_dependencies,
             )
@@ -254,6 +256,14 @@ def _setup_with_toolchain_resources(
             )
 
             action = partial(import_dependencies, args.directory, args.output)
+        elif args.dependencies_command == "update":
+            from fplinux_cli.dependencies.alpine_update import (  # noqa: PLC0415 -- selected backend.
+                update_alpine,
+            )
+
+            action = partial(update_alpine, apply=args.apply)
+        else:
+            raise AssertionError(f"unhandled dependencies command: {args.dependencies_command}")
     elif args.command == "ci":
         from fplinux_cli.ci.commands import run_ci  # noqa: PLC0415 -- selected backend.
 
@@ -285,14 +295,6 @@ def _setup_with_toolchain_resources(
     elif args.command == "site":
         from fplinux_cli.cli.site import run_site  # noqa: PLC0415 -- selected backend.
 
-        elif args.dependencies_command == "update":
-            from fplinux_cli.dependencies.alpine_update import (  # noqa: PLC0415 -- selected backend.
-                update_alpine,
-            )
-
-            action = partial(update_alpine, apply=args.apply)
-        else:
-            raise AssertionError(f"unhandled dependencies command: {args.dependencies_command}")
         action = partial(run_site, args.site_action)
     elif args.command == "_commit-msg":
         from fplinux_cli.quality.git import (  # noqa: PLC0415 -- selected backend.
@@ -346,21 +348,11 @@ def _setup_with_toolchain_resources(
 
         action = partial(prune, apply=args.prune_apply)
     elif args.command == "run":
+        from fplinux_cli.runtime.cli import session_request  # noqa: PLC0415 -- selected backend.
         from fplinux_cli.runtime.runner import run_target  # noqa: PLC0415 -- selected backend.
 
-        action = partial(
-            run_target,
-            args.target,
-            profile=normalize_profile(args.profile),
-            build_type=args.build_type,
-            events=args.events,
-        )
-        if args.loader_trace:
-            action = partial(action, loader_trace=True)
-        if args.warm_restart:
-            action = partial(action, warm_restart=True)
-        if args.from_dump is not None:
-            action = partial(action, from_dump=args.from_dump)
+        request = cast("RunRequest", session_request(args))
+        return partial(run_target, request, build_type=args.build_type)
     elif args.command == "console":
         from fplinux_cli.cli.runtime import console_target  # noqa: PLC0415 -- selected backend.
 
@@ -415,9 +407,7 @@ def _setup_with_toolchain_resources(
             action = partial(
                 prepare_device_data,
                 args.target,
-                from_dump=args.from_dump,
                 from_originals=args.from_originals,
-                events=args.events,
                 jobs=args.jobs,
             )
         elif args.device_data_command == "report":

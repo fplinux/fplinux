@@ -15,5 +15,5 @@ package() {
 	install -Dm755 "$srcdir/fplinux-wifi.initd" "$pkgdir/etc/init.d/fplinux-wifi"
 }
 sha512sums="
-9cd8b0c75bc5a26e1fc045dca7278d90592ca907e799e7ae5f0aafc07c18025bc8006649a7af3b7180f396ad109137ebfb5554fae6555d0cca7112300e3d96d9  fplinux-wifi.initd
+093ac91b7dff4251da9cda4751c36f616d762e707f5d59a1156b8b17f91e2ba63bfea7a74b2b1f3c2b5074b84751dc586479907697173acc3279024065b635be  fplinux-wifi.initd
 "

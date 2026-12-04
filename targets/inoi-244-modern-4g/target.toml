@@ -53,9 +53,10 @@ firmware = [
 ]
 
 [audio_profile]
+outputs = ["headphones", "speaker"]
 speaker_vibration = true
 firmware = [
-  { source = "inoi244-audio-profile.bin", destination = "fplinux/inoi244-audio-profile.bin", size = 822 },
+  { source = "inoi244-audio-profile.bin", destination = "fplinux/inoi244-audio-profile.bin", size = 823 },
 ]
 
 [fm_radio]

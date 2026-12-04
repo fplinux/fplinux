@@ -25,6 +25,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection
     from typing import TextIO
 
+    from fplinux_cli.device_data.prepare import DeviceDataSpec, DeviceDataTools
+    from fplinux_cli.runtime.emmc_files import EmmcSource
+    from fplinux_cli.runtime.events import RunLog
+
 USB_DEVICES = Path("/sys/bus/usb/devices")
 USB_NODES = Path("/dev/bus/usb")
 ROLES = ("entry", "kernel", "dtb", "initramfs")
@@ -41,6 +45,22 @@ def validate_runtime_reader(runtime: dict[str, Any]) -> None:
     """Only the eMMC reader is supported by this platform."""
     if runtime["nand"] is not None:
         fail("this platform does not support the runtime NAND reader")
+
+
+def phone_data_source(  # noqa: PLR0913 -- selected source, runtime and lifetime inputs.
+    spec: DeviceDataSpec,
+    tools: DeviceDataTools,
+    store: Path,
+    *,
+    data: Path | None,
+    runtime: dict[str, Any],
+    log: RunLog | None,
+) -> EmmcSource:
+    """Select this platform's live read-only eMMC source."""
+    from fplinux_cli.runtime.emmc_files import EmmcSource  # noqa: PLC0415
+
+    del data, runtime
+    return EmmcSource(spec, tools, store, log)
 
 
 def fail(message: str) -> NoReturn:
@@ -137,7 +157,8 @@ def _session_record(image: bytes, runtime: dict[str, Any], session: dict[str, An
     record = image[offset : offset + 512]
     if record[:8] != b"FPLSESS\0" or struct.unpack_from("<I", record, 12)[0] != 512:
         fail("SC9820E session record has an invalid header")
-    if any(record[8:12]) or any(record[436:508]):
+    flags = struct.unpack_from("<I", record, 8)[0]
+    if flags & ~0x1F or (flags & 0x10 and flags & 0x0F) or any(record[436:508]):
         fail("SC9820E session record has nonzero reserved bytes")
     if struct.unpack_from("<I", record, 508)[0] != zlib.crc32(record[:508]):
         fail("SC9820E session record checksum does not match")
@@ -194,6 +215,15 @@ def personalize_dtb(
         changes.append((location, replacement))
 
     chosen = properties.get("/chosen", {})
+    flags = struct.unpack_from("<I", record, 8)[0]
+    for name, value in (
+        ("fplinux,features", flags & 0x0F),
+        ("fplinux,boot-purpose", int(bool(flags & 0x10))),
+    ):
+        location = properties.get("/fplinux-session", {}).get(name)
+        if location is None or tree[location] != bytes(4):
+            fail(f"SC9820E DTB {name} is not its canonical zero template")
+        changes.append((location, struct.pack(">I", value)))
     for name, expected in (
         ("linux,initrd-start", initrd["load_address"]),
         ("linux,initrd-end", initrd["load_address"] + initrd["size"]),
@@ -227,13 +257,14 @@ def _require_nonoverlapping(ranges: list[tuple[str, int, int]]) -> None:
                 fail(f"SC9820E {name} overlaps {other}")
 
 
-def prepare_uploads(
+def prepare_uploads(  # noqa: PLR0913 -- upload inputs and expected session flags are distinct.
     bundle: Path,
     runtime: dict[str, Any],
     session: dict[str, Any],
     directory: Path,
     *,
     device_data: Path | None = None,
+    expected_flags: int | None = None,
 ) -> dict[str, Path]:
     """Extract bounded regions and bundled loaders in one private lifetime."""
     config = runtime["adapter"]
@@ -248,8 +279,12 @@ def prepare_uploads(
         prepared[role] = data
     image = Path(session["image"]).read_bytes()
     record = _session_record(image, runtime, session)
+    if expected_flags is not None and struct.unpack_from("<I", record, 8)[0] != expected_flags:
+        fail("SC9820E session features differ from the selected action")
     regions = config["regions"]
     card = runtime.get("profile") == MICROSD_BOOT_PROFILE
+    if card and struct.unpack_from("<I", record, 8)[0]:
+        fail("SC9820E microSD boot requires a neutral session record")
     roles = CARD_ROLES if card else ROLES
     capsule = b""
     if device_data is not None:
@@ -517,6 +552,8 @@ def run(  # noqa: PLR0913 -- shared runner inputs retain their standalone delive
     output: TextIO | None = None,
     loader_trace: bool = False,
     on_wait: Callable[[], None] | None = None,
+    features: int = 0,
+    boot_purpose: int = 0,
 ) -> dict[str, Any]:
     """Upload once, observe the same USB connection and authenticate the Linux session."""
     from fplinux_cli.runtime.ssh import session as ssh_session  # noqa: PLC0415
@@ -527,7 +564,16 @@ def run(  # noqa: PLR0913 -- shared runner inputs retain their standalone delive
         identity = runtime["identity"]
         with tempfile.TemporaryDirectory(prefix="fplinux-sc9820e-") as temporary:
             uploads = prepare_uploads(
-                bundle, runtime, session, Path(temporary), device_data=device_data
+                bundle,
+                runtime,
+                session,
+                Path(temporary),
+                device_data=device_data,
+                expected_flags=(
+                    0
+                    if runtime.get("profile") == MICROSD_BOOT_PROFILE
+                    else features | (boot_purpose << 4)
+                ),
             )
             bootrom = runtime["usb"]["bootrom"]
             label = (
@@ -583,6 +629,12 @@ def run(  # noqa: PLR0913 -- shared runner inputs retain their standalone delive
                 session,
                 expected_device_identity=expected_device_identity,
                 on_linux_usb=observed,
+                expected_features=(
+                    None if runtime.get("profile") == MICROSD_BOOT_PROFILE else features
+                ),
+                expected_boot_purpose=(
+                    None if runtime.get("profile") == MICROSD_BOOT_PROFILE else boot_purpose
+                ),
             )
             _wait_linux_connection(selected, session, deadline=handoff_deadline)
             if events is not None:

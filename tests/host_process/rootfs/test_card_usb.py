@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
+import time
 from typing import TYPE_CHECKING
 
 import pytest
@@ -186,6 +188,53 @@ def test_boot_configures_only_the_selected_usb_network(
     assert "option router" not in "\n".join(dhcp)
 
 
+@pytest.mark.parametrize("boot", ["ram", "card"])
+def test_boot_rejects_network_record_without_transport(card_root: Path, boot: str) -> None:
+    if boot == "card":
+        access = provision_card(card_root)
+        (access / "usb-network").write_bytes(NETWORK.ljust(256, b"\0"))
+    else:
+        (card_root / "proc/device-tree/chosen/fplinux,boot-entry").unlink()
+        session = card_root / "proc/device-tree/fplinux-session"
+        session.mkdir()
+        (session / "fplinux,session-id").write_bytes(bytes(range(32)))
+        (session / "fplinux,usb-session").write_bytes(NETWORK.ljust(256, b"\0"))
+    result = run_entry(card_root, "/usr/libexec/fplinux/usb-gadget", "start")
+    assert result.returncode != 0
+    assert not (card_root / "sys/kernel/config/usb_gadget/fplinux").exists()
+
+
+def test_trial_card_ssh_starts_only_after_shared_mounts_are_released(card_root: Path) -> None:
+    provision_card(card_root)
+    (card_root / "run/fplinux-usb-session.conf").write_text("phone_address=172.19.45.6\n")
+    trial = card_root / "run/fplinux-card-trial"
+    trial.mkdir()
+    process = subprocess.Popen(
+        ["/bin/busybox", "chroot", str(card_root), "/usr/libexec/fplinux/ssh-server"],
+        env={"PATH": "/bin", "LC_ALL": "C"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not (card_root / "run/fplinux-ssh/authorized_keys").exists():
+            assert process.poll() is None
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        assert process.poll() is None
+        assert not (card_root / "run/dropbear").exists()
+        (trial / "released").touch()
+        stdout, stderr = process.communicate(timeout=5)
+        assert process.returncode == 0, stderr
+        assert stdout == ""
+        assert (card_root / "run/dropbear").exists()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+
+
 def test_installed_card_ssh_reuses_the_host_key_and_requires_the_installed_client_key(
     card_root: Path,
 ) -> None:
@@ -210,6 +259,7 @@ def test_installed_card_ssh_reuses_the_host_key_and_requires_the_installed_clien
         "-s",
         "-j",
         "-k",
+        "-m",
     ]
     authorized = card_root / "run/fplinux-ssh/authorized_keys"
     assert authorized.stat().st_mode & 0o777 == 0o600
@@ -237,6 +287,7 @@ def test_pc_assisted_ssh_uses_transient_host_key_and_device_tree_client(card_roo
     assert result.returncode == 0, result.stderr
     host_key = "run/fplinux-ssh/dropbear_ed25519_host_key"
     assert (card_root / "run/dropbear").read_text().splitlines()[2:4] == ["-r", f"/{host_key}"]
+    assert "-m" in (card_root / "run/dropbear").read_text().splitlines()
     assert (card_root / host_key).read_text() == "generated host key\n"
     assert (card_root / "run/fplinux-ssh/authorized_keys").read_bytes().split()[
         2

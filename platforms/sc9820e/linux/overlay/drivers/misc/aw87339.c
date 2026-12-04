@@ -24,6 +24,7 @@ struct aw87339 {
 	bool powered;
 	bool cleanup_failed;
 	bool ready;
+	bool reset_only;
 	bool suspended;
 };
 
@@ -164,8 +165,15 @@ struct aw87339 *devm_aw87339_get(struct device *consumer, const char *property)
 	device_lock(&client->dev);
 	amplifier = i2c_get_clientdata(client);
 	if (!device_is_bound(&client->dev) ||
-	    client->dev.driver != &aw87339_driver.driver || !amplifier ||
-	    !amplifier->ready) {
+	    client->dev.driver != &aw87339_driver.driver || !amplifier) {
+		ret = -EPROBE_DEFER;
+		goto unlock;
+	}
+	if (amplifier->reset_only) {
+		ret = -ENODEV;
+		goto unlock;
+	}
+	if (!amplifier->ready) {
 		ret = -EPROBE_DEFER;
 		goto unlock;
 	}
@@ -203,16 +211,24 @@ static int aw87339_read_id(struct aw87339 *amplifier)
 static int aw87339_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
+	struct device_node *session;
 	struct aw87339 *amplifier;
+	u32 features = 0;
 	int ret;
 	int cleanup_ret;
 
-	if (!i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_BYTE_DATA))
+	/* The early RAM gate has already validated this property. */
+	session = of_find_node_by_path("/fplinux-session");
+	of_property_read_u32(session, "fplinux,features", &features);
+	of_node_put(session);
+	if ((features & 1U) &&
+	    !i2c_check_functionality(client->adapter, I2C_FUNC_SMBUS_BYTE_DATA))
 		return -EOPNOTSUPP;
 	amplifier = devm_kzalloc(dev, sizeof(*amplifier), GFP_KERNEL);
 	if (!amplifier)
 		return -ENOMEM;
 	amplifier->client = client;
+	amplifier->reset_only = !(features & 1U);
 	mutex_init(&amplifier->lock);
 	amplifier->reset = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(amplifier->reset))
@@ -222,6 +238,9 @@ static int aw87339_probe(struct i2c_client *client)
 	ret = devm_add_action_or_reset(dev, aw87339_cleanup, amplifier);
 	if (ret)
 		return ret;
+
+	if (amplifier->reset_only)
+		return 0;
 
 	msleep(AW87339_SETTLE_MS);
 	/* A failed GPIO transaction may still have reached the output latch. */

@@ -307,7 +307,11 @@ static int pack_prepared_fdt(const struct fplinux_uboot_handoff *handoff,
 		int session =
 			fdt_path_offset(images->ft_addr, "/fplinux-session");
 
-		if (session < 0 || fdt_del_node(images->ft_addr, session))
+		if (session < 0 ||
+		    fdt_delprop(images->ft_addr, session,
+				"fplinux,ssh-client-key") ||
+		    fdt_delprop(images->ft_addr, session, "fplinux,session-id") ||
+		    fdt_delprop(images->ft_addr, session, "fplinux,usb-session"))
 			return -EINVAL;
 		/* The card template's marker must never seed the RNG. */
 		chosen = fdt_path_offset(images->ft_addr, "/chosen");

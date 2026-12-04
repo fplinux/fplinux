@@ -56,6 +56,10 @@ properties:
     description: The platform device provides the Bluetooth start control.
     type: boolean
 
+  fplinux,required-any-feature:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Session features of which at least one is required before probe.
+
   fplinux,boot-timeout-ms:
     description: Time limit for the complete radio power-on and firmware boot.
     enum: [60000, 120000]

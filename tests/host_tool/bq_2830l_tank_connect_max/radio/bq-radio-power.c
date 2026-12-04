@@ -66,6 +66,7 @@ static struct {
 } fixture;
 
 unsigned long jiffies;
+u32 bq_radio_session_features = 15;
 static struct workqueue_struct queue;
 struct workqueue_struct *system_percpu_wq = &queue;
 struct sdio_driver marlin2_sdio_driver;
@@ -547,6 +548,28 @@ static void setup(bool inherited_on, bool itel)
 	assert(!bq_radio_host_init());
 }
 
+static void check_fm_feature_admission(void)
+{
+	static const struct {
+		u32 features;
+		bool fm;
+		bool wifi;
+	} cases[] = {
+		{ 2, false, false }, { 3, false, false }, { 6, false, false },
+		{ 7, true, false },  { 10, false, true }, { 15, true, true },
+	};
+	size_t i;
+
+	for (i = 0; i < ARRAY_SIZE(cases); ++i) {
+		bq_radio_session_features = cases[i].features;
+		setup(false, false);
+		assert(fixture.fm.registered == cases[i].fm);
+		assert(!!fixture.wlan.channel == cases[i].wifi);
+		bq_radio_host_exit();
+	}
+	bq_radio_session_features = 15;
+}
+
 static void check_gpio_events(const struct gpio_event *expected, size_t count,
 			      unsigned long elapsed_ms)
 {
@@ -762,6 +785,7 @@ static void check_itel_reset_failure_turns_enable_back_off(void)
 
 int main(void)
 {
+	check_fm_feature_admission();
 	check_shared_lifetime(false);
 	check_shared_lifetime(true);
 	check_failed_boot(false);

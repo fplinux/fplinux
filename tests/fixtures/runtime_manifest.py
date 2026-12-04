@@ -41,6 +41,18 @@ def runtime_manifest() -> dict[str, Any]:
         },
         "transport": "usb-ncm",
         "image": image,
+        "service": {
+            "image": "service/ramboot.bin",
+            "personalization": {
+                "offset": 1024,
+                "bytes": 512,
+                "template_sha256": "e" * 64,
+            },
+            "regions": None,
+            "device_identity": "a" * 64,
+            "rootfs_receipt": {"recipe": "b" * 64, "sha256": "c" * 64},
+            "kbuild_receipt": {"recipe": "d" * 64, "sha256": "e" * 64},
+        },
         "personalization": {
             "offset": 1024,
             "bytes": 512,
@@ -64,6 +76,8 @@ def runtime_manifest() -> dict[str, Any]:
         "device_data": None,
         "sha256": {
             image: "a" * 64,
+            "service/ramboot.bin": "b" * 64,
+            "scripts/fplinux_cli/fdt.py": "b" * 64,
             adapter: "b" * 64,
             identity_helper: "1" * 64,
             ssh_helper: "c" * 64,

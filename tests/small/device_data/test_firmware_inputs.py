@@ -15,10 +15,15 @@ from fplinux_cli.alpine import recipes as alpine_recipes
 from fplinux_cli.alpine import rootfs_state as alpine_state
 from fplinux_cli.artifacts.release_identity import ReleaseContext
 from fplinux_cli.device_data import inputs as firmware_inputs
+from fplinux_cli.device_data.formats import AudioProfileContext
+from fplinux_cli.device_data.original_files import read_original_files, save_original_files
+from fplinux_cli.device_data.prepare import DeviceDataSpec, DeviceDataTools, prepare_from_originals
 from fplinux_cli.manifests import values
 from fplinux_cli.manifests.targets import load_target
 from fplinux_cli.workspace import build_inputs as workspace_module
 from fplinux_cli.workspace import staging as workspace_staging
+
+from tests import ROOT
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -51,19 +56,50 @@ class FirmwareInputs:
     groups: dict[str, list[dict[str, object]]]
     target: str
 
-    def write_group(self, name: str, files: dict[str, bytes]) -> Path:
-        """Populate one selected group's controlled input bytes."""
-        directory = self.phone / "groups" / name
-        directory.mkdir()
-        for filename, contents in files.items():
-            (directory / filename).write_bytes(contents)
-        return directory
+    @property
+    def spec(self) -> DeviceDataSpec:
+        """Describe this case's selected phone data."""
+        return DeviceDataSpec(
+            target=self.target,
+            parser=None,
+            originals_parser=ROOT / "tests/fixtures/original-files/firmware_parser.py",
+            groups=self.groups,
+            audio=AudioProfileContext(
+                machine_compatible=b"test,phone",
+                speaker_vibration=False,
+                speaker_from_headphones=False,
+                headfree_headphones_only=False,
+            ),
+            preparation_recipe="b" * 64,
+        )
 
-    def capture(self) -> dict[str, tuple[firmware_inputs.FirmwareInput, ...]]:
+    def write_group(self, name: str, files: dict[str, bytes], *, root: Path | None = None) -> Path:
+        """Publish a new preparation and its matching source and output receipts."""
+        store = self.phone.parent if root is None else root
+        source = store / "originals"
+        manifest = source / "manifest.json"
+        originals = read_original_files(self.target, manifest).files if manifest.exists() else {}
+        originals = {
+            key: value for key, value in originals.items() if not key.startswith(name + "--")
+        }
+        originals.update({f"{name}--{filename}": data for filename, data in files.items()})
+        manifest = save_original_files(self.target, originals, source, acquisition_recipe=None)
+        phone = store / "phone"
+        prepare_from_originals(
+            self.spec, manifest, phone, DeviceDataTools(), replace=phone.exists()
+        )
+        return phone / "groups" / name
+
+    def capture(
+        self, *, root: Path | None = None
+    ) -> dict[str, tuple[firmware_inputs.FirmwareInput, ...]]:
         """Capture admitted inputs through the production flat-store consumer."""
         return firmware_inputs.capture_external_device_data(
             self.target,
             self.groups,
+            root=root,
+            spec=self.spec,
+            tools=DeviceDataTools(),
         )
 
 
@@ -75,7 +111,7 @@ def firmware_generation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Firm
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     target = "demo"
     phone = tmp_path / "data/fplinux/phones/demo/phone"
-    (phone / "groups").mkdir(parents=True)
+    phone.parent.mkdir(parents=True)
     groups: dict[str, list[dict[str, object]]] = {
         "bluetooth": [_declaration("controller.bin", "chip/controller.bin", 8)],
         "audio-profile": [_declaration("profile.bin", "fplinux/profile.bin", 7)],
@@ -141,10 +177,15 @@ class FirmwareInputTests:
         with pytest.raises(SystemExit, match=reason):
             values.firmware_array(records, "target bluetooth firmware")
 
-    def test_absent_groups_are_independent_and_partial_group_names_its_error(
+    def test_unreceipted_and_incomplete_groups_are_not_admitted(
         self, firmware_generation: FirmwareInputs
     ) -> None:
-        """Whole optional groups may be absent, but a present group is all-or-nothing."""
+        """Only complete groups admitted by the current receipt enter a build."""
+        unreceipted = firmware_generation.phone / "groups/bluetooth"
+        unreceipted.mkdir(parents=True)
+        (unreceipted / "controller.bin").write_bytes(b"firmware")
+        assert firmware_generation.capture() == {}
+        shutil.rmtree(firmware_generation.phone)
         firmware_generation.write_group("bluetooth", {"controller.bin": b"firmware"})
 
         captured = firmware_generation.capture()
@@ -155,15 +196,16 @@ class FirmwareInputTests:
             _declaration("profile.bin", "fplinux/profile.bin", 7),
             _declaration("second.bin", "fplinux/second.bin", 3),
         ]
-        firmware_generation.write_group("audio-profile", {"profile.bin": b"profile"})
-        with pytest.raises(SystemExit, match=r"device-data group audio-profile:.*second.bin"):
-            firmware_generation.capture()
+        audio = firmware_generation.write_group(
+            "audio-profile", {"profile.bin": b"profile", "second.bin": b"two"}
+        )
+        (audio / "second.bin").unlink()
+        assert firmware_generation.capture() == {}
 
     def test_checkout_local_phone_data_is_ignored_without_automatic_migration(
         self, firmware_generation: FirmwareInputs
     ) -> None:
         """Only the persistent store supplies inputs; old checkout directories stay untouched."""
-        shutil.rmtree(firmware_generation.phone)
         old = firmware_generation.root / ".cache/device-data/demo/phone/groups/bluetooth"
         old.mkdir(parents=True)
         (old / "controller.bin").write_bytes(b"firmware")
@@ -192,7 +234,7 @@ class FirmwareInputTests:
     ) -> None:
         """Runtime capsules leave build identity fixed; rootfs delivery captures private inputs."""
         firmware_generation.write_group("bluetooth", {"controller.bin": b"firmware"})
-        audio = firmware_generation.write_group("audio-profile", {"profile.bin": b"profile"})
+        firmware_generation.write_group("audio-profile", {"profile.bin": b"profile"})
         target_config = load_target(target, profile)
         target_config["device_data"]["groups"] = firmware_generation.groups
         release = ReleaseContext("012345abcdef", "1.0.0", None, "012345abcdef" + "0" * 52)
@@ -203,22 +245,26 @@ class FirmwareInputTests:
                 target,
                 profile,
                 phone_data=phone_data,
+                prepared_firmware=firmware_generation.capture(root=phone_data),
                 release_context=release,
                 selected_data_root=selected_data_root,
             )
 
         with mock.patch.object(workspace_module, "load_target", return_value=target_config):
             first = snapshot(firmware_generation.phone.parent)
-            (audio / "unrelated.bin").write_bytes(b"ignored")
+            unrelated_path = firmware_generation.phone / "groups/audio-profile/unrelated.bin"
+            unrelated_path.write_bytes(b"ignored")
             unrelated = snapshot(firmware_generation.phone.parent)
-            (audio / "profile.bin").write_bytes(b"changed")
+            firmware_generation.write_group("audio-profile", {"profile.bin": b"changed"})
             changed = snapshot(firmware_generation.phone.parent)
             staged = workspace_staging.stage_workspace_snapshot(
                 first, selected_data_root=selected_data_root
             )
             other_store = firmware_generation.root / "other-phone"
             shutil.copytree(firmware_generation.phone.parent, other_store)
-            (other_store / "phone/groups/audio-profile/profile.bin").write_bytes(b"custom!")
+            firmware_generation.write_group(
+                "audio-profile", {"profile.bin": b"custom!"}, root=other_store
+            )
             other_phone = snapshot(other_store)
             staged_other = workspace_staging.stage_workspace_snapshot(
                 other_phone, selected_data_root=selected_data_root
@@ -245,7 +291,7 @@ class FirmwareInputTests:
     ) -> None:
         """Rootfs reuse follows Bluetooth bytes, independently of the kernel-only profile."""
         bluetooth = firmware_generation.write_group("bluetooth", {"controller.bin": b"firmware"})
-        audio = firmware_generation.write_group("audio-profile", {"profile.bin": b"profile"})
+        firmware_generation.write_group("audio-profile", {"profile.bin": b"profile"})
 
         def rootfs_recipe() -> str:
             return alpine_recipes.alpine_rootfs_recipe(
@@ -271,12 +317,12 @@ class FirmwareInputTests:
         assert (adjacent_changed) == (first)
         assert alpine_state.receipt_matches(output, adjacent_changed)
 
-        (audio / "profile.bin").write_bytes(b"changed")
+        firmware_generation.write_group("audio-profile", {"profile.bin": b"changed"})
         audio_changed = rootfs_recipe()
         assert (audio_changed) == (first)
         assert alpine_state.receipt_matches(output, audio_changed)
 
-        (bluetooth / "controller.bin").write_bytes(b"changed!")
+        firmware_generation.write_group("bluetooth", {"controller.bin": b"changed!"})
         bluetooth_changed = rootfs_recipe()
         assert (bluetooth_changed) != (first)
         assert not (alpine_state.receipt_matches(output, bluetooth_changed))
@@ -304,7 +350,7 @@ class FirmwareInputTests:
             _declaration("radio.bin", "chip/radio.bin", 5),
             _declaration("calibration.bin", "chip/calibration.bin", 4),
         ]
-        radio = firmware_generation.write_group(
+        firmware_generation.write_group(
             "wcn-firmware", {"radio.bin": b"image", "calibration.bin": b"cali"}
         )
         captured = firmware_inputs.rootfs_firmware_inputs(firmware_generation.capture())
@@ -322,7 +368,9 @@ class FirmwareInputTests:
 
         assert (rootfs / "lib/firmware/chip/radio.bin").read_bytes() == b"image"
         assert (rootfs / "lib/firmware/chip/calibration.bin").read_bytes() == b"cali"
-        (radio / "calibration.bin").write_bytes(b"new!")
+        firmware_generation.write_group(
+            "wcn-firmware", {"radio.bin": b"image", "calibration.bin": b"new!"}
+        )
         changed = alpine_recipes.alpine_rootfs_recipe(
             "1" * 64,
             "2" * 64,

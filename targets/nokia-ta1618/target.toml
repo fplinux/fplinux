@@ -8,8 +8,6 @@ hardware_codes = ["TA-1618"]
 compatible = "nokia,ta-1618"
 
 [nand]
-id = 0xb1a1
-raw_page_bytes = 2176
 
 [display]
 panel = "platforms/ums9117/panels/st7789p3-spi-240x320.toml"
@@ -22,7 +20,6 @@ packages = ["fplinux-font-terminus-8x16"]
 memory = { base = 0x80200000, size = 0x03c00000 }
 dtb = "unisoc/ums9117-nokia-ta1618.dtb"
 debug_dtb = "ums9117-nokia-ta1618.dtb"
-nand_expected_id = "declared"
 overlay = "linux/overlay"
 
 [[linux.appends]]
@@ -57,8 +54,9 @@ firmware = [
 ]
 
 [audio_profile]
+outputs = ["headphones", "speaker"]
 firmware = [
-  { source = "ta1618-audio-profile.bin", destination = "fplinux/ta1618-audio-profile.bin", size = 788 },
+  { source = "ta1618-audio-profile.bin", destination = "fplinux/ta1618-audio-profile.bin", size = 789 },
 ]
 
 [fm_radio]

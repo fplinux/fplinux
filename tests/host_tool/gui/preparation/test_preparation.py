@@ -129,8 +129,16 @@ def preparation(
         "cancelled",
         "error",
         "card-sending",
+        "card-sending-half",
+        "identifying",
+        "card-consent",
+        "card-selecting",
+        "card-syncing",
+        "card-pending",
         "card-writing",
         "card-verifying",
+        "card-writing-busy",
+        "card-verifying-busy",
         "card-ready",
     ],
 )
@@ -156,7 +164,23 @@ def update(preparation: PreparationBinaries, status: Path, stage: str, *counts: 
 
 
 @pytest.mark.parametrize(
-    "stage", ["waiting", "extracting", "ready", "error", "cancelled", "card-sending", "card-ready"]
+    "stage",
+    [
+        "waiting",
+        "extracting",
+        "ready",
+        "error",
+        "cancelled",
+        "card-sending",
+        "card-writing",
+        "card-verifying",
+        "card-ready",
+        "identifying",
+        "card-consent",
+        "card-selecting",
+        "card-syncing",
+        "card-pending",
+    ],
 )
 def test_stage_writer_needs_no_display(
     preparation: PreparationBinaries, tmp_path: Path, stage: str
@@ -190,6 +214,47 @@ def test_reading_preserves_exact_byte_counts(
     assert result.stdout == f"valid 1 {completed} {total}\n"
 
 
+def test_sending_can_publish_actual_byte_counts(
+    preparation: PreparationBinaries, tmp_path: Path
+) -> None:
+    status = tmp_path / "status.json"
+    update(preparation, status, "card-sending", "--completed", "524288", "--total", "1048576")
+    assert json.loads(status.read_bytes()) == {
+        "stage": "card-sending",
+        "completed": 524288,
+        "total": 1048576,
+    }
+    result = run_process(
+        [str(preparation.status), str(status)],
+        name="read measured transfer progress",
+        timeout=5,
+        check=True,
+    )
+    assert result.stdout == "valid 6 524288 1048576\n"
+
+
+@pytest.mark.parametrize(("stage", "stage_number"), [("card-writing", 7), ("card-verifying", 8)])
+def test_card_stage_accepts_unmeasured_and_measured_progress(
+    preparation: PreparationBinaries, tmp_path: Path, stage: str, stage_number: int
+) -> None:
+    status = tmp_path / "status.json"
+    for counts, expected in [
+        ((), {"stage": stage}),
+        (("--completed", "3", "--total", "4"), {"stage": stage, "completed": 3, "total": 4}),
+    ]:
+        update(preparation, status, stage, *counts)
+        assert json.loads(status.read_bytes()) == expected
+        result = run_process(
+            [str(preparation.status), str(status)],
+            name="read card progress",
+            timeout=5,
+            check=True,
+        )
+        assert result.stdout == (
+            f"valid {stage_number} 3 4\n" if counts else f"valid {stage_number} 0 0\n"
+        )
+
+
 @pytest.mark.parametrize(
     "arguments",
     [
@@ -201,7 +266,10 @@ def test_reading_preserves_exact_byte_counts(
         ["--stage", "reading", "--completed", "+1", "--total", "2"],
         ["--stage", "reading", "--completed", "0", "--total", "18446744073709551616"],
         ["--stage", "ready", "--completed", "1", "--total", "2"],
-        ["--stage", "card-writing"],
+        ["--stage", "card-sending", "--completed", "1"],
+        ["--stage", "card-sending", "--completed", "2", "--total", "1"],
+        ["--stage", "card-writing", "--completed", "1"],
+        ["--stage", "card-verifying", "--total", "1"],
         ["--stage", "card-verifying", "--completed", "2", "--total", "1"],
         ["--stage", "card-ready", "--completed", "1", "--total", "2"],
         ["--completed", "1", "--total", "2"],
@@ -415,6 +483,11 @@ def test_card_install_display_animates_then_updates_and_stops(
 
         update(preparation, status, "card-verifying", *progress)
         wait_for_frame(process, deadline, output, expected["card-verifying-half-large"])
+
+        update(preparation, status, "card-writing")
+        assert json.loads(status.read_bytes()) == {"stage": "card-writing"}
+        busy = next_frame(process, deadline, output)
+        assert next_frame(process, deadline, output) != busy
 
         update(preparation, status, "card-ready")
         assert json.loads(status.read_bytes()) == {"stage": "card-ready"}

@@ -77,6 +77,7 @@ struct fplinux_session_wireless {
 	int command[2];
 	int notification[2];
 	bool stop;
+	bool radio;
 	bool pending;
 	bool requested;
 	bool ready;
@@ -677,7 +678,8 @@ static void *worker(void *context)
 	struct wireless_interface interface = { 0 };
 	struct wifi_worker wifi = { 0 };
 	struct fplinux_session_ssh ssh;
-	bool has_supplicant = access("/sbin/wpa_supplicant", X_OK) == 0;
+	bool has_supplicant = wireless->radio &&
+			      access("/sbin/wpa_supplicant", X_OK) == 0;
 	struct pollfd fds[2] = { { .fd = wireless->command[0],
 				   .events = POLLIN },
 				 { .events = POLLIN } };
@@ -687,7 +689,7 @@ static void *worker(void *context)
 	if (fds[1].fd < 0) {
 		listener_error = errno;
 		state.error = listener_error;
-	} else {
+	} else if (wireless->radio) {
 		snapshot(&state, &interface);
 	}
 	refresh_wifi(&wifi, &interface, &state, has_supplicant);
@@ -768,7 +770,7 @@ static void *worker(void *context)
 			       sizeof(wireless->wifi_request));
 		pthread_mutex_unlock(&wireless->mutex);
 		if (stop) {
-			if (pending && !listener_error)
+			if (pending && wireless->radio && !listener_error)
 				change_wifi_power(&wifi, requested,
 						  has_supplicant, &state,
 						  &interface, &reply);
@@ -785,7 +787,7 @@ static void *worker(void *context)
 				state = (struct fplinux_session_wireless_state){
 					.error = listener_error
 				};
-			} else {
+			} else if (wireless->radio) {
 				snapshot(&state, &interface);
 			}
 		}
@@ -795,7 +797,8 @@ static void *worker(void *context)
 			bool enable = pending ? requested :
 						request.action.enabled;
 
-			if (!pending && (!has_supplicant || !state.known)) {
+			if (!wireless->radio ||
+			    (!pending && (!has_supplicant || !state.known))) {
 				error = ENODEV;
 			} else if (listener_error) {
 				error = listener_error;
@@ -859,7 +862,7 @@ static void *worker(void *context)
 	return NULL;
 }
 
-struct fplinux_session_wireless *fplinux_session_wireless_create(void)
+struct fplinux_session_wireless *fplinux_session_wireless_create(bool radio)
 {
 	struct fplinux_session_wireless *wireless =
 		calloc(1, sizeof(*wireless));
@@ -867,6 +870,7 @@ struct fplinux_session_wireless *fplinux_session_wireless_create(void)
 
 	if (!wireless)
 		return NULL;
+	wireless->radio = radio;
 	wireless->command[0] = wireless->command[1] = -1;
 	wireless->notification[0] = wireless->notification[1] = -1;
 	error = pthread_mutex_init(&wireless->mutex, NULL);

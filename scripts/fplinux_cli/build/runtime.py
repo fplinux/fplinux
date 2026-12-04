@@ -20,6 +20,7 @@ _RUNTIME_MODULES = (
     "__init__.py",
     "common.py",
     "data_paths.py",
+    "fdt.py",
     "artifacts/__init__.py",
     "artifacts/build_manifest.py",
     "artifacts/card_kit.py",
@@ -29,6 +30,7 @@ _RUNTIME_MODULES = (
     "device_data/cpio.py",
     "device_data/inputs.py",
     "device_data/nand_backup.py",
+    "device_data/nand_format.py",
     "device_data/nand_geometry.py",
     "device_data/store.py",
     "manifests/__init__.py",
@@ -42,6 +44,9 @@ _RUNTIME_MODULES = (
     "runtime/card.py",
     "runtime/card_access.py",
     "runtime/card-apk-world.sh",
+    "runtime/card-inspect.sh",
+    "runtime/card-install-verify.sh",
+    "runtime/card-progress.sh",
     "runtime/card_media.py",
     "runtime/card_update.py",
     "runtime/card-update-reader.sh",
@@ -73,10 +78,13 @@ _RUNTIME_MODULES = (
     "runtime/windows_tools.py",
     "runtime/nand_backup.py",
     "runtime/nand_identify.py",
+    "runtime/nand_report.py",
+    "runtime/nand_stream.py",
     "runtime/state.py",
 )
 _PREPARATION_MODULES = (
     "device_data/formats.py",
+    "device_data/nand_format.py",
     "device_data/nand_geometry.py",
     "device_data/inputs.py",
     "device_data/store.py",
@@ -87,10 +95,7 @@ _PREPARATION_MODULES = (
     "device_data/prepare.py",
     "device_data/cache.py",
 )
-_EMMC_MODULES = (
-    "device_data/emmc.py",
-    "device_data/emmc-files/read_files.py",
-)
+_EMMC_MODULES = ("device_data/emmc.py",)
 _EMMC_RUNTIME_MODULES = (
     *_EMMC_MODULES,
     "runtime/emmc_files.py",

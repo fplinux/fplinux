@@ -88,6 +88,12 @@ static void check_capabilities(int sender, int receiver)
 			  &received) == 1 &&
 		      !received.audio && !received.vibration,
 	      "CONFIG without capabilities reads both as unavailable");
+	sent.audio = false;
+	sent.audio_available = true;
+	check(fplinux_ui_session_send(sender, &sent) &&
+		      fplinux_ui_session_receive(receiver, &received) == 1 &&
+		      received.audio_available && !received.audio,
+	      "CONFIG distinguishes hardware availability from app permission");
 	check(receive_raw(
 		      sender, receiver,
 		      "{\"type\":\"CONFIG\",\"audio\":true,\"vibration\":false}",

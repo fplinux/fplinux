@@ -502,15 +502,18 @@ class SshTransportSmallTests:
         ):
             ssh_session.load_saved_session("phone", runtime_root=ssh_runtime.root)
 
-    def test_usb_session_text_is_exactly_seven_fields_with_nul_padding(self) -> None:
+    def test_usb_session_text_has_explicit_transport_and_nul_padding(self) -> None:
         """Emit the canonical fixed USB-gadget consumer record."""
         config = ssh_material.usb_config(
             "0123456789abcdef0123456789abcdef",
             ipaddress.IPv4Network("10.23.45.0/30"),
             "02:00:00:00:00:01",
             "02:00:00:00:00:02",
+            transport="ncm",
         )
-        expected = (ROOT / "tests/fixtures/ssh_transport/usb-session.txt").read_bytes()
+        expected = (
+            ROOT / "tests/fixtures/ssh_transport/usb-session.txt"
+        ).read_bytes() + b"transport=ncm\n"
 
         assert (config) == (expected.ljust(256, b"\0"))
 
@@ -548,6 +551,48 @@ class SshTransportSmallTests:
         assert (block[112:180]) == (public_key)
         assert (block[180:436]) == (usb_config)
         assert (block[-4:]) == (ieee_crc32(block[:-4]).to_bytes(4, "little"))
+
+    @pytest.mark.parametrize(
+        ("features", "boot_purpose", "expected"),
+        [
+            (0, 0, b"\0\0\0\0"),
+            (5, 0, b"\5\0\0\0"),
+            (15, 0, b"\x0f\0\0\0"),
+            (0, 1, b"\x10\0\0\0"),
+        ],
+    )
+    def test_session_feature_and_purpose_word_is_covered_by_crc(
+        self, features: int, boot_purpose: int, expected: bytes
+    ) -> None:
+        """Encode the selected flags in the CRC-protected session record."""
+        block = ssh_material.session_block(
+            bytes(range(32)),
+            bytes(range(64)),
+            b"A" * 68,
+            b"usb_serial=0123456789abcdef0123456789abcdef\n".ljust(256, b"\0"),
+            features=features,
+            boot_purpose=boot_purpose,
+        )
+        assert block[8:12] == expected
+        assert block[508:] == ieee_crc32(block[:508]).to_bytes(4, "little")
+
+    @pytest.mark.parametrize(
+        ("features", "boot_purpose"),
+        [(-1, 0), (16, 0), (True, 0), (0, -1), (0, 2), (0, True), (1, 1)],
+    )
+    def test_session_rejects_invalid_features_and_reader_combinations(
+        self, features: int, boot_purpose: int
+    ) -> None:
+        """Reject invalid flags and incompatible reader features."""
+        with pytest.raises(SystemExit, match="session"):
+            ssh_material.session_block(
+                bytes(range(32)),
+                bytes(range(64)),
+                b"A" * 68,
+                b"usb_serial=0123456789abcdef0123456789abcdef\n".ljust(256, b"\0"),
+                features=features,
+                boot_purpose=boot_purpose,
+            )
 
     def test_reacquire_retries_mocked_usb_ncm_and_ssh_boundaries(
         self, ssh_runtime: SshRuntime
@@ -773,6 +818,49 @@ class SshTransportSmallTests:
         assert list((ssh_runtime.root / "sessions").iterdir()) == [
             Path(prior["private_key"]).parent
         ]
+
+    @pytest.mark.parametrize(("features", "purpose", "flags"), [(0, 0, 0), (5, 0, 5), (0, 1, 16)])
+    def test_linux_session_personalizes_the_explicit_feature_word(
+        self, ssh_runtime: SshRuntime, features: int, purpose: int, flags: int
+    ) -> None:
+        """Place the requested feature and purpose flags in the Linux session."""
+        image = ssh_runtime.directory / "ramboot.bin"
+        image.write_bytes(b"DHTB" + b"\0" * 1532)
+        descriptor = {
+            "offset": 1024,
+            "bytes": 512,
+            "template_sha256": hashlib.sha256(b"\0" * 512).hexdigest(),
+        }
+
+        def keygen(arguments: list[str], **_options: object) -> subprocess.CompletedProcess[str]:
+            private = Path(arguments[arguments.index("-f") + 1])
+            private.write_bytes(b"private")
+            private.with_name(private.name + ".pub").write_bytes(b"public")
+            return subprocess.CompletedProcess(arguments, 0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(ssh_session, "require_tool", side_effect=lambda name: name),
+            mock.patch.object(
+                ssh_session, "_choose_network", return_value=ipaddress.IPv4Network("10.23.45.0/30")
+            ),
+            mock.patch.object(ssh_session, "public_key_body", return_value=b"A" * 68),
+            mock.patch("fplinux_cli.runtime.ssh.session.subprocess.run", side_effect=keygen),
+        ):
+            session = ssh_session.prepare_session(
+                image,
+                descriptor,
+                "phone",
+                {"vendor_id": 0x0525, "product_id": 0xA4A6, "wait_seconds": 1},
+                runtime_root=ssh_runtime.root,
+                bundle_generation="b" * 64,
+                prepared_data_sha256=None,
+                features=features,
+                boot_purpose=purpose,
+            )
+
+        personalized = Path(session["image"]).read_bytes()
+        assert personalized[1032:1036] == flags.to_bytes(4, "little")
+        assert personalized[1532:1536] == ieee_crc32(personalized[1024:1532]).to_bytes(4, "little")
 
     @pytest.mark.parametrize("failed_file", ["phone.ssh-config", "phone.json"])
     def test_failed_replacement_publication_preserves_previous_current_and_keys(

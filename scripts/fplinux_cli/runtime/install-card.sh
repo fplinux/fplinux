@@ -5,6 +5,7 @@ set -eu
 umask 077
 
 fail() {
+	refusal_reason=$*
 	printf '%s\n' "$*" >&2
 	exit 1
 }
@@ -23,23 +24,26 @@ if [ "$#" -eq 2 ] && [ "$1" = prepare-access ]; then
 	exit 0
 fi
 
+. "${0%/*}/card-progress.sh"
+. "${0%/*}/card-install-verify.sh"
+
 [ "$#" -eq 19 ] || fail "Invalid release card writer arguments"
 device=$1
-cid=$2
-staging=$3
-boot_start=$4
-boot_mib=$5
-root_start=$6
-root_mib=$7
-boot_prefix_mib=$8
-boot_hash=$9
-root_hash=${10}
-target=${11}
-build_id=${12}
-board_hash=${13}
-personal_hash=${14}
-checksums_hash=${15}
-fit_hash=${16}
+staging=$2
+boot_start=$3
+boot_mib=$4
+root_start=$5
+root_mib=$6
+boot_prefix_mib=$7
+boot_hash=$8
+root_hash=$9
+target=${10}
+build_id=${11}
+board_hash=${12}
+personal_hash=${13}
+checksums_hash=${14}
+fit_hash=${15}
+manifest_hash=${16}
 defaults_hash=${17}
 apk_checksums_hash=${18}
 host_key_body=${19}
@@ -48,10 +52,6 @@ case "$device" in
 /dev/mmcblk[0-9] | /dev/mmcblk[0-9][0-9]) ;;
 *) fail "Expected a whole SD card device" ;;
 esac
-case "$cid" in
-'' | *[!0-9a-f]*) fail "Invalid SD card CID" ;;
-esac
-[ "${#cid}" -eq 32 ] || fail "Invalid SD card CID"
 for mib in "$boot_start" "$boot_mib" "$root_start" "$root_mib" "$boot_prefix_mib"; do
 	case "$mib" in
 	'' | 0* | *[!0-9]*) fail "Invalid release card layout" ;;
@@ -75,19 +75,15 @@ root_partition=${device}p2
 minimum_sectors=$(((root_start + root_mib) * 2048))
 write_mib=$((boot_prefix_mib + root_mib))
 
-card_progress() {
-	/usr/libexec/fplinux/preparation --stage "$1" \
-		--completed "$(($2 * 1048576))" --total "$((write_mib * 1048576))" \
-		/run/fplinux-preparation-status 2>/dev/null || :
-}
-
 check_card() {
-	[ -f /etc/fplinux/preparation ] && [ "$(awk '$2 == "/" { print $3 }' /proc/mounts)" = overlay ] ||
+	busybox od -An -v -tu1 /proc/device-tree/fplinux-session/fplinux,boot-purpose |
+		busybox awk '{ for (i = 1; i <= NF; i++) byte[++count] = $i }
+			END { exit count != 4 || byte[1] != 0 || byte[2] != 0 || byte[3] != 0 || byte[4] != 1 }' &&
+		[ "$(awk '$2 == "/" { print $3 }' /proc/mounts)" = overlay ] ||
 		fail "Boot the FPLinux RAM reader before installing to the card"
 	# MMC disks appear and disappear as a whole, so the card type identifies microSD.
 	[ -b "$device" ] && [ "$(cat "$slot/device/type")" = SD ] ||
 		fail "The selected SD card is no longer present"
-	[ "$(cat "$slot/device/cid")" = "$cid" ] || fail "The SD card changed"
 	[ "$(cat "$slot/ro")" = 0 ] || fail "The selected SD card is read-only"
 	[ "$(cat "$slot/queue/logical_block_size")" = 512 ] ||
 		fail "The card must use 512-byte sectors"
@@ -117,6 +113,7 @@ mounted=
 work=
 apk_work=
 card_writing=0
+refusal_reason=
 
 remove_apk_repository() {
 	busybox rm -rf -- "${apk_work:?}" || return 1
@@ -125,6 +122,7 @@ remove_apk_repository() {
 
 cleanup() {
 	status=$?
+	cleanup_failed=0
 	trap - EXIT
 	trap '' HUP INT TERM
 	for child in "$stream_sink" "$stream_source"; do
@@ -140,11 +138,19 @@ cleanup() {
 		busybox sync || printf '%s\n' "Cannot sync the SD card" >&2
 	fi
 	if [ -n "$mounted" ] && busybox mountpoint -q "$mounted"; then
-		busybox umount "$mounted" || printf '%s\n' "Cannot unmount the SD card; keep the phone on" >&2
+		if ! busybox umount "$mounted"; then
+			printf '%s\n' "Cannot unmount the SD card; keep the phone on" >&2
+			cleanup_failed=1
+		fi
 	fi
 	if [ -n "$work" ]; then
 		rm -f "$work/stream" "$work/result" || :
 		rmdir "$work/mount" "$work" 2>/dev/null || :
+	fi
+	if [ "$status" -ne 0 ] && [ "$cleanup_failed" -eq 0 ] && [ "$card_writing" -eq 0 ] && [ -n "$refusal_reason" ]; then
+		encoded=$(printf '%s' "$refusal_reason" | busybox base64 | busybox tr -d '\n')
+		printf 'refused %s\n' "$encoded"
+		status=42
 	fi
 	exit "$status"
 }
@@ -170,6 +176,56 @@ consume_stream() {
 		return 1
 	fi
 }
+
+write_card_chunks() {
+	offset=$1 remaining=$2 completed=$3
+	exec 3<"$work/stream"
+	while [ "$remaining" -gt 0 ]; do
+		chunk=16
+		[ "$remaining" -ge "$chunk" ] || chunk=$remaining
+		busybox dd of="$device" bs=1048576 seek="$offset" count="$chunk" \
+			iflag=fullblock conv=notrunc status=none <&3 >"$work/result" &
+		stream_sink=$!
+		if ! wait "$stream_sink"; then
+			stream_sink=
+			exec 3<&-
+			return 1
+		fi
+		stream_sink=
+		offset=$((offset + chunk))
+		remaining=$((remaining - chunk))
+		completed=$((completed + chunk))
+		card_progress card-writing "$((completed * 1048576))" "$((write_mib * 1048576))"
+	done
+	exec 3<&-
+	if wait "$stream_source"; then
+		stream_source=
+	else
+		stream_source=
+		return 1
+	fi
+}
+
+read_card_chunks() (
+	read_chunk=
+	trap 'if [ -n "$read_chunk" ]; then kill "$read_chunk" 2>/dev/null || :; wait "$read_chunk" 2>/dev/null || :; fi; exit 1' HUP INT TERM
+	offset=$1 remaining=$2 completed=$3
+	while [ "$remaining" -gt 0 ]; do
+		chunk=16
+		[ "$remaining" -ge "$chunk" ] || chunk=$remaining
+		busybox dd if="$device" bs=1048576 skip="$offset" count="$chunk" status=none &
+		read_chunk=$!
+		if ! wait "$read_chunk"; then
+			read_chunk=
+			exit 1
+		fi
+		read_chunk=
+		offset=$((offset + chunk))
+		remaining=$((remaining - chunk))
+		completed=$((completed + chunk))
+		card_progress card-verifying "$((completed * 1048576))" "$((write_mib * 1048576))"
+	done
+)
 
 check_digest() {
 	digest_line=$(busybox sha256sum "$1") && [ "${digest_line%% *}" = "$2" ]
@@ -197,21 +253,6 @@ verify_shared_directory() {
 unmount_partition() {
 	busybox umount "$mounted" || fail "Cannot unmount the SD card; keep the phone on"
 	mounted=
-}
-
-verify_installed_files() (
-	cd "$mounted" || exit 1
-	if [ -s "$staging/installed.sha256" ]; then
-		busybox sha256sum -cs "$staging/installed.sha256" || exit 1
-	fi
-	busybox tar -tf "$staging/personal.tar" >"$work/result" || exit 1
-	while IFS= read -r path; do
-		verify_private_root_file "data/$path" || exit 1
-	done <"$work/result"
-)
-
-verify_private_root_file() {
-	[ -f "$1" ] && [ ! -L "$1" ] && [ "$(busybox stat -c %a:%u:%g "$1")" = 600:0:0 ]
 }
 
 install_card_access() {
@@ -243,12 +284,12 @@ install_default_apps() {
 }
 
 exec 9>/run/fplinux-card-install.lock
-busybox flock -n 9 || fail "Another system card installation is running in this reader"
-check_card
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+busybox flock -n 9 || fail "Another system card installation is running in this reader"
+check_card
 work=$(mktemp -d "$staging/work.XXXXXXXX")
 mkdir "$work/mount"
 mkfifo "$work/stream"
@@ -257,6 +298,7 @@ check_digest "$staging/board.tar" "$board_hash" || fail "The board archive faile
 check_digest "$staging/personal.tar" "$personal_hash" || fail "The personal archive failed verification"
 check_digest "$staging/installed.sha256" "$checksums_hash" || fail "The installed file checksums failed verification"
 check_digest "$staging/fit.itb" "$fit_hash" || fail "The personalized FIT failed verification"
+check_digest "$staging/personal.manifest" "$manifest_hash" || fail "The phone data manifest failed verification"
 fit_size=$(busybox stat -c %s "$staging/fit.itb")
 [ "$fit_size" -gt 0 ] && [ "$fit_size" -le 12582912 ] || fail "The personalized FIT exceeds its slot or is empty"
 check_digest "$staging/default-apps" "$defaults_hash" || fail "The default APK selections failed verification"
@@ -273,26 +315,23 @@ check_stream_digest "$root_hash" || fail "The ext4 image failed verification"
 
 check_card
 card_writing=1
-card_progress card-writing 0
+card_progress card-writing 0 "$((write_mib * 1048576))"
 start_stream busybox xzcat "$staging/boot.xz"
-consume_stream busybox dd of="$device" bs=1048576 count="$boot_prefix_mib" iflag=fullblock conv=notrunc status=none ||
+write_card_chunks 0 "$boot_prefix_mib" 0 ||
 	fail "Cannot write the boot image to the SD card"
-card_progress card-writing "$boot_prefix_mib"
 check_card
 start_stream busybox xzcat "$staging/root.ext4.xz"
-consume_stream busybox dd of="$device" bs=1048576 seek="$root_start" count="$root_mib" iflag=fullblock conv=notrunc status=none ||
+write_card_chunks "$root_start" "$root_mib" "$boot_prefix_mib" ||
 	fail "Cannot write the ext4 image to the SD card"
-busybox sync
-card_progress card-writing "$write_mib"
+card_progress card-syncing
+busybox sync || fail "Cannot sync the SD card before readback"
 check_card
 busybox blockdev --flushbufs "$device" || fail "Cannot flush the SD card before readback"
-card_progress card-verifying 0
-start_stream busybox dd if="$device" bs=1048576 count="$boot_prefix_mib" status=none
+card_progress card-verifying 0 "$((write_mib * 1048576))"
+start_stream read_card_chunks 0 "$boot_prefix_mib" 0
 check_stream_digest "$boot_hash" || fail "The SD card boot bytes do not match the release"
-card_progress card-verifying "$boot_prefix_mib"
-start_stream busybox dd if="$device" bs=1048576 skip="$root_start" count="$root_mib" status=none
+start_stream read_card_chunks "$root_start" "$root_mib" "$boot_prefix_mib"
 check_stream_digest "$root_hash" || fail "The SD card ext4 bytes do not match the release"
-card_progress card-verifying "$write_mib"
 
 busybox blockdev --rereadpt "$device" || fail "Cannot reread the SD card partition table"
 check_partitions
@@ -313,24 +352,29 @@ done
 	umask 022
 	busybox tar --numeric-owner -xpf "$staging/board.tar" -C "$slot_root" ||
 		fail "Cannot install the board files on the SD card"
-	busybox tar --numeric-owner -xkpf "$staging/personal.tar" -C "$mounted/data" ||
+	busybox tar --numeric-owner -xkpf "$staging/personal.tar" -C "$slot_root" ||
 		fail "Cannot install this phone's firmware on the SD card"
 )
 busybox cp "$staging/fit.itb" "$slot_fit" || fail "Cannot write the FIT to the SD card"
+busybox cp "$staging/personal.manifest" "$mounted/system/a/personal.manifest" ||
+	fail "Cannot write the phone data manifest to the SD card"
 world=$slot_root/etc/apk/world
 base_world=$mounted/system/a/base-world
 [ -f "$world" ] && [ ! -L "$world" ] || fail "The system card root has no base package selections"
 busybox cp "$world" "$base_world" || fail "Cannot record the system card base package selections"
 chmod 0644 "$base_world"
 install_card_access
-busybox sync
+busybox sync || fail "Cannot sync the installed system files"
 unmount_partition
 check_partitions
 busybox blockdev --flushbufs "$root_partition" || fail "Cannot flush the SD card root filesystem"
 mount_root ro,noload,noexec
-verify_installed_files || fail "The SD card root files or firmware permissions do not match"
+verify_installed_files "$mounted" "$staging" "$work" full ||
+	fail "The SD card root files or firmware permissions do not match"
 verify_card_access || fail "The SD card SSH access files or permissions do not match"
 check_digest "$slot_fit" "$fit_hash" || fail "The SD card FIT does not match the phone's FIT"
+check_digest "$mounted/system/a/personal.manifest" "$manifest_hash" ||
+	fail "The SD card phone data manifest does not match"
 busybox cmp -s "$base_world" "$world" || fail "The system card base package selections differ"
 unmount_partition
 
@@ -338,7 +382,15 @@ check_partitions
 # APK lifecycle hooks run inside the verified root before the slot is selected.
 mount_root rw
 install_default_apps
+busybox sync -f "$mounted" || fail "Cannot sync the prepared system card"
+verify_installed_files "$mounted" "$staging" "$work" after-apk ||
+	fail "The prepared system files or firmware permissions do not match"
+check_digest "$slot_fit" "$fit_hash" || fail "The prepared system FIT does not match"
+check_digest "$mounted/system/a/personal.manifest" "$manifest_hash" ||
+	fail "The prepared system phone data manifest does not match"
+card_progress card-selecting
 sh "$staging/card-slots.sh" "$mounted" "$device" "$target" initialize "$build_id"
+card_progress card-syncing
 unmount_partition
 check_card
 card_writing=0

@@ -43,18 +43,19 @@ class HeadsetGainProfileTests:
         records[440] = bytes(eq_sets)
         originals = records.copy()
 
-        result = audio_profile.prepare_headphone_profile(
-            records, prefix="example", machine_compatible=b"example,phone"
+        result = audio_profile.prepare_playback_profile(
+            records, prefix="example", machine_compatible=b"example,phone", outputs=("headphones",)
         )
 
         expected = (
-            b"FPAUDHP\0example,phone"
+            b"FPAUDIO\0example,phone"
             + b"\0" * 11
+            + b"\x01"
             + bytes.fromhex("06 47 42 3d 37 32 2c 26 20 1a")
             + FITTED_NOKIA_PROCESSING_SECTION[:241]
         )
         assert result.prepared == {"example-audio-profile.bin": expected}
-        assert len(expected) == 283
+        assert len(expected) == 284
         assert records == originals
         assert result.originals == {
             "example-nv425.bin": originals[425],
@@ -71,8 +72,98 @@ class HeadsetGainProfileTests:
         records[426] = bytes(arm)
 
         with pytest.raises(ValueError, match=r"Headset.*headphone-only"):
-            audio_profile.prepare_headphone_profile(
-                records, prefix="example", machine_compatible=b"example,phone"
+            audio_profile.prepare_playback_profile(
+                records,
+                prefix="example",
+                machine_compatible=b"example,phone",
+                outputs=("headphones",),
+            )
+
+    def test_speaker_only_profile_excludes_unselected_modes(self) -> None:
+        """Handsfree is sufficient even when Headset and Headfree are unusable."""
+        downloaded, protected = nokia_audio_records()
+        for records in (downloaded, protected):
+            arm = bytearray(records[426])
+            arm[: 3 * 1072] = bytes(3 * 1072)
+            records[426] = bytes(arm)
+        result = audio_profile.prepare_fixed_playback_profile(
+            downloaded,
+            protected,
+            prefix="example",
+            machine_compatible=b"example,phone",
+            outputs=("speaker",),
+        )
+        expected = (
+            b"FPAUDIO\0example,phone"
+            + b"\0" * 11
+            + b"\x02"
+            + bytes.fromhex("1a00 38 34 30 2c 28 24 20 1c 1b")
+            + FITTED_NOKIA_PROCESSING_SECTION[241:482]
+        )
+        assert result.prepared == {"example-audio-profile.bin": expected}
+        assert len(expected) == 285
+
+    def test_speaker_only_rejects_different_selected_fixed_copies(self) -> None:
+        """Both physical copies must agree on the selected Handsfree mode."""
+        downloaded, protected = nokia_audio_records()
+        arm = bytearray(protected[426])
+        arm[3 * 1072 + 70] ^= 1
+        protected[426] = bytes(arm)
+        with pytest.raises(ValueError, match="Handsfree NV426 differs"):
+            audio_profile.prepare_fixed_playback_profile(
+                downloaded,
+                protected,
+                prefix="example",
+                machine_compatible=b"example,phone",
+                outputs=("speaker",),
+            )
+
+    def test_headphone_only_strict_admission_ignores_other_modes(self) -> None:
+        """A disagreement in unused Handsfree data cannot reject headphone playback."""
+        downloaded, protected = nokia_audio_records()
+        for records in (downloaded, protected):
+            arm = bytearray(records[426])
+            struct.pack_into("<H", arm, 20, 0x12)
+            records[426] = bytes(arm)
+        arm = bytearray(protected[426])
+        arm[3 * 1072 + 70] ^= 1
+        protected[426] = bytes(arm)
+        result = audio_profile.prepare_fixed_playback_profile(
+            downloaded,
+            protected,
+            prefix="example",
+            machine_compatible=b"example,phone",
+            outputs=("headphones",),
+        )
+        assert result.prepared["example-audio-profile.bin"][32] == 1
+
+    def test_output_order_does_not_change_wire_route_order(self) -> None:
+        """The route mask is a set; sections always use headphone, speaker, combined order."""
+        records, _protected = nokia_audio_records()
+        result = audio_profile.prepare_playback_profile(
+            records,
+            prefix="example",
+            machine_compatible=b"nokia,ta-1618",
+            outputs=("speaker", "headphones"),
+        )
+        expected = (
+            b"FPAUDIO\0nokia,ta-1618"
+            + b"\0" * 11
+            + b"\x03"
+            + bytes.fromhex("06 47 42 3d 37 32 2c 26 20 1a")
+            + bytes.fromhex("1a00 38 34 30 2c 28 24 20 1c 1b")
+            + bytes.fromhex("1a00 07 4e 47 3b 35 2f 2a 24 1f 1a")
+            + FITTED_NOKIA_PROCESSING_SECTION
+        )
+        assert result.prepared == {"example-audio-profile.bin": expected}
+
+    @pytest.mark.parametrize("outputs", [(), ("earpiece",), ("speaker", "speaker")])
+    def test_invalid_output_selection_is_rejected(self, outputs: tuple[str, ...]) -> None:
+        """The emitted mask cannot encode an empty, unknown or repeated route."""
+        records, _protected = nokia_audio_records()
+        with pytest.raises(ValueError, match="audio-profile outputs"):
+            audio_profile.prepare_playback_profile(
+                records, prefix="example", machine_compatible=b"example,phone", outputs=outputs
             )
 
     def test_unselected_eq_and_playback_modes_need_not_agree_between_copies(self) -> None:
@@ -85,15 +176,19 @@ class HeadsetGainProfileTests:
         eq_sets[14 * 544 + 20] ^= 1
         protected[440] = bytes(eq_sets)
 
-        result = audio_profile.prepare_headset_gain_profile(
-            downloaded, protected, prefix="example", machine_compatible=b"example,phone"
+        result = audio_profile.prepare_fixed_playback_profile(
+            downloaded,
+            protected,
+            prefix="example",
+            machine_compatible=b"example,phone",
+            outputs=("headphones", "speaker"),
         )
 
-        assert result.prepared["example-audio-profile.bin"][65:] == FITTED_NOKIA_PROCESSING_SECTION
+        assert result.prepared["example-audio-profile.bin"][66:] == FITTED_NOKIA_PROCESSING_SECTION
 
     @pytest.mark.parametrize(
         ("mode_offset", "profile_offset"),
-        [(0, 33), (3 * 1072, 44), (1072, 56)],
+        [(0, 34), (3 * 1072, 45), (1072, 57)],
         ids=["headphones", "speaker", "combined"],
     )
     def test_bounded_nonmonotonic_route_gains_keep_their_volume_level_order(
@@ -109,11 +204,12 @@ class HeadsetGainProfileTests:
         original_downloaded = downloaded.copy()
         original_protected = protected.copy()
 
-        result = audio_profile.prepare_headset_gain_profile(
+        result = audio_profile.prepare_fixed_playback_profile(
             downloaded,
             protected,
             prefix="example",
             machine_compatible=b"example,phone",
+            outputs=("headphones", "speaker"),
         )
 
         profile = result.prepared["example-audio-profile.bin"]
@@ -132,11 +228,12 @@ class HeadsetGainProfileTests:
         """A 23-byte machine compatible remains complete in the compact kernel input."""
         downloaded, protected = nokia_audio_records()
 
-        result = audio_profile.prepare_headset_gain_profile(
+        result = audio_profile.prepare_fixed_playback_profile(
             downloaded,
             protected,
             prefix="example",
             machine_compatible=b"example,123456789012345",
+            outputs=("headphones", "speaker"),
         )
 
         profile = result.prepared["example-audio-profile.bin"]
@@ -152,11 +249,12 @@ class HeadsetGainProfileTests:
         downloaded, protected = nokia_audio_records()
 
         with pytest.raises(ValueError, match="24-byte terminated field"):
-            audio_profile.prepare_headset_gain_profile(
+            audio_profile.prepare_fixed_playback_profile(
                 downloaded,
                 protected,
                 prefix="example",
                 machine_compatible=compatible,
+                outputs=("headphones", "speaker"),
             )
 
     @pytest.mark.parametrize(
@@ -170,13 +268,14 @@ class HeadsetGainProfileTests:
                 (
                     b"FPAUDIO\0"
                     b"inoi,240-modern-4g\0\0\0\0\0\0"
+                    b"\x03"
                     b"\x07\x6c\x61\x56\x4b\x41\x37\x2d\x23\x1b"
                     b"\x1a\x00\x39\x35\x31\x2d\x29\x21\x1d\x19\x17"
                     b"\x1a\x00\x07\x4e\x47\x3b\x35\x2f\x2a\x24\x1f\x1a"
                 )
                 + FITTED_INOI_PROCESSING_SECTION
                 + INOI_VIBRATE_TONE_SECTION,
-                822,
+                823,
                 id="inoi240",
             ),
             pytest.param(
@@ -187,12 +286,13 @@ class HeadsetGainProfileTests:
                 (
                     b"FPAUDIO\0"
                     b"nokia,ta-1618\0\0\0\0\0\0\0\0\0\0\0"
+                    b"\x03"
                     b"\x06\x47\x42\x3d\x37\x32\x2c\x26\x20\x1a"
                     b"\x1a\x00\x38\x34\x30\x2c\x28\x24\x20\x1c\x1b"
                     b"\x1a\x00\x07\x4e\x47\x3b\x35\x2f\x2a\x24\x1f\x1a"
                 )
                 + FITTED_NOKIA_PROCESSING_SECTION,
-                788,
+                789,
                 id="ta1618",
             ),
         ],
@@ -217,11 +317,12 @@ class HeadsetGainProfileTests:
         original_downloaded = downloaded.copy()
         original_protected = protected.copy()
 
-        result = audio_profile.prepare_headset_gain_profile(
+        result = audio_profile.prepare_fixed_playback_profile(
             downloaded,
             protected,
             prefix=prefix,
             machine_compatible=compatible,
+            outputs=("headphones", "speaker"),
             speaker_vibration=speaker_vibration,
         )
 
@@ -251,14 +352,15 @@ class HeadsetGainProfileTests:
         original_downloaded = downloaded.copy()
         original_protected = protected.copy()
 
-        result = audio_profile.prepare_headset_gain_profile(
+        result = audio_profile.prepare_fixed_playback_profile(
             downloaded,
             protected,
             prefix="ta1618",
             machine_compatible=b"nokia,ta-1618",
+            outputs=("headphones", "speaker"),
         )
 
-        assert result.prepared["ta1618-audio-profile.bin"][42:] == (
+        assert result.prepared["ta1618-audio-profile.bin"][43:] == (
             b"\x1a\x00\x38\x34\x30\x2c\x28\x24\x20\x1c\x1b"
             b"\x06\x00\x07\x4e\x47\x3b\x35\x2f\x2a\x24\x1f\x1a" + FITTED_NOKIA_PROCESSING_SECTION
         )
@@ -297,11 +399,12 @@ class HeadsetGainProfileTests:
             arm[offset : offset + len(replacement)] = replacement
             records[426] = bytes(arm)
         with pytest.raises(ValueError, match=error):
-            audio_profile.prepare_headset_gain_profile(
+            audio_profile.prepare_fixed_playback_profile(
                 downloaded,
                 protected,
                 prefix="ta1618",
                 machine_compatible=b"nokia,ta-1618",
+                outputs=("headphones", "speaker"),
             )
 
     @pytest.mark.parametrize(
@@ -375,11 +478,12 @@ class HeadsetGainProfileTests:
                 arm[offset : offset + len(replacement)] = replacement
             records[426] = bytes(arm)
         with pytest.raises(ValueError, match=error):
-            audio_profile.prepare_headset_gain_profile(
+            audio_profile.prepare_fixed_playback_profile(
                 downloaded,
                 protected,
                 prefix="ta1618",
                 machine_compatible=b"nokia,ta-1618",
+                outputs=("headphones", "speaker"),
             )
 
     @pytest.mark.parametrize(
@@ -402,11 +506,12 @@ class HeadsetGainProfileTests:
             changed[offset : offset + len(replacement)] = replacement
             records[426] = bytes(changed)
         with pytest.raises(ValueError, match=error):
-            audio_profile.prepare_headset_gain_profile(
+            audio_profile.prepare_fixed_playback_profile(
                 downloaded,
                 protected,
                 prefix="phone",
                 machine_compatible=b"vendor,phone",
+                outputs=("headphones", "speaker"),
             )
 
     def test_profile_rejects_out_of_range_headset_pga(self) -> None:
@@ -418,11 +523,12 @@ class HeadsetGainProfileTests:
                 struct.pack_into("<H", arm, 68 + 4 * level, 8)
             records[426] = bytes(arm)
         with pytest.raises(ValueError, match=r"outside supported range 2..7"):
-            audio_profile.prepare_headset_gain_profile(
+            audio_profile.prepare_fixed_playback_profile(
                 downloaded,
                 protected,
                 prefix="phone",
                 machine_compatible=b"vendor,phone",
+                outputs=("headphones", "speaker"),
             )
 
     @pytest.mark.parametrize(
@@ -445,9 +551,10 @@ class HeadsetGainProfileTests:
         changed[offset : offset + len(replacement)] = replacement
         protected[identifier] = bytes(changed)
         with pytest.raises(ValueError, match=error):
-            audio_profile.prepare_headset_gain_profile(
+            audio_profile.prepare_fixed_playback_profile(
                 downloaded,
                 protected,
                 prefix="phone",
                 machine_compatible=b"vendor,phone",
+                outputs=("headphones", "speaker"),
             )

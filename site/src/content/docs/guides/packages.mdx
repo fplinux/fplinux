@@ -20,7 +20,7 @@ A card used only for personal files does not make a RAM installation permanent. 
 
 Bring the signed catalogue from the same build as the running system. The catalogue directory contains `Packages.adb`, `fplinux-build.rsa.pub` and the APKs. Alpine resolves the application's dependencies from this directory without network access. Run package commands in the phone's root SSH session.
 
-The example installs [FFmpeg](/fplinux/apps/ffmpeg/) on the selected Nokia. General USB file transfer uses the Linux launcher. From Windows, you can copy the catalogue using a supported data card and open the phone's SSH shell.
+The example installs [FFmpeg](/fplinux/apps/ffmpeg/) on the selected Nokia. Use a catalogue for the same phone model, profile and release as the running system. Upload from a Linux PC.
 
 <Tabs syncKey="source">
 <TabItem label="Source checkout">
@@ -38,7 +38,7 @@ Use the target, profile and build type of the running session. For a system card
 </TabItem>
 <TabItem label="Linux ZIP">
 
-Run from the extracted Release ZIP. Replace `<apk-directory>` with the directory printed after `Optional APKs` and `nokia-ta1618` with the selected target ID.
+After the launcher admits the selected bundle, open the private runtime log at the path shown for that action and find its `Optional APKs:` line. Replace `<apk-directory>` with the absolute path on that line and `nokia-ta1618` with the selected target ID. Do not publish the private log.
 
 ```sh title="PC"
 tar -cf fplinux-apks.tar -C "<apk-directory>" .

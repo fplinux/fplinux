@@ -11,19 +11,18 @@ fi
 
 [ "$1" = run ]
 target=$2
-[ "$3" = --events ]
-events=$4
 if [ "$target" = nokia-ta1618 ]; then
 	"${FPLINUX_TEST_PYTHON:?fixture Python is required}" -B phone-store.py "$target"
 fi
-launch=${events##*/}
-launch=${launch%.jsonl}
-scope=${events%/*}
+scope="${FPLINUX_DATA_DIR:?}/runtime/archives"
+scope=$(find "$scope" -type d -path "*/targets/$target" -print)
+attempt=$(find "$scope/logs" -mindepth 1 -maxdepth 1 -type d | wc -l)
+launch="smoke-events-$((attempt + 1))"
 log_directory="$scope/logs/$launch"
 mkdir "$log_directory"
 trap 'printf "stopped\n" >"$log_directory/stopped"; exit 0' TERM
 printf 'launcher initialized\n' >"$log_directory/runtime.log"
-printf '{"event":"waiting-for-device","target":"%s"}\n' "$target" >"$events"
+printf 'Connect %s now\n' "$target"
 
 while :; do
 	sleep 1

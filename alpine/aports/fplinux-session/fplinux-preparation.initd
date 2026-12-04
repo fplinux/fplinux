@@ -1,0 +1,19 @@
+#!/sbin/openrc-run
+# SPDX-License-Identifier: GPL-2.0-only
+# shellcheck shell=sh disable=SC2034
+
+description="Preparation progress display"
+command="/usr/libexec/fplinux/preparation"
+command_args="/run/fplinux-preparation-status"
+supervisor=supervise-daemon
+respawn_delay=2
+respawn_max=5
+respawn_period=60
+retry="TERM/5/KILL/2"
+output_log="/var/log/fplinux-preparation.log"
+error_log="/var/log/fplinux-preparation.log"
+
+depend() {
+	need localmount fplinux-devices
+	after fplinux-brightness
+}

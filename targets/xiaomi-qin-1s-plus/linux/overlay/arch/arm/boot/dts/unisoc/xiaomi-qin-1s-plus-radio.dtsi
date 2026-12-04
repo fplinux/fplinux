@@ -44,6 +44,7 @@
 		compatible = "fplinux,qin1splus-sipc";
 		mboxes = <&wcn_mailbox 5>;
 		memory-region = <&{/reserved-memory/wcn-mem@88000000}>;
+		fplinux,required-any-feature = <10>;
 	};
 
 	btwf: btwf {
@@ -53,6 +54,7 @@
 		nvmem-cells = <&wcn_wifi_efuse>, <&wcn_temp_efuse>;
 		vddcon-supply = <&vddcon>;
 		vddwifipa-supply = <&vddwifipa>;
+		fplinux,required-any-feature = <10>;
 		fplinux,sipc = <&wcn_sipc>;
 		sprd,aon-syscon = <&aon_apb>;
 		sprd,g6-syscon = <&capture_g6>;
@@ -63,6 +65,7 @@
 	bluetooth {
 		compatible = "fplinux,qin1splus-bluetooth";
 		remoteproc = <&btwf>;
+		fplinux,required-features = <2>;
 		fplinux,sipc = <&wcn_sipc>;
 
 		status = "disabled";

@@ -144,6 +144,20 @@ class WorkspaceSnapshotTests:
             selected = workspace_inputs.target_workspace_snapshot("demo")
             assert (selected.recipe) != (unrelated.recipe)
 
+            alpine_registration.SUBPACKAGE_APORTS.update(
+                {
+                    "fplinux-dependency-dev": "fplinux-dependency",
+                    "fplinux-dependency-headers": "fplinux-dependency",
+                }
+            )
+            dependencies["fplinux-selected"] = ("fplinux-dependency-dev",)
+            dev = workspace_inputs.target_workspace_snapshot("demo")
+            dependencies["fplinux-selected"] = ("fplinux-dependency-headers",)
+            headers = workspace_inputs.target_workspace_snapshot("demo")
+            assert headers.recipe != dev.recipe
+            dependencies["fplinux-unrelated"] = ("fplinux-other",)
+            assert workspace_inputs.target_workspace_snapshot("demo").recipe == headers.recipe
+
     def test_type_separates_identical_source_snapshots_and_survives_materialization(
         self, tmp_path: Path
     ) -> None:

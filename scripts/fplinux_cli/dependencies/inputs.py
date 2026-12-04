@@ -18,7 +18,6 @@ from fplinux_cli.alpine import lock as alpine_lock
 from fplinux_cli.alpine import selection as alpine_selection
 from fplinux_cli.alpine.sources import aport_declaration, aport_sources
 from fplinux_cli.build.bootstrap.stage import load_boot_producer
-from fplinux_cli.build.host_tools.phone_data import preparation_sources
 from fplinux_cli.build.runtime import (
     runtime_host_tools,
     runtime_needs_nand_ecc,
@@ -225,8 +224,8 @@ def acquire_inputs(  # noqa: PLR0913 -- acquisition policy and reporting callbac
     *,
     offline: bool,
     setup_command: str = "./fplinux setup --all",
-    failure_hint: Callable[[DependencyInput, OSError], str | None] | None = None,
     on_download: Callable[[DependencyInput, int, int], None] | None = None,
+    failure_hint: Callable[[DependencyInput, OSError], str | None] | None = None,
 ) -> dict[str, Path]:
     """Acquire selected originals once before their consumers use only local files."""
     result = {}
@@ -242,8 +241,8 @@ def acquire_inputs(  # noqa: PLR0913 -- acquisition policy and reporting callbac
             algorithm=item.algorithm,
             size=item.size,
             setup_command=setup_command,
-            failure_hint=partial(failure_hint, item) if failure_hint else None,
             on_download=partial(on_download, item, position, len(inputs)) if on_download else None,
+            failure_hint=partial(failure_hint, item) if failure_hint else None,
         )
     return result
 
@@ -320,8 +319,6 @@ def build_source_inputs(
     for item in aport_source_inputs(root, packages):
         selected[item.key] = item
     source_ids = {platform["linux"]["source_lock"]}
-    if config.get("emmc") is not None:
-        source_ids.update(source.id for source in preparation_sources(root))
     boot_ids, _records = boot_source_declarations(
         root, config["platform"], config, platform, profile=config.get("profile")
     )
@@ -493,10 +490,6 @@ def _inventory(root: Path) -> tuple[dict[str, object], list[DependencyInput]]:
         }
     asset_context = {}
     for target, selection in targets.items():
-        if raw_targets[target].get("emmc") is not None:
-            for source in preparation_sources(root):
-                active_sources[source.id] = sources[source.id]
-                inputs.append(source_input(source))
         platform_name = selection["platform"]
         assets: list[dict[str, Any]] = []
         for profile, profile_context in selection["profiles"].items():

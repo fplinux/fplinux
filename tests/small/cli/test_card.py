@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest import mock
 
@@ -17,6 +19,7 @@ from fplinux_cli.cli import card
 from fplinux_cli.common import canonical_json_bytes
 from fplinux_cli.environment import definition
 from fplinux_cli.manifests import releases
+from fplinux_cli.runtime.cli import confirm_feature_loss
 from fplinux_cli.runtime.operations import CardRequest
 from fplinux_cli.workspace import build_inputs
 
@@ -25,6 +28,8 @@ from tests.small.command_fixtures import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from fplinux_cli.artifacts.bundles import CurrentBundle
     from fplinux_cli.artifacts.release_identity import ReleaseContext
     from fplinux_cli.runtime.operations import BundlePaths, CardAction
@@ -46,8 +51,6 @@ def test_card_action_selects_compatible_local_generations(
     request = CardRequest(
         target="phone",
         action=action,
-        erase_card="1" * 32 if action == "install" else None,
-        card_cid="1" * 32 if action in {"update", "rollback"} else None,
         build_id="2" * 12 if action == "rollback" else None,
     )
     built_profiles: list[str | None] = []
@@ -90,11 +93,14 @@ def test_card_action_selects_compatible_local_generations(
                 None if microsd is None else {field: microsd[field] for field in fields},
             )
         )
+        assert paths.log is not None
+        paths.log.close("success")
         return 0
 
     with (
         mock.patch.object(common, "ROOT", command_bundle.root),
         mock.patch.object(card, "ROOT", command_bundle.root),
+        mock.patch.object(sys.stdin, "isatty", return_value=True),
         mock.patch.object(card, "discover_profiles", return_value=["microsd-uboot"]),
         mock.patch.object(card, "current_release_context", return_value=new_release) as capture,
         mock.patch.object(releases, "load_release", return_value=command_bundle.release),
@@ -131,3 +137,41 @@ def test_card_action_selects_compatible_local_generations(
         )
         assert built_profiles == [None, "microsd-uboot"]
         assert observed == [(current, current)]
+
+
+@pytest.mark.parametrize("interactive", [False, True])
+def test_update_requires_terminal_before_building_and_supplies_feature_loss_confirmation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, interactive: bool
+) -> None:
+    request = CardRequest(target="phone", action="update")
+    monkeypatch.setattr(
+        card,
+        "sys",
+        SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: interactive), stderr=sys.stderr),
+    )
+    monkeypatch.setattr(card, "discover_profiles", lambda _target: ["microsd-uboot"])
+    monkeypatch.setattr(card, "data_root", lambda _root: tmp_path)
+    monkeypatch.setattr(card, "current_release_context", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(card, "build", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        card,
+        "resolve_target_bundle",
+        lambda *_args, **_kwargs: (SimpleNamespace(path=tmp_path), {}),
+    )
+    captured: list[object] = []
+
+    def execute(_request: CardRequest, paths: BundlePaths, **options: object) -> int:
+        captured.append(options["confirm_feature_loss"])
+        assert paths.log is not None
+        paths.log.close("success")
+        return 0
+
+    monkeypatch.setattr(card, "execute_operation", execute)
+    if interactive:
+        card.run_target_card(request, jobs=1, build_type="release")
+        assert captured == [confirm_feature_loss]
+    else:
+        with pytest.raises(SystemExit, match="requires interactive confirmation"):
+            card.run_target_card(request, jobs=1, build_type="release")
+        assert captured == []
+        assert not (tmp_path / "logs").exists()

@@ -129,13 +129,14 @@ def _require_alpine_world(root: Path, packages: Sequence[str]) -> Path:
     return path
 
 
-def _verify_alpine_rootfs(
+def _verify_alpine_rootfs(  # noqa: PLR0913 -- rootfs verification inputs have distinct owners.
     root: Path,
     packages: tuple[str, ...],
     *,
     firmware: Sequence[firmware_inputs.FirmwareInput] = (),
     runtime_packages: Sequence[str] = (),
     display_brightness: dict[str, Any] | None = None,
+    service: bool = False,
 ) -> None:
     init = root / "init"
     if not init.is_symlink() or init.readlink() != Path("/sbin/init"):
@@ -170,6 +171,26 @@ def _verify_alpine_rootfs(
                 "/etc/fplinux/weston.ini": "fplinux-session",
             }
         )
+    if service:
+        owners["/usr/libexec/fplinux/preparation"] = "fplinux-session-preparation"
+        for package in (
+            "fplinux-session",
+            "fplinux-libweston",
+            "fplinux-launcher",
+            "fplinux-settings",
+            "fplinux-ui",
+            "fplinux-mre",
+            "fplinux-audio",
+            "fplinux-audiod",
+            "fplinux-bluetooth",
+            "fplinux-wifi",
+            "fplinux-fm",
+        ):
+            if _alpine_package_installed(root, package):
+                fail(f"service rootfs contains an excluded package: {package}")
+        applications = root / "usr/share/applications"
+        if applications.is_dir() and any(applications.glob("*.desktop")):
+            fail("service rootfs contains a graphical application")
     if "fplinux-terminal" in packages:
         owners.update(
             {
@@ -251,14 +272,16 @@ def _verify_alpine_rootfs(
         _require_openrc_service(root, "default", "fplinux-audiod")
     if "fplinux-session" in packages:
         _require_openrc_service(root, "default", "fplinux-session")
+    if service:
+        _require_openrc_service(root, "default", "fplinux-preparation")
     if "fplinux-usb-gadget" in packages:
         _require_openrc_service(root, "sysinit", "fplinux-usb-gadget")
         _require_openrc_service(root, "default", "fplinux-usb-dhcp")
     if "fplinux-ssh" in packages:
         _require_openrc_service(root, "default", "fplinux-ssh")
     if "fplinux-microsd-root" in packages:
-        for service in ("killprocs", "savecache", "fplinux-microsd-shutdown", "mount-ro"):
-            _require_openrc_service(root, "shutdown", service)
+        for shutdown_service in ("killprocs", "savecache", "fplinux-microsd-shutdown", "mount-ro"):
+            _require_openrc_service(root, "shutdown", shutdown_service)
 
     fstab = require_file(root / "etc/fstab").read_text(encoding="utf-8")
     if "tmpfs\t/tmp\ttmpfs\trw,nosuid,nodev,mode=1777\t0 0" not in fstab:

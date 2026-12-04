@@ -33,6 +33,25 @@ ROOT_ROWS = {
 }
 
 
+def test_limited_settings_hides_sound_but_retains_display_and_time(
+    settings_native: Path, tmp_path: Path
+) -> None:
+    result = run_process(
+        [
+            str(settings_native / "settings-screens"),
+            str(settings_native / "settings"),
+            str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
+            str(tmp_path / "session.sock"),
+            str(tmp_path),
+            str(ROOT / "alpine/aports/fplinux-language"),
+            "limited",
+        ],
+        name="limited Settings keeps independent rows and hides Sound",
+        timeout=20,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("screen", list(ROOT_ROWS))
 @pytest.mark.parametrize("locale", ["en", "ru"])
 def test_actual_settings_root_sound_summary_follows_live_media_level(

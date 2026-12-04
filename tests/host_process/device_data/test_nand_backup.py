@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 import pytest
+from fplinux_cli.device_data.nand_backup import resolve_managed_backup
 from fplinux_cli.runtime import nand_backup
 from fplinux_cli.runtime.ssh import transport as ssh_transport
 
@@ -129,7 +130,7 @@ class NandBackupSshStreamTests:
             )
 
         assert (destination.read_bytes()) == (b"previous raw image")
-        assert (list(destination.parent.glob(".nand.raw.*"))) == ([])
+        assert resolve_managed_backup(destination) is None
 
     def test_backup_streams_only_the_requested_read_device(
         self, nand_ssh_case: NandSshContext
@@ -196,7 +197,7 @@ class NandBackupSshStreamTests:
             )
 
         assert (destination.read_bytes()) == (b"previous complete image")
-        assert (list(destination.parent.glob(".inoi.raw.*"))) == ([])
+        assert resolve_managed_backup(destination) is None
 
     def test_timeout_kills_and_reaps_the_isolated_ssh_process_group(
         self, nand_ssh_case: NandSshContext

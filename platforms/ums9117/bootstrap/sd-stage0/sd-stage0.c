@@ -174,7 +174,7 @@ static void stage0_finalize_and_boot(uint32_t zimage_phys,
 		stage0_fail(UMS9117_SD_STAGE0_FAILURE_SYSTEM_IMAGE, 0U);
 #if !FPLINUX_COLD_SD
 	session_status = ums9117_bootstrap_personalize_dtb(dtb_phys, dtb_bytes,
-							   session_id);
+							   session_id, NULL);
 	if (session_status != UMS9117_BOOTSTRAP_SESSION_OK)
 		stage0_fail(UMS9117_SD_STAGE0_FAILURE_SESSION,
 			    (uint32_t)session_status);

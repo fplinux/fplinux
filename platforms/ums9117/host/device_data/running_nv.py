@@ -7,7 +7,7 @@ import struct
 from collections import defaultdict
 from typing import TYPE_CHECKING
 
-from fplinux_cli.device_data.nand_geometry import (
+from fplinux_cli.device_data.nand_format import (
     BLOCK_MAIN_BYTES,
     PAGE_MAIN_BYTES,
     PAGES_PER_BLOCK,

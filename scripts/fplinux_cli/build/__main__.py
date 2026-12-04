@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
+from typing import TYPE_CHECKING, Any
 
 from fplinux_cli import common
 from fplinux_cli.alpine.lock import bundle_runtime_packages, load_alpine_lock
@@ -20,6 +21,7 @@ from fplinux_cli.alpine.selection import (
     bundle_packages,
     selected_applications,
     selected_base_packages,
+    service_ram_packages,
 )
 from fplinux_cli.artifacts.bundles import bundle_slot
 from fplinux_cli.artifacts.release import current_release_context
@@ -51,6 +53,24 @@ from fplinux_cli.manifests.releases import resolve_release
 from fplinux_cli.manifests.targets import load_target
 from fplinux_cli.manifests.values import sha256_value
 from fplinux_cli.reporting.run import RunReporter, run_entrypoint
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from fplinux_cli.device_data.inputs import FirmwareInput
+
+
+def manual_card_feature_mask(
+    target_config: dict[str, Any], dtb: Path, firmware: dict[str, tuple[FirmwareInput, ...]]
+) -> int:
+    """Use the runtime availability policy with this card's declared groups and fitted radio."""
+    from fplinux_cli.runtime.phone_data import feature_mask  # noqa: PLC0415 -- card profiles only.
+
+    groups = target_config["device_data"]["groups"]
+    marlin2_features = publish_build.marlin2_features(dtb) if "wcn-firmware" in groups else None
+    return feature_mask(
+        {"device_data": {"groups": groups, "marlin2_features": marlin2_features}}, firmware
+    )
 
 
 def main() -> None:
@@ -118,6 +138,7 @@ def main() -> None:
             / "work"
         )
         work.mkdir(parents=True, exist_ok=True)
+        device_data_initramfs = None
         if not external_root:
             device_data_initramfs = work / "device-data.cpio"
             capsule_groups = {} if rootfs_delivery else device_data
@@ -149,6 +170,9 @@ def main() -> None:
     card_recipe = None
     card_board_rootfs = None
     fit_ramdisk = None
+    service_rootfs = None
+    service_output = None
+    service_recipe = None
     with process_build.report_stage(reporter, "rootfs"):
         if target_config["image"]["kind"] == "ext4-root":
             rootfs, rootfs_output, rootfs_recipe, bundle_apk_outputs = build_rootfs(
@@ -174,6 +198,14 @@ def main() -> None:
                 ram_base_packages=shared_ram_packages(platform, target_config),
             )
         apk_catalogue = build_apk_catalogue(rootfs, bundle_apk_outputs, work / "apks")
+        if not external_root:
+            service_rootfs, service_output, service_recipe, _ = build_rootfs(
+                args.jobs,
+                service_ram_packages(),
+                display_brightness=display_brightness,
+                display_brightness_recipe=brightness_recipe,
+                service=True,
+            )
         if card_packages is not None:
             card_rootfs, _, card_recipe, _ = build_rootfs(
                 args.jobs, card_packages, root_kind="external", card_profile=card_profile
@@ -273,8 +305,52 @@ def main() -> None:
                 rootfs_output=rootfs_output,
                 fit_ramdisk=fit_ramdisk,
                 panel_data=panel_data,
+                device_data_initramfs=device_data_initramfs,
             ),
         )
+    service_boot = None
+    if service_rootfs is not None and service_output is not None and service_recipe is not None:
+        with process_build.report_stage(reporter, "service-bootstrap"):
+            service_work = work / "service"
+            service_work.mkdir(parents=True, exist_ok=True)
+            service_zimage, service_dtb, service_kbuild, service_identity = build_kernel(
+                args.target,
+                target_config,
+                platform,
+                bootstrap_recipe=bootstrap_recipe,
+                linux_source=linux_source,
+                prepared_linux=prepared_linux,
+                linux_base=linux_base,
+                output=kernel_output,
+                board_output=service_work,
+                cross=cross,
+                rootfs_output=service_output,
+                rootfs_recipe=service_recipe,
+                jobs=args.jobs,
+            )
+            if service_zimage != zimage or service_kbuild != kbuild_receipt:
+                fail("service and user RAM images must use the same verified kernel")
+            service_bootstrap = build_bootstrap(
+                boot,
+                boot_recipe,
+                BootstrapInputs(
+                    work=service_work,
+                    zimage=service_zimage,
+                    dtb=service_dtb,
+                    kernel_output=kernel_output,
+                    rootfs_output=service_output,
+                    panel_data=panel_data,
+                ),
+            )
+            service_boot = publish_build.ServiceBoot(
+                bootstrap=service_bootstrap,
+                rootfs=service_rootfs,
+                rootfs_output=service_output,
+                rootfs_recipe=service_recipe,
+                device_identity=service_identity,
+                kbuild_receipt=service_kbuild,
+                dtb=service_bootstrap.dtb or service_dtb,
+            )
     sd_image_artifact = None
     if target_config["image"]["kind"] != "none":
         with process_build.report_stage(reporter, "sd-image"):
@@ -282,20 +358,17 @@ def main() -> None:
 
             if fit_artifact is None:
                 fail("system card image requires a verified FIT")
-            ext4_artifact = card_build.build_partition(
+            feature_mask = manual_card_feature_mask(target_config, dtb, device_data)
+            sd_image_artifact = card_build.build_manual_sd_image(
                 args.target,
-                target_config["image"],
-                rootfs,
-                rootfs_recipe,
-                work / "rootfs-image",
-                fit=fit_artifact,
-            )
-            sd_image_artifact = storage_build.build_profile_sd_image(
                 target_config,
                 work,
-                ext4_artifact,
-                cold_boot=bootstrap.cold_sd,
+                rootfs,
+                rootfs_recipe,
                 fit=fit_artifact,
+                firmware=device_data,
+                feature_mask=feature_mask,
+                cold_boot=bootstrap.cold_sd,
             )
     boot_files, boot_artifacts = storage_build.profile_boot_artifact_set(
         target_config,
@@ -376,6 +449,7 @@ def main() -> None:
             bundle_apks=bundle_apk_outputs,
             boot_files=boot_files,
             boot_artifacts=boot_artifacts,
+            service_boot=service_boot,
         )
 
 

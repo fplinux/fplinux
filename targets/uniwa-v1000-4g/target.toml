@@ -8,8 +8,6 @@ hardware_codes = []
 compatible = "uniwa,v1000-4g"
 
 [nand]
-id = 0x61cd
-raw_page_bytes = 2112
 
 [display]
 panel = "platforms/ums9117/panels/id9342-spi-320x240.toml"
@@ -22,7 +20,6 @@ packages = ["fplinux-font-terminus-8x16"]
 memory = { base = 0x80200000, size = 0x03c00000 }
 dtb = "unisoc/ums9117-uniwa-v1000-4g.dtb"
 debug_dtb = "ums9117-uniwa-v1000-4g.dtb"
-nand_expected_id = "declared"
 overlay = "linux/overlay"
 
 [[linux.appends]]
@@ -55,9 +52,10 @@ firmware = [
 ]
 
 [audio_profile]
+outputs = ["headphones", "speaker"]
 headfree_headphones_only = true
 firmware = [
-  { source = "uniwa-v1000-4g-audio-profile.bin", destination = "fplinux/uniwa-v1000-4g-audio-profile.bin", size = 788 },
+  { source = "uniwa-v1000-4g-audio-profile.bin", destination = "fplinux/uniwa-v1000-4g-audio-profile.bin", size = 789 },
 ]
 
 [fm_radio]

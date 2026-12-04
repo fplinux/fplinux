@@ -44,6 +44,9 @@ struct fixture {
 	bool link_live;
 	bool link_error;
 	bool identification_only;
+	bool mode_present;
+	bool session_present;
+	u32 mode;
 	unsigned int node_gets;
 	unsigned int node_puts;
 	unsigned int find_calls;
@@ -68,6 +71,7 @@ struct fixture {
 };
 
 static struct fixture *active;
+static struct device_node session_node;
 
 static const struct event profile_writes[] = {
 	{ WRITE, 1, 0x06 },  { WRITE, 2, 0xa3 }, { WRITE, 3, 0x06 },
@@ -189,8 +193,27 @@ struct device_node *of_parse_phandle(struct device_node *node,
 	return &active->supplier_node;
 }
 
+int of_property_read_u32(const struct device_node *node, const char *property,
+			 u32 *value)
+{
+	assert(strcmp(property, "fplinux,features") == 0);
+	if (!node || !active->mode_present)
+		return -EINVAL;
+	assert(node == &session_node);
+	*value = active->mode;
+	return 0;
+}
+
+struct device_node *of_find_node_by_path(const char *path)
+{
+	assert(strcmp(path, "/fplinux-session") == 0);
+	return active->session_present ? &session_node : NULL;
+}
+
 void of_node_put(struct device_node *node)
 {
+	if (!node || node == &session_node)
+		return;
 	assert(node == &active->supplier_node);
 	assert(active->node_puts < active->node_gets);
 	active->node_puts++;
@@ -479,6 +502,37 @@ static bool run_identification(const char *scenario)
 	if (active->gpio_calls)
 		assert(active->reset.physical_level == 0);
 	return true;
+}
+
+static void run_reset_only(bool unsupported_bus)
+{
+	struct i2c_driver *driver = host_aw87339_driver;
+	struct i2c_client *client = active->supplier;
+	struct aw87339 *amplifier;
+	size_t index;
+
+	active->mode_present = true;
+	active->mode = 0;
+	client->adapter->byte_data = !unsupported_bus;
+	assert(driver->probe(client) == 0);
+	assert(active->event_count == 1);
+	assert(active->events[0].type == GPIO && active->events[0].value == 0);
+	client->dev.driver = &driver->driver;
+	client->dev.bound = true;
+	amplifier = i2c_get_clientdata(client);
+	assert(aw87339_start(amplifier, &qin_hp_speaker_profile) == -ENODEV);
+	amplifier =
+		devm_aw87339_get(active->consumer, "fplinux,speaker-amplifier");
+	assert(IS_ERR(amplifier) && PTR_ERR(amplifier) == -ENODEV);
+	assert(driver->driver.pm->suspend(&client->dev) == 0);
+	assert(driver->driver.pm->resume(&client->dev) == 0);
+	driver->shutdown(client);
+	release_fixture();
+	assert(active->reads == 0 && active->writes == 0);
+	assert(active->reset.physical_level == 0);
+	for (index = 0; index < active->event_count; index++)
+		if (active->events[index].type == GPIO)
+			assert(active->events[index].value == 0);
 }
 
 static void expect_start_sequence(void)
@@ -788,6 +842,9 @@ int main(int argc, char **argv)
 	struct fixture fixture = {
 		.property_present = true,
 		.supplier_present = true,
+		.session_present = true,
+		.mode_present = true,
+		.mode = 1,
 		.ids = { 0x39, 0x39, 0x39, 0x39, 0x39 },
 	};
 	struct i2c_adapter adapter = { .byte_data = true };
@@ -804,6 +861,13 @@ int main(int argc, char **argv)
 	fixture.supplier = &client;
 	fixture.consumer = &consumer;
 	client.dev.of_node = &fixture.supplier_node;
+	if (strcmp(scenario, "reset-only") == 0 ||
+	    strcmp(scenario, "reset-only-unsupported-bus") == 0) {
+		run_reset_only(strcmp(scenario, "reset-only-unsupported-bus") ==
+			       0);
+		puts("PASS AW87339 host reset-only lifecycle");
+		return 0;
+	}
 	if (run_identification(scenario)) {
 		puts("PASS AW87339 host identification/OFF lifecycle");
 		return 0;

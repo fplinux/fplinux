@@ -19,6 +19,7 @@ depend() {
 }
 
 start_pre() {
+	/usr/libexec/fplinux/guest-feature audio bluetooth || return 0
 	# Load newly installed policy before the daemon requests its bus name.
 	dbus-send --system --type=method_call --print-reply \
 		--dest=org.freedesktop.DBus /org/freedesktop/DBus \
@@ -26,6 +27,7 @@ start_pre() {
 }
 
 start_post() {
+	/usr/libexec/fplinux/guest-feature audio bluetooth || return 0
 	# Record ownership only after the supervisor has started.
 	if [ "${FPLINUX_RADIO_SERVICE:-}" = bluealsa ]; then
 		: >/run/fplinux-radio-services/bluealsa
@@ -34,12 +36,18 @@ start_post() {
 	fi
 }
 
+guest_features="audio bluetooth"
+# shellcheck source=/dev/null
+. /usr/libexec/fplinux/guest-service.sh
+
 stop_pre() {
+	/usr/libexec/fplinux/guest-feature audio bluetooth || return 0
 	[ "${FPLINUX_RADIO_SERVICE:-}" != bluealsa ] ||
 		[ -f /run/fplinux-radio-services/bluealsa ]
 }
 
 stop_post() {
+	/usr/libexec/fplinux/guest-feature audio bluetooth || return 0
 	# A later manual start must not inherit Session's ownership.
 	rm -f /run/fplinux-radio-services/bluealsa
 }

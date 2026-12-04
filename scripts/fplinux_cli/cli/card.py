@@ -14,9 +14,12 @@ from fplinux_cli.data_paths import data_root
 from fplinux_cli.manifests.paths import discover_profiles
 from fplinux_cli.runtime.bundle import MICROSD_BOOT_PROFILE
 from fplinux_cli.runtime.bundle_session import resolve_target_bundle
-from fplinux_cli.runtime.cli import confirm_card_action
+from fplinux_cli.runtime.cli import confirm_card_action, confirm_feature_loss
 from fplinux_cli.runtime.data_paths import checkout_runtime_root
+from fplinux_cli.runtime.events import RunLog
 from fplinux_cli.runtime.operations import BundlePaths, card_selection_error, execute_operation
+from fplinux_cli.runtime.state import private_directory
+from fplinux_cli.runtime.workflow import announce_log
 
 if TYPE_CHECKING:
     from fplinux_cli.runtime.operations import CardRequest
@@ -37,7 +40,6 @@ def run_target_card(
     confirm = partial(confirm_card_action, action=request.action) if sys.stdin.isatty() else None
     error = card_selection_error(
         request.action,
-        request.erase_card,
         request.card_cid,
         request.build_id,
         may_confirm=confirm is not None,
@@ -46,41 +48,54 @@ def run_target_card(
     if error is not None:
         fail(error)
     cache = data_root(ROOT)
-    release = (
-        None
-        if request.action == "inspect"
-        else current_release_context(ROOT, selected_data_root=cache)
-    )
-    build(
-        target,
-        jobs,
-        build_type=build_type,
-        include_device_data=False,
-        release_context=release,
-    )
-    if request.action != "inspect":
+    logs = cache / "logs/run" / target
+    private_directory(logs)
+    log = RunLog(logs, protect=private_directory, visible=sys.stderr)
+    announce_log(log)
+    try:
+        release = (
+            None
+            if request.action == "inspect"
+            else current_release_context(ROOT, selected_data_root=cache)
+        )
         build(
             target,
             jobs,
-            profile=MICROSD_BOOT_PROFILE,
             build_type=build_type,
             include_device_data=False,
             release_context=release,
         )
-    bundle, _ = resolve_target_bundle(target, build_type=build_type)
-    card_bundle_path = None
-    if request.action != "inspect":
-        card_bundle, _ = resolve_target_bundle(target, MICROSD_BOOT_PROFILE, build_type=build_type)
-        card_bundle_path = card_bundle.path
+        if request.action != "inspect":
+            build(
+                target,
+                jobs,
+                profile=MICROSD_BOOT_PROFILE,
+                build_type=build_type,
+                include_device_data=False,
+                release_context=release,
+            )
+        bundle, _ = resolve_target_bundle(target, build_type=build_type)
+        card_bundle_path = None
+        if request.action != "inspect":
+            card_bundle, _ = resolve_target_bundle(
+                target, MICROSD_BOOT_PROFILE, build_type=build_type
+            )
+            card_bundle_path = card_bundle.path
+    except BaseException as error:
+        log.record(f"Card build or bundle selection failed: {error}")
+        log.close("interrupted" if isinstance(error, KeyboardInterrupt) else "failed")
+        raise
     status = execute_operation(
         request,
         BundlePaths(
             bundle.path,
             checkout_runtime_root(cache, ROOT, target),
-            cache / "logs/run" / target,
+            logs,
             card_bundle=card_bundle_path,
+            log=log,
         ),
         confirm_card=confirm,
+        confirm_feature_loss=confirm_feature_loss if sys.stdin.isatty() else None,
     )
     if status:
         raise SystemExit(status)

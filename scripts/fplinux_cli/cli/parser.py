@@ -131,17 +131,7 @@ def _add_device_data_commands(
     )
     prepare.add_argument("target", choices=targets)
     _add_phone_data_option(prepare)
-    source = prepare.add_mutually_exclusive_group()
-    source.add_argument(
-        "--events", type=Path, metavar="PATH", help="write loader events as JSON lines"
-    )
-    source.add_argument(
-        "--from-dump",
-        type=Path,
-        metavar="PATH",
-        help="use a NAND or eMMC user-area backup without connecting the phone",
-    )
-    source.add_argument(
+    prepare.add_argument(
         "--from-originals",
         type=Path,
         metavar="MANIFEST.json",
@@ -351,6 +341,16 @@ def create_parser(
     )
     _add_input_selection(setup_parser, targets)
     setup_parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="prepare the selected consumers using only exact local inputs",
+    )
+    setup_parser.add_argument(
+        "--force",
+        action="store_true",
+        help="rebuild the pinned build environment even when it is ready",
+    )
+    setup_parser.add_argument(
         "--toolchain-jobs",
         type=_positive_integer,
         metavar="N",
@@ -361,16 +361,6 @@ def create_parser(
         type=_positive_integer,
         metavar="N",
         help="set the LLVM toolchain memory budget in MiB (default: automatic)",
-    )
-    setup_parser.add_argument(
-        "--offline",
-        action="store_true",
-        help="prepare the selected consumers using only exact local inputs",
-    )
-    setup_parser.add_argument(
-        "--force",
-        action="store_true",
-        help="rebuild the pinned build environment even when it is ready",
     )
     dependencies_parser = commands.add_parser(
         "dependencies", help="preserve exact external build inputs"
@@ -435,8 +425,6 @@ def create_parser(
     )
     import_parser.add_argument("directory", type=Path, metavar="PARTS")
     import_parser.add_argument("output", type=Path, metavar="OUTPUT")
-    _add_ci_commands(commands)
-    commit_message_parser = commands.add_parser("_commit-msg")
     update_parser = dependency_commands.add_parser(
         "update", help="propose updates to locked dependencies"
     )
@@ -447,6 +435,8 @@ def create_parser(
         action="store_true",
         help="write updated versions locally; these versions are not tested by the project",
     )
+    _add_ci_commands(commands)
+    commit_message_parser = commands.add_parser("_commit-msg")
     commit_message_parser.add_argument("message_file")
     commands.add_parser("_pre-push")
     build_parser = commands.add_parser(

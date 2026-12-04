@@ -6,7 +6,6 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
-from dataclasses import replace
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -33,6 +32,23 @@ def report_input(tmp_path: Path) -> tuple[Path, Path, DeviceDataSpec]:
     with saved.open("wb") as stream:
         stream.write(physical.raw)
         stream.truncate(138412032)
+    with saved.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    receipt = {
+        "format_version": 1,
+        "interface": "spi",
+        "target": "headless",
+        "acquisition_recipe": "a" * 64,
+        "id_bytes": "e521",
+        "chip": "controlled-chip",
+        "page_main_bytes": 2048,
+        "oob_bytes": 64,
+        "pages_per_block": 64,
+        "block_count": 1024,
+        "raw_bytes": 138412032,
+        "sha256": digest,
+    }
+    saved.with_name("nand.bin.json").write_text(json.dumps(receipt), encoding="utf-8")
     tools = tmp_path / "tools"
     tools.mkdir()
     executable = tools / "fphelper_t117"
@@ -62,14 +78,13 @@ def report_input(tmp_path: Path) -> tuple[Path, Path, DeviceDataSpec]:
             speaker_from_headphones=False,
             headfree_headphones_only=False,
         ),
-        nand={"raw_device": "/dev/demo", "id": 0x21E5, "raw_page_bytes": 2112},
+        nand={"raw_device": "/dev/demo", "interface": "spi"},
     )
     return saved, tools, spec
 
 
-@pytest.mark.parametrize("geometry_source", ["target", "receipt"])
 def test_board_report_needs_no_runtime_groups_and_keeps_selected_phone_data(
-    tmp_path: Path, report_input: tuple[Path, Path, DeviceDataSpec], geometry_source: str
+    tmp_path: Path, report_input: tuple[Path, Path, DeviceDataSpec]
 ) -> None:
     """Real platform parsing and an external fake utility publish only the contributor report."""
     saved, tools, spec = report_input
@@ -80,22 +95,6 @@ def test_board_report_needs_no_runtime_groups_and_keeps_selected_phone_data(
     result.mkdir()
     with saved.open("rb") as stream:
         original_digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if geometry_source == "receipt":
-        receipt = {
-            "target": "headless",
-            "acquisition_recipe": "a" * 64,
-            "id_bytes": "e521",
-            "chip": "controlled chip",
-            "page_main_bytes": 2048,
-            "oob_bytes": 64,
-            "pages_per_block": 64,
-            "block_count": 1024,
-            "raw_bytes": 138412032,
-            "sha256": original_digest,
-        }
-        saved.with_name("nand.bin.json").write_text(json.dumps(receipt), encoding="utf-8")
-        spec = replace(spec, nand={"raw_device": "/dev/demo"})
-
     report = write_board_report(
         spec,
         saved,
@@ -112,6 +111,31 @@ def test_board_report_needs_no_runtime_groups_and_keeps_selected_phone_data(
     assert selected.read_bytes() == b"already selected"
     with saved.open("rb") as stream:
         assert hashlib.file_digest(stream, "sha256").hexdigest() == original_digest
+
+
+def test_board_report_rejects_dump_without_receipt_before_publishing(
+    tmp_path: Path, report_input: tuple[Path, Path, DeviceDataSpec]
+) -> None:
+    """A bare dump cannot produce a report or change selected phone data."""
+    saved, tools, spec = report_input
+    saved.with_name("nand.bin.json").unlink()
+    selected = tmp_path / "phone/groups/bluetooth/radio.bin"
+    selected.parent.mkdir(parents=True)
+    selected.write_bytes(b"already selected")
+    result = tmp_path / "report"
+    result.mkdir()
+
+    with pytest.raises(SystemExit, match="requires a NAND backup geometry receipt"):
+        write_board_report(
+            spec,
+            saved,
+            result,
+            DeviceDataTools(host_tools=tools),
+            extractor=ROOT / "platforms/ums9117/host/stock_image.py",
+        )
+
+    assert list(result.iterdir()) == []
+    assert selected.read_bytes() == b"already selected"
 
 
 def test_board_report_cli_prepares_pinned_tool_without_a_runtime_parser(
@@ -140,9 +164,10 @@ def test_board_report_cli_prepares_pinned_tool_without_a_runtime_parser(
                 "speaker_vibration": False,
                 "speaker_from_headphones": False,
                 "headfree_headphones_only": False,
+                "outputs": [],
             },
             "device_data": {"groups": {}},
-            "nand": {"id": 0x21E5, "raw_page_bytes": 2112},
+            "nand": {"raw_device": "/dev/demo", "interface": "spi"},
         },
     )
 

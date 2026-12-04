@@ -24,7 +24,7 @@ The [SC9820E](/fplinux/platforms/sc9820e/) Xiaomi Qin 1s+ uses the rear speaker 
 
 ## Prepare device data first
 
-Audio uses [device data](/fplinux/guides/device-data/) prepared from the same phone. On UMS9117, it enables the speaker, full volume range and equalizer; without it, headphones still play with a smaller volume range and the speaker controls are missing. Qin requires its prepared sound settings for both playback and recording. Do not reuse another phone's data. Follow the [device-data guide](/fplinux/guides/device-data/) for a source checkout or [standalone archive](/fplinux/guides/standalone-archive/) for a downloaded archive.
+Audio uses [device data](/fplinux/guides/device-data/) prepared from the same phone. Without the required sound calibration admitted from that data, the audio card is unavailable. Device data does not enable outputs unsupported by the phone. Qin requires its prepared sound settings for both playback and recording. Do not reuse another phone's data. Follow the [device-data guide](/fplinux/guides/device-data/) for a source checkout or [standalone archive](/fplinux/guides/standalone-archive/) for a downloaded archive.
 
 ## Play a file
 
@@ -97,7 +97,7 @@ amixer -c 0 cset name='Master Playback Volume' 1
 
 ### UMS9117 targets
 
-Each available output has its own ALSA volume from `0` to `9`; `0` mutes. With device data, these levels select the phone's prepared gain settings. Without device data, the headphone range is `0` to `6`. Use the controls for the outputs supported on your phone.
+Each available output has its own ALSA volume from `0` to `9`; `0` mutes. These levels select the phone's prepared gain settings. Use the controls for the outputs supported on your phone.
 
 ```sh title="Phone"
 amixer -c 0 cset name='Headphone Playback Volume' 3,3

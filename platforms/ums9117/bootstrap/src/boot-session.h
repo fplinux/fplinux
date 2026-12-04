@@ -41,7 +41,10 @@ enum ums9117_bootstrap_session_status ums9117_boot_session_copy_to_dtb(
 
 enum ums9117_bootstrap_session_status ums9117_bootstrap_personalize_dtb(
 	uint32_t destination, size_t bytes,
-	uint8_t session_id[FPLINUX_HANDOFF_SESSION_ID_BYTES]);
+	uint8_t session_id[FPLINUX_HANDOFF_SESSION_ID_BYTES],
+	uint32_t *session_flags);
+enum ums9117_bootstrap_session_status
+ums9117_bootstrap_session_mode(uint32_t *flags);
 const char *
 ums9117_bootstrap_session_error(enum ums9117_bootstrap_session_status status);
 
@@ -52,6 +55,8 @@ ums9117_boot_session_load_device_data(unsigned char *arena, size_t arena_bytes,
 				      size_t *bytes);
 int ums9117_boot_session_set_initrd(unsigned char *tree, size_t tree_bytes,
 				    uint32_t start, uint32_t end);
+int ums9117_boot_session_set_features(unsigned char *tree, size_t tree_bytes,
+				      uint32_t flags);
 const char *ums9117_bootstrap_device_data_error(
 	enum ums9117_bootstrap_device_data_status status);
 

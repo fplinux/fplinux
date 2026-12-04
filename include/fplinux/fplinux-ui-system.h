@@ -8,6 +8,9 @@
 
 struct fplinux_ui;
 
+/* True when the session's fitted audio path is available. */
+bool fplinux_ui_audio_available(const struct fplinux_ui *ui);
+
 /*
  * Reads the Session's last applied state. UNKNOWN and UNAVAILABLE are not
  * zero levels; only READY gives value a meaning. Returns false with EINVAL

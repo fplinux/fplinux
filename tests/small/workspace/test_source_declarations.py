@@ -3,17 +3,15 @@
 
 from __future__ import annotations
 
-import tomllib
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 from unittest import mock
 
 import pytest
 from fplinux_cli import common
-from fplinux_cli.artifacts.release_identity import ReleaseContext
 from fplinux_cli.build.inputs import selected_build_sources
 from fplinux_cli.build.runtime import runtime_source_files
-from fplinux_cli.device_data.inputs import capture_snapshot_device_data
+from fplinux_cli.device_data.inputs import capture_phone_data, capture_snapshot_device_data
 from fplinux_cli.manifests.assets import load_asset_sources
 from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
 from fplinux_cli.workspace import build_inputs, staging
@@ -34,6 +32,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from pathlib import Path
 
+    from fplinux_cli.device_data.inputs import FirmwareInput
     from fplinux_cli.workspace.capture import WorkspaceSnapshot
 
     from tests.small.device_data.firmware_fixtures import QinFirmwareContext
@@ -353,70 +352,6 @@ def test_qin_entry_change_misses_and_preserves_captured_workspace(tmp_path: Path
     assert (staged / "platforms/sc9820e/bootstrap/entry.s.in").read_bytes() == captured
 
 
-@pytest.mark.parametrize("source_id", ["python_ext4", "python_cachetools", "python_crcmod"])
-@pytest.mark.parametrize(
-    ("target", "profile", "selected"),
-    [
-        pytest.param("xiaomi-qin-1s-plus", None, True, id="qin-ram"),
-        pytest.param("xiaomi-qin-1s-plus", "microsd-uboot", False, id="qin-card"),
-        pytest.param("nokia-ta1618", None, False, id="nokia-ram"),
-    ],
-)
-def test_phone_reader_pins_affect_only_the_consuming_build(
-    tmp_path: Path, target: str, profile: str | None, *, selected: bool, source_id: str
-) -> None:
-    """The RAM eMMC bundle tracks reader originals, while unrelated builds keep their hit."""
-    release = ReleaseContext("012345abcdef", "1.0.0", None, "012345abcdef" + "0" * 52)
-    cache = tmp_path / "data"
-    original = build_inputs.target_workspace_snapshot(
-        target,
-        profile,
-        include_device_data=False,
-        selected_data_root=cache,
-        release_context=release,
-    )
-    checkout = staging.stage_workspace_snapshot(original, selected_data_root=cache)
-    with workspace_root(checkout), mock.patch.object(common, "ROOT", checkout):
-
-        def snapshot() -> WorkspaceSnapshot:
-            return build_inputs.target_workspace_snapshot(
-                target,
-                profile,
-                include_device_data=False,
-                release_context=release,
-                selected_data_root=cache,
-            )
-
-        baseline = snapshot()
-        lock = checkout / "sources.lock.toml"
-        contents = lock.read_text(encoding="utf-8")
-        records = tomllib.loads(contents)
-        unrelated_checksum = records["pytest_xdist"]["checksum"]
-        lock.write_text(contents.replace(unrelated_checksum, "f" * 64), encoding="utf-8")
-        assert snapshot().recipe == baseline.recipe
-
-        checksum = records[source_id]["checksum"]
-        lock.write_text(contents.replace(checksum, "f" * 64), encoding="utf-8")
-        changed = snapshot()
-        assert (changed.recipe != baseline.recipe) is selected
-        assert snapshot().recipe == changed.recipe
-
-        if selected:
-            lock.write_text(contents, encoding="utf-8")
-
-            def capture_then_change(files: list[tuple[str, Path]]) -> WorkspaceSnapshot:
-                captured = workspace_snapshot(files)
-                lock.write_text(contents.replace(checksum, "f" * 64), encoding="utf-8")
-                return captured
-
-            with mock.patch.object(
-                build_inputs, "workspace_snapshot", side_effect=capture_then_change
-            ):
-                before_edit = snapshot()
-            assert before_edit.recipe == baseline.recipe
-            assert snapshot().recipe == changed.recipe
-
-
 @pytest.mark.parametrize("digest", ["d" * 64, "e" * 64, "f" * 64], ids=["fdl1", "fdl2", "sml"])
 def test_sc_selected_loader_archive_change_misses_build_recipe(
     sc_declaration_checkout: SourceDeclarationCheckout, digest: str
@@ -430,21 +365,32 @@ def test_sc_selected_loader_archive_change_misses_build_recipe(
     assert checkout.snapshot().recipe != before.recipe
 
 
-def test_without_device_data_ignores_prepared_radio_changes_and_stages_no_payload(
+def test_stock_snapshot_ignores_admitted_radio_changes_and_stages_no_payload(
     sc_declaration_checkout: SourceDeclarationCheckout, qin_firmware: QinFirmwareContext
 ) -> None:
-    """An external-root build captures private radio unless explicitly built without it."""
+    """Stock selection excludes prepared radio bytes from its recipe and workspace."""
     checkout = sc_declaration_checkout
     checkout.target_config["linux"]["root"]["kind"] = "external"
     firmware = replace(qin_firmware, target="phone-a")
     checkout.target_config["device_data"]["groups"] = firmware.groups
-    first_generation = firmware.publish()
-    ordinary_before = checkout.snapshot()
-    clean_before = build_inputs.target_workspace_snapshot("phone-a", include_device_data=False)
-    second_generation = firmware.publish(system_calibration=b"system calibration B\x00")
+    firmware.publish()
+    phone = firmware.root / "data/fplinux/phones" / firmware.target / "phone"
 
-    ordinary_after = checkout.snapshot()
-    clean_after = build_inputs.target_workspace_snapshot("phone-a", include_device_data=False)
+    def admitted_firmware(
+        *_args: object, **_kwargs: object
+    ) -> dict[str, tuple[FirmwareInput, ...]]:
+        return capture_phone_data(firmware.groups, phone)
+
+    # Admission is a separate boundary; capture real prepared bytes after that decision.
+    with mock.patch.object(
+        build_inputs, "capture_current_external_device_data", side_effect=admitted_firmware
+    ) as admission:
+        ordinary_before = checkout.snapshot()
+        clean_before = checkout.snapshot(include_device_data=False)
+        firmware.publish(system_calibration=b"system calibration B\x00")
+        ordinary_after = checkout.snapshot()
+        clean_after = checkout.snapshot(include_device_data=False)
+    assert admission.call_count == 2
     clean_workspace = staging.stage_workspace_snapshot(clean_after)
     ordinary_workspace = staging.stage_workspace_snapshot(ordinary_after)
 
@@ -453,11 +399,13 @@ def test_without_device_data_ignores_prepared_radio_changes_and_stages_no_payloa
     assert clean_after.recipe != ordinary_after.recipe
     assert capture_snapshot_device_data("phone-a", firmware.groups, clean_workspace) == {}
     captured = capture_snapshot_device_data("phone-a", firmware.groups, ordinary_workspace)
-    assert {item.destination: item.contents for item in captured["wcn-firmware"]}[
-        "qin1splus/system-cali.bin"
-    ] == b"system calibration B\x00"
-    assert first_generation.is_dir()
-    assert second_generation.is_dir()
+    assert {item.destination: item.contents for item in captured["wcn-firmware"]} == {
+        "wcnmodem.bin": b"radio payload\x00\x01",
+        "qin1splus/system-config.bin": b"system configuration\x00",
+        "qin1splus/system-cali.bin": b"system calibration B\x00",
+        "qin1splus/wcn-config.bin": b"wcn configuration\x00",
+        "qin1splus/wcn-cali.bin": b"wcn calibration\x00",
+    }
 
 
 def test_sc_unused_bootstrap_archive_keeps_hit_and_selected_host_archive_misses(

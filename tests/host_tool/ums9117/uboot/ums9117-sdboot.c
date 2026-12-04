@@ -115,6 +115,56 @@ static int padded_tree_handoff_valid(uint32_t dtb_bytes)
 	return names == 1;
 }
 
+static int session_handoff_valid(const void *tree, int autonomous_boot)
+{
+	static const struct {
+		const char *name;
+		unsigned char byte;
+		int length;
+	} credentials[] = {
+		{ "fplinux,ssh-client-key", 0xb2, 68 },
+		{ "fplinux,session-id", 0xc3, 32 },
+		{ "fplinux,usb-session", 0xd4, 256 },
+	};
+	static const unsigned char features[] = { 0, 0, 0, 0x0b };
+	static const unsigned char purpose[] = { 0, 0, 0, 0 };
+	const unsigned char *value;
+	int session = fdt_path_offset(tree, "/fplinux-session");
+	int length;
+	size_t i;
+	int j;
+
+	if (session < 0)
+		return 0;
+	value = fdt_getprop(tree, session, "compatible", &length);
+	if (!value || length != sizeof("fplinux,ram-session") ||
+	    memcmp(value, "fplinux,ram-session", length))
+		return 0;
+	value = fdt_getprop(tree, session, "fplinux,features", &length);
+	if (!value || length != sizeof(features) ||
+	    memcmp(value, features, sizeof(features)))
+		return 0;
+	value = fdt_getprop(tree, session, "fplinux,boot-purpose", &length);
+	if (!value || length != sizeof(purpose) ||
+	    memcmp(value, purpose, sizeof(purpose)))
+		return 0;
+	for (i = 0; i < sizeof(credentials) / sizeof(credentials[0]); ++i) {
+		value = fdt_getprop(tree, session, credentials[i].name, &length);
+		if (autonomous_boot) {
+			if (value)
+				return 0;
+			continue;
+		}
+		if (!value || length != credentials[i].length)
+			return 0;
+		for (j = 0; j < length; ++j) {
+			if (value[j] != credentials[i].byte)
+				return 0;
+		}
+	}
+	return 1;
+}
+
 static void finalize(uint32_t kernel, uint32_t kernel_size, uint32_t dtb,
 		     uint32_t dtb_size)
 {
@@ -134,14 +184,15 @@ static void finalize(uint32_t kernel, uint32_t kernel_size, uint32_t dtb,
 		      stderr);
 		failure = UINT32_MAX;
 	}
-	if (autonomous) {
+	if (autonomous || padded_fdt) {
 		const char *entry =
 			fdt_getprop(tree, chosen, "fplinux,boot-entry", NULL);
 
-		if (!entry || strcmp(entry, "sd") ||
-		    fdt_path_offset(tree, "/fplinux-session") >= 0 ||
-		    fdt_getprop(tree, chosen, "rng-seed", NULL) ||
-		    !fdt_getprop(tree, chosen, "linux,initrd-end", NULL))
+		if (!entry || strcmp(entry, autonomous ? "sd" : "usb") ||
+		    !session_handoff_valid(tree, autonomous) ||
+		    (autonomous &&
+		     (fdt_getprop(tree, chosen, "rng-seed", NULL) ||
+		      !fdt_getprop(tree, chosen, "linux,initrd-end", NULL))))
 			failure = UINT32_MAX;
 	}
 	if (expected_usb_status) {

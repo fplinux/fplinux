@@ -1699,6 +1699,8 @@ static void open_about(struct settings_app *app)
 
 static bool root_has_row(const struct settings_app *app, enum root_row row)
 {
+	if (row == ROOT_SOUND)
+		return fplinux_ui_audio_available(app->ui);
 	if (row == ROOT_BLUETOOTH)
 		return app->bluetooth_row;
 	if (row == ROOT_WIFI)
@@ -1964,10 +1966,12 @@ static void show_root(struct settings_app *app)
 			    choice_label(&theme_choice, theme_kind(app)));
 	snprintf(value, sizeof(value), _("Media: %u/10"),
 		 app->volume[SOUND_CLASS_MEDIA]);
-	fplinux_ui_list_set(app->root, root_index(app, ROOT_SOUND), _("Sound"),
-			    app->volume_known[SOUND_CLASS_MEDIA] ?
-				    value :
-				    _("Unavailable"));
+	if (root_has_row(app, ROOT_SOUND))
+		fplinux_ui_list_set(app->root, root_index(app, ROOT_SOUND),
+				    _("Sound"),
+				    app->volume_known[SOUND_CLASS_MEDIA] ?
+					    value :
+					    _("Unavailable"));
 	show_root_bluetooth(app);
 	show_root_wifi(app);
 	language_name(fplinux_ui_locale(app->ui), value, sizeof(value));
@@ -1993,7 +1997,8 @@ static struct fplinux_ui_screen *create_root(struct settings_app *app)
 	app->wifi_row = fplinux_settings_wifi_power(app->wifi) !=
 			FPLINUX_UI_WIFI_UNAVAILABLE;
 	fplinux_ui_list_append(list, _("Display"), NULL);
-	fplinux_ui_list_append(list, _("Sound"), NULL);
+	if (root_has_row(app, ROOT_SOUND))
+		fplinux_ui_list_append(list, _("Sound"), NULL);
 	if (app->bluetooth_row)
 		fplinux_ui_list_append(list, _("Bluetooth"),
 				       fplinux_settings_bluetooth_power_value(
@@ -2013,7 +2018,8 @@ static struct fplinux_ui_screen *create_root(struct settings_app *app)
 	if (app->ssh)
 		fplinux_ui_list_append(list, _("Access"), NULL);
 	set_glyph(app, list, root_index(app, ROOT_DISPLAY), "display");
-	set_glyph(app, list, root_index(app, ROOT_SOUND), "volume");
+	if (root_has_row(app, ROOT_SOUND))
+		set_glyph(app, list, root_index(app, ROOT_SOUND), "volume");
 	if (app->bluetooth_row)
 		set_glyph(app, list, root_index(app, ROOT_BLUETOOTH),
 			  "bluetooth");

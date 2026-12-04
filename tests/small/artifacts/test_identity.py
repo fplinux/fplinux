@@ -157,6 +157,7 @@ class IdentityTests:
                 "speaker_vibration": False,
                 "speaker_from_headphones": False,
                 "headfree_headphones_only": False,
+                "outputs": ["headphones", "speaker"],
             },
             "display": {
                 "width": 0,

@@ -45,14 +45,19 @@ def write_session(host: WindowsHost, directory: Path, session: dict[str, Any]) -
             temporary.unlink(missing_ok=True)
 
 
-def prepare_session(
+def prepare_session(  # noqa: PLR0913 -- session storage, identity and boot policy stay explicit.
     host: WindowsHost,
     bundle: WindowsBundle,
     *,
     events: Callable[[str], None] | None = None,
     session_root: Path,
     prepared_data_sha256: str | None = None,
+    features: int = 0,
+    boot_purpose: int = 0,
 ) -> dict[str, Any]:
+    flags = material.session_flags(features=features, boot_purpose=boot_purpose)
+    if boots_system_card(bundle.runtime) and flags:
+        fail("The system microSD requires a neutral session record")
     root = host.runtime_root(session_root)
     if events is not None:
         events("network-preparation")
@@ -67,7 +72,14 @@ def prepare_session(
     directory.mkdir()
     try:
         session = _prepare_session_directory(
-            host, bundle, directory, network=network, session_id=session_id, events=events
+            host,
+            bundle,
+            directory,
+            network=network,
+            session_id=session_id,
+            events=events,
+            features=features,
+            boot_purpose=boot_purpose,
         )
         session["prepared_data_sha256"] = prepared_data_sha256
         write_session(host, directory, session)
@@ -87,6 +99,8 @@ def _prepare_session_directory(  # noqa: PLR0913 -- owned session inputs stay ex
     network: ipaddress.IPv4Network,
     session_id: bytes,
     events: Callable[[str], None] | None,
+    features: int,
+    boot_purpose: int,
 ) -> dict[str, Any]:
     host.secure_new(directory, directory=True)
     serial = directory.name
@@ -127,8 +141,10 @@ def _prepare_session_directory(  # noqa: PLR0913 -- owned session inputs stay ex
             network,
             host_mac,
             device_mac,
-            transport="rndis" if boots_system_card(bundle.runtime) else None,
+            transport="rndis",
         ),
+        features=features,
+        boot_purpose=boot_purpose,
     )
     image = directory / "image.bin"
     if events is not None:

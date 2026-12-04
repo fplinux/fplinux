@@ -79,15 +79,32 @@ class LinuxManifestTests:
         linux_inputs.platform(tmp_path, "demo", source_lock="base", arch="arm")
         target = linux_inputs.target(tmp_path, "phone", platform_name="demo")
         with target.open("a", encoding="utf-8") as output:
-            output.write("\n[audio_profile]\nfirmware = []\n" + declaration)
+            output.write(
+                '\n[audio_profile]\nfirmware = []\noutputs = ["headphones", "speaker"]\n'
+                + declaration
+            )
 
         targets = discover_linux_targets(tmp_path, linux_sources, "1" * 64, platform="demo")
 
         assert targets[0].config["audio_policy"] == {
             "headfree_headphones_only": False,
+            "outputs": ["headphones", "speaker"],
             "speaker_from_headphones": False,
             "speaker_vibration": speaker_vibration,
         }
+
+    @staticmethod
+    def test_ums_peer_audio_profile_requires_outputs(
+        tmp_path: Path, linux_sources: dict[str, Any]
+    ) -> None:
+        """Reject incomplete UMS audio topology during peer discovery."""
+        linux_inputs.platform(tmp_path, "ums9117", source_lock="base", arch="arm")
+        target = linux_inputs.target(tmp_path, "phone", platform_name="ums9117")
+        with target.open("a", encoding="utf-8") as output:
+            output.write("\n[audio_profile]\nfirmware = []\n")
+
+        with pytest.raises(SystemExit, match="must declare outputs"):
+            discover_linux_targets(tmp_path, linux_sources, "1" * 64, platform="ums9117")
 
     @staticmethod
     def test_archive_digest_does_not_group_distinct_platforms(
@@ -240,30 +257,26 @@ class LinuxManifestTests:
 
     @staticmethod
     @pytest.mark.parametrize(
-        ("selection", "chip", "message"),
+        ("selection", "chip"),
         [
-            pytest.param('"declared"', "", "without nand.id", id="missing-shared-id"),
+            pytest.param('"declared"', "", id="missing-shared-id"),
             pytest.param(
                 "0xb1a1",
                 "id = 0xb1a1\nraw_page_bytes = 2176\n",
-                "to reuse nand.id",
                 id="duplicate-id",
             ),
-            pytest.param(
-                "true", "", "must be an integer in 0..65535", id="expected-id-is-not-a-flag"
-            ),
+            pytest.param("true", "", id="expected-id-is-not-a-flag"),
             pytest.param(
                 '"declared"',
                 'interface = "parallel"\nid = 0xba98\nraw_page_bytes = 1088\n'
                 "page_main_bytes = 1024\noob_bytes = 64\npages_per_block = 64\n"
                 "block_count = 2048\n",
-                "requires a declared UMS9117 SPI NAND reader",
                 id="parallel-driver-rejects-the-property",
             ),
         ],
     )
     def test_peer_nand_projection_rejects_invalid_spi_chip_checks(
-        tmp_path: Path, linux_sources: dict[str, Any], selection: str, chip: str, message: str
+        tmp_path: Path, linux_sources: dict[str, Any], selection: str, chip: str
     ) -> None:
         """Invalid checks do not generate a device tree that makes the reader unusable."""
         linux_inputs.platform(tmp_path, "ums9117", source_lock="base", arch="arm")
@@ -278,5 +291,5 @@ class LinuxManifestTests:
         )
         manifest.write_text(declaration + "\n[nand]\n" + chip, encoding="utf-8")
 
-        with pytest.raises(SystemExit, match=message):
+        with pytest.raises(SystemExit, match="nand_expected_id is not supported"):
             discover_linux_targets(tmp_path, linux_sources, "1" * 64, platform="ums9117")

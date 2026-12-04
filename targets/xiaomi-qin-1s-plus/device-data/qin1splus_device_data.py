@@ -412,6 +412,9 @@ def prepare_from_originals(
     if names == _ORIGINAL_NAMES:
         return _prepare_radio_from_originals(originals)
     if names == _AUDIO_ORIGINAL_NAMES:
-        return _prepare_audio_from_originals(originals)
+        try:
+            return _prepare_audio_from_originals(originals)
+        except ValueError as error:
+            return DeviceDataPreparation(groups={}, unavailable={"audio-profile": str(error)})
     message = "Qin preparation requires one complete audio or radio original set"
     raise ValueError(message)

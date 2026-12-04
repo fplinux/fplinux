@@ -23,12 +23,13 @@ static int lock_fd = -1;
 FILE *__real_fopen(const char *path, const char *mode);
 int __real_open(const char *path, int flags, ...);
 int __real_stat(const char *path, struct stat *status);
-int __real_lstat(const char *path, struct stat *status);
 
 FILE *__wrap_fopen(const char *path, const char *mode)
 {
 	if (!strcmp(path, "/proc/device-tree/compatible"))
 		return __real_fopen("compatible", mode);
+	if (!strcmp(path, "/proc/device-tree/fplinux-session/fplinux,boot-purpose"))
+		return __real_fopen("boot-purpose", mode);
 	if (!strcmp(path, "/proc/self/mountinfo"))
 		return __real_fopen("mountinfo", mode);
 	assert(!strcmp(path, "/proc/swaps"));
@@ -46,12 +47,6 @@ int __wrap_stat(const char *path, struct stat *status)
 {
 	assert(!strcmp(path, "/proc/device-tree/chosen/fplinux,slot"));
 	return __real_stat("card-slot", status);
-}
-
-int __wrap_lstat(const char *path, struct stat *status)
-{
-	assert(!strcmp(path, "/etc/fplinux/preparation"));
-	return __real_lstat("preparation", status);
 }
 
 uid_t __wrap_geteuid(void)

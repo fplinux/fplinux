@@ -205,6 +205,20 @@ def _build_card_reader(archive: Path, prefix: str, files: list[str], directory: 
     return inputs_build.require_file(reader / "sdboot_t117.bin")
 
 
+def _check_ram_payload(inputs: BootstrapInputs, initramfs: Path, layout: dict[str, int]) -> None:
+    if inputs.zimage.stat().st_size > layout["kernel_size"] - ZIMAGE_WORKSPACE_BYTES:
+        fail("UMS9117 zImage and decompression workspace do not fit in RAM")
+    initramfs_start = layout["kernel_load"] + layout["kernel_size"]
+    capsule_bytes = (
+        inputs_build.require_file(inputs.device_data_initramfs).stat().st_size
+        if inputs.device_data_initramfs is not None
+        else 0
+    )
+    required_bytes = initramfs.stat().st_size + ((capsule_bytes + 3) & ~3)
+    if required_bytes > layout["fdt_load"] - initramfs_start:
+        fail("UMS9117 initramfs and device data do not fit between zImage and DTB")
+
+
 def build_bootstrap(build: BootRecipe, inputs: BootstrapInputs, *, work: Path) -> BootstrapBuild:
     """Build and verify the resident bootstrap and any cold-card companion."""
     recipe = load_platform_module(Path(__file__).with_name("recipe.py"))
@@ -288,13 +302,7 @@ def build_bootstrap(build: BootRecipe, inputs: BootstrapInputs, *, work: Path) -
             fail("UMS9117 RAM boot requires the root filesystem output")
         initramfs = inputs_build.require_file(inputs.rootfs_output / INITRAMFS_NAME)
         layout = recipe.effective_boot_layout(target_config)
-        if zimage.stat().st_size > layout["kernel_size"] - ZIMAGE_WORKSPACE_BYTES:
-            fail("UMS9117 zImage and decompression workspace do not fit in RAM")
-        initramfs_start = layout["kernel_load"] + layout["kernel_size"]
-        capsule_bytes = inputs_build.require_file(inputs.work / "device-data.cpio").stat().st_size
-        required_bytes = initramfs.stat().st_size + ((capsule_bytes + 3) & ~3)
-        if required_bytes > layout["fdt_load"] - initramfs_start:
-            fail("UMS9117 initramfs and device data do not fit between zImage and DTB")
+        _check_ram_payload(inputs, initramfs, layout)
         shutil.copyfile(zimage, projected_output / target_bootstrap["kernel_destination"])
         shutil.copyfile(dtb, projected_output / target_bootstrap["dtb_destination"])
         shutil.copyfile(initramfs, projected_output / INITRAMFS_NAME)

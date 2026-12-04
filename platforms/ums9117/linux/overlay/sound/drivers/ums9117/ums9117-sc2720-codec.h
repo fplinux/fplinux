@@ -6,6 +6,8 @@
 #include <linux/kconfig.h>
 #include <linux/types.h>
 
+#include "ums9117-outputs.h"
+
 struct device;
 struct ums9117_sc2720_codec;
 
@@ -16,13 +18,9 @@ enum ums9117_sc2720_capture_source {
 	UMS9117_SC2720_CAPTURE_HEADSET,
 };
 
-#define UMS9117_SC2720_OUTPUT_HEADPHONES BIT(0)
-#define UMS9117_SC2720_OUTPUT_SPEAKER BIT(1)
-#define UMS9117_SC2720_OUTPUT_MASK \
-	(UMS9117_SC2720_OUTPUT_HEADPHONES | UMS9117_SC2720_OUTPUT_SPEAKER)
-
 /* The PCM owner serializes every operation and quiesces before devm release. */
-struct ums9117_sc2720_codec *ums9117_sc2720_codec_create(struct device *dev);
+struct ums9117_sc2720_codec *ums9117_sc2720_codec_create(struct device *dev,
+							 unsigned int outputs);
 /* Board policy gates speaker playback. */
 bool ums9117_sc2720_codec_has_speaker(const struct ums9117_sc2720_codec *codec);
 /*
@@ -31,8 +29,6 @@ bool ums9117_sc2720_codec_has_speaker(const struct ums9117_sc2720_codec *codec);
  * as they find it. It stays powered until the PMIC powers off.
  */
 int ums9117_sc2720_codec_enable_jack_detect(struct ums9117_sc2720_codec *codec);
-void ums9117_sc2720_codec_get_volume(struct ums9117_sc2720_codec *codec,
-				     unsigned int *left, unsigned int *right);
 int ums9117_sc2720_codec_set_volume(struct ums9117_sc2720_codec *codec,
 				    unsigned int left, unsigned int right);
 /*

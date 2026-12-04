@@ -29,11 +29,24 @@ def run_bundle(  # noqa: PLR0913 -- match the delivered runner's loader boundary
     loader_trace: bool = False,
     log: Path | None = None,
     restart_from: RestartSource | None = None,
-) -> tuple[Any, dict[str, str]]:
+    features: int,
+    boot_purpose: int,
+) -> tuple[Any, dict[str, Any]]:
     """Supply controlled phone bytes, or fail at the host startup boundary."""
     del loader_trace
     assert restart_from is None
     bundle, runtime = admitted.root, admitted.runtime
+    assert type(features) is int
+    assert 0 <= features <= 15
+    assert type(boot_purpose) is int
+    assert boot_purpose in (0, 1)
+    assert boot_purpose == 0 or features == 0
+    assert (session_root.parent.name == "reader") == (boot_purpose == 1)
+    selected_image = runtime["service"]["image"] if boot_purpose else runtime["image"]
+    if boot_purpose:
+        assert selected_image != runtime["image"]
+    elif runtime["service"] is not None:
+        assert selected_image != runtime["service"]["image"]
     failure = bundle / "phone-startup-failure"
     if failure.is_file():
         emit("host-preparation")
@@ -51,23 +64,37 @@ def run_bundle(  # noqa: PLR0913 -- match the delivered runner's loader boundary
         data = data.parent
     record = data / "loaded"
     record.mkdir(exist_ok=True)
-    number = len(list(record.glob("*.cpio"))) + 1
+    sessions_path = record / "boot-sessions.jsonl"
+    number = len(sessions_path.read_text().splitlines()) + 1 if sessions_path.exists() else 1
     emit("host-preparation")
     emit("network-preparation")
     emit("session-preparation")
     emit("payload-preparation")
     emit("waiting-for-device")
+    if (bundle / "phone-live").exists():
+        if not (bundle / "phone-expect-manual-reconnect").exists():
+            message = "Disconnect the already connected phone before a fresh boot"
+            raise SystemExit(message)
+        (record / "disconnect-waiting").touch()
+        deadline = time.monotonic() + 10
+        while (bundle / "phone-live").exists() or not (bundle / "phone-bootrom").exists():
+            if time.monotonic() >= deadline:
+                message = "Controlled phone was not reconnected in BootROM"
+                raise SystemExit(message)
+            time.sleep(0.02)
     while (bundle / "phone-hold-loader").exists():
         (record / "loader-waiting").touch()
         time.sleep(0.02)
     emit("device-found")
     emit("ram-loader-start")
-    if runtime["identity"]["platform"]["name"] == "sc9820e":
+    if boot_purpose:
         assert device_data is None
+        assert prepared_data_sha256 is None
+    elif device_data is None:
+        assert prepared_data_sha256 is None
         with (record / "ram-loads").open("a") as loads:
             loads.write("loaded\n")
     else:
-        assert device_data is not None
         assert prepared_data_sha256 == hashlib.sha256(device_data.read_bytes()).hexdigest()
         shutil.copyfile(device_data, record / f"{number}.cpio")
     print("private backend details", file=output)
@@ -82,20 +109,28 @@ def run_bundle(  # noqa: PLR0913 -- match the delivered runner's loader boundary
     emit("linux-transition")
     emit("ssh-ready")
     session_root.mkdir(parents=True, exist_ok=True)
-    (session_root / "session.json").write_text(
-        json.dumps({"prepared_data_sha256": prepared_data_sha256})
-    )
-    (bundle / "phone-live").touch()
+    state = {
+        "prepared_data_sha256": prepared_data_sha256,
+        "features": features,
+        "boot_purpose": boot_purpose,
+        "image": selected_image,
+    }
+    (session_root / "session.json").write_text(json.dumps(state), encoding="utf-8")
+    (bundle / "phone-live").write_text(str(session_root), encoding="utf-8")
+    with (record / "boot-sessions.jsonl").open("a", encoding="utf-8") as sessions:
+        sessions.write(json.dumps({**state, "session_root": str(session_root)}) + "\n")
     return _phone_connection(bundle, record, session_root)
 
 
-def reconnect_live_bundle(
+def reconnect_live_bundle(  # noqa: PLR0913 -- match the delivered runner's reconnect boundary.
     admitted: ValidatedBundle,
     *,
     session_root: Path,
     prepared_data_sha256: str | None = None,
     required: bool = False,
-) -> tuple[Any, dict[str, str]] | None:
+    features: int,
+    boot_purpose: int,
+) -> tuple[Any, dict[str, Any]] | None:
     """Control live-phone presence and authenticated reconnect failures without USB."""
     bundle = admitted.root
     with (bundle / "phone-probes").open("a") as probes:
@@ -108,9 +143,17 @@ def reconnect_live_bundle(
             message = "No ready normal phone session is available"
             raise SystemExit(message)
         return None
+    if (bundle / "phone-live").read_text(encoding="utf-8") != str(session_root):
+        if required:
+            message = "The selected phone session is not connected"
+            raise SystemExit(message)
+        return None
     state = json.loads((session_root / "session.json").read_text())
     if state["prepared_data_sha256"] != prepared_data_sha256:
         message = "The running phone uses different prepared phone data"
+        raise SystemExit(message)
+    if (state["features"], state["boot_purpose"]) != (features, boot_purpose):
+        message = "The running phone has different boot features or purpose"
         raise SystemExit(message)
     data = session_root.parent
     if data.name == "reader":
@@ -120,12 +163,18 @@ def reconnect_live_bundle(
 
 def _phone_connection(
     bundle: Path, record: Path, session_root: Path
-) -> tuple[Any, dict[str, str]]:
+) -> tuple[Any, dict[str, Any]]:
+    phone_session = json.loads((session_root / "session.json").read_text(encoding="utf-8"))
+    phone_session["status"] = "ready"
+
     class Phone:
         """Read controlled geometry and a real test-owned raw backup."""
 
-        def run_shell(self, _session: dict[str, Any]) -> int:
+        def run_shell(self, selected: dict[str, Any]) -> int:
             """Replace only the interactive SSH executable boundary."""
+            assert selected == phone_session
+            assert phone_session["boot_purpose"] == 0
+            assert (bundle / "phone-live").read_text(encoding="utf-8") == str(session_root)
             with (record / "shell-opened").open("a") as shell:
                 shell.write("opened\n")
             while (bundle / "phone-hold-shell").exists():
@@ -135,7 +184,7 @@ def _phone_connection(
 
         def run_remote(
             self,
-            _session: dict[str, Any],
+            selected: dict[str, Any],
             command: str,
             *,
             capture_output: bool = False,
@@ -143,6 +192,8 @@ def _phone_connection(
         ) -> subprocess.CompletedProcess[str]:
             assert capture_output
             assert shared
+            assert selected == phone_session
+            assert (bundle / "phone-live").read_text(encoding="utf-8") == str(session_root)
             if command.startswith("fplinux-clock "):
                 return subprocess.CompletedProcess(command, 0, "system=1234 rtc=kept\n", "")
             if command.startswith("/usr/libexec/fplinux/preparation "):
@@ -201,7 +252,10 @@ def _phone_connection(
             progress: Callable[[int], None] | None = None,
         ) -> None:
             """Keep the requested reader command and deliver its fixture bytes."""
-            del session, timeout
+            del timeout
+            assert session == phone_session
+            assert phone_session["boot_purpose"] == 1
+            assert (bundle / "phone-live").read_text(encoding="utf-8") == str(session_root)
             assert (session_root / "session.json").exists()
             with (record / "reader-commands").open("a") as commands:
                 commands.write(command + "\n")
@@ -237,4 +291,4 @@ def _phone_connection(
             else:
                 raise AssertionError("Unexpected phone command: " + command)
 
-    return Phone(), {"status": "ready"}
+    return Phone(), phone_session

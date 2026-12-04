@@ -137,6 +137,23 @@ class PartitionPreparationTests:
         }
         return device_data.PhysicalNand(raw, 2048 + oob_bytes), partitions
 
+    @staticmethod
+    def _with_table(nand: device_data.PhysicalNand) -> device_data.PhysicalNand:
+        table = vbm_table(
+            (
+                (0x10000018, 0x100, 0, 0),
+                (0x10000001, 0x100, 1, 1),
+                (0x1000000F, 0x100, 2, 2),
+                (0x10000003, 1, 3, 3),
+            )
+        ).ljust(131072, b"\xff")
+        oob_bytes = nand.page_bytes - 2048
+        table_raw = b"".join(
+            table[offset : offset + 2048] + b"\xff" * oob_bytes
+            for offset in range(0, len(table), 2048)
+        )
+        return device_data.PhysicalNand(nand.raw + table_raw * 2, nand.page_bytes)
+
     @pytest.mark.parametrize(
         ("target", "prefix", "oob_bytes"),
         [
@@ -169,6 +186,7 @@ class PartitionPreparationTests:
         fitted_prefix = load_target(target)["device_data"]["fitted_prefix"]
         audio = device_data.AudioProfileContext(
             machine_compatible=b"example,phone",
+            outputs=("headphones", "speaker"),
             speaker_vibration=False,
             speaker_from_headphones=False,
             headfree_headphones_only=False,
@@ -178,7 +196,7 @@ class PartitionPreparationTests:
 
         profile = result.groups["audio-profile"].prepared[f"{prefix}-audio-profile.bin"]
         assert profile[:32] == b"FPAUDIO\0example,phone" + b"\0" * 11
-        assert profile[53:] == FITTED_HEADFREE_SECTION + FITTED_INOI_PROCESSING_SECTION
+        assert profile[54:] == FITTED_HEADFREE_SECTION + FITTED_INOI_PROCESSING_SECTION
         original = cm4_firmware()
         expected_cm4 = (
             original[:0x114] + b"\x08\xe0" + original[0x116:0x130] + b"\x2b\xe0" + original[0x132:]
@@ -216,13 +234,15 @@ class PartitionPreparationTests:
         nand = itel_external_radio_nand(image, conflicting_record=conflicting_record)
         audio = device_data.AudioProfileContext(
             machine_compatible=b"itel,neo-r60",
+            outputs=("headphones", "speaker"),
             speaker_vibration=False,
             speaker_from_headphones=False,
             headfree_headphones_only=False,
         )
         if error is not None:
-            with pytest.raises(ValueError, match=error):
-                module.prepare_device_data(nand, audio=audio)
+            result = module.prepare_device_data(nand, audio=audio)
+            assert error in result.unavailable["wcn-firmware"]
+            assert "audio-profile" in result.groups
             return
 
         prepared = module.prepare_device_data(nand, audio=audio).groups
@@ -230,7 +250,7 @@ class PartitionPreparationTests:
         assert set(prepared) == {"audio-profile", "wcn-firmware"}
         profile = prepared["audio-profile"].prepared["itel-neo-r60-plus-audio-profile.bin"]
         assert profile[:32] == b"FPAUDIO\0itel,neo-r60" + b"\0" * 12
-        assert profile[53:] == FITTED_HEADFREE_SECTION + FITTED_INOI_PROCESSING_SECTION
+        assert profile[54:] == FITTED_HEADFREE_SECTION + FITTED_INOI_PROCESSING_SECTION
         assert prepared["wcn-firmware"].prepared == {
             "itel-neo-r60-plus-wcn.bin": image,
             "itel-neo-r60-plus-wcn-calibration.bin": b"\x02"
@@ -272,6 +292,7 @@ class PartitionPreparationTests:
         monkeypatch.setattr(module, "redundant_vbm_partitions", lambda *_args: partitions)
         audio = device_data.AudioProfileContext(
             machine_compatible=b"bq,2830l",
+            outputs=("headphones", "speaker"),
             speaker_vibration=False,
             speaker_from_headphones=False,
             headfree_headphones_only=False,
@@ -295,14 +316,14 @@ class PartitionPreparationTests:
 
     def test_shared_fitted_extraction_includes_fm_and_rejects_conflicting_copies(self) -> None:
         """Every fitted target needs the same admitted FM group from matching NV419 copies."""
-        nand, partitions = self._inputs()
+        nand, _ = self._inputs()
 
-        result = fitted_device_data.prepare_from_partitions(
-            nand,
-            partitions,
+        result = fitted_device_data.prepare_fitted_data(
+            self._with_table(nand),
             prefix="phone",
             audio=device_data.AudioProfileContext(
                 machine_compatible=b"vendor,phone",
+                outputs=("headphones", "speaker"),
                 speaker_vibration=False,
                 speaker_from_headphones=False,
                 headfree_headphones_only=False,
@@ -316,19 +337,20 @@ class PartitionPreparationTests:
         )
 
         conflicting = bytes(range(127)) + b"\0"
-        nand, partitions = self._inputs(protected_fm=conflicting)
-        with pytest.raises(ValueError, match="NV419 differs"):
-            fitted_device_data.prepare_from_partitions(
-                nand,
-                partitions,
-                prefix="phone",
-                audio=device_data.AudioProfileContext(
-                    machine_compatible=b"vendor,phone",
-                    speaker_vibration=False,
-                    speaker_from_headphones=False,
-                    headfree_headphones_only=False,
-                ),
-            )
+        nand, _ = self._inputs(protected_fm=conflicting)
+        result = fitted_device_data.prepare_fitted_data(
+            self._with_table(nand),
+            prefix="phone",
+            audio=device_data.AudioProfileContext(
+                machine_compatible=b"vendor,phone",
+                outputs=("headphones", "speaker"),
+                speaker_vibration=False,
+                speaker_from_headphones=False,
+                headfree_headphones_only=False,
+            ),
+        )
+        assert "NV419 differs" in result.unavailable["fm-radio"]
+        assert set(result.groups) == {"audio-profile", "bluetooth"}
 
     @pytest.mark.parametrize(
         ("speaker_vibration", "expected_tail"),
@@ -341,14 +363,14 @@ class PartitionPreparationTests:
         self, *, speaker_vibration: bool, expected_tail: bytes
     ) -> None:
         """Partition preparation forwards speaker_vibration; only True appends the tone section."""
-        nand, partitions = self._inputs()
+        nand, _ = self._inputs()
 
-        result = fitted_device_data.prepare_from_partitions(
-            nand,
-            partitions,
+        result = fitted_device_data.prepare_fitted_data(
+            self._with_table(nand),
             prefix="phone",
             audio=device_data.AudioProfileContext(
                 machine_compatible=b"vendor,phone",
+                outputs=("headphones", "speaker"),
                 speaker_vibration=speaker_vibration,
                 speaker_from_headphones=False,
                 headfree_headphones_only=False,
@@ -356,13 +378,13 @@ class PartitionPreparationTests:
         )
 
         profile = result.groups["audio-profile"].prepared["phone-audio-profile.bin"]
-        assert profile[53:] == (
+        assert profile[54:] == (
             FITTED_HEADFREE_SECTION + FITTED_INOI_PROCESSING_SECTION + expected_tail
         )
 
     def test_complete_set_keeps_original_image_and_individual_nv_bytes(self) -> None:
         """Only the prepared CM4 changes; every original remains byte-exact."""
-        nand, partitions = self._inputs()
+        nand, _ = self._inputs()
         original = cm4_firmware()
         expected_cm4 = (
             original[:0x114] + b"\x08\xe0" + original[0x116:0x130] + b"\x2b\xe0" + original[0x132:]
@@ -374,12 +396,12 @@ class PartitionPreparationTests:
             "example-bt-rf-config.bin": b"C" * 252,
         }
 
-        result = fitted_device_data.prepare_from_partitions(
-            nand,
-            partitions,
+        result = fitted_device_data.prepare_fitted_data(
+            self._with_table(nand),
             prefix="example",
             audio=device_data.AudioProfileContext(
                 machine_compatible=b"vendor,phone",
+                outputs=("headphones", "speaker"),
                 speaker_vibration=False,
                 speaker_from_headphones=False,
                 headfree_headphones_only=False,
@@ -391,17 +413,18 @@ class PartitionPreparationTests:
 
     def test_conflicting_protected_nv_cannot_produce_a_firmware_set(self) -> None:
         """Disagreeing fixed copies are rejected instead of selecting one address."""
-        nand, partitions = self._inputs(protected_address=b"D" * 8)
+        nand, _ = self._inputs(protected_address=b"D" * 8)
 
-        with pytest.raises(ValueError, match="DownloadedNV and ProtectNV disagree"):
-            fitted_device_data.prepare_from_partitions(
-                nand,
-                partitions,
-                prefix="example",
-                audio=device_data.AudioProfileContext(
-                    machine_compatible=b"vendor,phone",
-                    speaker_vibration=False,
-                    speaker_from_headphones=False,
-                    headfree_headphones_only=False,
-                ),
-            )
+        result = fitted_device_data.prepare_fitted_data(
+            self._with_table(nand),
+            prefix="example",
+            audio=device_data.AudioProfileContext(
+                machine_compatible=b"vendor,phone",
+                outputs=("headphones", "speaker"),
+                speaker_vibration=False,
+                speaker_from_headphones=False,
+                headfree_headphones_only=False,
+            ),
+        )
+        assert "DownloadedNV and ProtectNV disagree" in result.unavailable["bluetooth"]
+        assert set(result.groups) == {"audio-profile", "fm-radio"}

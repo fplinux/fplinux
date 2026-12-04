@@ -18,7 +18,12 @@ int main(void)
 		{ 'B' - ' ', 'A' - ' ', -8 },
 	};
 	static const struct fplinux_status_font font = {
-		bitmap, glyphs, pairs, 3, 4, 1,
+		.bitmap = bitmap,
+		.glyphs = glyphs,
+		.kerning = pairs,
+		.kerning_count = 3,
+		.line_height = 4,
+		.base_line = 1,
 	};
 	static const struct fplinux_ui_profile_spec profile = {
 		.margin = 1,

@@ -1599,33 +1599,6 @@ algorithm = "sha256"
 checksum = "202ca578cfeb7370784a8c33d6d05bc6e13b4f25b5053c30a152269fd10f0b88"
 bytes = 46396
 
-[python_cachetools]
-version = "8.0.2"
-name = "cachetools-8.0.2-py3-none-any.whl"
-url = "https://files.pythonhosted.org/packages/f6/35/0dca79b22cd3ad3fc4bfbd91ea85f259903e7ce5fe956647916df8f691f4/cachetools-8.0.2-py3-none-any.whl"
-algorithm = "sha256"
-checksum = "502bf3c17c6e35d78ccdaa70da8c7001b28634541f5cde0dee33c93bb252277d"
-bytes = 19334
-license = "MIT"
-
-[python_crcmod]
-version = "1.7"
-name = "crcmod-1.7.tar.gz"
-url = "https://files.pythonhosted.org/packages/6b/b0/e595ce2a2527e169c3bcd6c33d2473c1918e0b7f6826a043ca1245dd4e5b/crcmod-1.7.tar.gz"
-algorithm = "sha256"
-checksum = "dc7051a0db5f2bd48665a990d3ec1cc305a466a77358ca4492826f41f283601e"
-bytes = 89670
-license = "MIT"
-
-[python_ext4]
-version = "1.4.1"
-name = "ext4-1.4.1-py3-none-any.whl"
-url = "https://files.pythonhosted.org/packages/e4/9b/32ffae636b8ad3a7568ec810ca4c106f4c9ba3d3bde1621a062d027155e0/ext4-1.4.1-py3-none-any.whl"
-algorithm = "sha256"
-checksum = "a92ce289160162d6e68a9ccc9c717184bfa65c1b547de6bd801b248bd98daede"
-bytes = 29633
-license = "MIT"
-
 [reuse]
 version = "6.3.0"
 name = "reuse-6.3.0-py3-none-any.whl"

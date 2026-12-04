@@ -67,6 +67,7 @@ struct ums9117_pcm {
 	enum ums9117_sc2720_capture_source capture_source;
 	/* Requested set selects fitted data; board policy selects codec outputs. */
 	unsigned int outputs;
+	unsigned int allowed_outputs;
 	/* Fitted EQ6 and ALC switches, each controlling its own block. */
 	bool eq_enabled;
 	bool alc_enabled;
@@ -75,7 +76,6 @@ struct ums9117_pcm {
 	bool capture_supported;
 	bool speaker_from_headphones;
 	bool speaker_supported;
-	bool headphones_only;
 	bool headfree_headphones_only;
 	bool capture_prepared;
 	bool speaker_vibration;

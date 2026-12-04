@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import tarfile
 from typing import TYPE_CHECKING
 
@@ -12,8 +13,11 @@ from fplinux_cli.alpine.rootfs_state import ROOTFS_NAME, write_receipt
 from fplinux_cli.artifacts.release_identity import ReleaseContext
 from fplinux_cli.build.storage.card import build_partition, write_apk_state
 from fplinux_cli.common import sha256_file
+from fplinux_cli.device_data.cpio import create_device_data_initramfs
 from fplinux_cli.manifests.targets import load_target
+from fplinux_cli.runtime.card_media import prepare_manual_card_media
 
+from tests.fdt import binary_tree
 from tests.process import run_process
 
 if TYPE_CHECKING:
@@ -120,17 +124,87 @@ def _debugfs(image: Path, command: str) -> str:
     ).stdout
 
 
+def _debugfs_bytes(image: Path, path: str, output: Path) -> bytes:
+    _debugfs(image, f"dump {path} {output}")
+    return output.read_bytes()
+
+
+def _factory_media(work: Path, kernel: bytes) -> tuple[Path, Path]:
+    work.mkdir()
+    dtb = binary_tree(
+        [],
+        [
+            (
+                "fplinux-session",
+                [("fplinux,features", bytes(4)), ("fplinux,boot-purpose", bytes(4))],
+                [],
+            )
+        ],
+    )
+    ramdisk = b"bootstrap" + create_device_data_initramfs({}).ljust(4096, b"\0")
+    fit = binary_tree(
+        [],
+        [
+            (
+                "images",
+                [],
+                [
+                    ("kernel", [("data", kernel)], []),
+                    (
+                        "fdt",
+                        [("data", dtb)],
+                        [
+                            (
+                                "hash",
+                                [("algo", b"sha256\0"), ("value", hashlib.sha256(dtb).digest())],
+                                [],
+                            )
+                        ],
+                    ),
+                    (
+                        "ramdisk",
+                        [("data", ramdisk)],
+                        [
+                            (
+                                "hash",
+                                [
+                                    ("algo", b"sha256\0"),
+                                    ("value", hashlib.sha256(ramdisk).digest()),
+                                ],
+                                [],
+                            )
+                        ],
+                    ),
+                ],
+            )
+        ],
+    )
+    template = work / "template.itb"
+    template.write_bytes(fit)
+    return prepare_manual_card_media(template, work, {}, feature_mask=0)
+
+
 def test_factory_pair_and_shared_tree_are_on_ext4(packaged_root: Path, tmp_path: Path) -> None:
     spec = load_target(_TARGET, "microsd-uboot")["image"]
     output = tmp_path / "factory"
-    fit = tmp_path / "FPLINUX.ITB"
-    first_fit = b"first independently verified FIT"
-    fit.write_bytes(first_fit)
-    image = build_partition(_TARGET, spec, packaged_root, _RECIPE, output, fit=fit)
+    fit, manifest = _factory_media(tmp_path / "first-fit", b"first kernel")
+    first_fit = fit.read_bytes()
+    image = build_partition(
+        _TARGET,
+        spec,
+        packaged_root,
+        _RECIPE,
+        output,
+        fit=fit,
+        personal_manifest=manifest,
+        firmware={},
+        feature_mask=0,
+    )
     assert image.stat().st_size == 64 * 1024 * 1024
     assert not _debugfs(image, "stat /system/active")
     assert _debugfs(image, "cat /system/target") == _TARGET + "\n"
-    assert _debugfs(image, "cat /system/a/FPLINUX.ITB").encode() == first_fit
+    assert _debugfs_bytes(image, "/system/a/FPLINUX.ITB", tmp_path / "first-dump") == first_fit
+    assert _debugfs(image, "cat /system/a/personal.manifest").encode() == manifest.read_bytes()
     assert _debugfs(image, "cat /system/a/root/etc/os-release").encode() == _OS_RELEASE
     assert _debugfs(image, "cat /system/a/base-world").encode() == _BASE_WORLD
     assert _debugfs(image, "cat /system/a/root/etc/apk/world").encode() == _WORLD
@@ -138,20 +212,47 @@ def test_factory_pair_and_shared_tree_are_on_ext4(packaged_root: Path, tmp_path:
     assert not _debugfs(image, "cat /system/a/root/home/fplinux/note.txt")
     assert _debugfs(image, "cat /data/home/fplinux/note.txt").encode() == _NOTE
     assert "Mode:  0700" in _debugfs(image, "stat /data/home/fplinux")
-    assert _debugfs(image, "cat /data/lib/firmware/ums9117/device.bin") == "device firmware\n"
+    assert "Mode:  0700" in _debugfs(image, "stat /data/var/lib/fplinux/root-ssh")
+    assert (
+        _debugfs(image, "cat /system/a/root/lib/firmware/ums9117/device.bin")
+        == "device firmware\n"
+    )
+    assert not _debugfs(image, "stat /data/lib/firmware/ums9117/device.bin")
     assert not _debugfs(image, "stat /system/b")
     assert not _debugfs(image, "stat /system/a/ready")
     inode = image.stat().st_ino
     assert (
-        build_partition(_TARGET, spec, packaged_root, _RECIPE, output, fit=fit).stat().st_ino
+        build_partition(
+            _TARGET,
+            spec,
+            packaged_root,
+            _RECIPE,
+            output,
+            fit=fit,
+            personal_manifest=manifest,
+            firmware={},
+            feature_mask=0,
+        )
+        .stat()
+        .st_ino
         == inode
     )
     before = sha256_file(image)
-    new_fit = b"another independently verified FIT"
-    fit.write_bytes(new_fit)
-    build_partition(_TARGET, spec, packaged_root, _RECIPE, output, fit=fit)
+    fit, manifest = _factory_media(tmp_path / "second-fit", b"second kernel")
+    new_fit = fit.read_bytes()
+    build_partition(
+        _TARGET,
+        spec,
+        packaged_root,
+        _RECIPE,
+        output,
+        fit=fit,
+        personal_manifest=manifest,
+        firmware={},
+        feature_mask=0,
+    )
     assert sha256_file(image) != before
-    assert _debugfs(image, "cat /system/a/FPLINUX.ITB").encode() == new_fit
+    assert _debugfs_bytes(image, "/system/a/FPLINUX.ITB", tmp_path / "second-dump") == new_fit
 
 
 def test_install_partition_awaits_personalization_and_reuses_the_shared_root(

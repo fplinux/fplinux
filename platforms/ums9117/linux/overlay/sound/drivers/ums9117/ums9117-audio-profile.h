@@ -5,6 +5,7 @@
 #include <linux/types.h>
 
 #include "ums9117-audio.h"
+#include "ums9117-outputs.h"
 
 struct device;
 
@@ -26,14 +27,13 @@ struct ums9117_audio_profile {
 	u16 combined_pa_word;
 	u8 codec_volume;
 	u8 combined_codec_volume;
-	bool fitted;
 };
 
 int ums9117_audio_profile_parse(const char *machine_compatible, const u8 *bytes,
-				size_t size, bool headphones_only,
+				size_t size, unsigned int outputs,
 				bool speaker_vibration,
 				struct ums9117_audio_profile *profile);
-int ums9117_audio_profile_load(struct device *dev, bool headphones_only,
+int ums9117_audio_profile_load(struct device *dev, unsigned int outputs,
 			       bool speaker_vibration,
 			       struct ums9117_audio_profile *profile);
 

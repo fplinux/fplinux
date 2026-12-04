@@ -11,24 +11,9 @@ from fplinux_cli import common
 from fplinux_cli.manifests import platforms, targets
 
 
-@pytest.mark.parametrize(
-    ("nand", "expected"),
-    [
-        ({}, {"raw_device": "/dev/ums9117-nand-raw"}),
-        (
-            {"id": 0xB1A1, "raw_page_bytes": 2176},
-            {"raw_device": "/dev/ums9117-nand-raw", "id": 0xB1A1, "raw_page_bytes": 2176},
-        ),
-    ],
-    ids=["unknown-chip", "declared-chip"],
-)
-def test_target_defaults_produce_concrete_nand_and_empty_lists(
-    nand: dict[str, object], expected: dict[str, object]
-) -> None:
+def test_target_defaults_produce_concrete_nand_and_empty_lists() -> None:
     raw = common.load_toml(common.ROOT / "targets/nokia-ta1618/target.toml")
-    raw["nand"] = nand
-    if not nand:
-        raw["linux"].pop("nand_expected_id", None)
+    raw["nand"] = {}
     explicit = deepcopy(raw)
     explicit["bundle"] = {"packages": []}
     for key in (
@@ -45,7 +30,7 @@ def test_target_defaults_produce_concrete_nand_and_empty_lists(
         declared = targets.load_target("nokia-ta1618")
 
     assert omitted == declared
-    assert omitted["nand"] == expected
+    assert omitted["nand"] == {"raw_device": "/dev/ums9117-nand-raw"}
     assert omitted["bundle"] == {"packages": []}
     assert omitted["linux"]["patches"] == []
     assert omitted["linux"]["forbidden_config"] == [

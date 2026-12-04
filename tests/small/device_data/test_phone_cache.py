@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from fplinux_cli.device_data.cache import prepared_data_current
+from fplinux_cli.device_data.cache import prepared_data_current, selected_preparation
 from fplinux_cli.device_data.formats import AudioProfileContext
-from fplinux_cli.device_data.nand_backup import current_backup
+from fplinux_cli.device_data.nand_backup import current_backup, save_backup_bytes
+from fplinux_cli.device_data.nand_geometry import NandGeometry
 from fplinux_cli.device_data.prepare import DeviceDataSpec, DeviceDataTools
 
 if TYPE_CHECKING:
@@ -33,26 +34,22 @@ def phone_cache(tmp_path: Path) -> PhoneCache:
     """Keep receipt admission independent from the physical extraction implementation."""
     raw = b"0123456789abcdef"
     backup = tmp_path / "nand.bin"
-    backup.write_bytes(raw)
-    geometry = {
-        "id_bytes": "1234",
-        "chip": "controlled chip",
-        "page_main_bytes": 1,
-        "oob_bytes": 1,
-        "pages_per_block": 4,
-        "block_count": 2,
-        "raw_bytes": 16,
-    }
-    backup.with_name("nand.bin.json").write_text(
-        json.dumps(
-            {
-                **geometry,
-                "sha256": hashlib.sha256(raw).hexdigest(),
-                "target": "phone",
-                "acquisition_recipe": "a" * 64,
-            }
-        ),
-        encoding="utf-8",
+    geometry = NandGeometry(
+        id_bytes="1234",
+        chip="controlled-chip",
+        page_main_bytes=1,
+        oob_bytes=1,
+        pages_per_block=4,
+        block_count=2,
+        raw_bytes=16,
+    )
+    save_backup_bytes(
+        backup,
+        raw,
+        geometry,
+        target="phone",
+        acquisition_recipe="a" * 64,
+        interface="parallel",
     )
     phone = tmp_path / "phone"
     group = phone / "groups/bluetooth"
@@ -61,18 +58,20 @@ def phone_cache(tmp_path: Path) -> PhoneCache:
     (phone / "receipt.json").write_text(
         json.dumps(
             {
+                "format_version": 1,
                 "source": {
                     "kind": "physical-nand",
                     "size": 16,
                     "sha256": hashlib.sha256(raw).hexdigest(),
                 },
-                "geometry": geometry,
+                "geometry": asdict(geometry),
                 "preparation_recipe": (
                     "779d948785424ee189115b8a69823c010d3443b4b5836385b0884f5dcb5168cd"
                 ),
                 "groups": [
                     {
                         "name": "bluetooth",
+                        "status": "prepared",
                         "originals": [],
                         "prepared": [
                             {
@@ -84,11 +83,21 @@ def phone_cache(tmp_path: Path) -> PhoneCache:
                         ],
                     }
                 ],
+                "other_sources": [],
             }
         ),
         encoding="utf-8",
     )
-    nand = {"id": 0x3412, "raw_page_bytes": 2, "acquisition_recipe": "a" * 64}
+    nand = {
+        "interface": "parallel",
+        "id": 0x3412,
+        "raw_page_bytes": 2,
+        "page_main_bytes": 1,
+        "oob_bytes": 1,
+        "pages_per_block": 4,
+        "block_count": 2,
+        "acquisition_recipe": "a" * 64,
+    }
     spec = DeviceDataSpec(
         target="phone",
         parser=None,
@@ -118,6 +127,27 @@ def test_matching_raw_and_prepared_receipts_admit_the_actual_bytes(
     assert record.geometry.raw_bytes == 16
     assert record.sha256 == hashlib.sha256(b"0123456789abcdef").hexdigest()
     assert prepared_data_current(cache.spec, DeviceDataTools(), cache.phone, record)
+
+
+def test_unavailable_outcome_is_reused_without_admitting_old_files(
+    phone_cache: PhoneCache,
+) -> None:
+    cache = phone_cache
+    record = current_backup(cache.backup, target="phone", nand=cache.nand)
+    assert record is not None
+    receipt_path = cache.phone / "receipt.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    receipt["groups"] = [{"name": "bluetooth", "status": "unavailable", "reason": "damaged CM4"}]
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+
+    selected = selected_preparation(cache.spec, DeviceDataTools(), cache.phone, record)
+
+    assert selected is not None
+    assert selected.groups == {}
+    assert selected.unavailable == {"bluetooth": "damaged CM4"}
+    assert not prepared_data_current(
+        replace(cache.spec, preparation_recipe="c" * 64), DeviceDataTools(), cache.phone, record
+    )
 
 
 def test_changed_acquisition_recipe_rejects_the_saved_raw_backup(phone_cache: PhoneCache) -> None:
@@ -198,7 +228,7 @@ def test_missing_or_unknown_receipt_is_a_cache_miss(
     record = current_backup(cache.backup, target="phone", nand=cache.nand)
     assert record is not None
     receipt = (
-        cache.backup.with_name("nand.bin.json")
+        cache.backup.parent / ".nand.bin.pairs" / "current"
         if receipt_kind == "backup"
         else cache.phone / "receipt.json"
     )

@@ -20,6 +20,8 @@ if TYPE_CHECKING:
 
     from .bundle import ValidatedBundle
     from .card import SdCard
+    from .card_update import CardFeatureChange
+    from .events import RunLog
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -27,8 +29,6 @@ class _PhoneInputs:
     """Inputs shared by workflows that can prepare the phone or start a loader."""
 
     phone_data: Path | None = None
-    from_dump: Path | None = None
-    events: Path | None = None
     loader_trace: bool = False
 
 
@@ -90,7 +90,6 @@ class CardRequest(_PhoneInputs):
 
     target: str | None = None
     action: CardAction = "install"
-    erase_card: str | None = None
     card_cid: str | None = None
     build_id: str | None = None
     warm_restart: bool = False
@@ -109,6 +108,7 @@ class BundlePaths:
     logs: Path
     connection: tuple[Any, dict[str, Any]] | None = None
     card_bundle: Path | None = None
+    log: RunLog | None = None
 
 
 @dataclass(frozen=True)
@@ -132,15 +132,13 @@ def session_selection_error(request: RunRequest | LiveRequest) -> str | None:
     if isinstance(request, RunRequest) and request.warm_restart:
         if sys.platform not in {"linux", "win32"}:
             return "--warm-restart requires a Linux or Windows host"
-        if request.profile not in {None, "default"} or request.from_dump is not None:
+        if request.profile not in {None, "default"}:
             return "--warm-restart requires the existing RAM session and prepared phone data"
-        return None
     if isinstance(request, LiveRequest) and (error := _console_action_error(request)):
         return error
     card_cid = request.card_cid if isinstance(request, LiveRequest) else None
     if (request.profile == MICROSD_BOOT_PROFILE or card_cid is not None) and (
         request.phone_data is not None
-        or (isinstance(request, RunRequest) and request.from_dump is not None)
     ):
         return "system microSD boot uses the phone data already on the card"
     return _enrolled_card_selection_error(request)
@@ -183,19 +181,18 @@ def _enrolled_card_selection_error(request: RunRequest | LiveRequest) -> str | N
     return None
 
 
-def card_selection_error(  # noqa: PLR0913, PLR0911 -- inputs and ordered errors stay explicit.
+def card_selection_error(  # noqa: PLR0911 -- ordered validation errors identify the rejected option.
     action: CardAction,
-    erase_card: str | None,
     card_cid: str | None,
     build_id: str | None,
     *,
     may_confirm: bool,
     warm_restart: bool = False,
 ) -> str | None:
-    """Require the same explicit card identity or terminal confirmation at each entry."""
+    """Require a terminal for writes and restrict enrolled-card restart to inspection."""
     if warm_restart:
-        if action not in {"inspect", "update"} or card_cid is None:
-            return "--warm-restart requires card inspect or update with an explicit --card CID"
+        if action != "inspect" or card_cid is None:
+            return "--warm-restart requires card inspect with an explicit --card CID"
         if sys.platform not in {"linux", "win32"}:
             return "--warm-restart requires a Linux or Windows host"
     if action == "rollback":
@@ -204,21 +201,14 @@ def card_selection_error(  # noqa: PLR0913, PLR0911 -- inputs and ordered errors
     elif build_id is not None:
         return "--build-id is only valid for card rollback"
     if action == "inspect":
-        if erase_card is not None or (card_cid is not None and not warm_restart):
+        if card_cid is not None and not warm_restart:
             return "card inspect takes a --card CID only with --warm-restart"
         if card_cid is not None and CARD_CID.fullmatch(card_cid) is None:
             return "--card must be a 32-digit lowercase SD card CID"
         return None
-    install = action == "install"
-    option = "--erase-card" if install else "--card"
-    if (card_cid if install else erase_card) is not None:
-        return f"card {action} uses {option} CID"
-    cid = erase_card if install else card_cid
-    if cid is None:
-        return None if may_confirm else f"card {action} requires {option} CID"
-    return (
-        None if CARD_CID.fullmatch(cid) else f"{option} must be a 32-digit lowercase SD card CID"
-    )
+    if card_cid is not None:
+        return "--card is only valid for card inspect with --warm-restart"
+    return None if may_confirm else f"card {action} requires interactive confirmation"
 
 
 def _absolute(path: Path | None) -> Path | None:
@@ -229,7 +219,8 @@ def execute_operation(
     request: Operation,
     paths: BundlePaths | SelectedConnection,
     *,
-    confirm_card: Callable[[SdCard], bool] | None = None,
+    confirm_card: Callable[[SdCard, int | None], bool] | None = None,
+    confirm_feature_loss: Callable[[CardFeatureChange], bool] | None = None,
 ) -> int:
     """Execute an operation against artifacts or a live session selected by its frontend."""
     if isinstance(request, RunRequest | LiveRequest) and (
@@ -269,6 +260,7 @@ def execute_operation(
             verify_only=request.verify_only,
             shutdown=request.shutdown,
             connection=paths.connection,
+            log=paths.log,
         )
     if isinstance(paths, SelectedConnection):
         fail("This operation requires a selected runtime bundle")
@@ -279,13 +271,14 @@ def execute_operation(
             replace(
                 request,
                 phone_data=_absolute(request.phone_data),
-                from_dump=_absolute(request.from_dump),
             ),
             paths.bundle,
             paths.data,
             paths.logs,
             card_bundle=paths.card_bundle,
             confirm=confirm_card,
+            confirm_feature_loss=confirm_feature_loss,
+            log=paths.log,
         )
     from .workflow import run_phone  # noqa: PLC0415 -- selected runtime action.
 
@@ -299,6 +292,5 @@ def execute_operation(
         request = replace(
             request,
             phone_data=_absolute(request.phone_data),
-            from_dump=_absolute(request.from_dump),
         )
-    return run_phone(request, paths.bundle, paths.data, paths.logs)
+    return run_phone(request, paths.bundle, paths.data, paths.logs, log=paths.log)

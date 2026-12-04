@@ -111,11 +111,51 @@ def test_missing_capsule_clears_initrd_properties_and_preserves_memory(
     }
 
 
+@pytest.mark.parametrize(
+    "scenario", ["valid", "reader", "wrong-node", "missing", "nonzero", "short"]
+)
+def test_feature_personalization_requires_exact_session_zero_u32_properties(
+    tmp_path: Path, device_data_peer: Path, scenario: str
+) -> None:
+    value = b"\0" * (3 if scenario == "short" else 4)
+    if scenario == "nonzero":
+        value = b"\0\0\0\1"
+    properties = (
+        []
+        if scenario == "missing"
+        else [
+            ("fplinux,features", value),
+            ("fplinux,boot-purpose", b"\0" * 4),
+        ]
+    )
+    node = "chosen" if scenario == "wrong-node" else "fplinux-session"
+    tree = binary_tree([], [(node, properties, [])])
+    (tmp_path / "tree.dtb").write_bytes(tree)
+    result = run_process(
+        [str(device_data_peer), "reader" if scenario == "reader" else "mode"],
+        name="personalize session features in a host DTB",
+        cwd=tmp_path,
+        timeout=10,
+        check=True,
+    )
+    actual = (tmp_path / "result.dtb").read_bytes()
+    if scenario in ("valid", "reader"):
+        assert result.stdout.strip() == "1"
+        session = exact_path_properties(actual, "/fplinux-session")["/fplinux-session"]
+        assert session["fplinux,features"] == (b"\0" * 4 if scenario == "reader" else b"\0\0\0\5")
+        assert session["fplinux,boot-purpose"] == (
+            b"\0\0\0\1" if scenario == "reader" else b"\0" * 4
+        )
+    else:
+        assert result.stdout.strip() == "0"
+        assert actual == tree
+
+
 def test_capsule_is_copied_below_dtb_and_published_as_linux_initrd(
     tmp_path: Path, device_data_peer: Path
 ) -> None:
     groups = {"audio-profile": (_firmware(b"audio profile\0"),)}
-    capsule = create_device_data_initramfs(groups, usb_transport="rndis")
+    capsule = create_device_data_initramfs(groups)
 
     status, tree, arena = _transfer(device_data_peer, tmp_path, capsule)
 

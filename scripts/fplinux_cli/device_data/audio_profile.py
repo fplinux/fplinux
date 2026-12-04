@@ -149,7 +149,7 @@ def _headfree_playback_fields(mode: bytes, *, headphones_only: bool) -> bytes:
 
 def _headphone_fed_speaker_fields(
     headset: bytes, handsfree: bytes, headfree: bytes, headphone_pga: int
-) -> bytes:
+) -> tuple[bytes, bytes]:
     """Carry headphone-fed speaker gains without integrated-PA settings.
 
     The compact profile has one headphone PGA for speaker-only playback, so
@@ -157,7 +157,7 @@ def _headphone_fed_speaker_fields(
     processing remain separate. The original PA words stay in retained NV426;
     the prepared zero words are unused by this topology.
     """
-    fields = b""
+    speaker_fields = combined_fields = b""
     for name, mode in (("Headset", headset), ("Handsfree", handsfree), ("Headfree", headfree)):
         play_dev_set = struct.unpack_from("<H", mode, _MODE_PLAY_DEV_SET_OFFSET)[0]
         if play_dev_set & _PLAY_ROUTE_MASK != _PLAY_HEADPHONES_ONLY:
@@ -167,10 +167,10 @@ def _headphone_fed_speaker_fields(
         if any(level != headphone_pga for level in analog_levels):
             raise ValueError(f"audio-profile {name} does not share the Headset headphone PGA")
         if name == "Handsfree":
-            fields += struct.pack("<H9B", 0, *digital_gain)
+            speaker_fields = struct.pack("<H9B", 0, *digital_gain)
         elif name == "Headfree":
-            fields += struct.pack("<HB9B", 0, headphone_pga, *digital_gain)
-    return fields
+            combined_fields = struct.pack("<HB9B", 0, headphone_pga, *digital_gain)
+    return speaker_fields, combined_fields
 
 
 def _handsfree_vibrate_tone_fields(mode: bytes) -> bytes:
@@ -208,23 +208,18 @@ def _handsfree_vibrate_tone_fields(mode: bytes) -> bytes:
     return struct.pack("<3I3I5H", *sines, *cosines, gain_0, gain_1, gain_down, gain_up, hold)
 
 
-def _headset_profile_header(
-    records: Mapping[int, bytes],
-    *,
-    machine_compatible: bytes,
-    magic: bytes,
-) -> tuple[bytes, bytes, int]:
-    """Normalize the fitted Headset gains and return its header and mode."""
-    if len(machine_compatible) >= 24:
-        message = "audio-profile machine compatible must fit its 24-byte terminated field"
-        raise ValueError(message)
+def _validate_modes(records: Mapping[int, bytes]) -> None:
+    """Check the fixed mode table before selecting playback modes."""
     mode_count_record = records[425]
     arm_modes = records[426]
-
     mode_count = mode_count_record[0]
     if mode_count != len(arm_modes) // _ARM_MODE_SIZE:
         message = "audio-profile mode count does not match NV426"
         raise ValueError(message)
+
+
+def _headset_gain_fields(arm_modes: bytes) -> tuple[bytes, bytes, int]:
+    """Normalize the fitted Headset gains and return its fields and mode."""
     if arm_modes[:16] != b"Headset".ljust(16, b"\0"):
         message = "audio-profile NV426 does not begin with the Headset mode"
         raise ValueError(message)
@@ -239,69 +234,81 @@ def _headset_profile_header(
         raise ValueError(message)
     _validate_digital_gains(digital_gain, "Headset")
 
-    header = struct.pack(
-        "<8s24sB9B",
-        magic,
-        machine_compatible,
-        headphone_pga[0],
-        *digital_gain,
-    )
-    return header, headset, headphone_pga[0]
+    return struct.pack("<B9B", headphone_pga[0], *digital_gain), headset, headphone_pga[0]
 
 
-def prepare_headphone_profile(
-    records: Mapping[int, bytes], *, prefix: str, machine_compatible: bytes
-) -> PreparedGroup:
-    """Normalize only fitted Headset playback for a headphone-only board."""
-    profile, headset, _headphone_pga = _headset_profile_header(
-        records, machine_compatible=machine_compatible, magic=b"FPAUDHP\0"
-    )
-    play_dev_set = struct.unpack_from("<H", headset, _MODE_PLAY_DEV_SET_OFFSET)[0]
-    if play_dev_set & _PLAY_ROUTE_MASK != _PLAY_HEADPHONES_ONLY:
-        message = "audio-profile Headset does not select headphone-only playback"
-        raise ValueError(message)
-    profile += playback_processing_fields(
-        headset, "Headset", records[440], sample_rates=_DAC_SAMPLE_RATES
-    )
-    return PreparedGroup(
-        originals={
-            f"{prefix}-nv425.bin": records[425],
-            f"{prefix}-nv426.bin": records[426],
-            f"{prefix}-nv440.bin": records[440],
-        },
-        prepared={f"{prefix}-audio-profile.bin": profile},
-    )
-
-
-def _prepare_playback_profile(  # noqa: PLR0913 -- target identity and topology stay explicit.
+def prepare_playback_profile(  # noqa: PLR0913 -- target identity and topology stay explicit.
     records: Mapping[int, bytes],
     *,
     prefix: str,
     machine_compatible: bytes,
-    speaker_vibration: bool,
-    speaker_from_headphones: bool,
-    headfree_headphones_only: bool,
+    outputs: Sequence[str],
+    speaker_vibration: bool = False,
+    speaker_from_headphones: bool = False,
+    headfree_headphones_only: bool = False,
 ) -> PreparedGroup:
-    """Normalize admitted fitted playback modes into the complete kernel input."""
+    """Normalize one fitted record set for its declared playback outputs."""
+    if (
+        isinstance(outputs, (str, bytes))
+        or not outputs
+        or set(outputs) - {"headphones", "speaker"}
+    ):
+        message = "audio-profile outputs must contain headphones and/or speaker"
+        raise ValueError(message)
+    if len(set(outputs)) != len(outputs):
+        message = "audio-profile outputs must not contain duplicates"
+        raise ValueError(message)
+    headphones = "headphones" in outputs
+    speaker = "speaker" in outputs
+    if speaker_vibration and not speaker:
+        message = "audio-profile vibrate tone requires speaker output"
+        raise ValueError(message)
     if speaker_from_headphones and speaker_vibration:
         message = "audio-profile headphone-fed speaker cannot use the integrated-PA vibrate tone"
+        raise ValueError(message)
+    if speaker_from_headphones and speaker and not headphones:
+        message = "audio-profile headphone-fed speaker requires headphone output"
         raise ValueError(message)
     if speaker_from_headphones and headfree_headphones_only:
         message = "audio-profile headphone-fed speaker cannot use headphone-only Headfree policy"
         raise ValueError(message)
-    profile, headset, headphone_pga = _headset_profile_header(
-        records, machine_compatible=machine_compatible, magic=b"FPAUDIO\0"
-    )
+    if len(machine_compatible) >= 24:
+        message = "audio-profile machine compatible must fit its 24-byte terminated field"
+        raise ValueError(message)
+    _validate_modes(records)
     arm_modes = records[426]
     eq_sets = records[440]
-    handsfree = _playback_mode(arm_modes, "Handsfree")
-    headfree = _playback_mode(arm_modes, "Headfree")
-    if speaker_from_headphones:
-        profile += _headphone_fed_speaker_fields(headset, handsfree, headfree, headphone_pga)
-    else:
-        profile += _handsfree_speaker_fields(handsfree)
-        profile += _headfree_playback_fields(headfree, headphones_only=headfree_headphones_only)
-    for name, mode in (("Headset", headset), ("Handsfree", handsfree), ("Headfree", headfree)):
+    profile = struct.pack("<8s24sB", b"FPAUDIO\0", machine_compatible, headphones | speaker << 1)
+    modes: list[tuple[str, bytes]] = []
+    if headphones or (speaker and speaker_from_headphones):
+        headset_fields, headset, headphone_pga = _headset_gain_fields(arm_modes)
+        if headphones and not speaker:
+            play_dev_set = struct.unpack_from("<H", headset, _MODE_PLAY_DEV_SET_OFFSET)[0]
+            if play_dev_set & _PLAY_ROUTE_MASK != _PLAY_HEADPHONES_ONLY:
+                message = "audio-profile Headset does not select headphone-only playback"
+                raise ValueError(message)
+        if headphones:
+            profile += headset_fields
+            modes.append(("Headset", headset))
+    if speaker:
+        handsfree = _playback_mode(arm_modes, "Handsfree")
+        headfree = _playback_mode(arm_modes, "Headfree") if headphones else None
+        if speaker_from_headphones and headfree is not None:
+            speaker_fields, combined_fields = _headphone_fed_speaker_fields(
+                headset, handsfree, headfree, headphone_pga
+            )
+            profile += speaker_fields
+        else:
+            profile += _handsfree_speaker_fields(handsfree)
+        modes.append(("Handsfree", handsfree))
+        if headfree is not None:
+            if not speaker_from_headphones:
+                combined_fields = _headfree_playback_fields(
+                    headfree, headphones_only=headfree_headphones_only
+                )
+            profile += combined_fields
+            modes.append(("Headfree", headfree))
+    for name, mode in modes:
         profile += playback_processing_fields(mode, name, eq_sets, sample_rates=_DAC_SAMPLE_RATES)
     if speaker_vibration:
         profile += _handsfree_vibrate_tone_fields(handsfree)
@@ -316,12 +323,13 @@ def _prepare_playback_profile(  # noqa: PLR0913 -- target identity and topology 
     )
 
 
-def prepare_headset_gain_profile(  # noqa: PLR0913 -- target identity and topology stay explicit.
+def prepare_fixed_playback_profile(  # noqa: PLR0913 -- target identity and topology stay explicit.
     downloaded: Mapping[int, bytes],
     protected: Mapping[int, bytes],
     *,
     prefix: str,
     machine_compatible: bytes,
+    outputs: Sequence[str],
     speaker_vibration: bool = False,
     speaker_from_headphones: bool = False,
     headfree_headphones_only: bool = False,
@@ -332,7 +340,14 @@ def prepare_headset_gain_profile(  # noqa: PLR0913 -- target identity and topolo
         raise ValueError(message)
     arm_modes = downloaded[426]
     protected_arm_modes = protected[426]
-    for name in ("Headset", "Handsfree", "Headfree"):
+    names = []
+    if "headphones" in outputs or speaker_from_headphones:
+        names.append("Headset")
+    if "speaker" in outputs:
+        names.append("Handsfree")
+    if "headphones" in outputs and "speaker" in outputs:
+        names.append("Headfree")
+    for name in names:
         offset = _playback_mode_offset(arm_modes, name)
         mode = arm_modes[offset : offset + _ARM_MODE_SIZE]
         if mode != protected_arm_modes[offset : offset + _ARM_MODE_SIZE]:
@@ -340,10 +355,11 @@ def prepare_headset_gain_profile(  # noqa: PLR0913 -- target identity and topolo
                 f"audio-profile {name} NV426 differs between DownloadedNV and ProtectNV"
             )
         admit_playback_processing(mode, name, downloaded[440], protected[440])
-    return _prepare_playback_profile(
+    return prepare_playback_profile(
         downloaded,
         prefix=prefix,
         machine_compatible=machine_compatible,
+        outputs=outputs,
         speaker_vibration=speaker_vibration,
         speaker_from_headphones=speaker_from_headphones,
         headfree_headphones_only=headfree_headphones_only,

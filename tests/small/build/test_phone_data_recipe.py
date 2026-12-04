@@ -4,8 +4,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
-import json
 import shutil
 import struct
 from dataclasses import dataclass
@@ -14,7 +12,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from fplinux_cli.build.phone_data import acquisition_recipe, preparation_recipe
 from fplinux_cli.build.runtime import preparation_source_files, runtime_source_files
-from fplinux_cli.device_data.nand_backup import current_backup
+from fplinux_cli.device_data.nand_backup import current_backup, save_backup_bytes
+from fplinux_cli.device_data.nand_geometry import NandGeometry
 
 from tests import ROOT
 from tests.fdt import binary_tree
@@ -92,7 +91,7 @@ def phone_data_inputs(tmp_path: Path) -> PhoneDataInputs:
         "platform": "ums9117",
         "identity": {"compatible": "demo,phone", "display_name": "Demo Phone"},
         "linux": {"root": {"kind": "initramfs"}},
-        "nand": {"raw_device": "/dev/nand-raw", "id": 0x21E5, "raw_page_bytes": 2112},
+        "nand": {"raw_device": "/dev/nand-raw"},
         "device_data": {
             "parser": "phone_data.py",
             "groups": {"audio-profile": [{"source": "audio.bin", "destination": "audio.bin"}]},
@@ -101,6 +100,7 @@ def phone_data_inputs(tmp_path: Path) -> PhoneDataInputs:
             "speaker_vibration": False,
             "speaker_from_headphones": False,
             "headfree_headphones_only": False,
+            "outputs": ["headphones", "speaker"],
         },
     }
     root = tmp_path / "source"
@@ -118,6 +118,10 @@ def phone_data_inputs(tmp_path: Path) -> PhoneDataInputs:
     linux = tmp_path / "linux"
     for relative, content in (
         ("drivers/memory/ums9117/ums9117-nandc-ro.c", b"int read_page(void) { return 0; }\n"),
+        (
+            "drivers/memory/ums9117/ums9117-nandc-audit.h",
+            b"static int audit(void) { return 0; }\n",
+        ),
         ("drivers/memory/ums9117/ums9117-nandc-chip.c", b"int chip(void) { return 0; }\n"),
         ("drivers/memory/ums9117/ums9117-nandc-chip.h", b"int chip(void);\n"),
         ("drivers/memory/ums9117/ums9117-nandc-feature.c", b"int feature(void) { return 0; }\n"),
@@ -143,11 +147,20 @@ def test_acquisition_recipe_ignores_unrelated_build_and_display_inputs(
     transport.parent.mkdir(parents=True, exist_ok=True)
     transport.write_bytes(b"def connect():\n    return 'new transport'\n")
     phone_data_inputs.dtb.write_bytes(nand_tree(display=200))
+    (phone_data_inputs.linux / "drivers/memory/ums9117/ums9117-nandc-audit.h").write_bytes(
+        b"static int audit(void) { return 1; }\n"
+    )
     parser = phone_data_inputs.root / "targets/phone/phone_data.py"
     parser.write_bytes(b"def prepare():\n    return b'updated'\n")
     (phone_data_inputs.root / "scripts/fplinux_cli/device_data/formats.py").write_bytes(
         b"def parse_partition():\n    return b'updated'\n"
     )
+    for relative in (
+        "runtime/nand_backup.py",
+        "runtime/nand_report.py",
+        "device_data/nand_format.py",
+    ):
+        (phone_data_inputs.root / "scripts/fplinux_cli" / relative).write_bytes(b"changed\n")
     assert phone_data_inputs.acquisition() == before
 
 
@@ -166,7 +179,7 @@ def test_nand_acquisition_uses_captured_platform_without_shipping_it(
     expected = phone_data_inputs.acquisition()
     delivered = tmp_path / "delivered"
     for relative in (
-        "scripts/fplinux_cli/runtime/nand_backup.py",
+        "scripts/fplinux_cli/runtime/nand_stream.py",
         "scripts/fplinux_cli/device_data/nand_geometry.py",
     ):
         destination = delivered / relative
@@ -188,6 +201,7 @@ def test_nand_acquisition_uses_captured_platform_without_shipping_it(
 @pytest.mark.parametrize(
     "change",
     [
+        "stream",
         "geometry",
         "kernel",
         "chip",
@@ -202,9 +216,12 @@ def test_acquisition_recipe_tracks_reader_contract_changes(
 ) -> None:
     """Each changed input can alter physical bytes or the chip admitted for the target."""
     before = phone_data_inputs.acquisition()
-    if change == "geometry":
+    if change == "stream":
+        path = phone_data_inputs.root / "scripts/fplinux_cli/runtime/nand_stream.py"
+        path.write_bytes(b"def stream_nand():\n    return b'changed'\n")
+    elif change == "geometry":
         path = phone_data_inputs.root / "scripts/fplinux_cli/device_data/nand_geometry.py"
-        path.write_bytes(b"PAGE_MAIN_BYTES = 4096\n")
+        path.write_bytes(b"def validate_geometry():\n    return False\n")
     elif change == "kernel":
         path = phone_data_inputs.linux / "drivers/memory/ums9117/ums9117-nandc-ro.c"
         path.write_bytes(b"int read_page(void) { return 1; }\n")
@@ -221,7 +238,7 @@ def test_acquisition_recipe_tracks_reader_contract_changes(
             nand_tree(compatible=b"fplinux,ums9117-nandc-parallel-ro\0")
         )
     else:
-        phone_data_inputs.config["nand"]["raw_page_bytes"] = 2176
+        phone_data_inputs.config["nand"]["raw_device"] = "/dev/other-nand-raw"
     assert phone_data_inputs.acquisition() != before
 
 
@@ -230,7 +247,7 @@ def test_live_reader_changes_invalidate_acquisition_without_changing_saved_prepa
 ) -> None:
     acquisition = phone_data_inputs.acquisition()
     preparation = phone_data_inputs.preparation()
-    reader = phone_data_inputs.root / "scripts/fplinux_cli/runtime/nand_backup.py"
+    reader = phone_data_inputs.root / "scripts/fplinux_cli/runtime/nand_stream.py"
 
     reader.write_bytes(b"def read_raw():\n    return b'changed'\n")
 
@@ -257,24 +274,14 @@ def test_parallel_backup_reuse_tracks_changes_to_the_declared_layout(
     inputs.config["nand"] = declaration.copy()
     raw = b"P" * 4352
     backup = tmp_path / "nand.bin"
-    backup.write_bytes(raw)
     original_recipe = inputs.acquisition()
-    backup.with_name("nand.bin.json").write_text(
-        json.dumps(
-            {
-                "id_bytes": "98ba",
-                "chip": "parallel-nand",
-                "page_main_bytes": 1024,
-                "oob_bytes": 64,
-                "pages_per_block": 2,
-                "block_count": 2,
-                "raw_bytes": 4352,
-                "sha256": hashlib.sha256(raw).hexdigest(),
-                "target": "phone",
-                "acquisition_recipe": original_recipe,
-            }
-        ),
-        encoding="utf-8",
+    save_backup_bytes(
+        backup,
+        raw,
+        NandGeometry("98ba", "parallel-nand", 1024, 64, 2, 2, 4352),
+        target="phone",
+        acquisition_recipe=original_recipe,
+        interface="parallel",
     )
 
     def saved_backup() -> object:

@@ -372,6 +372,7 @@ struct fplinux_session {
 	bool clock_signal_stopping;
 	struct fplinux_session_audio audio;
 	bool has_audio;
+	bool audio_available;
 	struct fplinux_session_volume volume;
 	struct fplinux_system_levels system_levels;
 	struct setting_request output_request;

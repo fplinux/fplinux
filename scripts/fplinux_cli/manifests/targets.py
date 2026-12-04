@@ -177,17 +177,11 @@ def load_target(
                 if isinstance(raw_linux, dict) and "dt_config_checks" in raw_linux
                 else set()
             ),
-            *(
-                {"nand_expected_id"}
-                if isinstance(raw_linux, dict) and "nand_expected_id" in raw_linux
-                else set()
-            ),
         },
         "target linux",
     )
     linux_adapter = load_linux_adapter(path.parents[2], platform_name)
     linux["nand"] = linux_adapter_nand_policy(linux_adapter, nand, linux)
-    linux.pop("nand_expected_id", None)
     memory = exact_table(linux.get("memory"), {"base", "size"}, "target linux memory")
     for key in ("base", "size"):
         integer_value(
@@ -237,7 +231,7 @@ def load_target(
         "root": selected_profile["linux"]["root"],
     }
     device_data_groups: dict[str, list[dict[str, Any]]] = {}
-    audio_fields = AUDIO_POLICY_FIELDS
+    audio_fields = AUDIO_POLICY_FIELDS | {"outputs"}
     config["audio_policy"] = audio_policy_from_profile(None)
     if "bluetooth" in config:
         bluetooth = exact_table(config.pop("bluetooth"), {"firmware"}, "target bluetooth")
@@ -257,7 +251,9 @@ def load_target(
             "target audio-profile",
         )
         try:
-            config["audio_policy"] = audio_policy_from_profile(audio_profile)
+            config["audio_policy"] = audio_policy_from_profile(
+                audio_profile, require_outputs=platform_name == "ums9117"
+            )
         except AudioPolicyError as error:
             fail(str(error))
         device_data_groups["audio-profile"] = firmware_array(

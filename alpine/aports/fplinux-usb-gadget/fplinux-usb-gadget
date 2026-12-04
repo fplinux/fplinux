@@ -321,7 +321,7 @@ start_gadget() {
 	stage=validate_usb_session
 	parse_usb_session "$network_file" "$identity_file"
 	stage=select_usb_transport
-	usb_transport=$(read_usb_transport /etc/fplinux/usb-transport "$session_transport")
+	usb_transport=$(read_usb_transport "$session_transport")
 	report 6 "START transport=$usb_transport kernel=$(uname -r)"
 
 	if [ ! -d /sys/kernel/config/usb_gadget ]; then

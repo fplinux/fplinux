@@ -63,6 +63,7 @@ def test_original_preparation_publishes_the_complete_capture_when_source_paths_c
         assert dict(originals) == {"radio-original.bin": b"abc"}
         assert audio == AudioProfileContext(
             machine_compatible=b"example,phone",
+            outputs=(),
             speaker_vibration=False,
             speaker_from_headphones=False,
             headfree_headphones_only=False,
@@ -91,6 +92,7 @@ def test_original_preparation_publishes_the_complete_capture_when_source_paths_c
         lambda _target: {
             "identity": {"compatible": "example,phone"},
             "audio_policy": {
+                "outputs": [],
                 "speaker_vibration": False,
                 "speaker_from_headphones": False,
                 "headfree_headphones_only": False,
@@ -113,7 +115,7 @@ def test_original_preparation_publishes_the_complete_capture_when_source_paths_c
     for name in ("build", "prepare_target", "prepare_host_tool"):
         monkeypatch.setattr(cli_device_data, name, reject_phone_access)
 
-    cli_device_data.prepare_device_data("example", from_dump=None, from_originals=manifest, jobs=1)
+    cli_device_data.prepare_device_data("example", from_originals=manifest, jobs=1)
 
     target_root = tmp_path / "user-data/fplinux/phones/example"
     phone = target_root / "phone"

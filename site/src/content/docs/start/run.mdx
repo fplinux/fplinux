@@ -61,11 +61,11 @@ Run the loader as your regular user, not as root.
 
 4. Only now hold your phone's boot key and connect the USB cable to the powered-off phone, keeping the key pressed. The Nokia example uses <Key>\*</Key>.
 
-5. Release the boot key when the first RAM image has loaded and keep USB connected. Targets with required phone data reuse compatible saved inputs when available. On first launch, UMS9117 targets with required groups make a complete read-only NAND backup, while Qin reads selected sound files from eMMC. During preparation, the phone shows progress and the PC keeps the detailed log. Targets with only optional groups start Linux directly.
+5. Release the boot key when the first RAM image has loaded and keep USB connected. The launcher reuses compatible phone data or prepares it as needed. A separate minimal service system performs the read-only preparation; the user RAM system is loaded separately. See [Device data](/fplinux/guides/device-data/) for unavailable features and unsupported NAND.
 
-6. Supported UMS9117 RAM builds restart automatically after [device-data preparation](/fplinux/guides/device-data/#prepare-data-from-the-phone). If the launcher prints **`Disconnect USB.`**, disconnect the cable. If the phone stays on, briefly remove and reinsert its battery. Start again from step 1 with the same command.
+6. If a full fresh backup was needed, follow the safe disconnect instructions and repeat the same action with the phone powered off. If compatible data was already saved, preparation can continue without another read.
 
-7. Wait for Linux and the SSH session. Targets without required phone data boot directly on their first run.
+7. Wait for Linux and the SSH session.
 
 </Steps>
 
@@ -74,6 +74,8 @@ Run the loader as your regular user, not as root.
 Do not connect the phone first and then decide which target to run. If you connected it too early, disconnect it, power it off and start again from step 1.
 
 :::
+
+RAM is intended for trying and diagnosing FPLinux. Its system state and settings disappear when the phone powers off. The same RAM action works with or without a card; insert any card before power-on and leave it installed until shutdown. Hot swapping is unsupported. For persistent use on supported models, see [microSD system card](/fplinux/guides/microsd-system-card/).
 
 ## After the phone boots
 
@@ -92,6 +94,8 @@ Use `console` to reopen an existing shell, run one command or copy files. See [C
 The backup and prepared data use the [personal phone data store](/fplinux/guides/device-data/#where-phone-data-is-stored), shared with other checkouts and archives. Use each store with the same physical phone; `--phone-data PATH` selects a separate store. Private connection keys stay in the selected [working data directory](/fplinux/start/build/#working-data-directory), separate from the shared data and from other installations' sessions.
 
 Each launch prints its log path. Its `runtime.log` and `run.json` are kept under `logs/run/<target>/` in the working data directory, with an additional `profiles/<profile>/` directory for a selected profile. Interactive SSH commands and terminal output are not recorded. Only one launcher can use the same target session directory at a time; close the active launcher before reopening it.
+
+The runtime log is private: it can contain paths, hashes and connection diagnostics. Do not post it or its archive publicly. An unsupported-NAND report is a separate file intended for the linked issue form; do not attach the NAND backup or firmware.
 
 ## Check which build is running
 
@@ -134,17 +138,3 @@ Check that the network manager gave the new USB network interface an IPv4 addres
 ### verify reports a different build
 
 Check that you passed the same profile and build type as the running session. If the image on the phone is outdated, rebuild it and start a fresh session.
-
-## For automation: loader events
-
-`--events PATH` writes machine-readable progress for a fresh load:
-
-```sh title="PC"
-./fplinux run nokia-ta1618 --events loader.jsonl
-```
-
-The file is overwritten. Each line is one JSON object with `event`, `target`, `profile`, `build_type` and a UTC `time`. On a Linux host, a successful load writes these events in order: `waiting-for-device`, `device-found`, `ram-loader-start`, `ram-loader-complete`, `linux-start`, `linux-transition`, `linux-usb`, `ssh-ready` and `complete`. A loader retry can repeat `device-found` and `ram-loader-start`. A `failure` event adds the last `stage`, a short `cause` and the `exit_status`. `complete` is written before the interactive shell opens. The events contain no SSH credentials. The loader-first sequence above still applies.
-
-On Windows, `linux-usb` confirms that Windows detected the exact session's RNDIS adapter. `linux-network` confirms the expected DHCP IPv4 address and on-link route. The Windows loader's successful handoff ends with `ssh-ready` after session authentication. If the handoff deadline expires after `linux-transition`, the failure uses `cause: "timeout"` and names the last confirmed stage.
-
-`linux-usb` records the first observation of the exact device bound to each load. In a launch that restarts automatically after live NAND preparation, `reader-ready` records authentication of the preparation system. After the backup and data are ready, `waiting-for-restart` and `restart-requested` precede detection of BootROM on the same port. The final `ssh-ready` records authentication of the normal RAM session. On Linux it is followed by `complete`. Live device-data preparation and fresh standalone loads accept the same option. `device-data prepare` rejects `--events` with `--from-dump`.

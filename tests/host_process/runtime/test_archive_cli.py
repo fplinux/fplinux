@@ -23,10 +23,10 @@ if TYPE_CHECKING:
     ("arguments", "command_help", "status", "message"),
     [
         (["--help"], None, 0, "{run,console,verify,prepare,nand}"),
-        (["run", "--help"], "run", 0, "--from-dump"),
+        (["run", "--help"], "run", 0, "--phone-data"),
         (["console", "--help"], "console", 0, "--allow-other-build"),
         (["verify", "--help"], "verify", 0, "--phone-data"),
-        (["prepare", "--help"], "prepare", 0, "--from-dump"),
+        (["prepare", "--help"], "prepare", 0, "--phone-data"),
         (["nand", "identify", "--help"], "nand identify", 0, "--bundle"),
         (["run", "--reconnect"], None, 2, "unrecognized arguments: --reconnect"),
         (["run", "--boot", "microsd"], None, 2, "unrecognized arguments: --boot microsd"),
@@ -89,5 +89,7 @@ def test_shell_launcher_routes_commands_through_delivered_runtime(
     assert result.returncode == status, result.stdout + result.stderr
     if command_help is not None:
         assert result.stdout.startswith(f"usage: fplinux.py {command_help} ")
+        assert "--from-dump" not in result.stdout
+        assert "--events" not in result.stdout
     assert message in result.stdout + result.stderr
     assert not list(archive.root.rglob("__pycache__"))

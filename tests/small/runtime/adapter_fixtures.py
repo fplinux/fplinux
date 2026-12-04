@@ -188,9 +188,15 @@ def run_bridge(  # noqa: PLR0913 -- each keyword replaces one external boundary.
         ready = {**prepared_session(), "status": "ready"}
 
         def bound_session(
-            _session: object, *, expected_device_identity: str, on_linux_usb: Callable[[], None]
+            _session: object,
+            *,
+            expected_device_identity: str,
+            on_linux_usb: Callable[[], None],
+            expected_features: int | None = None,
+            expected_boot_purpose: int | None = None,
         ) -> dict[str, str]:
             assert expected_device_identity == "9" * 64
+            assert (expected_features, expected_boot_purpose) == (0, 0)
             on_linux_usb()
             return ready
 

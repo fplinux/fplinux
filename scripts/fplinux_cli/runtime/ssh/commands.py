@@ -8,6 +8,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 from .errors import fail
@@ -144,10 +146,72 @@ def ssh_argv(
     return argv
 
 
+_CARD_PROGRESS_STAGES = {
+    b"card-sending",
+    b"card-writing",
+    b"card-verifying",
+    b"card-selecting",
+    b"card-syncing",
+    b"card-pending",
+    b"card-ready",
+}
+_CARD_PROGRESS_COUNTS = {b"card-sending", b"card-writing", b"card-verifying"}
+_CARD_PROGRESS_LINE_BYTES = 256
+
+
+def _card_progress(line: bytes) -> tuple[str, int | None, int | None] | None:
+    fields = line.split(b" ")
+    if (
+        len(fields) not in (2, 4)
+        or fields[0] != b"FPLINUX_CARD_PROGRESS"
+        or fields[1] not in _CARD_PROGRESS_STAGES
+    ):
+        return None
+    stage = fields[1]
+    if len(fields) == 2:
+        return stage.decode("ascii"), None, None
+    if stage not in _CARD_PROGRESS_COUNTS or not fields[2].isdigit() or not fields[3].isdigit():
+        return None
+    completed, total = int(fields[2]), int(fields[3])
+    if not 0 <= completed <= total <= 0xFFFFFFFFFFFFFFFF or not total:
+        return None
+    return stage.decode("ascii"), completed, total
+
+
+def _read_card_progress(
+    source: IO[bytes],
+    diagnostic: IO[bytes],
+    progress: Callable[[str, int | None, int | None], None],
+) -> None:
+    """Drain stderr while retaining raw diagnostics and bounded protocol lines."""
+    pending = bytearray()
+    oversized = False
+    while chunk := os.read(source.fileno(), 4096):
+        diagnostic.write(chunk)
+        parts = chunk.split(b"\n")
+        for index, part in enumerate(parts):
+            if not oversized:
+                if len(pending) + len(part) > _CARD_PROGRESS_LINE_BYTES:
+                    pending.clear()
+                    oversized = True
+                else:
+                    pending.extend(part)
+            if index == len(parts) - 1:
+                continue
+            if not oversized and (record := _card_progress(bytes(pending))) is not None:
+                progress(*record)
+            pending.clear()
+            oversized = False
+
+
 def run_with_input(
-    argv: list[str], write: Callable[[IO[bytes]], None], *, creationflags: int = 0
+    argv: list[str],
+    write: Callable[[IO[bytes]], None],
+    *,
+    creationflags: int = 0,
+    progress: Callable[[str, int | None, int | None], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Send a generated binary stream while collecting command diagnostics separately."""
+    """Send input and collect diagnostics, optionally observing writer progress live."""
     with (
         tempfile.TemporaryFile() as stdout,
         tempfile.TemporaryFile() as stderr,
@@ -155,22 +219,50 @@ def run_with_input(
             [argv[0], "-T", *argv[1:]],
             stdin=subprocess.PIPE,
             stdout=stdout,
-            stderr=stderr,
+            stderr=subprocess.PIPE if progress is not None else stderr,
             creationflags=creationflags,
         ) as process,
     ):
+        reader: threading.Thread | None = None
+        reader_errors: list[BaseException] = []
         try:
+            if progress is not None:
+                source = process.stderr
+                if source is None:
+                    fail("SSH error pipe is unavailable")
+                callback = progress
+
+                def read_progress() -> None:
+                    try:
+                        _read_card_progress(source, stderr, callback)
+                    except BaseException as error:  # noqa: BLE001 -- propagate thread failures.
+                        reader_errors.append(error)
+                        with suppress(ProcessLookupError):
+                            process.kill()
+
+                thread = threading.Thread(target=read_progress)
+                thread.start()
+                reader = thread
             if process.stdin is None:
                 fail("SSH input pipe is unavailable")
-            with process.stdin:
-                write(process.stdin)
-        except BrokenPipeError:
-            # A reader that rejects the card can close the channel before taking input.
-            pass
+            try:
+                with process.stdin:
+                    write(process.stdin)
+            except BrokenPipeError:
+                # A reader that rejects the card can close the channel before taking input.
+                pass
+            status = process.wait()
         except BaseException:
-            process.kill()
+            with suppress(ProcessLookupError):
+                process.kill()
             raise
-        status = process.wait()
+        finally:
+            if reader is not None:
+                reader.join()
+            if process.stderr is not None:
+                process.stderr.close()
+        if reader_errors:
+            raise reader_errors[0]
         stdout.seek(0)
         stderr.seek(0)
         return subprocess.CompletedProcess(

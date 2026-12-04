@@ -83,8 +83,8 @@ bool device_property_read_bool(struct device *dev, const char *name)
 {
 	if (!strcmp(name, "fplinux,headphone-fed-speaker"))
 		return dev->headphone_fed_speaker;
-	assert(!strcmp(name, "fplinux,headphones-only"));
-	return dev->headphones_only;
+	assert(false);
+	return false;
 }
 
 int device_property_count_u32(struct device *dev, const char *name)
@@ -244,7 +244,8 @@ static struct ums9117_sc2720_codec *create_codec(struct device *dev)
 	registers.words[0x0c00 / 4] = 0xa003;
 	registers.words[0x0c04 / 4] = 0x2720;
 	registers.words[0x072c / 4] = 0x1356;
-	codec = ums9117_sc2720_codec_create(dev);
+	codec = ums9117_sc2720_codec_create(
+		dev, dev->headphones_only ? 1 : 3);
 	assert(!IS_ERR(codec));
 	return codec;
 }
@@ -282,6 +283,27 @@ static void test_headphones_only_policy_rejects_speaker_routes(void)
 	assert(!ums9117_sc2720_codec_disable(codec));
 	assert(registers.words[0x072c / 4] == 0x1356);
 	release_codec();
+}
+
+static void test_speaker_only_policy_rejects_headphone_routes(void)
+{
+	struct device dev = {};
+	struct ums9117_sc2720_codec *codec;
+	unsigned int writes;
+
+	codec = ums9117_sc2720_codec_create(&dev, 2);
+	assert(!IS_ERR(codec));
+	writes = registers.writes;
+	assert(ums9117_sc2720_codec_prepare(codec, 1, 0) == -EOPNOTSUPP);
+	assert(ums9117_sc2720_codec_set_outputs(codec, 3, 0) == -EOPNOTSUPP);
+	assert(ums9117_sc2720_codec_set_outputs(codec, 4, 0) == -EINVAL);
+	assert(registers.writes == writes);
+	assert(!ums9117_sc2720_codec_prepare(codec, 2, 0x0a));
+	assert(!ums9117_sc2720_codec_enable(codec));
+	assert(!ums9117_sc2720_codec_disable(codec));
+	release_codec();
+	assert(PTR_ERR(ums9117_sc2720_codec_create(&dev, 0)) == -EINVAL);
+	assert(PTR_ERR(ums9117_sc2720_codec_create(&dev, 4)) == -EINVAL);
 }
 
 static void test_amplifier_stays_low_during_idle_capture_and_failed_enable(void)
@@ -339,7 +361,7 @@ static void test_incomplete_amplifier_configuration_rejects_gpio_access(void)
 	};
 
 	memset(&speaker, 0, sizeof(speaker));
-	assert(PTR_ERR(ums9117_sc2720_codec_create(&dev)) == -EINVAL);
+	assert(PTR_ERR(ums9117_sc2720_codec_create(&dev, 3)) == -EINVAL);
 	assert(speaker.requests == 0);
 	free(allocation);
 	allocation = NULL;
@@ -348,6 +370,7 @@ static void test_incomplete_amplifier_configuration_rejects_gpio_access(void)
 int main(void)
 {
 	test_headphones_only_policy_rejects_speaker_routes();
+	test_speaker_only_policy_rejects_headphone_routes();
 	test_amplifier_stays_low_during_idle_capture_and_failed_enable();
 	test_incomplete_amplifier_configuration_rejects_gpio_access();
 	puts("codec playback routes: ok");

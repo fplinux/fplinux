@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import TYPE_CHECKING, Protocol
 
-from .nand_geometry import PAGE_MAIN_BYTES, PAGES_PER_BLOCK, PHYSICAL_PAGE_COUNT
+from .nand_format import PAGE_MAIN_BYTES, PAGES_PER_BLOCK, PHYSICAL_PAGE_COUNT
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -81,6 +81,7 @@ class AudioProfileContext:
     speaker_vibration: bool
     speaker_from_headphones: bool
     headfree_headphones_only: bool
+    outputs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -326,3 +327,14 @@ class DeviceDataPreparation:
     """All independently declared groups prepared from one admitted source."""
 
     groups: dict[str, PreparedGroup]
+    unavailable: dict[str, str] = field(default_factory=dict)
+
+
+def prepare_group(
+    result: DeviceDataPreparation, name: str, extract: Callable[[], PreparedGroup]
+) -> None:
+    """Record a data-format rejection without treating tool failures as unavailable data."""
+    try:
+        result.groups[name] = extract()
+    except ValueError as error:
+        result.unavailable[name] = str(error)

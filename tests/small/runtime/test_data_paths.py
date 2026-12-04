@@ -71,8 +71,11 @@ def selected_runtime(
     observed: list[tuple[Path, Path, Path]] = []
     base_args = ["fplinux.py", "prepare", "--bundle", str(options.bundle)]
 
-    def phone(request: PrepareRequest, bundle: Path, data: Path, logs: Path) -> int:
+    def phone(
+        request: PrepareRequest, bundle: Path, data: Path, logs: Path, *, log: object
+    ) -> int:
         assert request == PrepareRequest()
+        assert log is None
         observed.append((bundle, data, logs))
         return 0
 

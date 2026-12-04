@@ -47,7 +47,13 @@ def test_qin_zip_loads_its_sealed_fdt_module(archive_inputs: ArchiveInputs) -> N
             from fplinux_cli.runtime.bundle import adapter_path, admit_bundle, load_adapter
 
             admitted = admit_bundle(bundle)
-            load_adapter(bundle / adapter_path(admitted.runtime))
+            adapter = load_adapter(bundle / adapter_path(admitted.runtime))
+            try:
+                adapter.personalize_dtb(b"", b"", {})
+            except SystemExit as error:
+                assert str(error) == "fplinux run: SC9820E DTB does not have a complete FDT header"
+            else:
+                raise AssertionError("malformed DTB was accepted")
             print(sys.modules["fplinux_cli.fdt"].__file__)
             """),
         str(bundle),

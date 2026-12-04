@@ -1530,6 +1530,10 @@ WL_EXPORT int wet_shell_init(struct weston_compositor *compositor, int *argc,
 			"/proc/asound/card0/pcm0p/sub0/status",
 		.audio_capture_status_path =
 			"/proc/asound/card0/pcm0c/sub0/status",
+		.features_path =
+			"/proc/device-tree/fplinux-session/fplinux,features",
+		.boot_purpose_path =
+			"/proc/device-tree/fplinux-session/fplinux,boot-purpose",
 		.input_dir = "/dev/input",
 		.clock_signal_path = "/usr/libexec/fplinux/clock-signal",
 		.clock_preferences_directory = "/var/lib/fplinux/clocks",

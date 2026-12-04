@@ -44,7 +44,7 @@ class ProfileAndToolCliHelpWorkflowTests:
         if command[0] in {"run", "console", "verify"}:
             assert "--boot" not in result.stdout
             assert "--profile NAME" in result.stdout
-            assert ("--events PATH" in result.stdout) == (command[0] == "run")
+            assert "--events" not in result.stdout
             assert ("--card CID" in result.stdout) == (command[0] != "run")
         elif command == ("nand", "backup"):
             assert "nokia-ta1618" in result.stdout
@@ -169,7 +169,7 @@ class ProfileAndToolCliHelpWorkflowTests:
 
         assert (result.returncode) == (0), result.stderr
         assert ("nokia-ta1618") in (result.stdout)
-        assert ("--from-dump PATH") in (result.stdout)
+        assert "--from-dump" not in result.stdout
         assert ("--jobs N") in (result.stdout)
-        assert "--events PATH" in result.stdout
+        assert "--events" not in result.stdout
         assert "--offline" not in result.stdout

@@ -24,7 +24,12 @@ from fplinux_cli.runtime.card_access import require_enrollment_path
 from fplinux_cli.runtime.connection import (
     BOOT_IDENTITY_COMMAND,
     ConnectionLostError,
+    ReconnectFailure,
+    ReconnectObservation,
+    ReconnectTimeout,
     observed_device_identity,
+    reconnect_probe_stderr,
+    require_boot_features,
 )
 
 from .commands import (
@@ -222,8 +227,10 @@ def _wait_for_authenticated_endpoint(
     """Wait for the exact USB path and an authenticated session-id response."""
     announced_key = False
     announced_usb = False
+    observation = ReconnectObservation.UNKNOWN
+    diagnostic = ""
     while time.monotonic() < deadline:
-        devices = _usb_devices(session)
+        devices = _usb_devices(session, require_absence_proof=not scan_host_key)
         if len(devices) > 1:
             fail("more than one USB device matches this RAM session")
         if devices and usb_port is not None and devices[0].name != usb_port.name:
@@ -232,11 +239,15 @@ def _wait_for_authenticated_endpoint(
             if on_linux_usb is not None:
                 on_linux_usb()
             announced_usb = True
+        observation = (
+            ReconnectObservation.NETWORK_NOT_READY if devices else ReconnectObservation.USB_ABSENT
+        )
         interface = _ncm_interface(devices[0], session["host_mac"]) if devices else None
         if interface is None or not _network_ready(interface, session):
             _retry_pause(deadline)
             continue
 
+        observation = ReconnectObservation.SSH_NOT_AUTHENTICATED
         remaining_seconds = max(1, math.ceil(deadline - time.monotonic()))
         timeout = min(5, remaining_seconds)
         candidate = {**session, "interface": interface}
@@ -264,10 +275,14 @@ def _wait_for_authenticated_endpoint(
                 timeout=min(5, remaining),
                 check=False,
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as error:
+            if not scan_host_key:
+                diagnostic = reconnect_probe_stderr(error.stderr) or diagnostic
             _retry_pause(deadline)
             continue
         if result.returncode:
+            if not scan_host_key:
+                diagnostic = reconnect_probe_stderr(result.stderr) or diagnostic
             _retry_pause(deadline)
             continue
         actual = result.stdout.strip()
@@ -276,15 +291,17 @@ def _wait_for_authenticated_endpoint(
         return {**candidate, "status": "ready"}
     if scan_host_key:
         return fail("the exact USB-NCM SSH session did not become ready before the deadline")
-    return fail("the current USB-NCM SSH session did not reconnect before the deadline")
+    raise ReconnectTimeout(observation, diagnostic)
 
 
-def wait_for_bound_session(
+def wait_for_bound_session(  # noqa: PLR0913 -- USB observation and boot identity are distinct.
     session: dict[str, Any],
     *,
     expected_device_identity: str,
     on_linux_usb: Callable[[], None] | None = None,
     usb_port: Path | None = None,
+    expected_features: int | None = None,
+    expected_boot_purpose: int | None = None,
 ) -> dict[str, Any]:
     """Wait for exact USB/NCM state, then bind the observed host key to this RAM run."""
     return _authenticate_bound_session(
@@ -293,16 +310,20 @@ def wait_for_bound_session(
         scan_host_key=True,
         on_linux_usb=on_linux_usb,
         usb_port=usb_port,
+        expected_features=expected_features,
+        expected_boot_purpose=expected_boot_purpose,
     )
 
 
-def _authenticate_bound_session(
+def _authenticate_bound_session(  # noqa: PLR0913 -- authentication and USB inputs stay explicit.
     session: dict[str, Any],
     *,
     expected_device_identity: str | None,
     scan_host_key: bool,
     on_linux_usb: Callable[[], None] | None = None,
     usb_port: Path | None = None,
+    expected_features: int | None = None,
+    expected_boot_purpose: int | None = None,
 ) -> dict[str, Any]:
     """Authenticate both identities and publish credentials only for a new RAM session."""
     deadline = time.monotonic() + session["wait_seconds"]
@@ -320,12 +341,25 @@ def _authenticate_bound_session(
         else "the current USB-NCM SSH session did not reconnect before the deadline"
     )
     if remaining <= 0:
+        if not scan_host_key:
+            raise ReconnectTimeout(ReconnectObservation.UNKNOWN)
         fail(timeout_message)
     if expected_device_identity is not None:
         try:
-            require_device_identity(candidate, expected_device_identity, timeout=remaining)
-        except subprocess.TimeoutExpired:
+            require_device_identity(
+                candidate, expected_device_identity, timeout=remaining, reconnect=not scan_host_key
+            )
+        except subprocess.TimeoutExpired as error:
+            if not scan_host_key:
+                raise ReconnectTimeout(
+                    ReconnectObservation.UNKNOWN, reconnect_probe_stderr(error.stderr)
+                ) from None
             fail(timeout_message)
+    require_boot_features(
+        (sys.modules[__name__], candidate),
+        expected_features=expected_features,
+        expected_boot_purpose=expected_boot_purpose,
+    )
     if scan_host_key:
         return mark_current(candidate)
     return candidate
@@ -366,6 +400,11 @@ def _require_command_endpoint(session: dict[str, Any]) -> dict[str, Any]:
     interface = _ncm_interface(devices[0], None) if len(devices) == 1 else None
     if interface is None or not _network_ready(interface, session):
         fail("the enrolled microSD USB-NCM network is not ready")
+    _require_card_route(session, interface)
+    return session
+
+
+def _require_card_route(session: dict[str, Any], interface: str) -> None:
     route = _ip_json(["route", "get", session["phone_address"], "from", session["host_address"]])
     if (
         not isinstance(route, list)
@@ -375,7 +414,6 @@ def _require_command_endpoint(session: dict[str, Any]) -> dict[str, Any]:
         or route[0].get("gateway") is not None
     ):
         fail("the route to the enrolled microSD does not use its USB-NCM interface")
-    return session
 
 
 def reacquire_bound_session(
@@ -386,6 +424,50 @@ def reacquire_bound_session(
     return _authenticate_bound_session(
         session, expected_device_identity=expected_device_identity, scan_host_key=False
     )
+
+
+def reacquire_card_session(session: dict[str, Any]) -> dict[str, Any]:
+    """Wait for the enrolled USB network and its existing pinned SSH endpoint."""
+    require_enrollment_path(Path(session["directory"]), directory=True, windows=None)
+    for field in ("private_key", "known_hosts"):
+        require_enrollment_path(Path(session[field]), directory=False, windows=None)
+    deadline = time.monotonic() + session.get("wait_seconds", 30)
+    observation = ReconnectObservation.UNKNOWN
+    diagnostic = ""
+    while time.monotonic() < deadline:
+        devices = _usb_devices(session, require_absence_proof=True)
+        if len(devices) > 1:
+            fail("more than one USB device matches this system card")
+        observation = (
+            ReconnectObservation.NETWORK_NOT_READY if devices else ReconnectObservation.USB_ABSENT
+        )
+        interface = _ncm_interface(devices[0], None) if devices else None
+        if interface is None or not _network_ready(interface, session):
+            _retry_pause(deadline)
+            continue
+        observation = ReconnectObservation.SSH_NOT_AUTHENTICATED
+        _require_card_route(session, interface)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            result = subprocess.run(
+                ssh_argv(session, "true", connect_timeout=max(1, min(5, math.ceil(remaining)))),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=min(5, remaining),
+                check=False,
+            )
+        except subprocess.TimeoutExpired as error:
+            diagnostic = reconnect_probe_stderr(error.stderr) or diagnostic
+            _retry_pause(deadline)
+            continue
+        if result.returncode == 0:
+            return session
+        diagnostic = reconnect_probe_stderr(result.stderr) or diagnostic
+        _retry_pause(deadline)
+    raise ReconnectTimeout(observation, diagnostic)
 
 
 def run_shell(session: dict[str, Any]) -> int:
@@ -458,14 +540,22 @@ def run_remote(
 
 
 def send_remote(
-    session: dict[str, Any], command: str, write: Callable[[IO[bytes]], None]
+    session: dict[str, Any],
+    command: str,
+    write: Callable[[IO[bytes]], None],
+    *,
+    progress: Callable[[str, int | None, int | None], None] | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    """Send input to one authenticated SSH command and capture its result."""
-    return run_with_input(ssh_argv(validate_session(session), command), write)
+    """Send input and optionally observe validated writer progress on a reader thread."""
+    return run_with_input(ssh_argv(validate_session(session), command), write, progress=progress)
 
 
 def require_device_identity(
-    session: dict[str, Any], device_identity: str, *, timeout: float | None = None
+    session: dict[str, Any],
+    device_identity: str,
+    *,
+    timeout: float | None = None,
+    reconnect: bool = False,
 ) -> str:
     """Require the authenticated phone to expose the selected kernel and boot recipe."""
     if not is_sha256(device_identity):
@@ -474,6 +564,12 @@ def require_device_identity(
         session, BOOT_IDENTITY_COMMAND, capture_output=True, shared=True, timeout=timeout
     )
     if result.returncode:
+        if reconnect:
+            raise ReconnectFailure(
+                f"cannot read the running kernel identity (exit {result.returncode})",
+                ReconnectObservation.UNKNOWN,
+                reconnect_probe_stderr(result.stderr),
+            )
         detail = result.stderr.strip().splitlines()
         fail(
             f"cannot read the running kernel identity (exit {result.returncode})"
@@ -609,7 +705,13 @@ def _remote_metadata(session: dict[str, Any], remote: str) -> tuple[int, str]:
     )
 
 
-def upload(session: dict[str, Any], local_name: str, remote_name: str) -> None:
+def upload(
+    session: dict[str, Any],
+    local_name: str,
+    remote_name: str,
+    *,
+    diagnostic: Callable[[str], None] | None = None,
+) -> None:
     """Upload through SFTP, then verify and atomically publish on the phone."""
     session = _require_command_endpoint(session)
     remote = remote_path(remote_name, "upload destination")
@@ -642,8 +744,8 @@ def upload(session: dict[str, Any], local_name: str, remote_name: str) -> None:
             f"put {_sftp_quote(str(local))} {_sftp_quote(temporary)}",
         )
         if result.returncode:
-            detail = result.stderr.strip().splitlines()
-            fail("SFTP upload failed" + (f": {detail[-1]}" if detail else ""))
+            error_lines = result.stderr.strip().splitlines()
+            fail("SFTP upload failed" + (f": {error_lines[-1]}" if error_lines else ""))
         if sha256_file(local) != expected_hash or local.stat().st_size != expected_size:
             fail(f"upload source changed while it was sent: {local}")
         publish = run_remote(
@@ -658,10 +760,13 @@ def upload(session: dict[str, Any], local_name: str, remote_name: str) -> None:
     finally:
         if not published:
             run_remote(session, f"rm -f '{temporary}'", capture_output=True, shared=True)
-    print(
-        f"upload verified: {local} ({expected_size} bytes, sha256={expected_hash}) -> {remote}",
-        flush=True,
+    detail = (
+        f"upload verified: {local} ({expected_size} bytes, sha256={expected_hash}) -> {remote}"
     )
+    if diagnostic is None:
+        print(detail, flush=True)
+    else:
+        diagnostic(detail)
 
 
 def pull(session: dict[str, Any], remote_name: str, local_name: str) -> None:

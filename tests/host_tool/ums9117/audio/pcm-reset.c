@@ -55,13 +55,18 @@ struct ums9117_audio {
 	unsigned int capture_errors;
 	unsigned int playback_starts;
 	unsigned int capture_starts;
+	u8 left_gain;
+	u8 right_gain;
+	u16 processing_scale;
 	bool playback_running;
 	bool capture_running;
 };
 struct ums9117_sc2720_codec {
 	bool playback_prepared;
 	bool capture_prepared;
-	bool headphones_only;
+	unsigned int allowed_outputs;
+	unsigned int prepared_outputs;
+	unsigned int routed_outputs;
 };
 
 static struct ums9117_audio digital;
@@ -79,6 +84,16 @@ static __le16 capture_samples[1920];
 static void *device_allocation;
 static unsigned int driver_errors;
 static unsigned int failures;
+static unsigned int configured_outputs = 3;
+static unsigned int profile_outputs;
+static unsigned int property_reads;
+static bool output_property_missing;
+static bool headphone_fed_speaker;
+static bool headfree_headphones_only;
+static unsigned int codec_route_calls;
+static const struct snd_kcontrol_new *registered_controls[16];
+static struct snd_kcontrol control_instances[16];
+static unsigned int registered_count;
 static bool interleave_reset;
 static bool capture_period_delivered;
 unsigned long jiffies;
@@ -243,12 +258,26 @@ void pcm_reset_log(const char *format, ...)
 
 bool device_property_read_bool(struct device *dev, const char *name)
 {
+	if (!strcmp(name, "fplinux,headphone-fed-speaker"))
+		return headphone_fed_speaker;
+	if (!strcmp(name, "fplinux,headfree-headphones-only"))
+		return headfree_headphones_only;
 	return !strcmp(name, "fplinux,microphone-capture");
 }
 
 bool device_property_present(struct device *dev, const char *name)
 {
 	return false;
+}
+
+int device_property_read_u32(struct device *dev, const char *name, u32 *value)
+{
+	assert(!strcmp(name, "fplinux,audio-outputs"));
+	property_reads++;
+	if (output_property_missing)
+		return -EINVAL;
+	*value = configured_outputs;
+	return 0;
 }
 
 int device_property_read_string(struct device *dev, const char *name,
@@ -463,9 +492,13 @@ int snd_ctl_enum_info(struct snd_ctl_elem_info *info, unsigned int count,
 struct snd_kcontrol *snd_ctl_new1(const struct snd_kcontrol_new *control,
 				  void *data)
 {
-	static struct snd_kcontrol ignored;
+	unsigned int index = registered_count++;
 
-	return &ignored;
+	assert(index < 16);
+	registered_controls[index] = control;
+	control_instances[index].private_data = data;
+	control_instances[index].private_value = control->private_value;
+	return &control_instances[index];
 }
 
 int snd_ctl_add(struct snd_card *registered, struct snd_kcontrol *control)
@@ -562,6 +595,8 @@ void ums9117_audio_report_capture(struct ums9117_audio *audio,
 
 void ums9117_audio_set_dac_gain(struct ums9117_audio *audio, u8 left, u8 right)
 {
+	audio->left_gain = left;
+	audio->right_gain = right;
 }
 
 int ums9117_audio_set_dac_processing(
@@ -569,35 +604,36 @@ int ums9117_audio_set_dac_processing(
 	const struct ums9117_audio_dac_processing *processing, bool eq,
 	bool alc)
 {
+	audio->processing_scale = processing ? processing->output_scale : 0;
 	return 0;
 }
 
-int ums9117_audio_profile_load(struct device *dev, bool headphones_only,
+int ums9117_audio_profile_load(struct device *dev, unsigned int outputs,
 			       bool vibration,
 			       struct ums9117_audio_profile *profile)
 {
+	profile_outputs = outputs;
 	memset(profile, 0, sizeof(*profile));
+	profile->dac_gain[0] = 41;
+	profile->speaker_dac_gain[0] = 73;
+	profile->combined_dac_gain[0] = 89;
+	profile->headphone_processing.output_scale = 101;
+	profile->speaker_processing.output_scale = 102;
+	profile->combined_processing.output_scale = 103;
 	return 0;
 }
 
-struct ums9117_sc2720_codec *ums9117_sc2720_codec_create(struct device *dev)
+struct ums9117_sc2720_codec *ums9117_sc2720_codec_create(struct device *dev,
+							 unsigned int outputs)
 {
-	codec.headphones_only =
-		device_property_read_bool(dev, "fplinux,headphones-only");
+	codec.allowed_outputs = outputs;
 	return &codec;
 }
 
 bool ums9117_sc2720_codec_has_speaker(
 	const struct ums9117_sc2720_codec *instance)
 {
-	return !instance->headphones_only;
-}
-
-void ums9117_sc2720_codec_get_volume(struct ums9117_sc2720_codec *instance,
-				     unsigned int *left, unsigned int *right)
-{
-	*left = 1;
-	*right = 1;
+	return !!(instance->allowed_outputs & 2);
 }
 
 int ums9117_sc2720_codec_set_volume(struct ums9117_sc2720_codec *instance,
@@ -610,6 +646,7 @@ int ums9117_sc2720_codec_prepare(struct ums9117_sc2720_codec *instance,
 				 unsigned int outputs, u16 pa_word)
 {
 	instance->playback_prepared = true;
+	instance->prepared_outputs = outputs;
 	return 0;
 }
 
@@ -633,6 +670,8 @@ int ums9117_sc2720_codec_disable(struct ums9117_sc2720_codec *instance)
 int ums9117_sc2720_codec_set_outputs(struct ums9117_sc2720_codec *instance,
 				     unsigned int outputs, u16 pa_word)
 {
+	codec_route_calls++;
+	instance->routed_outputs = outputs;
 	return 0;
 }
 
@@ -788,6 +827,141 @@ static void check_capture_wrap_preserves_playback(void)
 	free(device_allocation);
 }
 
+static int control_index(const char *name)
+{
+	unsigned int i;
+
+	for (i = 0; i < registered_count; i++)
+		if (!strcmp(registered_controls[i]->name, name))
+			return i;
+	return -1;
+}
+
+static void check_output_controls(unsigned int mask)
+{
+	static const char *const names[] = {
+		"Headphone Playback Volume", "Headphone Playback Switch",
+		"Speaker Playback Volume", "Speaker Playback Switch",
+	};
+	struct snd_ctl_elem_value value = {};
+	struct platform_device device = {};
+	int index;
+	unsigned int i;
+
+	configured_outputs = mask;
+	assert(pcm_reset_driver->probe(&device) == 0);
+	CHECK(property_reads == 1);
+	CHECK(profile_outputs == mask && codec.allowed_outputs == mask);
+	for (i = 0; i < 4; i++)
+		CHECK((control_index(names[i]) >= 0) ==
+		      !!(mask & (i < 2 ? 1 : 2)));
+	index = control_index(mask & 1 ? names[1] : names[3]);
+	assert(index >= 0);
+	CHECK(registered_controls[index]->get(&control_instances[index], &value) == 0);
+	CHECK(value.value.integer.value[0] == 1);
+	if (mask == 3) {
+		index = control_index(names[3]);
+		CHECK(registered_controls[index]->get(&control_instances[index],
+						      &value) == 0);
+		CHECK(value.value.integer.value[0] == 0);
+	} else {
+		/* Simulate a direct unsupported request through the switch callback. */
+		control_instances[index].private_value = mask == 1 ? 2 : 1;
+		value.value.integer.value[0] = 1;
+		CHECK(registered_controls[index]->put(&control_instances[index],
+						      &value) == -EOPNOTSUPP);
+		CHECK(codec_route_calls == 0);
+		control_instances[index].private_value = 4;
+		CHECK(registered_controls[index]->put(&control_instances[index],
+						      &value) == -EINVAL);
+		CHECK(codec_route_calls == 0);
+	}
+	open_stream(SNDRV_PCM_STREAM_PLAYBACK);
+	CHECK(codec.prepared_outputs == (mask & 1 ? 1 : 2));
+	CHECK(digital.left_gain == (mask & 1 ? 41 : 73));
+	CHECK(digital.right_gain == (mask & 1 ? 41 : 73));
+	assert(pcm.ops[0]->close(&streams[0]) == 0);
+	pcm_reset_driver->remove(&device);
+	free(device_allocation);
+}
+
+static void check_invalid_output_property(unsigned int mask, bool missing)
+{
+	struct platform_device device = {};
+
+	configured_outputs = mask;
+	output_property_missing = missing;
+	CHECK(pcm_reset_driver->probe(&device) == -EINVAL);
+	CHECK(property_reads == 1);
+	CHECK(profile_outputs == 0 && registered_count == 0);
+	free(device_allocation);
+}
+
+static void check_headphone_fed_output_mask(unsigned int mask)
+{
+	struct platform_device device = {};
+	int ret;
+
+	configured_outputs = mask;
+	headphone_fed_speaker = true;
+	ret = pcm_reset_driver->probe(&device);
+	if (mask == 3) {
+		CHECK(ret == 0);
+		CHECK(profile_outputs == 3 && codec.allowed_outputs == 3);
+		pcm_reset_driver->remove(&device);
+	} else {
+		CHECK(ret == -EINVAL);
+		CHECK(profile_outputs == 0 && registered_count == 0);
+	}
+	free(device_allocation);
+}
+
+static void check_headfree_switch_sequence(void)
+{
+	struct snd_pcm_substream *playback = &streams[SNDRV_PCM_STREAM_PLAYBACK];
+	struct snd_ctl_elem_value value = {};
+	struct platform_device device = {};
+	int headphone;
+	int speaker;
+
+	headfree_headphones_only = true;
+	assert(pcm_reset_driver->probe(&device) == 0);
+	headphone = control_index("Headphone Playback Switch");
+	speaker = control_index("Speaker Playback Switch");
+	assert(headphone >= 0 && speaker >= 0);
+	open_stream(SNDRV_PCM_STREAM_PLAYBACK);
+	controls[SNDRV_PCM_STREAM_PLAYBACK].appl_ptr = 480;
+	assert(pcm.ops[0]->trigger(playback, SNDRV_PCM_TRIGGER_START) == 0);
+	runtimes[0].state = SNDRV_PCM_STATE_RUNNING;
+
+	value.value.integer.value[0] = 1;
+	CHECK(registered_controls[speaker]->put(&control_instances[speaker],
+						&value) == 1);
+	CHECK(codec.routed_outputs == 1);
+	CHECK(digital.left_gain == 89 && digital.right_gain == 89);
+	CHECK(digital.processing_scale == 103);
+	value.value.integer.value[0] = 0;
+	CHECK(registered_controls[headphone]->put(&control_instances[headphone],
+						  &value) == 1);
+	CHECK(codec.routed_outputs == 2);
+	CHECK(digital.left_gain == 73 && digital.processing_scale == 102);
+	value.value.integer.value[0] = 1;
+	CHECK(registered_controls[headphone]->put(&control_instances[headphone],
+						  &value) == 1);
+	CHECK(codec.routed_outputs == 1);
+	CHECK(digital.left_gain == 89 && digital.processing_scale == 103);
+	value.value.integer.value[0] = 0;
+	CHECK(registered_controls[speaker]->put(&control_instances[speaker],
+						&value) == 1);
+	CHECK(codec.routed_outputs == 1);
+	CHECK(digital.left_gain == 41 && digital.processing_scale == 101);
+
+	assert(pcm.ops[0]->trigger(playback, SNDRV_PCM_TRIGGER_STOP) == 0);
+	assert(pcm.ops[0]->close(playback) == 0);
+	pcm_reset_driver->remove(&device);
+	free(device_allocation);
+}
+
 static void check_reset_before_pending_capture_notification(void)
 {
 	struct platform_device device = {};
@@ -832,6 +1006,26 @@ int main(int argc, char *argv[])
 		check_capture_wrap_preserves_playback();
 	else if (!strcmp(argv[1], "pending-notification"))
 		check_reset_before_pending_capture_notification();
+	else if (!strcmp(argv[1], "headphones"))
+		check_output_controls(1);
+	else if (!strcmp(argv[1], "speaker"))
+		check_output_controls(2);
+	else if (!strcmp(argv[1], "both"))
+		check_output_controls(3);
+	else if (!strcmp(argv[1], "headfree"))
+		check_headfree_switch_sequence();
+	else if (!strcmp(argv[1], "headphone-fed-both"))
+		check_headphone_fed_output_mask(3);
+	else if (!strcmp(argv[1], "headphone-fed-speaker"))
+		check_headphone_fed_output_mask(2);
+	else if (!strcmp(argv[1], "headphone-fed-headphones"))
+		check_headphone_fed_output_mask(1);
+	else if (!strcmp(argv[1], "missing"))
+		check_invalid_output_property(0, true);
+	else if (!strcmp(argv[1], "zero"))
+		check_invalid_output_property(0, false);
+	else if (!strcmp(argv[1], "unknown"))
+		check_invalid_output_property(4, false);
 	else
 		abort();
 	if (failures)

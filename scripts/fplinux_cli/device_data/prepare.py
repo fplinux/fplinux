@@ -24,13 +24,11 @@ from fplinux_cli.device_data.inputs import capture_phone_data
 from fplinux_cli.device_data.nand_backup import (
     read_backup_bytes,
     read_backup_record,
-    save_backup_bytes,
-    save_backup_without_receipt,
 )
+from fplinux_cli.device_data.nand_format import require_spi_dump_geometry
 from fplinux_cli.device_data.nand_geometry import (
     nand_interface,
     require_declared_geometry,
-    require_spi_dump_geometry,
 )
 from fplinux_cli.device_data.original_files import read_original_files
 
@@ -40,7 +38,9 @@ if TYPE_CHECKING:
 
     from fplinux_cli.device_data.formats import AudioProfileContext
     from fplinux_cli.device_data.inputs import FirmwareInput
+    from fplinux_cli.device_data.nand_backup import BackupSnapshot
     from fplinux_cli.device_data.nand_geometry import NandGeometry
+    from fplinux_cli.device_data.original_files import OriginalFilesSource
 
 NAND_ECC_MODULE = "host/nand_ecc.py"
 
@@ -76,7 +76,6 @@ class DeviceDataTools:
     host_tools: Path | None = None
     nand_ecc: Path | None = None
     protect_private: Callable[[Path], object] | None = None
-    python_modules: Path | None = None
 
 
 def _require_directory(path: Path, name: str) -> Path:
@@ -104,16 +103,8 @@ def dump_page_bytes(
 ) -> int:
     """Take physical page size from the backup receipt or the target's declared chip."""
     interface = nand_interface(nand)
-    declared_raw_page_bytes = None if nand is None else nand.get("raw_page_bytes")
     if receipt is None:
-        if interface == "parallel":
-            fail(f"target {target} requires a NAND backup geometry receipt beside the image")
-        if declared_raw_page_bytes is None:
-            fail(
-                f"target {target} declares no NAND chip and the backup has no geometry "
-                "receipt; save it with ./fplinux nand backup, which writes PATH.json beside it"
-            )
-        return int(declared_raw_page_bytes)
+        fail(f"target {target} requires a NAND backup geometry receipt beside the image")
     if interface == "spi":
         try:
             require_spi_dump_geometry(receipt)
@@ -181,17 +172,23 @@ def _nand_main_decoder(
     return decode, correction_bits
 
 
-def read_physical_nand(spec: DeviceDataSpec, backup: Path, tools: DeviceDataTools) -> PhysicalNand:
+def read_physical_nand(
+    spec: DeviceDataSpec,
+    backup: Path,
+    tools: DeviceDataTools,
+    *,
+    snapshot: BackupSnapshot | None = None,
+) -> PhysicalNand:
     """Admit a complete backup and its geometry before any parser can consume it."""
-    raw = read_backup_bytes(backup)
-    record = read_backup_record(backup, raw)
-    if (
-        record is not None
-        and nand_interface(spec.nand) == "parallel"
-        and record.target != spec.target
-    ):
+    raw = snapshot.raw if snapshot is not None else read_backup_bytes(backup)
+    record = snapshot.record if snapshot is not None else read_backup_record(backup, raw)
+    if record is None:
+        fail(f"target {spec.target} requires a NAND backup geometry receipt beside the image")
+    if record.target != spec.target:
         fail("The NAND backup receipt belongs to another phone target")
-    geometry = None if record is None else record.geometry
+    if record.interface != nand_interface(spec.nand):
+        fail("The NAND backup receipt belongs to another reader interface")
+    geometry = record.geometry
     page_bytes = dump_page_bytes(spec.target, spec.nand, geometry)
     main_decoder = None
     correction_bits = 0
@@ -209,54 +206,6 @@ def read_physical_nand(spec: DeviceDataSpec, backup: Path, tools: DeviceDataTool
         )
     except ValueError as error:
         fail(f"device-data extraction failed: {error}")
-
-
-def import_phone_backup(
-    spec: DeviceDataSpec,
-    tools: DeviceDataTools,
-    source: Path,
-    destination: Path,
-    *,
-    acquisition_recipe: str | None,
-) -> Path:
-    """Retain an explicitly admitted raw source without inventing its acquisition identity."""
-    from fplinux_cli.device_data.nand_geometry import (  # noqa: PLC0415 -- physical import only.
-        PAGE_MAIN_BYTES,
-        PAGES_PER_BLOCK,
-        PHYSICAL_PAGE_COUNT,
-        NandGeometry,
-    )
-
-    physical = read_physical_nand(spec, source, tools)
-    record = read_backup_record(source, physical.raw)
-    if record is not None:
-        if record.target != spec.target:
-            fail("The imported backup belongs to another phone target")
-        geometry = record.geometry
-        selected_recipe = acquisition_recipe or record.acquisition_recipe
-    elif acquisition_recipe is None:
-        return save_backup_without_receipt(destination, physical.raw)
-    else:
-        declared_id = None if spec.nand is None else spec.nand.get("id")
-        if declared_id is None:
-            fail("Importing this phone's backup requires its NAND geometry receipt")
-        geometry = NandGeometry(
-            id_bytes=int(declared_id).to_bytes(2, "little").hex(),
-            chip="target-declared",
-            page_main_bytes=PAGE_MAIN_BYTES,
-            oob_bytes=physical.page_bytes - PAGE_MAIN_BYTES,
-            pages_per_block=PAGES_PER_BLOCK,
-            block_count=PHYSICAL_PAGE_COUNT // PAGES_PER_BLOCK,
-            raw_bytes=len(physical.raw),
-        )
-        selected_recipe = acquisition_recipe
-    return save_backup_bytes(
-        destination,
-        physical.raw,
-        geometry,
-        target=spec.target,
-        acquisition_recipe=selected_recipe,
-    )
 
 
 def _canonical_files(
@@ -333,7 +282,7 @@ def _normalize_groups(
 
 def _extract_original_groups(
     spec: DeviceDataSpec, originals: dict[str, bytes]
-) -> dict[str, PreparedGroup]:
+) -> DeviceDataPreparation:
     """Prepare named originals and preserve every admitted input byte in the result."""
     if spec.originals_parser is None:
         fail(f"target {spec.target} does not declare a named-original parser")
@@ -344,7 +293,13 @@ def _extract_original_groups(
         fail(f"device-data preparation failed: {error}")
     if not isinstance(result, DeviceDataPreparation):
         fail("device-data originals parser returned an invalid preparation")
-    if not result.groups or not set(result.groups).issubset(spec.groups):
+    names = set(result.groups) | set(result.unavailable)
+    if (
+        not names
+        or not names.issubset(spec.groups)
+        or set(result.groups) & set(result.unavailable)
+        or any(not isinstance(reason, str) or not reason for reason in result.unavailable.values())
+    ):
         fail("device-data originals parser returned undeclared or empty groups")
     normalized = _normalize_groups(
         result.groups, {name: spec.groups[name] for name in result.groups}
@@ -355,12 +310,12 @@ def _extract_original_groups(
             if name not in originals or contents != originals[name]:
                 fail("device-data originals parser did not preserve the admitted originals")
             retained[name] = contents
-    if retained != originals:
+    if not result.unavailable and retained != originals:
         fail("device-data originals parser did not preserve the complete admitted original set")
-    return normalized
+    return DeviceDataPreparation(normalized, result.unavailable)
 
 
-def _extract_groups(spec: DeviceDataSpec, nand: PhysicalNand) -> dict[str, PreparedGroup]:
+def _extract_groups(spec: DeviceDataSpec, nand: PhysicalNand) -> DeviceDataPreparation:
     """Run only the target's declared runtime-data parser."""
     if spec.fitted_prefix is not None and spec.parser is not None:
         fitted = _load_source_module(spec.parser, "fplinux_selected_fitted", "fitted parser")
@@ -377,7 +332,16 @@ def _extract_groups(spec: DeviceDataSpec, nand: PhysicalNand) -> dict[str, Prepa
         fail(f"device-data extraction failed: {error}")
     if not isinstance(result, DeviceDataPreparation):
         fail("device-data parser returned an invalid preparation")
-    return _normalize_groups(result.groups, spec.groups)
+    if (
+        set(result.groups) & set(result.unavailable)
+        or set(result.groups) | set(result.unavailable) != set(spec.groups)
+        or any(not isinstance(reason, str) or not reason for reason in result.unavailable.values())
+    ):
+        fail("device-data parser returned an invalid group outcome set")
+    return DeviceDataPreparation(
+        _normalize_groups(result.groups, {name: spec.groups[name] for name in result.groups}),
+        result.unavailable,
+    )
 
 
 def _publish_files(directory: Path, files: Mapping[str, bytes], name: str) -> None:
@@ -408,15 +372,18 @@ def materialize_device_data(
     return capture_phone_data(declarations, staging)
 
 
-def _write_receipt(  # noqa: PLR0913 -- source, geometry and prepared records have separate identities.
+def _write_receipt(  # noqa: PLR0913 -- source, geometry and outputs have separate identities.
     staging: Path,
     *,
     source_kind: str,
     raw: bytes,
+    source_sha256: str | None,
     groups: Mapping[str, PreparedGroup],
     admitted: Mapping[str, tuple[FirmwareInput, ...]],
     preparation_recipe: str,
     geometry: dict[str, Any] | None,
+    unavailable: Mapping[str, str],
+    other_sources: list[dict[str, Any]],
 ) -> None:
     """Record source and output identities without copying private source contents."""
     group_records: list[dict[str, Any]] = []
@@ -424,6 +391,7 @@ def _write_receipt(  # noqa: PLR0913 -- source, geometry and prepared records ha
         group = groups[group_name]
         group_record: dict[str, Any] = {
             "name": group_name,
+            "status": "prepared",
             "originals": [
                 {"source": name, "size": len(contents), "sha256": sha256_bytes(contents)}
                 for name, contents in group.originals.items()
@@ -436,11 +404,20 @@ def _write_receipt(  # noqa: PLR0913 -- source, geometry and prepared records ha
                 for name, contents in group.reports.items()
             ]
         group_records.append(group_record)
+    for group_name, reason in sorted(unavailable.items()):
+        group_records.append({"name": group_name, "status": "unavailable", "reason": reason})
+    group_records.sort(key=lambda group: group["name"])
     record = {
-        "source": {"kind": source_kind, "size": len(raw), "sha256": sha256_bytes(raw)},
+        "format_version": 1,
+        "source": {
+            "kind": source_kind,
+            "size": len(raw),
+            "sha256": source_sha256 if source_sha256 is not None else sha256_bytes(raw),
+        },
         "groups": group_records,
         "preparation_recipe": preparation_recipe,
         "geometry": geometry,
+        "other_sources": other_sources,
     }
     replace_file_atomically(staging / "receipt.json", canonical_json_bytes(record), 0o600)
 
@@ -490,6 +467,8 @@ def _materialize_and_publish(  # noqa: PLR0913 -- admitted source, output and ho
     source_kind: str,
     replace: bool,
     geometry: dict[str, Any] | None = None,
+    unavailable: Mapping[str, str] | None = None,
+    source_sha256: str | None = None,
 ) -> Path:
     """Keep incomplete outputs private and expose them only after complete admission."""
     if os.name == "nt" and tools.protect_private is None:
@@ -499,35 +478,35 @@ def _materialize_and_publish(  # noqa: PLR0913 -- admitted source, output and ho
         if tools.protect_private is not None:
             tools.protect_private(staging)
         selected = {name: spec.groups[name] for name in groups}
-        if destination.is_dir():
-            preserved = capture_phone_data(
-                {
-                    name: declarations
-                    for name, declarations in spec.groups.items()
-                    if name not in groups
-                },
-                destination,
-                require_all=False,
+        from .cache import (  # noqa: PLC0415 -- receipt publication boundary.
+            preparation_identity,
+            preserved_original_sources,
+        )
+
+        other_sources, preserved = preserved_original_sources(
+            spec, tools, destination, replacing=set(groups) | set(unavailable or {})
+        )
+        if preserved:
+            _require_directory(staging / "groups", "device-data group directory")
+        for name, files in preserved.items():
+            _publish_files(
+                staging / "groups" / name,
+                {firmware.source: firmware.contents for firmware in files},
+                f"preserved device-data group {name}",
             )
-            if preserved:
-                _require_directory(staging / "groups", "device-data group directory")
-            for name, files in preserved.items():
-                _publish_files(
-                    staging / "groups" / name,
-                    {firmware.source: firmware.contents for firmware in files},
-                    f"preserved device-data group {name}",
-                )
         admitted = materialize_device_data(staging, groups, selected)
-        from .cache import preparation_identity  # noqa: PLC0415 -- receipt publication boundary.
 
         _write_receipt(
             staging,
             source_kind=source_kind,
             raw=raw,
+            source_sha256=source_sha256,
             groups=groups,
             admitted=admitted,
             preparation_recipe=preparation_identity(spec, tools, source_kind=source_kind),
             geometry=geometry,
+            unavailable={} if unavailable is None else unavailable,
+            other_sources=other_sources,
         )
         return publish_phone_data(staging, destination, replace=replace)
     finally:
@@ -535,53 +514,65 @@ def _materialize_and_publish(  # noqa: PLR0913 -- admitted source, output and ho
             shutil.rmtree(staging)
 
 
-def prepare_from_nand(
+def prepare_from_nand(  # noqa: PLR0913 -- source snapshot and replacement policy are distinct.
     spec: DeviceDataSpec,
     backup: Path,
     destination: Path,
     tools: DeviceDataTools,
     *,
     replace: bool = False,
+    snapshot: BackupSnapshot | None = None,
 ) -> Path:
     """Prepare one flat phone store while leaving the sole NAND backup unchanged."""
     _require_destination(destination, replace=replace)
     if not spec.groups:
         fail(f"device-data preparation is not supported for target {spec.target}")
-    nand = read_physical_nand(spec, backup, tools)
-    record = read_backup_record(backup, nand.raw)
-    groups = _extract_groups(spec, nand)
+    nand = read_physical_nand(spec, backup, tools, snapshot=snapshot)
+    record = snapshot.record if snapshot is not None else read_backup_record(backup, nand.raw)
+    if record is None:
+        fail("The NAND backup acquisition receipt is missing")
+    result = _extract_groups(spec, nand)
     return _materialize_and_publish(
         spec,
         destination,
         tools,
-        groups,
+        result.groups,
         raw=nand.raw,
         source_kind="physical-nand",
         replace=replace,
-        geometry=None if record is None else asdict(record.geometry),
+        geometry=asdict(record.geometry),
+        unavailable=result.unavailable,
+        source_sha256=record.sha256,
     )
 
 
-def prepare_from_originals(
+def prepare_from_originals(  # noqa: PLR0913 -- source snapshot and replacement policy are distinct.
     spec: DeviceDataSpec,
     manifest: Path,
     destination: Path,
     tools: DeviceDataTools,
     *,
     replace: bool = False,
+    source: OriginalFilesSource | None = None,
 ) -> Path:
     """Use the same admission and publication for the explicit named-original import."""
     _require_destination(destination, replace=replace)
     if not spec.groups:
         fail(f"device-data preparation is not supported for target {spec.target}")
-    source = read_original_files(spec.target, manifest)
-    groups = _extract_original_groups(spec, source.files)
+    if source is None:
+        source = read_original_files(spec.target, manifest)
+    result = _extract_original_groups(spec, source.files)
+    if source.acquisition_recipe is not None and (
+        set(result.groups) | set(result.unavailable) != set(spec.required_declarations)
+    ):
+        fail("device-data originals parser returned an invalid required group outcome set")
     return _materialize_and_publish(
         spec,
         destination,
         tools,
-        groups,
+        result.groups,
         raw=source.manifest,
         source_kind="original-files",
         replace=replace,
+        unavailable=result.unavailable,
     )

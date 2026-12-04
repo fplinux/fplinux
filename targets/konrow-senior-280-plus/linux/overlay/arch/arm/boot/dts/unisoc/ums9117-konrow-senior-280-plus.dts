@@ -9,6 +9,7 @@
 #include "ums9117-sc2720.dtsi"
 #include "fplinux-konrow-senior-280-plus-identity.dtsi"
 #include "fplinux-konrow-senior-280-plus-nand.dtsi"
+#include "fplinux-konrow-senior-280-plus-audio-policy.dtsi"
 
 / {
 	memory@80200000 {
@@ -16,7 +17,6 @@
 		reg = <0x80200000 0x02c00000>;
 	};
 
-	soc {
 	reserved-memory {
 		framebuffer@82f00000 {
 			reg = <0x82f00000 0x00100000>;
@@ -24,6 +24,7 @@
 		};
 	};
 
+	soc {
 		display@20800000 {
 			reg = <0x20800000 0x00001000>,
 			      <0x20a00000 0x00001000>,
@@ -158,7 +159,6 @@
 	pinctrl-0 = <&audio_mux_pins &audio_pad_pins>;
 	pinctrl-names = "audio";
 	fplinux,card-longname = "Konrow Senior 280 Plus headphone output";
-	fplinux,headphones-only;
 
 	status = "okay";
 };

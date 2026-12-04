@@ -94,6 +94,7 @@ def test_fresh_boot_reports_clock_result_and_reconnect_preserves_clock(  # noqa:
         "target": "phone",
         "profile": None,
         "build_type": "release",
+        "release_id": "123456789abc",
         "transport": "usb-ncm",
     }
     admitted = ValidatedBundle(tmp_path, runtime, "a" * 64, "b" * 64, None)
@@ -117,13 +118,13 @@ def test_fresh_boot_reports_clock_result_and_reconnect_preserves_clock(  # noqa:
 
     assert workflow.run_phone(RunRequest(), tmp_path, data, logs) == 0
     fresh_output = capfd.readouterr()
-    assert fresh_output.out.count(expected) == 1
-    assert fresh_output.err == ""
+    assert fresh_output.err.count(expected) == 1
+    assert fresh_output.out == ""
     assert workflow.run_phone(RunRequest(), tmp_path, data, logs) == 0
 
     output = capfd.readouterr()
-    assert "Connecting to the running phone..." in output.out
-    assert expected not in output.out
+    assert "Connecting to the running phone..." in output.err
+    assert expected not in output.err
     assert commands.read_text().splitlines() == ["fplinux-clock 1788739200"]
     runtime_logs = sorted(logs.glob("*/runtime.log"))
     assert len(runtime_logs) == 2

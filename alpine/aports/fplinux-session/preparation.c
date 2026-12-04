@@ -134,7 +134,7 @@ static int display_status(const char *path, int changes, int stop_fd,
 			{ .fd = stop_fd, .events = POLLIN },
 		};
 		bool animated = display->active &&
-				fplinux_preparation_is_busy(status.stage);
+				fplinux_preparation_is_busy(&status);
 		uint64_t now = monotonic_ms();
 		int timeout = -1;
 
@@ -269,7 +269,9 @@ int main(int argc, char **argv)
 	struct fplinux_cli_option options[] = {
 		{ "stage", "STAGE",
 		  "Write waiting, reading, extracting, ready, error, cancelled, "
-		  "card-sending, card-writing, card-verifying or card-ready",
+		  "identifying, card-consent, card-sending, card-writing, "
+		  "card-verifying, card-selecting, card-syncing, card-pending "
+		  "or card-ready",
 		  0, NULL, 0 },
 		{ "completed", "BYTES", "Bytes read, written or verified", 0,
 		  NULL, 0 },
@@ -295,7 +297,9 @@ int main(int argc, char **argv)
 	if (options[0].value &&
 	    !fplinux_preparation_parse_stage(options[0].value, &status.stage))
 		return fplinux_cli_error(&cli, "unknown preparation stage");
-	if (fplinux_preparation_has_counts(status.stage)) {
+	if (status.stage == FPLINUX_PREPARATION_READING ||
+	    (fplinux_preparation_has_counts(status.stage) &&
+	     (options[1].value || options[2].value))) {
 		if (!options[1].value || !options[2].value ||
 		    !parse_count(options[1].value, &status.completed) ||
 		    !parse_count(options[2].value, &status.total) ||
@@ -306,7 +310,7 @@ int main(int argc, char **argv)
 	} else if (options[1].value || options[2].value) {
 		return fplinux_cli_error(
 			&cli,
-			"byte counts require --stage reading, card-writing or card-verifying");
+			"byte counts require --stage reading, card-sending, card-writing or card-verifying");
 	}
 	if (!fplinux_preparation_write(options[3].value, &status)) {
 		fprintf(stderr, "preparation: cannot write status: %s\n",

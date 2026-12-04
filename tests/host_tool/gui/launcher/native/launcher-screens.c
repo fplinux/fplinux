@@ -66,6 +66,7 @@ struct capture {
 	bool wifi_timeout_once;
 	bool wifi_power_timed_out;
 	bool brightness_unavailable;
+	bool volume_unavailable;
 	bool hold_volume_save;
 	struct fplinux_ui_session_message held_volume_save;
 	bool hold_volume_preview;
@@ -140,6 +141,12 @@ static void send_system_levels(struct capture *capture)
 		capture->volume_preview_active ?
 			(unsigned int)capture->volume_draft :
 			capture->volume;
+	if (capture->volume_unavailable) {
+		message.system_levels.level[FPLINUX_SYSTEM_LEVEL_MEDIA]
+			.availability = FPLINUX_SYSTEM_LEVEL_UNAVAILABLE;
+		message.system_levels.level[FPLINUX_SYSTEM_LEVEL_MEDIA].value =
+			0;
+	}
 	brightness->availability = capture->brightness_unavailable ?
 					   FPLINUX_SYSTEM_LEVEL_UNAVAILABLE :
 					   FPLINUX_SYSTEM_LEVEL_READY;
@@ -872,6 +879,8 @@ static void start(struct capture *capture, char **arguments)
 		.screen_width = number(arguments[1]),
 		.screen_height = number(arguments[2]),
 		.standby = !strcmp(capture->scenario, "quick-standby"),
+		.audio_available = strcmp(capture->scenario, "quick-limited") !=
+				   0,
 	};
 	struct fplinux_ui_session_message active = {
 		.type = FPLINUX_UI_SESSION_ACTIVE,
@@ -899,7 +908,9 @@ static void start(struct capture *capture, char **arguments)
 	strcpy(active.input_locale, capture->locale);
 	if (!strcmp(capture->scenario, "home") ||
 	    !strcmp(capture->scenario, "notice-home") ||
-	    !strcmp(capture->scenario, "quick-settings") || config.standby)
+	    !strcmp(capture->scenario, "quick-settings") ||
+	    !strcmp(capture->scenario, "quick-transient-edit") ||
+	    !config.audio_available || config.standby)
 		active.launcher_view = FPLINUX_UI_LAUNCHER_VIEW_HOME;
 	else if (!strcmp(capture->scenario, "grid") ||
 		 !strcmp(capture->scenario, "notice-grid") ||
@@ -2102,6 +2113,45 @@ static void quick_settings(struct capture *capture)
 	puts("launcher-quick-settings: inline levels and radio power follow Session");
 }
 
+static void quick_limited(struct capture *capture)
+{
+	wait_label(capture, "07:00");
+	press(capture, KEY_PICKUP_PHONE);
+	wait_quick_settings(capture, true);
+	wait_label(capture, "Quick settings");
+	wait_label(capture, "Brightness");
+	settle(capture, 100);
+	assert(!find_label(capture, "Volume"));
+	puts("launcher-quick-limited: brightness remains without Volume");
+}
+
+static void quick_transient_edit(struct capture *capture)
+{
+	wait_label(capture, "07:00");
+	press(capture, KEY_PICKUP_PHONE);
+	wait_quick_settings(capture, true);
+	wait_label(capture, "← 7 →");
+	press_frame(capture, KEY_DOWN);
+	wait_label(capture, "← 1 →");
+	press(capture, KEY_RIGHT);
+	wait_level_request(capture, FPLINUX_UI_SETTING_VOLUME_STEP,
+			   FPLINUX_UI_SETTING_STEP, 1);
+	wait_legends(capture, "Save", "", "Cancel");
+	capture->volume_unavailable = true;
+	send_system_levels(capture);
+	wait_label(capture, "Unavailable");
+	wait_label(capture, "Volume");
+	capture->volume_unavailable = false;
+	send_system_levels(capture);
+	wait_label(capture, "← 2 →");
+	wait_legends(capture, "Save", "", "Cancel");
+	press(capture, KEY_F13);
+	wait_level_request(capture, FPLINUX_UI_SETTING_VOLUME_COMMIT,
+			   FPLINUX_UI_SETTING_COMMIT, 0);
+	assert(capture->brightness == 7);
+	puts("launcher-quick-transient: Save remains a volume action");
+}
+
 static void open_sleep(struct capture *capture)
 {
 	press(capture, KEY_PICKUP_PHONE);
@@ -2285,8 +2335,14 @@ static void application_bars(struct capture *capture, int count, char **legends)
 		/* The launcher draws these legends; they are not its own. */
 		if (active.left[0])
 			wait_label(capture, active.left);
-		if (active.centre[0])
-			wait_label(capture, active.centre);
+		if (active.centre[0]) {
+			const char *rendered = active.centre;
+
+			if (capture->peer.width == 128 &&
+			    !strcmp(active.centre, "Turn off"))
+				rendered = "Turn...";
+			wait_label(capture, rendered);
+		}
 		if (active.right[0])
 			wait_label(capture, active.right);
 		snprintf(name, sizeof(name), "application-%d", i + 1);
@@ -2302,7 +2358,8 @@ int main(int argc, char **argv)
 	assert(argc == 11 || argc >= 13);
 	capture.scenario = argc >= 13 ? argv[11] : "navigation";
 	capture.locale = argc >= 13 ? argv[12] : "en";
-	if (!strcmp(capture.scenario, "quick-settings"))
+	if (!strcmp(capture.scenario, "quick-settings") ||
+	    !strcmp(capture.scenario, "quick-transient-edit"))
 		capture.volume = 1;
 	if (!strcmp(capture.scenario, "battery")) {
 		assert(snprintf(capture.wall_clock, sizeof(capture.wall_clock),
@@ -2313,6 +2370,10 @@ int main(int argc, char **argv)
 	start(&capture, argv);
 	if (!strcmp(capture.scenario, "quick-settings")) {
 		quick_settings(&capture);
+	} else if (!strcmp(capture.scenario, "quick-limited")) {
+		quick_limited(&capture);
+	} else if (!strcmp(capture.scenario, "quick-transient-edit")) {
+		quick_transient_edit(&capture);
 	} else if (!strcmp(capture.scenario, "quick-standby")) {
 		quick_standby(&capture);
 	} else if (!strcmp(capture.scenario, "application")) {

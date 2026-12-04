@@ -903,7 +903,7 @@ static void manage_clock_signal(struct fplinux_session *session, uint64_t time,
 	}
 	if (!session->clock_signal_pid && !session->destroying &&
 	    clock_due(session) && event != session->clock_signal_event &&
-	    path) {
+	    path && (session->has_audio || session->has_vibrator)) {
 		pid_t manager = getpid();
 		pid_t pid;
 
@@ -920,7 +920,10 @@ static void manage_clock_signal(struct fplinux_session *session, uint64_t time,
 			if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 ||
 			    getppid() != manager)
 				_exit(126);
-			execl(path, path, (char *)NULL);
+			if (session->has_audio)
+				execl(path, path, (char *)NULL);
+			else
+				execl(path, path, "--no-audio", (char *)NULL);
 			_exit(127);
 		}
 		if (pid < 0) {
@@ -930,7 +933,8 @@ static void manage_clock_signal(struct fplinux_session *session, uint64_t time,
 			return;
 		}
 		session->clock_signal_pid = pid;
-		if (fplinux_session_audio_clock(&session->audio, pid, geteuid(),
+		if (session->has_audio &&
+		    fplinux_session_audio_clock(&session->audio, pid, geteuid(),
 						time))
 			fplinux_session_audio_eligible(&session->audio, pid,
 						       true, time);
@@ -1188,6 +1192,7 @@ static void send_config(struct fplinux_session *session,
 		.standby = session->standby_available &&
 			   process == &session->launcher,
 		.light_effects = configured_light_effects(session, process),
+		.audio_available = session->audio_available,
 	};
 
 	fplinux_session_copy_value(message.app_id, sizeof(message.app_id),
@@ -6055,6 +6060,36 @@ static void load_settings(struct fplinux_session *session)
 	session->user_level = session->settings.brightness;
 }
 
+enum session_feature {
+	SESSION_FEATURE_AUDIO = 1U << 0,
+	SESSION_FEATURE_BLUETOOTH = 1U << 1,
+	SESSION_FEATURE_FM = 1U << 2,
+	SESSION_FEATURE_WIFI = 1U << 3,
+	SESSION_FEATURE_ALL = SESSION_FEATURE_AUDIO |
+		SESSION_FEATURE_BLUETOOTH | SESSION_FEATURE_FM |
+		SESSION_FEATURE_WIFI,
+};
+
+static bool read_handoff_u32(const char *path, uint32_t *result)
+{
+	unsigned char value[5];
+	FILE *file;
+	size_t length;
+
+	if (!path)
+		return false;
+	file = fopen(path, "rb");
+	if (!file)
+		return false;
+	length = fread(value, 1, sizeof(value), file);
+	fclose(file);
+	if (length != 4)
+		return false;
+	*result = (uint32_t)value[0] << 24 | (uint32_t)value[1] << 16 |
+		  (uint32_t)value[2] << 8 | value[3];
+	return true;
+}
+
 struct fplinux_session *
 fplinux_session_create(const struct fplinux_session_options *options)
 {
@@ -6064,6 +6099,7 @@ fplinux_session_create(const struct fplinux_session_options *options)
 	const struct fplinux_ui_profile_spec *profile;
 	struct fplinux_session *session;
 	unsigned int i, sleep_modes;
+	uint32_t features = 0, purpose = 0;
 	int error;
 
 	if (!options || options->width <= 0 || options->height <= 0 ||
@@ -6089,6 +6125,11 @@ fplinux_session_create(const struct fplinux_session_options *options)
 	if (!session)
 		return NULL;
 	session->options = *options;
+	if (!read_handoff_u32(options->features_path, &features) ||
+	    !read_handoff_u32(options->boot_purpose_path, &purpose) ||
+	    purpose != 0 || (features & ~SESSION_FEATURE_ALL))
+		features = 0;
+	session->audio_available = (features & SESSION_FEATURE_AUDIO) != 0;
 	session->output_width = options->width;
 	session->output_height = options->height;
 	session->profile = profile;
@@ -6163,7 +6204,8 @@ fplinux_session_create(const struct fplinux_session_options *options)
 	    !add_fd(session, session->alarm_fd))
 		goto fail;
 	open_keypad_light(session);
-	session->has_audio = options->audio_socket && options->audio_service &&
+	session->has_audio = session->audio_available &&
+			     options->audio_socket && options->audio_service &&
 			     options->audio_device &&
 			     access(options->audio_service, X_OK) == 0 &&
 			     access(options->audio_device, F_OK) == 0;
@@ -6178,17 +6220,21 @@ fplinux_session_create(const struct fplinux_session_options *options)
 	fplinux_session_audio_set_output(&session->audio, route,
 					 fplinux_session_now_ms(session));
 	session->bluealsa_installed = session->has_audio &&
+				      (features & SESSION_FEATURE_BLUETOOTH) &&
 				      access("/usr/bin/bluealsad", X_OK) == 0;
-	session->wireless = fplinux_session_wireless_create();
+	session->wireless = fplinux_session_wireless_create(
+		(features & SESSION_FEATURE_WIFI) != 0);
 	if (session->wireless &&
 	    !add_fd(session, fplinux_session_wireless_fd(session->wireless))) {
 		fplinux_session_wireless_destroy(session->wireless);
 		session->wireless = NULL;
 	}
-	if (session->settings.wifi_enabled)
+	if ((features & SESSION_FEATURE_WIFI) && session->settings.wifi_enabled)
 		session->wifi_restore_attempts =
 			FPLINUX_SESSION_WIFI_RESTORE_ATTEMPTS;
-	session->bluetooth_power = fplinux_session_bluetooth_power_create();
+	if (features & SESSION_FEATURE_BLUETOOTH)
+		session->bluetooth_power =
+			fplinux_session_bluetooth_power_create();
 	if (session->bluetooth_power &&
 	    !add_fd(session, fplinux_session_bluetooth_power_fd(
 				     session->bluetooth_power))) {
@@ -6202,7 +6248,8 @@ fplinux_session_create(const struct fplinux_session_options *options)
 			fplinux_session_now_ms(session));
 	session->bluetooth_power_status =
 		fplinux_session_bluetooth_power_state(session->bluetooth_power);
-	session->bluetooth = fplinux_session_bluetooth_create(options);
+	if (features & SESSION_FEATURE_BLUETOOTH)
+		session->bluetooth = fplinux_session_bluetooth_create(options);
 	if (session->bluetooth &&
 	    !add_fd(session,
 		    fplinux_session_bluetooth_fd(session->bluetooth))) {

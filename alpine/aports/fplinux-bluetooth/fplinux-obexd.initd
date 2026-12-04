@@ -14,6 +14,7 @@ depend() {
 }
 
 start_pre() {
+	/usr/libexec/fplinux/guest-feature bluetooth || return 0
 	if dbus-send --system --reply-timeout=1500 --print-reply \
 		--dest=org.freedesktop.DBus /org/freedesktop/DBus \
 		org.freedesktop.DBus.GetNameOwner string:org.bluez.obex \
@@ -22,3 +23,7 @@ start_pre() {
 		return 1
 	fi
 }
+
+guest_features=bluetooth
+# shellcheck source=/dev/null
+. /usr/libexec/fplinux/guest-service.sh

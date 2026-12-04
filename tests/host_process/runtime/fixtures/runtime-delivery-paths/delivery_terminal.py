@@ -23,12 +23,15 @@ def main() -> None:
             # Only checkout selection imports the source tree before executing its bundle.
             from fplinux_cli import common  # noqa: PLC0415
             from fplinux_cli.runtime import runner  # noqa: PLC0415
+            from fplinux_cli.runtime.operations import RunRequest  # noqa: PLC0415
 
             common.ROOT = Path(checkout_path)
             if action == "prepare":
                 runner.prepare_target("nokia-ta1618", replace=True)
             else:
-                runner.run_target("nokia-ta1618", loader_trace="--loader-trace" in options)
+                runner.run_target(
+                    RunRequest(target="nokia-ta1618", loader_trace="--loader-trace" in options)
+                )
             return
         arguments = [sys.executable, "-I", str(Path(bundle_path) / "fplinux.py"), action, *options]
         if action == "prepare":

@@ -358,6 +358,8 @@ static void start(struct capture *capture, const char *input_locale)
 		.theme = FPLINUX_UI_SESSION_THEME_DARK,
 		.screen_width = dimension(arguments[1]),
 		.screen_height = dimension(arguments[2]),
+		.audio_available = strncmp(arguments[8], "limited-", 8) != 0,
+		.vibration = !strcmp(arguments[8], "limited-motor"),
 	};
 	const struct fplinux_ui_profile_spec *profile = fplinux_ui_profile_spec(
 		fplinux_ui_profile_for_screen(config.screen_width,
@@ -1013,6 +1015,31 @@ static void frames_and_errors(struct capture *capture)
 	save_frame(capture, "apidemo-vibration-error");
 	close_and_reap(capture);
 	puts("apidemo: interrupted frames; unavailable audio; asynchronous vibration error; close cleanup");
+}
+
+static void limited_search_absent(struct capture *capture, const char *query)
+{
+	start(capture, "en");
+	press(capture, KEY_F13);
+	wait_observation(capture, APIDEMO_FORM, "Search");
+	type_uppercase(capture, query);
+	press(capture, KEY_OK);
+	wait_observation(capture, APIDEMO_LABEL, "No demo matches the search.");
+	close_and_reap(capture);
+}
+
+static void limited_examples(struct capture *capture, bool motor)
+{
+	limited_search_absent(capture, "TONE");
+	if (motor) {
+		open_search(capture, "PATTERNS", "Patterns", APIDEMO_FORM);
+		close_and_reap(capture);
+	} else {
+		limited_search_absent(capture, "PATTERNS");
+	}
+	open_search(capture, "LIST", "List actions", APIDEMO_LIST);
+	close_and_reap(capture);
+	puts("apidemo: limited search keeps independent examples");
 }
 
 static void expect_legends(struct capture *capture, const char *centre,
@@ -1740,6 +1767,11 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(argv[8], "reader-pages")) {
 		reader_pages(&capture);
+		return 0;
+	}
+	if (!strcmp(argv[8], "limited-motor") ||
+	    !strcmp(argv[8], "limited-no-motor")) {
+		limited_examples(&capture, !strcmp(argv[8], "limited-motor"));
 		return 0;
 	}
 	assert(!strcmp(argv[8], "examples"));

@@ -20,6 +20,7 @@ from fplinux_cli import __main__ as cli
 from fplinux_cli.cli import lifecycle
 from fplinux_cli.cli.dispatch import command_action
 from fplinux_cli.cli.parser import create_parser
+from fplinux_cli.runtime.operations import RunRequest
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -54,8 +55,8 @@ def cli_environment() -> Iterator[None]:
     with mock.patch.dict(os.environ):
         yield
 
-@pytest.fixture
 
+@pytest.fixture
 def dispatch_root(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """Provide a disposable source root for each dispatch test."""
     with tempfile.TemporaryDirectory() as temporary:
@@ -65,7 +66,6 @@ def dispatch_root(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         yield root
 
 
-def run_dispatch(
 @pytest.fixture
 def toolchain_selector() -> Iterator[mock.Mock]:
     """Replace host resource detection with deterministic values."""
@@ -76,12 +76,13 @@ def toolchain_selector() -> Iterator[mock.Mock]:
         yield selector
 
 
+def run_dispatch(
     dispatch_root: Path,
     arguments: list[str],
     callback_name: str,
-) -> tuple[list[object], mock.Mock]:
     *,
     toolchain_selector: mock.Mock | None = None,
+) -> tuple[list[object], mock.Mock]:
     """Run one command with a fake cache lock that records when it is held and released."""
     events: list[object] = []
 
@@ -102,7 +103,6 @@ def toolchain_selector() -> Iterator[mock.Mock]:
         events.append("unlock")
 
     callback = mock.Mock(side_effect=lambda *_args, **_kwargs: events.append("command"))
-    with (
     if toolchain_selector is not None:
 
         def select_resources(*, jobs: int | None, memory_mib: int | None) -> tuple[int, int]:
@@ -110,6 +110,7 @@ def toolchain_selector() -> Iterator[mock.Mock]:
             return jobs if jobs is not None else 4, memory_mib if memory_mib is not None else 8192
 
         toolchain_selector.side_effect = select_resources
+    with (
         mock.patch.object(sys, "argv", ["fplinux", *arguments]),
         mock.patch.object(lifecycle, "ROOT", dispatch_root),
         mock.patch(
@@ -296,9 +297,9 @@ class CliCacheLockTests:
         all_inputs: bool,
         force: bool,
         offline: bool,
-    ) -> None:
         toolchain_selector: mock.Mock,
         capsys: pytest.CaptureFixture[str],
+    ) -> None:
         """The selector and default host reach preparation without creating an export path."""
         events, callback = run_dispatch(
             dispatch_root,
@@ -309,16 +310,16 @@ class CliCacheLockTests:
 
         assert events == [
             ("lock", dispatch_root / ".data", True, "setup", target, None),
-            "command",
             *([] if site else ["select resources"]),
+            "command",
             "unlock",
         ]
-        assert callback.call_args == mock.call(
         if site:
             toolchain_selector.assert_not_called()
         else:
             toolchain_selector.assert_called_once_with(jobs=None, memory_mib=None)
             assert "LLVM toolchain limits: 4 jobs, 8192 MiB" in capsys.readouterr().err
+        assert callback.call_args == mock.call(
             target,
             host=host,
             site=site,
@@ -328,7 +329,6 @@ class CliCacheLockTests:
             **({} if site else {"toolchain_jobs": 4, "toolchain_memory_mib": 8192}),
         )
 
-    @pytest.mark.parametrize(
     @pytest.mark.parametrize(
         ("options", "jobs", "memory_mib", "expected_jobs", "expected_memory_mib"),
         [
@@ -395,6 +395,7 @@ class CliCacheLockTests:
         lock.assert_not_called()
         toolchain_selector.assert_not_called()
 
+    @pytest.mark.parametrize(
         ("arguments", "message"),
         [
             (["setup", "target", "--site"], "not allowed with argument"),
@@ -404,10 +405,22 @@ class CliCacheLockTests:
             (["setup", "--site", "--host", "windows"], "setup --host requires TARGET"),
             (["setup", "--all", "--host", "windows"], "setup --host requires TARGET"),
             (["setup", "--site", "--force"], "setup --force cannot be combined with --site"),
+            (
+                ["setup", "--site", "--toolchain-jobs", "2"],
+                "setup toolchain options cannot be combined with --site",
+            ),
+            (
+                ["setup", "--site", "--toolchain-memory-mib", "10240"],
+                "setup toolchain options cannot be combined with --site",
+            ),
         ],
     )
     def test_invalid_setup_selection_stops_before_cache_access(
-        self, arguments: list[str], message: str, capsys: pytest.CaptureFixture[str]
+        self,
+        arguments: list[str],
+        message: str,
+        capsys: pytest.CaptureFixture[str],
+        toolchain_selector: mock.Mock,
     ) -> None:
         """Incompatible preparation scopes cannot acquire the writer lock or modify the cache."""
         with (
@@ -422,6 +435,7 @@ class CliCacheLockTests:
 
         output = capsys.readouterr()
         assert message in f"{error.value.code}\n{output.err}"
+        toolchain_selector.assert_not_called()
 
     @pytest.mark.parametrize(
         "arguments",
@@ -462,7 +476,7 @@ class CliCacheLockTests:
                 "fplinux_cli.cli.nand.backup_target_nand",
             ),
             (
-                ["device-data", "prepare", "target", "--from-dump", "nand.bin"],
+                ["device-data", "prepare", "target"],
                 "fplinux_cli.cli.device_data.prepare_device_data",
             ),
         ],
@@ -475,10 +489,18 @@ class CliCacheLockTests:
         _events, selected = run_dispatch(
             dispatch_root, [*arguments, "--phone-data", "second phone"], callback_name
         )
-        assert selected.call_args.kwargs["phone_data"] == Path("second phone")
+        selected_phone = (
+            selected.call_args.args[0].phone_data
+            if arguments[0] == "run"
+            else selected.call_args.kwargs["phone_data"]
+        )
+        assert selected_phone == Path("second phone")
 
         _events, ordinary = run_dispatch(dispatch_root, arguments, callback_name)
-        assert ordinary.call_args.kwargs.get("phone_data") is None
+        if arguments[0] == "run":
+            assert ordinary.call_args.args[0].phone_data is None
+        else:
+            assert ordinary.call_args.kwargs.get("phone_data") is None
 
     @pytest.mark.parametrize(
         ("arguments", "message"),
@@ -680,8 +702,6 @@ class CliCacheLockTests:
                     "device-data",
                     "prepare",
                     "nokia-ta1618",
-                    "--from-dump",
-                    "saved-nand.bin",
                     "--jobs",
                     "2",
                 ],
@@ -706,7 +726,7 @@ class CliCacheLockTests:
             "nand-backup-nokia-ta1618-backup.bin",
             "nand-backup-nokia-ta1618-backup.bin---profile-microsd-uboot",
             "nand-identify-nokia-ta1618",
-            "device-data-prepare-nokia-ta1618---from-dump-saved-nand.bin---jobs-2",
+            "device-data-prepare-nokia-ta1618---jobs-2",
         ],
     )
     def test_dispatcher_chooses_the_required_lock_mode(  # noqa: PLR0913 -- fixture and independent dispatch expectations stay explicit.
@@ -746,9 +766,7 @@ class CliCacheLockTests:
             assert (callback.call_args) == (
                 mock.call(
                     "nokia-ta1618",
-                    from_dump=Path("saved-nand.bin"),
                     from_originals=None,
-                    events=None,
                     jobs=2,
                 )
             )
@@ -770,11 +788,9 @@ class CliCacheLockTests:
         ]
         assert callback.call_args.args == ("target",)
         assert callback.call_args.kwargs["from_originals"] == Path("originals.json")
-        assert callback.call_args.kwargs["from_dump"] is None
-        assert callback.call_args.kwargs["events"] is None
 
-    def test_conflicting_phone_data_sources_fail_before_locking(self, dispatch_root: Path) -> None:
-        """Source selection is unambiguous before any cache or phone-data mutation."""
+    def test_removed_dump_option_fails_before_locking(self, dispatch_root: Path) -> None:
+        """The removed import option cannot touch the cache or phone data."""
         with (
             mock.patch.object(
                 sys,
@@ -803,7 +819,7 @@ class CliCacheLockTests:
             cli.main()
 
         assert error.value.code == 2
-        assert "--from-originals: not allowed with argument --from-dump" in diagnostic.getvalue()
+        assert "unrecognized arguments: --from-dump nand.bin" in diagnostic.getvalue()
         lock.assert_not_called()
         assert not (dispatch_root / ".data").exists()
 
@@ -830,14 +846,15 @@ class CliCacheLockTests:
         ],
         ids=["run-target", "device-data-prepare-target"],
     )
-    def test_loader_events_path_reaches_each_live_loader_command(
+    def test_removed_loader_events_option_is_rejected(
         self, dispatch_root: Path, arguments: list[str], callback_name: str
     ) -> None:
-        """The output destination reaches the loader boundary as a filesystem path."""
-        _events, callback = run_dispatch(
-            dispatch_root, [*arguments, "--events", "loader-events.jsonl"], callback_name
-        )
-        assert (callback.call_args.kwargs["events"]) == (Path("loader-events.jsonl"))
+        """Neither live command accepts the removed progress stream."""
+        with pytest.raises(SystemExit) as stopped:
+            run_dispatch(
+                dispatch_root, [*arguments, "--events", "loader-events.jsonl"], callback_name
+            )
+        assert stopped.value.code == 2
 
     @pytest.mark.parametrize("trace_arguments", [[], ["--loader-trace"]], ids=["default", "trace"])
     def test_run_enables_loader_trace_only_when_requested(
@@ -849,7 +866,17 @@ class CliCacheLockTests:
             ["run", "target", *trace_arguments],
             "fplinux_cli.runtime.runner.run_target",
         )
-        assert callback.call_args.kwargs.get("loader_trace", False) is bool(trace_arguments)
+        assert callback.call_args.args[0].loader_trace is bool(trace_arguments)
+
+    def test_run_rejects_removed_without_phone_data_option(self, dispatch_root: Path) -> None:
+        """There is one RAM action rather than a second option for a retry."""
+        with pytest.raises(SystemExit) as stopped:
+            run_dispatch(
+                dispatch_root,
+                ["run", "target", "--without-phone-data"],
+                "fplinux_cli.runtime.runner.run_target",
+            )
+        assert stopped.value.code == 2
 
     @pytest.mark.parametrize(
         ("options", "expected"),
@@ -937,7 +964,12 @@ class CliCacheLockTests:
         ]
         _events, callback = run_dispatch(dispatch_root, explicit, callback_name)
         assert (callback.call_args.kwargs["build_type"]) == (build_type)
-        assert (callback.call_args.kwargs["profile"]) == ("microsd-uboot")
+        profile = (
+            callback.call_args.args[0].profile
+            if arguments[0] == "run"
+            else callback.call_args.kwargs["profile"]
+        )
+        assert profile == "microsd-uboot"
         _events, callback = run_dispatch(dispatch_root, arguments, callback_name)
         assert (callback.call_args.kwargs["build_type"]) == ("release")
 
@@ -1146,7 +1178,12 @@ class CliCacheLockTests:
                 "unlock",
             ]
         )
-        assert (callback.call_args.kwargs["profile"]) == ("microsd-uboot")
+        profile = (
+            callback.call_args.args[0].profile
+            if arguments[0] == "run"
+            else callback.call_args.kwargs["profile"]
+        )
+        assert profile == "microsd-uboot"
 
     @pytest.mark.parametrize(
         ("options", "host"),
@@ -1189,13 +1226,16 @@ class CliCacheLockTests:
                 ["run", "nokia-ta1618", "--profile", "microsd-uboot"],
                 "fplinux_cli.runtime.runner.run_target",
                 mock.call(
-                    "nokia-ta1618", profile="microsd-uboot", build_type="release", events=None
+                    RunRequest(target="nokia-ta1618", profile="microsd-uboot"),
+                    build_type="release",
                 ),
             ),
             (
                 ["run", "target", "--profile", "microsd-uboot"],
                 "fplinux_cli.runtime.runner.run_target",
-                mock.call("target", profile="microsd-uboot", build_type="release", events=None),
+                mock.call(
+                    RunRequest(target="target", profile="microsd-uboot"), build_type="release"
+                ),
             ),
         ],
         ids=[

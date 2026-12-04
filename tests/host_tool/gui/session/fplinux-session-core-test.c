@@ -107,6 +107,8 @@ struct fixture {
 	char home[PATH_MAX];
 	char applications[PATH_MAX];
 	char socket_path[PATH_MAX];
+	char features_path[PATH_MAX];
+	char boot_purpose_path[PATH_MAX];
 	char peer_socket[PATH_MAX];
 	char settings[PATH_MAX];
 	char clock_preferences[PATH_MAX];
@@ -179,20 +181,23 @@ struct fplinux_session_wireless {
 
 static struct fplinux_session_wireless *test_wireless;
 static bool hold_wireless_result;
+static bool wifi_feature_allowed;
 
 static void wireless_notify(struct fplinux_session_wireless *wireless)
 {
 	CHECK(write(wireless->notification[1], "x", 1) == 1);
 }
 
-struct fplinux_session_wireless *fplinux_session_wireless_create(void)
+struct fplinux_session_wireless *fplinux_session_wireless_create(bool radio)
 {
 	struct fplinux_session_wireless *wireless =
 		calloc(1, sizeof(*wireless));
 
+	wifi_feature_allowed = radio;
 	CHECK(wireless &&
 	      pipe2(wireless->notification, O_NONBLOCK | O_CLOEXEC) == 0);
-	wireless->state.supported = getenv("FPLINUX_TEST_WIFI") != NULL;
+	wireless->state.supported = radio &&
+				    getenv("FPLINUX_TEST_WIFI") != NULL;
 	wireless->state.known = wireless->state.supported;
 	test_wireless = wireless;
 	wireless_notify(wireless);
@@ -488,6 +493,16 @@ static void write_file(const char *path, const char *text)
 
 	CHECK(file);
 	CHECK(fputs(text, file) >= 0);
+	CHECK(fclose(file) == 0);
+}
+
+static void write_handoff_u32(const char *path, unsigned char value)
+{
+	const unsigned char bytes[] = { 0, 0, 0, value };
+	FILE *file = fopen(path, "wb");
+
+	CHECK(file);
+	CHECK(fwrite(bytes, 1, sizeof(bytes), file) == sizeof(bytes));
 	CHECK(fclose(file) == 0);
 }
 
@@ -901,6 +916,10 @@ static struct fixture *create_fixture(const char *root, int width, int height,
 	path_join(fixture->home, root, "home");
 	path_join(fixture->applications, root, "apps");
 	path_join(fixture->socket_path, root, "session.sock");
+	path_join(fixture->features_path, root, "features");
+	path_join(fixture->boot_purpose_path, root, "boot-purpose");
+	write_handoff_u32(fixture->features_path, 15);
+	write_handoff_u32(fixture->boot_purpose_path, 0);
 	path_join(fixture->peer_socket, root, "peer.sock");
 	path_join(fixture->settings, root, "settings");
 	path_join(fixture->languages, root, "languages");
@@ -1074,7 +1093,18 @@ static struct fixture *create_fixture(const char *root, int width, int height,
 		.audio_socket = media ? fixture->audio_socket : NULL,
 		.audio_service = media ? "/proc/self/exe" : NULL,
 		.audio_device = media ? "/dev/null" : NULL,
-		.vibrate = media ? test_vibrate : NULL,
+		.features_path = getenv("FPLINUX_TEST_MISSING_FEATURES") ?
+					 NULL :
+				 getenv("FPLINUX_TEST_MODE_PATH") ?
+					 getenv("FPLINUX_TEST_MODE_PATH") :
+					 fixture->features_path,
+		.boot_purpose_path = getenv("FPLINUX_TEST_MISSING_PURPOSE") ?
+					     NULL :
+					     fixture->boot_purpose_path,
+		.vibrate = media || (getenv("FPLINUX_TEST_CLOCK_SIGNAL_FILE") &&
+				     !getenv("FPLINUX_TEST_NO_OUTPUT")) ?
+				   test_vibrate :
+				   NULL,
 		.changed = session_changed,
 		.hold_frame = hold_frame,
 		.context = fixture,
@@ -7973,6 +8003,48 @@ static void test_clock_signal_lifetime(struct fixture *fixture)
 	CHECK(kill(final_pid, 0) == -1 && errno == ESRCH);
 }
 
+static void test_feature_permissions(struct fixture *fixture, bool audio,
+				     bool wifi)
+{
+	struct peer *launcher = start_launcher(fixture);
+	struct fplinux_ui_session_message levels = wait_message(
+		fixture, launcher, FPLINUX_UI_SESSION_SYSTEM_LEVELS, NULL);
+	struct peer *app = launch_app(fixture, launcher, TEST_CLOCK);
+	struct fplinux_ui_session_message config =
+		authenticate(fixture, app, NULL);
+
+	CHECK(config.audio == audio);
+	CHECK(config.vibration);
+	CHECK(config.audio_available == audio);
+	CHECK(wifi_feature_allowed == wifi);
+	if (!audio)
+		CHECK(levels.system_levels.level[FPLINUX_SYSTEM_LEVEL_MEDIA]
+			      .availability ==
+		      FPLINUX_SYSTEM_LEVEL_UNAVAILABLE);
+}
+
+static void test_silent_clock_ring(struct fixture *fixture)
+{
+	struct peer *launcher = start_launcher(fixture);
+	struct peer *clocks = show_app(fixture, launcher, TEST_CLOCK);
+	struct clock_ring ring;
+	struct fplinux_ui_session_message active;
+	const char *path = getenv("FPLINUX_TEST_CLOCK_SIGNAL_FILE");
+
+	clock_request(fixture, clocks, "timer-set",
+		      "{\"op\":\"timer-set\",\"seconds\":1}", 1);
+	clock_request(fixture, clocks, "timer-start",
+		      "{\"op\":\"timer-start\"}", 2);
+	fixture->now_ms += 1000;
+	pump(fixture, 20);
+	active = clock_active(fixture, launcher, CLOCK_EVENT_TIMER, &ring);
+	acknowledge(fixture, launcher, &active);
+	CHECK(access(path, F_OK) < 0 && errno == ENOENT);
+	clock_request(fixture, launcher, "dismiss",
+		      "{\"op\":\"dismiss\",\"event_id\":1}", 3);
+	CHECK(access(path, F_OK) < 0 && errno == ENOENT);
+}
+
 static void register_document_handler(struct fixture *fixture, const char *id,
 				      const char *fields)
 {
@@ -8961,12 +9033,14 @@ int main(int argc, char **argv)
 {
 	if (getenv("FPLINUX_APP_ID"))
 		return run_peer();
-	if (argc == 1 && getenv("FPLINUX_TEST_CLOCK_SIGNAL_FILE"))
+	if ((argc == 1 || (argc == 2 && !strcmp(argv[1], "--no-audio"))) &&
+	    getenv("FPLINUX_TEST_CLOCK_SIGNAL_FILE"))
 		return run_clock_signal_peer();
 	CHECK(argc == 3 || argc == 7);
 	if (!strncmp(argv[1], "storage-", 8))
 		CHECK(setenv("FPLINUX_TEST_STORAGE", "1", 1) == 0);
-	if (!strcmp(argv[1], "wifi-controls") ||
+	if (!strncmp(argv[1], "media-mode-", 11) ||
+	    !strcmp(argv[1], "wifi-controls") ||
 	    !strcmp(argv[1], "wifi-station-requests") ||
 	    !strncmp(argv[1], "wifi-restore-", 13))
 		CHECK(setenv("FPLINUX_TEST_WIFI", "1", 1) == 0);
@@ -8994,6 +9068,7 @@ int main(int argc, char **argv)
 	struct fixture *fixture;
 	char signal_path[PATH_MAX];
 	char power_state[PATH_MAX];
+	char mode_path[PATH_MAX];
 	const char *standby_states = NULL;
 	bool autosleep = !strncmp(argv[1], "automatic-standby", 17);
 	enum fplinux_ui_autosleep_mode initial_autosleep_mode =
@@ -9038,12 +9113,41 @@ int main(int argc, char **argv)
 
 	if (!strcmp(argv[1], "clock-reset-rtc"))
 		current_time = 0;
+	if (!strcmp(argv[1], "media-mode-missing-features"))
+		CHECK(setenv("FPLINUX_TEST_MISSING_FEATURES", "1", 1) == 0);
+	if (!strcmp(argv[1], "media-mode-missing-purpose"))
+		CHECK(setenv("FPLINUX_TEST_MISSING_PURPOSE", "1", 1) == 0);
+	if (!strncmp(argv[1], "media-mode-", 11) ||
+	    !strcmp(argv[1], "clock-signal-silent")) {
+		unsigned char value[4] = { 0, 0, 0, 0 };
+		int fd;
+
+		if (!strcmp(argv[1], "media-mode-normal"))
+			value[3] = 15;
+		else if (!strcmp(argv[1], "media-mode-missing-features") ||
+			 !strcmp(argv[1], "media-mode-missing-purpose"))
+			value[3] = 15;
+		else if (!strcmp(argv[1], "media-mode-limited"))
+			value[3] = 10;
+		else if (!strcmp(argv[1], "media-mode-audio-only"))
+			value[3] = 1;
+		path_join(mode_path, argv[2], "chosen-mode");
+		fd = open(mode_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+		CHECK(fd >= 0);
+		CHECK(write(fd, value, sizeof(value)) ==
+		      (ssize_t)sizeof(value));
+		CHECK(close(fd) == 0);
+		CHECK(setenv("FPLINUX_TEST_MODE_PATH", mode_path, 1) == 0);
+	}
 	if (!strcmp(argv[1], "clock-signal-lifetime") ||
+	    !strcmp(argv[1], "clock-signal-silent") ||
 	    !strcmp(argv[1], "media-clock-owner")) {
 		path_join(signal_path, argv[2], "signal-log");
 		CHECK(setenv("FPLINUX_TEST_CLOCK_SIGNAL_FILE", signal_path,
 			     1) == 0);
 		CHECK(setenv("FPLINUX_TEST_CLOCK_SIGNAL_MODE", "fail", 1) == 0);
+		if (!strcmp(argv[1], "clock-signal-silent"))
+			CHECK(setenv("FPLINUX_TEST_NO_OUTPUT", "1", 1) == 0);
 	}
 
 	if (!strcmp(argv[1], "keypad-light") ||
@@ -9068,7 +9172,16 @@ int main(int argc, char **argv)
 			 strcmp(argv[1], "volume-keys-unavailable")),
 		standby_states ? power_state : NULL);
 
-	if (!strcmp(argv[1], "light-effect-policy"))
+	if (!strcmp(argv[1], "clock-signal-silent"))
+		test_silent_clock_ring(fixture);
+	else if (!strncmp(argv[1], "media-mode-", 11))
+		test_feature_permissions(
+			fixture,
+			!strcmp(argv[1], "media-mode-normal") ||
+				!strcmp(argv[1], "media-mode-audio-only"),
+			!strcmp(argv[1], "media-mode-normal") ||
+				!strcmp(argv[1], "media-mode-limited"));
+	else if (!strcmp(argv[1], "light-effect-policy"))
 		test_light_effect_policy(fixture);
 	else if (!strcmp(argv[1], "light-effect-lifecycle"))
 		test_light_effect_lifecycle(fixture);

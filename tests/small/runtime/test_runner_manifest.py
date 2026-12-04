@@ -107,9 +107,7 @@ def test_admits_parallel_nand_runtime(
     ("changed_fields", "message"),
     [
         pytest.param({"interface": "mmc"}, "interface must be spi or parallel", id="interface"),
-        pytest.param(
-            {"interface": "spi"}, "full NAND layout requires the parallel interface", id="spi"
-        ),
+        pytest.param({"interface": "spi"}, "SPI geometry is selected by the reader", id="spi"),
         pytest.param(
             {"block_count": True}, "block_count must be an integer", id="boolean-block-count"
         ),
@@ -178,9 +176,11 @@ def test_runtime_rejects_nand_preparation_without_its_selected_corrector(
             "speaker_vibration": False,
             "speaker_from_headphones": False,
             "headfree_headphones_only": False,
+            "outputs": [],
         },
         "preparation_recipe": "b" * 64,
         "fitted": False,
+        "marlin2_features": None,
     }
     manifest["sha256"][module] = "c" * 64
     if missing != "tool":
@@ -188,6 +188,32 @@ def test_runtime_rejects_nand_preparation_without_its_selected_corrector(
         manifest["sha256"]["host/corrector"] = "d" * 64
 
     with pytest.raises(SystemExit, match="requires its declared ECC module and host tool"):
+        load_manifest(runtime_manifest_path, manifest)
+
+
+def test_runtime_rejects_ums_audio_without_outputs(
+    runtime_manifest_path: Path, parallel_nand: dict[str, Any]
+) -> None:
+    manifest = runtime_manifest()
+    manifest["nand"] = parallel_nand
+    manifest["device_data"] = {
+        "parser": None,
+        "originals_parser": None,
+        "ecc_module": None,
+        "groups": {"audio-profile": [{"source": "audio.bin", "destination": "audio.bin"}]},
+        "required_groups": ["audio-profile"],
+        "audio_policy": {
+            "speaker_vibration": False,
+            "speaker_from_headphones": False,
+            "headfree_headphones_only": False,
+            "outputs": [],
+        },
+        "preparation_recipe": "b" * 64,
+        "fitted": False,
+        "marlin2_features": None,
+    }
+
+    with pytest.raises(SystemExit, match="UMS9117 audio-profile requires declared outputs"):
         load_manifest(runtime_manifest_path, manifest)
 
 
@@ -247,27 +273,31 @@ def emmc_manifest() -> dict[str, Any]:
             "speaker_vibration": False,
             "speaker_from_headphones": False,
             "headfree_headphones_only": False,
+            "outputs": [],
         },
         "preparation_recipe": "b" * 64,
         "fitted": False,
+        "marlin2_features": None,
     }
     for relative in (
         "platforms/sc9820e/host/adapter.py",
         "targets/demo/phone_data.py",
         "scripts/fplinux_cli/fdt.py",
         "scripts/fplinux_cli/device_data/emmc.py",
-        "scripts/fplinux_cli/device_data/emmc-files/read_files.py",
         "scripts/fplinux_cli/runtime/emmc_files.py",
         "scripts/fplinux_cli/runtime/emmc-files/collect.sh",
-        "scripts/ext4/__init__.py",
-        "scripts/cachetools/__init__.py",
-        "scripts/crcmod/__init__.py",
-        "licenses/phone-data/ext4-LICENSE.txt",
-        "licenses/phone-data/cachetools-LICENSE.txt",
-        "licenses/phone-data/crcmod-LICENSE.txt",
     ):
         manifest["sha256"][relative] = "c" * 64
     return manifest
+
+
+def test_fm_policy_cannot_claim_marlin_radio_without_wcn_firmware(
+    runtime_manifest_path: Path, emmc_manifest: dict[str, Any]
+) -> None:
+    emmc_manifest["device_data"]["marlin2_features"] = 4
+    del emmc_manifest["device_data"]["groups"]["wcn-firmware"]
+    with pytest.raises(SystemExit, match="marlin2_features requires a valid radio mask"):
+        load_manifest(runtime_manifest_path, emmc_manifest)
 
 
 def test_sc9820e_runtime_requires_a_hash_for_its_fdt_parser(
@@ -314,9 +344,7 @@ def test_emmc_manifest_rejects_nonwhole_mmc_sources(
     [
         "targets/demo/phone_data.py",
         "scripts/fplinux_cli/runtime/emmc-files/collect.sh",
-        "scripts/fplinux_cli/device_data/emmc-files/read_files.py",
-        "scripts/ext4/__init__.py",
-        "licenses/phone-data/crcmod-LICENSE.txt",
+        "scripts/fplinux_cli/device_data/emmc.py",
     ],
 )
 def test_emmc_manifest_rejects_an_incomplete_preparation_closure(

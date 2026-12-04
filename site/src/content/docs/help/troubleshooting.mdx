@@ -142,7 +142,7 @@ A sleep request fails while the FM receiver is on, including during a scan, and 
 - Check that your [phone](/fplinux/phones/) supports microSD access.
 - Card detection has no fixed delay. Wait until `/dev/mmcblk0` appears.
 - If the slot is under the battery, insert the card before starting the phone. Follow the phone page's card-access rules.
-- On Nokia TA-1618, after removing an unmounted card, wait until `/dev/mmcblk0` has disappeared before you insert another one. Other phones keep the card installed from boot to shutdown.
+- Insert or remove the card only while the phone is off. Do not swap cards while it is running.
 - Data cards must use FAT32 or ext4.
 
 See [microSD card](/fplinux/use/microsd/).

@@ -28,11 +28,12 @@ class PlaybackProcessingTests:
     def _profile(records: tuple[dict[int, bytes], dict[int, bytes]]) -> bytes:
         """Prepare a profile from DownloadedNV and ProtectNV audio records."""
         downloaded, protected = records
-        result = audio_profile.prepare_headset_gain_profile(
+        result = audio_profile.prepare_fixed_playback_profile(
             downloaded,
             protected,
             prefix="phone",
             machine_compatible=b"vendor,phone",
+            outputs=("headphones", "speaker"),
         )
         return result.prepared["phone-audio-profile.bin"]
 

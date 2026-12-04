@@ -74,3 +74,48 @@ def test_capture_reset_before_pending_notification_preserves_running_stream(
         check=True,
     )
     assert result.stdout == "PCM RESET callback checks passed\n"
+
+
+@pytest.mark.parametrize("outputs", ["headphones", "speaker", "both"])
+def test_probe_registers_only_available_output_controls(pcm_reset: Path, outputs: str) -> None:
+    result = run_process(
+        [str(pcm_reset), outputs],
+        name="exercise PCM output mask and mixer controls",
+        timeout=10,
+        check=True,
+    )
+    assert result.stdout == "PCM RESET callback checks passed\n"
+
+
+@pytest.mark.parametrize("outputs", ["missing", "zero", "unknown"])
+def test_probe_rejects_invalid_output_mask(pcm_reset: Path, outputs: str) -> None:
+    result = run_process(
+        [str(pcm_reset), outputs],
+        name="reject invalid PCM output mask before profile and controls",
+        timeout=10,
+        check=True,
+    )
+    assert result.stdout == "PCM RESET callback checks passed\n"
+
+
+@pytest.mark.parametrize(
+    "outputs", ["headphone-fed-both", "headphone-fed-speaker", "headphone-fed-headphones"]
+)
+def test_headphone_fed_speaker_requires_both_outputs(pcm_reset: Path, outputs: str) -> None:
+    result = run_process(
+        [str(pcm_reset), outputs],
+        name="validate headphone-fed speaker output mask",
+        timeout=10,
+        check=True,
+    )
+    assert result.stdout == "PCM RESET callback checks passed\n"
+
+
+def test_headfree_switches_keep_headphones_and_use_combined_processing(pcm_reset: Path) -> None:
+    result = run_process(
+        [str(pcm_reset), "headfree"],
+        name="exercise Headfree output switches",
+        timeout=10,
+        check=True,
+    )
+    assert result.stdout == "PCM RESET callback checks passed\n"

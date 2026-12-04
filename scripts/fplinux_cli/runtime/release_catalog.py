@@ -23,8 +23,9 @@ from fplinux_cli.data_paths import data_root
 
 from . import live
 from .bundle import MICROSD_BOOT_PROFILE, TARGET_NAME
-from .cli import argument_parser, confirm_card_action, operation_request
+from .cli import argument_parser, confirm_card_action, confirm_feature_loss, operation_request
 from .data_paths import archive_runtime_root
+from .events import RunLog
 from .operations import (
     BundlePaths,
     CardRequest,
@@ -36,7 +37,8 @@ from .operations import (
     file_transfer_available,
     session_selection_error,
 )
-from .workflow import cancellation_signals, report_runtime_error
+from .state import private_directory
+from .workflow import announce_log, cancellation_signals, report_runtime_error
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -49,6 +51,7 @@ if TYPE_CHECKING:
 _BUILD_MANIFEST = "build-manifest.json"
 _RUNTIME_MANIFEST = "runtime-manifest.json"
 _CHECKSUMS = "SHA256SUMS"
+_SERVICE_IMAGE = "service/ramboot.bin"
 _SHARED_DIRECTORIES = {
     "assets",
     "common",
@@ -134,12 +137,19 @@ def _target_bundle(target: str, entry: object) -> TargetBundle:
     if not isinstance(name, str) or not name.strip() or not name.isprintable():
         fail(f"invalid phone model name for {target}")
     ram = _bundle_recipe(target, entry.get("files"), entry.get("executables"))
+    if _SERVICE_IMAGE not in ram.files or _SERVICE_IMAGE in ram.executables:
+        fail(f"release board has no service RAM image: {target}")
+    service_parts = ram.files[_SERVICE_IMAGE]
+    if len(service_parts) != 1 or _object_digest(service_parts[0]) is None:
+        fail(f"release service RAM image must reference one release object: {target}")
     microsd = None
     if "microsd" in entry:
         card = entry["microsd"]
         if not isinstance(card, dict) or set(card) != {"files", "executables"}:
             fail(f"invalid microSD release catalog entry for {target}")
         microsd = _bundle_recipe(f"{target} microSD", card["files"], card["executables"])
+        if any(name.startswith("service/") for name in microsd.files):
+            fail(f"installed card runtime includes a service RAM image: {target}")
         if not set(CARD_MEMBERS).issubset(ram.files):
             fail(f"release board has incomplete card installation files: {target}")
         if any(name.startswith("card/") for name in microsd.files):
@@ -386,24 +396,25 @@ def _choose_target(catalog: ReleaseCatalog) -> str | None:
 def _choose_action(
     target: str, *, microsd: bool, copy_files: bool
 ) -> RunRequest | LiveRequest | CardRequest | None:
-    choices: dict[str, tuple[str, RunRequest | LiveRequest | CardRequest | None]] = {
-        "1": ("Start in RAM", RunRequest(target=target))
-    }
+    choices: dict[str, tuple[str, RunRequest | LiveRequest | CardRequest | None]] = {}
     if microsd:
-        choices["2"] = ("Install on microSD", CardRequest(target=target))
-        choices["3"] = (
+        choices["1"] = (
             "Start from microSD",
             RunRequest(target=target, profile=MICROSD_BOOT_PROFILE),
         )
-        choices["4"] = ("Update microSD", CardRequest(target=target, action="update"))
+        choices["2"] = ("Install on microSD", CardRequest(target=target))
+        choices["3"] = ("Update microSD", CardRequest(target=target, action="update"))
+        choices["4"] = ("Start in RAM", RunRequest(target=target))
         choices["5"] = (
-            "Select a previous microSD build",
+            "Recover microSD after a failed update",
             CardRequest(target=target, action="rollback"),
         )
         choices["6"] = (
             "Shut down the running microSD system",
             LiveRequest(target=target, shutdown=True),
         )
+    else:
+        choices["1"] = ("Start in RAM", RunRequest(target=target))
     if copy_files:
         choices["7"] = ("Upload a file to the running phone", None)
         choices["8"] = ("Pull a file from the running phone", None)
@@ -529,13 +540,14 @@ def _archive_connection(
     return live.select_connection(candidates)
 
 
-def archive_operation_paths(
+def archive_operation_paths(  # noqa: PLR0913 -- selection, state roots and journal are separate inputs.
     archive_root: Path,
     catalog: ReleaseCatalog,
     request: Operation,
     *,
     data_override: Path | None = None,
     log_override: Path | None = None,
+    log: RunLog | None = None,
 ) -> BundlePaths:
     """Resolve a typed request against this release and its exact installation scope."""
     if isinstance(request, RunRequest | LiveRequest) and request.profile not in {
@@ -555,12 +567,16 @@ def archive_operation_paths(
     if target is None:
         if not isinstance(request, LiveRequest):
             fail("Select a phone target")
+        if log is not None:
+            log.event("connection-selection", invitation="")
         connection = _archive_connection(
             archive_root, managed_root, catalog, request, data_override=data
         )
         target = str(connection[1]["target"])
     scope = target_runtime_root(managed_root, archive_root, target)
     logs = log_override.resolve() if log_override is not None else scope / "logs"
+    if log is not None:
+        log.event("admission", invitation="")
     bundle = materialize_bundle(
         archive_root,
         managed_root,
@@ -569,13 +585,16 @@ def archive_operation_paths(
         microsd=_selects_microsd(request),
         include_card=not (isinstance(request, CardRequest) and request.action == "inspect"),
     )
-    return BundlePaths(bundle, data if data is not None else scope, logs, connection=connection)
+    return BundlePaths(
+        bundle, data if data is not None else scope, logs, connection=connection, log=log
+    )
 
 
 def main(*, archive_root: Path) -> None:
     """Choose a target explicitly or at the terminal, then run the shared runtime action."""
     interactive = len(sys.argv) == 1
-    may_confirm = interactive or sys.stdin.isatty()
+    may_confirm = sys.stdin.isatty()
+    log: RunLog | None = None
     try:
         with cancellation_signals():
             catalog = load_catalog(archive_root)
@@ -590,11 +609,7 @@ def main(*, archive_root: Path) -> None:
                     return
                 copy_files = file_transfer_available()
                 microsd = target in microsd_targets
-                request = (
-                    _choose_action(target, microsd=microsd, copy_files=copy_files)
-                    if copy_files or microsd
-                    else RunRequest(target=target)
-                )
+                request = _choose_action(target, microsd=microsd, copy_files=copy_files)
                 if request is None:
                     return
             else:
@@ -614,7 +629,6 @@ def main(*, archive_root: Path) -> None:
             if isinstance(request, CardRequest):
                 error = card_selection_error(
                     request.action,
-                    request.erase_card,
                     request.card_cid,
                     request.build_id,
                     may_confirm=may_confirm,
@@ -624,33 +638,60 @@ def main(*, archive_root: Path) -> None:
                     if not interactive:
                         parser.error(error)
                     fail(error)
+            managed_root = data_root(archive_root)
+            scope = (
+                target_runtime_root(managed_root, archive_root, request.target)
+                if request.target is not None
+                else archive_runtime_root(managed_root, archive_root)
+            )
+            logs = log_override.resolve() if log_override is not None else scope / "logs"
+            private_directory(logs)
+            log = RunLog(logs, protect=private_directory, visible=sys.stderr)
+            announce_log(log)
             paths = archive_operation_paths(
                 archive_root,
                 catalog,
                 request,
                 data_override=data_override,
                 log_override=log_override,
+                log=log,
             )
     except EOFError:
+        if log is not None:
+            log.close("failed")
         print("FPLinux: No model selected. Use run TARGET to start.", file=sys.stderr)
         raise SystemExit(2) from None
     except KeyboardInterrupt:
+        if log is not None:
+            log.close("interrupted")
         print("FPLinux: Cancelled.", file=sys.stderr)
         raise SystemExit(130) from None
     except subprocess.TimeoutExpired as error:
-        _, code = report_runtime_error(error, None)
+        journal_status, code = report_runtime_error(
+            error, log, private_detail=log is not None and log.stage == "admission"
+        )
+        if log is not None:
+            log.close(journal_status)
         raise SystemExit(code) from None
-    except (OSError, ValueError) as error:
-        fail(str(error))
-    apks = paths.bundle / "apks"
-    if isinstance(request, RunRequest) and apks.is_dir():
-        print(f"Optional APKs: {apks}", flush=True)
+    except (OSError, ValueError, SystemExit) as error:
+        if log is None:
+            raise
+        journal_status, code = report_runtime_error(
+            error, log, private_detail=log.stage == "admission"
+        )
+        log.close(journal_status)
+        raise SystemExit(code) from None
     consent = (
         partial(confirm_card_action, action=request.action)
         if isinstance(request, CardRequest) and may_confirm
         else None
     )
-    status = execute_operation(request, paths, confirm_card=consent)
+    status = execute_operation(
+        request,
+        paths,
+        confirm_card=consent,
+        confirm_feature_loss=confirm_feature_loss if sys.stdin.isatty() else None,
+    )
     keep_menu_open = isinstance(request, CardRequest) or (
         isinstance(request, LiveRequest) and (request.shutdown or request.transfer is not None)
     )

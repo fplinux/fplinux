@@ -82,6 +82,7 @@ def alpine_rootfs_recipe(  # noqa: PLR0913 -- each selected rootfs input is caus
     display_brightness_recipe: str | None = None,
     root_kind: str = "initramfs",
     card_profile: str | None = None,
+    service: bool = False,
 ) -> str:
     """Hash every input that can affect one selected Alpine root filesystem."""
     if root_kind not in {"initramfs", "external"}:
@@ -90,6 +91,8 @@ def alpine_rootfs_recipe(  # noqa: PLR0913 -- each selected rootfs input is caus
         fail("An external Alpine root requires the microsd-uboot profile")
     if root_kind == "initramfs" and card_profile is not None:
         fail("An Alpine initramfs cannot declare a system-card profile")
+    if service and (root_kind != "initramfs" or applications or firmware_inputs):
+        fail("A service root must be an initramfs without applications or phone firmware")
     _sha256(environment_recipe, "environment recipe")
     _sha256(signing_key_sha256, "package signing public key")
     if display_brightness_recipe is not None:
@@ -124,6 +127,7 @@ def alpine_rootfs_recipe(  # noqa: PLR0913 -- each selected rootfs input is caus
         ),
         "root_kind": root_kind,
         "card_profile": card_profile,
+        "service": service,
         "ram_bootstrap": (
             _source_file(root / "alpine/ramroot-init.sh", root)
             if root_kind == "initramfs"

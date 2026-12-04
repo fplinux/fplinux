@@ -28,6 +28,14 @@ if TYPE_CHECKING:
     from concurrent.futures import Future
 
 
+def _normal_mode_probe(
+    _session: dict[str, Any], command: str, **_options: object
+) -> subprocess.CompletedProcess[str]:
+    assert "/proc/device-tree/fplinux-session/fplinux,features" in command
+    assert "/proc/device-tree/fplinux-session/fplinux,boot-purpose" in command
+    return subprocess.CompletedProcess(command, 0, " 00 00 00 0f\n 00 00 00 00\n", "")
+
+
 @pytest.fixture
 def admitted_bundle(tmp_path: Path) -> ValidatedBundle:
     """Supply the admitted selection without reading a hardware-specific image."""
@@ -37,7 +45,9 @@ def admitted_bundle(tmp_path: Path) -> ValidatedBundle:
             "target": "phone",
             "profile": None,
             "build_type": "release",
+            "release_id": "123456789abc",
             "device_data": None,
+            "service": None,
             "identity": {
                 "target": {"display_name": "Test phone"},
                 "platform": {"name": "sc9820e"},
@@ -109,6 +119,7 @@ def test_lost_shell_reauthenticates_original_session_and_reopens_without_rebooti
     monkeypatch.setattr(ssh_transport, "usb_present", lambda _session: True)
     monkeypatch.setattr(ssh_transport, "run_shell", shell)
     monkeypatch.setattr(ssh_transport, "reacquire_bound_session", reacquire)
+    monkeypatch.setattr(ssh_transport, "run_remote", _normal_mode_probe)
 
     result = workflow.run_phone(RunRequest(), tmp_path, data, tmp_path / "logs")
 
@@ -215,6 +226,7 @@ def test_terminal_reconnect_failure_preserves_saved_keys_without_rebooting(  # n
     monkeypatch.setattr(ssh_transport, "usb_present", lambda _session: True)
     monkeypatch.setattr(ssh_transport, "reacquire_bound_session", reacquire)
     monkeypatch.setattr(ssh_transport, "run_shell", shell)
+    monkeypatch.setattr(ssh_transport, "run_remote", _normal_mode_probe)
 
     result = workflow.run_phone(RunRequest(), tmp_path, data, tmp_path / "logs")
 
@@ -255,6 +267,8 @@ def test_remote_command_failure_is_reported_once_without_reconnecting_or_replayi
     ) -> subprocess.CompletedProcess[str]:
         if text.startswith("uname -r;"):
             return subprocess.CompletedProcess(text, 0, "Linux\ntest-build\n")
+        if "/proc/device-tree/fplinux-session/fplinux,features" in text:
+            return subprocess.CompletedProcess(text, 0, " 00 00 00 0f\n 00 00 00 00\n", "")
         commands.append((session["session_id"], text))
         return subprocess.CompletedProcess(text, 255)
 
@@ -388,7 +402,7 @@ def test_normal_boot_discards_unloaded_candidate_before_reauthenticating_returni
     ram_transfers: list[str] = []
     events: list[str] = []
 
-    def prepare(
+    def prepare(  # noqa: PLR0913 -- match the session preparation boundary.
         source: Path,
         _personalization: dict[str, Any],
         target: str,
@@ -397,12 +411,16 @@ def test_normal_boot_discards_unloaded_candidate_before_reauthenticating_returni
         runtime_root: Path,
         bundle_generation: str,
         prepared_data_sha256: str | None,
+        features: int,
+        boot_purpose: int,
     ) -> dict[str, Any]:
         assert source == image
         assert target == "phone"
         assert runtime_root == session_root
         assert bundle_generation == "a" * 64
         assert prepared_data_sha256 is None
+        assert features == 15
+        assert boot_purpose == 0
         candidate = create_ready_session(
             runtime_root, status="prepared", session_id=bytes.fromhex("cd" * 32)
         )
@@ -458,6 +476,7 @@ def test_normal_boot_discards_unloaded_candidate_before_reauthenticating_returni
     monkeypatch.setattr(ssh_session, "prepare_session", prepare)
     monkeypatch.setattr(ssh_transport, "usb_present", usb_present)
     monkeypatch.setattr(ssh_transport, "reacquire_bound_session", reacquire)
+    monkeypatch.setattr(ssh_transport, "run_remote", _normal_mode_probe)
 
     try:
         transport, session = boot.run_bundle(
@@ -465,6 +484,8 @@ def test_normal_boot_discards_unloaded_candidate_before_reauthenticating_returni
             events.append,
             session_root=session_root,
             log=tmp_path / "runtime.log",
+            features=15,
+            boot_purpose=0,
         )
     finally:
         usb_returned.set()

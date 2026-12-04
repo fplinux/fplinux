@@ -159,13 +159,13 @@ class FormatCliWorkflowTests:
     def test_unsupported_source_is_rejected_before_runtime(self, tmp_path: Path) -> None:
         """A checker-only source gets a named public error without tool execution."""
         checkout = tmp_path / "source"
-        shutil.copytree(
-            ROOT,
-            checkout,
-            ignore=shutil.ignore_patterns(".git", ".data", "__pycache__"),
-        )
-        source = "targets/nokia-ta1618/release/EXTRA.txt"
-        (checkout / source).write_text("Additional archive instructions.\n", encoding="utf-8")
+        checkout.mkdir()
+        prepare_cli_checkout(checkout)
+        source = "alpine/aports/fplinux-notes/ru.po"
+        translation = checkout / source
+        translation.parent.mkdir(parents=True)
+        contents = 'msgid "hello"\nmsgstr "hello"\n'
+        translation.write_text(contents, encoding="utf-8")
         for command in (("git", "init", "-q"), ("git", "add", "--all")):
             prepared = run_process(
                 command,
@@ -177,6 +177,7 @@ class FormatCliWorkflowTests:
         result = self.run_format(source, root=checkout)
 
         assert (result.returncode) != (0)
-        assert ("no project formatter is defined") in (result.stderr)
+        assert f"no project formatter is defined for: {source}" in result.stderr
         assert ("kern") not in (result.stdout.lower())
         assert ("kern") not in (result.stderr.lower())
+        assert translation.read_text(encoding="utf-8") == contents

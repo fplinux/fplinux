@@ -125,8 +125,6 @@ def selected_build_sources(target_config: dict[str, Any]) -> tuple[str, ...]:
         *_KERNEL_IMPLEMENTATION_SOURCES,
         *_BUILD_STAGE_SOURCES,
     }
-    if target_config.get("emmc") is not None:
-        sources.add("scripts/fplinux_cli/build/host_tools/phone_data.py")
     if target_config["uboot"]["kind"] == "full":
         sources.add("scripts/fplinux_cli/build/storage/uboot.py")
     if target_config["image"]["kind"] == "ext4-root":

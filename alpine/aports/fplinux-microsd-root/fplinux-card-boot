@@ -51,8 +51,78 @@ if [ "$1" = inspect ]; then
 	exit 0
 fi
 
+release_trial_state() {
+	trial=/run/fplinux-card-trial
+	[ -d "$trial" ] || return 0
+	[ ! -f "$trial/released" ] || return 0
+	[ -f "$trial/directories" ] && [ ! -L "$trial/directories" ] ||
+		fail "The trial system has no shared directory list"
+	data_mount=$(busybox awk -v backing="$backing" -v partition="$partition" '
+		$5 == backing {
+			device = $3
+			backings++
+		}
+		$5 == backing "/data" {
+			mounts++
+			for (i = 7; i < NF && $i != "-"; i++) continue
+			if ($4 == "/data" && $(i + 1) == "ext4" && $(i + 2) == partition)
+				mount_device = $3
+		}
+		END {
+			if (backings != 1 || mounts > 1 ||
+			    (mounts == 1 && mount_device != device))
+				exit 1
+			print mounts == 1 ? "mounted" : "absent"
+		}
+	' /proc/self/mountinfo) || fail "The trial system data mount does not match the system card"
+	# The overlays retain their read-only lower references after this detach.
+	if [ "$data_mount" = mounted ]; then
+		busybox umount -l "$backing/data" ||
+			fail "Cannot release the trial system data mount"
+	fi
+	shared_ssh=$backing/data/var/lib/fplinux/root-ssh
+	[ -d "$shared_ssh" ] && [ ! -L "$shared_ssh" ] ||
+		fail "The confirmed system has no shared SSH directory"
+	while read -r path _mode; do
+		busybox mount --bind "$backing/data/$path" "/$path" ||
+			fail "Cannot enable the confirmed shared directory /$path"
+	done <"$trial/directories"
+	busybox mount --bind "$shared_ssh" /root/.ssh ||
+		fail "Cannot enable the confirmed SSH directory"
+	/usr/libexec/fplinux/accounts ||
+		fail "Cannot connect the confirmed system accounts"
+	busybox blockdev --setrw "${partition%p2}p1" ||
+		fail "Cannot enable confirmed shared files"
+	[ "$(busybox blockdev --getro "${partition%p2}p1")" = 0 ] ||
+		fail "The confirmed shared files remain read-only"
+	if busybox mountpoint -q /run/fplinux-shared-card/fat; then
+		busybox awk -v device="${partition%p2}p1" '
+			$4 == "/" && $5 == "/run/fplinux-shared-card/fat" {
+				for (i = 7; i < NF && $i != "-"; i++) continue
+				if ($(i + 1) == "vfat" && $(i + 2) == device) found++
+			}
+			END { exit found != 1 }
+		' /proc/self/mountinfo || fail "The shared files mount does not match the system card"
+		busybox mount -o remount,rw,nosuid,nodev,noexec /run/fplinux-shared-card/fat ||
+			fail "Cannot make the confirmed shared files writable"
+		if busybox mountpoint -q /mnt/card; then
+			busybox awk -v device="${partition%p2}p1" '
+				tolower($4) == "/shared" && $5 == "/mnt/card" {
+					for (i = 7; i < NF && $i != "-"; i++) continue
+					if ($(i + 1) == "vfat" && $(i + 2) == device) found++
+				}
+				END { exit found != 1 }
+			' /proc/self/mountinfo || fail "The shared directory mount does not match the system card"
+			busybox mount -o remount,bind,rw,nosuid,nodev,noexec /mnt/card ||
+				fail "Cannot make the confirmed shared directory writable"
+		fi
+	fi
+	: >"$trial/released"
+}
+
 printf 'ready\n' | busybox cmp -s /run/fplinux-gui/ready - ||
 	fail "The graphical phone session has not become ready"
 target=$(busybox cat "$backing/system/target")
 build_id=$(busybox sed -n 's/^BUILD_ID=//p' /etc/os-release)
-exec sh /usr/libexec/fplinux/card-slots.sh "$backing" "${partition%p2}" "$target" confirm "$build_id" "$slot"
+sh /usr/libexec/fplinux/card-slots.sh "$backing" "${partition%p2}" "$target" confirm "$build_id" "$slot"
+release_trial_state

@@ -33,6 +33,10 @@ properties:
       - const: sipc-cm4
       - const: boot-vector
 
+  fplinux,required-features:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Session features required before this device may probe.
+
   mboxes:
     maxItems: 1
 

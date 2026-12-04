@@ -46,42 +46,67 @@ def _readme(host: str, source_stem: str, *, has_documents: bool) -> bytes:
     text = dedent("""\
         FPLinux
 
-        Extract the whole ZIP. Install the phone's battery and keep the phone
-        powered off and disconnected.
+        Extract the whole ZIP. Insert any microSD while the phone is powered
+        off, before installing its battery. On BQ the slot is under the battery.
+        Leave the card installed until safe shutdown; hot swapping is unsupported.
+        Keep the phone powered off and disconnected.
         Run {launcher}, choose the model, then follow its USB instructions.
 
         {platform}
 
-        FPLinux runs in RAM. Files saved on the phone in RAM disappear at
-        power-off. Keep USB connected through backup and phone-data preparation.
-        If the launcher asks you to disconnect, follow its instructions and
-        run the same launcher again.
+        On supported models, a system microSD keeps FPLinux, applications,
+        settings and files between sessions. Choose Install on microSD to
+        install it, then Start from microSD to boot it over USB. Installation
+        erases the entire detected card. The terminal shows its size and
+        available features and asks for one Y/N confirmation before writing.
+        Installation, update and recovery require an interactive terminal.
 
-        For models with a system card, choose Install on microSD. Leave the
-        card in the phone. The launcher shows which card will be erased and
-        installs through the same USB RAM session, using the bundled system.
-        Choose Start from microSD to boot the installed system over USB.
+        Choose Start in RAM to try or diagnose FPLinux. RAM system state and
+        settings disappear at power-off. The same action works with or without
+        a card. The launcher reuses verified phone data or prepares it using
+        a separate minimal service RAM system.
+        After a full fresh backup, follow the safe disconnect instructions
+        and repeat the same action. If a complete SPI identification reports
+        an unsupported chip, follow the instructions and repeat that action
+        to continue without the affected features. A timeout or other error
+        does not establish that the chip is unsupported.
 
-        Update microSD checks your additional APK selections before writing
-        to the card. For recovery, choose Select a previous microSD build.
+        Update microSD installs a strictly newer release for the same model,
+        including system files, calibrations and firmware. Loss of features
+        requires separate consent; without it the update stops before writing.
+        Wait for the writer to finish and unmount before removing power.
+        If the connection is lost before confirmed unmount, the write outcome
+        is unknown: keep USB and power connected and check the running reader
+        without writing. Do not restart the phone or writer. Card inspection
+        alone proves neither completion nor safety of removing power.
 
-        Commands for scripts, with the exact model ID from the menu:
+        A new update is complete only after its first successful boot is
+        durably confirmed. Before then, Recover microSD after a failed update
+        can select the previous confirmed build. A new installation has no
+        previous build; recovery is not a general downgrade.
+
+        Commands with the exact model ID from the menu:
           {launcher} run TARGET
           {launcher} run TARGET --profile microsd-uboot
           {launcher} console [TARGET]
           {launcher} verify [TARGET]
           {launcher} nand identify --target TARGET
           {launcher} card inspect TARGET
-          {launcher} card install TARGET --erase-card CID
-          {launcher} card update TARGET --card CID
-          {launcher} card rollback TARGET --card CID --build-id ID
+          {launcher} card install TARGET
+          {launcher} card update TARGET
+          {launcher} card rollback TARGET --build-id ID
+
+        ID is the 12-character lowercase hexadecimal previous confirmed build
+        ID. Record the current build ID before updating. inspect does not change
+        the card or replay the journal.
 
         Your PC stores the phone backup separately for each model. Use the
         same --phone-data PATH for all commands when keeping separate stores
-        for two handsets of the same model.
+        for two handsets of the same model. Keep backups and prepared data
+        private.
 
-        The launcher prints the path to runtime.log. For more loader detail,
-        add --loader-trace to the run command.
+        The runtime log is private and can contain paths and diagnostics.
+        Do not post it, phone backups or firmware publicly.
         """).format(launcher=launcher, platform=platform)
     if has_documents:
         text += "\nModel-specific instructions are in the docs/ directory.\n"

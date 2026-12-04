@@ -15,12 +15,16 @@ import signal
 import subprocess
 import sys
 import time
+import zipfile
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 from fplinux_cli.build.runtime import adapter_dependencies
+from fplinux_cli.device_data.nand_backup import resolve_managed_backup
+from fplinux_cli.device_data.store import locked_phone_store
 
 from tests import ROOT
 from tests.fixtures.portable_archive import (
@@ -32,7 +36,6 @@ from tests.fixtures.portable_archive import (
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
     from tests.fixtures.portable_archive import PortableArchive
 
@@ -66,7 +69,8 @@ class AutonomousArchive:
     @property
     def backup(self) -> Path:
         """Return the complete backup in the shared target store."""
-        return self.prepared.phone_store() / "nand.bin"
+        output = self.prepared.phone_store() / "nand.bin"
+        return resolve_managed_backup(output) or output
 
     def run(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         """Execute the fixed bundle runtime without checkout imports or its working directory."""
@@ -89,6 +93,14 @@ class AutonomousArchive:
                 if process.poll() is None:
                     process.kill()
                 process.communicate(timeout=10)
+
+
+def _acquire_phone_data(archive: AutonomousArchive) -> None:
+    """Prepare through the controlled reader, then simulate disconnect before the next boot."""
+    result = archive.run()
+    assert result.returncode == 0, result.stderr
+    assert "Run the same launcher again" in result.stderr
+    (archive.root / "phone-live").unlink()
 
 
 def _wait_for_file(path: Path, process: subprocess.Popen[str]) -> None:
@@ -119,14 +131,22 @@ def autonomous_archive(portable_archive: PortableArchive) -> AutonomousArchive:
         )
     (root / "phone-backup-path").write_text(str(archive.dump), encoding="utf-8")
     (root / "phone-prepared-path").write_text(str(archive.prepared_data()), encoding="utf-8")
-    shutil.copyfile(
-        ROOT / "tests/fixtures/nand-geometry/autonomous.txt", root / "phone-geometry.txt"
-    )
+    geometry = (ROOT / "tests/fixtures/nand-geometry/autonomous.txt").read_text(encoding="ascii")
+    geometry = geometry.replace("chip=controlled chip", "chip=controlled-chip")
+    for register in ("a0", "b0", "c0"):
+        geometry = geometry.replace(f"feature_{register}=00", f"feature_{register}=0x00")
+    (root / "phone-geometry.txt").write_text(geometry, encoding="ascii")
+    receipt_path = archive.dump.with_name(f"{archive.dump.name}.json")
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    receipt.update({"format_version": 1, "interface": "spi", "chip": "controlled-chip"})
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
     shutil.copyfile(
         ROOT / "tests/host_process/runtime/fixtures/autonomous-runner/autonomous_terminal.py",
         root / "terminal.py",
     )
-    refresh_archive(root)
+    runtime = json.loads((root / "runtime-manifest.json").read_text(encoding="utf-8"))
+    assert runtime["device_data"]["marlin2_features"] is None
+    refresh_archive(root, runtime)
     return AutonomousArchive(archive)
 
 
@@ -153,35 +173,58 @@ def _capsule_files(capsule: Path, destination: Path) -> dict[str, bytes]:
 def test_first_run_with_ram_squashfs_and_zram_prepares_then_same_entry_boots_personal_data(
     autonomous_archive: AutonomousArchive, tmp_path: Path
 ) -> None:
-    archive = autonomous_archive
+    original = autonomous_archive.prepared
+    package = tmp_path / "runtime.zip"
+    with zipfile.ZipFile(package, "w", compression=zipfile.ZIP_DEFLATED) as output:
+        for path in sorted(original.root.rglob("*")):
+            if path.is_file():
+                output.write(path, Path("runtime") / path.relative_to(original.root))
+    recipient = tmp_path / "recipient"
+    with zipfile.ZipFile(package) as source:
+        source.extractall(recipient)
+        for member in source.infolist():
+            (recipient / member.filename).chmod((member.external_attr >> 16) & 0o777)
+    archive = AutonomousArchive(replace(original, root=recipient / "runtime"))
     (archive.root / "phone-measured-progress").touch()
     first = archive.run()
 
     assert first.returncode == 0, first.stderr
-    assert "Nokia 105 4G (TA-1618)" in first.stdout
-    assert "Connect the powered-off phone while holding *." in first.stdout
-    assert "Checking the computer and USB access..." in first.stdout
-    assert "Preparing the phone's USB network connection..." in first.stdout
-    assert "Creating SSH keys for this boot..." in first.stdout
-    assert "Preparing the RAM image..." in first.stdout
-    assert "Phone detected..." in first.stdout
-    assert "Loading the phone into RAM; keep USB connected..." in first.stdout
-    assert "Starting Linux..." in first.stdout
-    assert "Secure phone connection is ready." in first.stdout
-    assert "Run the same launcher again with the phone powered off." in first.stdout
-    assert "sha256=" not in first.stdout
-    assert "private backend details" not in first.stdout
-    log = next(archive.logs.rglob("*.log")).read_text(encoding="utf-8")
+    assert first.stdout == ""
+    assert "Nokia 105 4G (TA-1618)" in first.stderr
+    assert "Connect the powered-off phone while holding *." in first.stderr
+    assert "Run the same launcher again with the phone powered off." in first.stderr
+    assert "Reading NAND:" in first.stderr
+    assert "100.0%" in first.stderr
+    assert "sha256=" not in first.stderr
+    assert "private backend details" not in first.stderr
+    logs = list(archive.logs.rglob("*.log"))
+    assert len(logs) == 1
+    assert first.stderr.count(str(logs[0])) == 1
+    assert logs[0].stat().st_mode & 0o777 == 0o600
+    log = logs[0].read_text(encoding="utf-8")
     assert log.index("private backend details") < log.index("native loader details")
     saved = archive.backup
     with saved.open("rb") as stream:
         saved_digest = hashlib.file_digest(stream, "sha256").hexdigest()
     with archive.prepared.dump.open("rb") as stream:
         assert saved_digest == hashlib.file_digest(stream, "sha256").hexdigest()
-    loaded = archive.data / "loaded"
-    assert _capsule_files(loaded / "1.cpio", tmp_path / "first-capsule") == {
-        "etc/fplinux/preparation": b"1\n"
+    receipt = json.loads(saved.with_name(f"{saved.name}.json").read_text(encoding="utf-8"))
+    assert receipt == {
+        "format_version": 1,
+        "interface": "spi",
+        "target": "nokia-ta1618",
+        "id_bytes": "e521",
+        "chip": "controlled-chip",
+        "page_main_bytes": 2048,
+        "oob_bytes": 64,
+        "pages_per_block": 64,
+        "block_count": 1024,
+        "raw_bytes": 138412032,
+        "acquisition_recipe": "a" * 64,
+        "sha256": saved_digest,
     }
+    loaded = archive.data / "loaded"
+    assert not (loaded / "1.cpio").exists()
     stages = [
         json.loads(line) for line in (loaded / "preparation-stages").read_text().splitlines()
     ]
@@ -222,6 +265,15 @@ def test_first_run_with_ram_squashfs_and_zram_prepares_then_same_entry_boots_per
     assert stages[-1]["phone_data"] is True
     assert stages[-1]["storage_checked"] is True
     assert not (loaded / "2.cpio").exists()
+    boots = [
+        json.loads(line) for line in (loaded / "boot-sessions.jsonl").read_text().splitlines()
+    ]
+    assert len(boots) == 1
+    assert boots[0]["features"] == 0
+    assert boots[0]["boot_purpose"] == 1
+    assert boots[0]["image"] == "service/ramboot.bin"
+    assert boots[0]["prepared_data_sha256"] is None
+    assert boots[0]["session_root"] == str(archive.data / "reader/session")
     readers = (loaded / "reader-commands").read_text()
     assert readers.splitlines() == [
         "cat /sys/class/misc/raw-nand/device/geometry 3</dev/raw-nand",
@@ -230,22 +282,30 @@ def test_first_run_with_ram_squashfs_and_zram_prepares_then_same_entry_boots_per
     generation = archive.phone
     assert not (generation / "originals").exists()
     assert not (generation / "source/nand.bin").exists()
-    assert "Reading NAND:" in first.stdout
-    assert "100.0%" in first.stdout
     assert not (loaded / "shell-opened").exists()
     assert not (archive.data / "session").exists()
+    # The first action asks the person to disconnect, rather than restarting a reader.
     (archive.root / "phone-live").unlink()
 
     second = archive.run()
 
     assert second.returncode == 0, second.stderr
-    assert "Opening SSH." in second.stdout
-    assert "SSH terminal closed." in second.stdout
-    assert "Saving a complete backup" not in second.stdout
-    assert "Preparing your phone data" not in second.stdout
+    assert "interactive shell output" in second.stdout
+    assert "Opening SSH." in second.stderr
+    assert "SSH terminal closed." in second.stderr
+    assert "Reading the complete NAND backup" not in second.stderr
+    assert "Preparing your phone data" not in second.stderr
     assert (generation / "groups/bluetooth/radio.bin").read_bytes() == b"radio"
     assert (loaded / "shell-opened").read_text() == "opened\n"
     assert (archive.data / "session/session.json").exists()
+    boots = [
+        json.loads(line) for line in (loaded / "boot-sessions.jsonl").read_text().splitlines()
+    ]
+    assert len(boots) == 2
+    assert boots[1]["features"] == 7
+    assert boots[1]["boot_purpose"] == 0
+    assert boots[1]["image"] == "image/ramboot.bin"
+    assert boots[1]["session_root"] == str(archive.data / "session")
     assert len(list(archive.logs.rglob("*.log"))) == 2
     assert all(
         "interactive shell output" not in path.read_text() for path in archive.logs.rglob("*.log")
@@ -266,15 +326,15 @@ def test_first_run_with_ram_squashfs_and_zram_prepares_then_same_entry_boots_per
     reconnected = archive.run()
 
     assert reconnected.returncode == 0, reconnected.stderr
-    assert "Connecting to the running phone..." in reconnected.stdout
-    assert "Opening SSH." in reconnected.stdout
+    assert "Connecting to the running phone..." in reconnected.stderr
+    assert "Opening SSH." in reconnected.stderr
     assert not (loaded / "3.cpio").exists()
     assert (loaded / "shell-opened").read_text() == "opened\nopened\n"
     assert (loaded / "reader-commands").read_text() == readers
     assert len(list(archive.logs.rglob("*.log"))) == 3
 
 
-def test_explicit_prepare_imports_saved_dump_without_booting_or_replacing_the_input(
+def test_explicit_prepare_rejects_saved_dump_without_booting_or_replacing_the_input(
     autonomous_archive: AutonomousArchive,
 ) -> None:
     archive = autonomous_archive
@@ -282,19 +342,64 @@ def test_explicit_prepare_imports_saved_dump_without_booting_or_replacing_the_in
         "fplinux.py", "prepare", "--from-dump", str(archive.prepared.dump)
     )
 
-    assert result.returncode == 0, result.stderr
-    assert "Your phone data is ready in" in result.stdout
+    assert result.returncode == 2, result.stderr
+    assert "unrecognized arguments: --from-dump" in result.stderr
     assert not (archive.data / "loaded").exists()
     assert not (archive.root / "phone-probes").exists()
-    assert archive.backup.stat().st_size == 138412032
+    assert not archive.backup.exists()
     with archive.prepared.dump.open("rb") as stream:
         assert stream.read(5) == b"radio"
-    generation = archive.phone
-    assert (generation / "groups/bluetooth/radio.bin").read_bytes() == b"radio"
-    assert not (generation / "device-data.cpio").exists()
+    assert not archive.phone.exists()
 
 
-def test_archive_boots_with_optional_nand_data_and_reuses_it_after_explicit_preparation(
+def test_explicit_prepare_rejects_dump_even_without_receipt_before_loading(
+    autonomous_archive: AutonomousArchive,
+) -> None:
+    archive = autonomous_archive
+    source = archive.prepared.dump
+    receipt = source.with_name(f"{source.name}.json")
+    with source.open("rb") as stream:
+        original_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    receipt.unlink()
+
+    result = archive.prepared.run_entrypoint("fplinux.py", "prepare", "--from-dump", str(source))
+
+    assert result.returncode == 2, result.stderr
+    assert "unrecognized arguments: --from-dump" in result.stderr
+    assert not receipt.exists()
+    with source.open("rb") as stream:
+        assert hashlib.file_digest(stream, "sha256").hexdigest() == original_digest
+    assert not (archive.prepared.phone_store() / ".nand.bin.pairs/current").exists()
+    assert not archive.phone.exists()
+    assert not (archive.data / "loaded").exists()
+    assert not (archive.root / "phone-probes").exists()
+
+
+def test_explicit_prepare_rejects_active_phone_store_writer_before_publication_or_loading(
+    autonomous_archive: AutonomousArchive,
+) -> None:
+    archive = autonomous_archive
+    source = archive.prepared.dump
+    receipt = source.with_name(f"{source.name}.json")
+    original_receipt = receipt.read_bytes()
+    with source.open("rb") as stream:
+        original_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+
+    with locked_phone_store("nokia-ta1618", root=archive.prepared.phone_store()):
+        result = archive.prepared.run_entrypoint("fplinux.py", "prepare")
+
+    assert result.returncode == 1, result.stderr
+    assert "This phone's data is being updated" in result.stderr
+    assert receipt.read_bytes() == original_receipt
+    with source.open("rb") as stream:
+        assert hashlib.file_digest(stream, "sha256").hexdigest() == original_digest
+    assert not (archive.prepared.phone_store() / ".nand.bin.pairs/current").exists()
+    assert not archive.phone.exists()
+    assert not (archive.data / "loaded").exists()
+    assert not (archive.root / "phone-probes").exists()
+
+
+def test_optional_nand_data_uses_same_reader_and_repeat_workflow(
     autonomous_archive: AutonomousArchive, tmp_path: Path
 ) -> None:
     archive = autonomous_archive
@@ -306,25 +411,19 @@ def test_archive_boots_with_optional_nand_data_and_reuses_it_after_explicit_prep
     first = archive.run()
 
     assert first.returncode == 0, first.stderr
-    assert "Opening SSH." in first.stdout
-    assert (archive.data / "session/session.json").is_file()
-    assert not (archive.data / "reader").exists()
-    assert not (loaded / "reader-commands").exists()
-    assert not archive.backup.exists()
-    assert not archive.phone.exists()
-    assert _capsule_files(loaded / "1.cpio", tmp_path / "empty-capsule") == {}
+    assert "Run the same launcher again" in first.stderr
+    assert not (loaded / "1.cpio").exists()
+    assert (loaded / "reader-commands").exists()
+    assert archive.backup.exists()
+    assert archive.phone.exists()
+    readers = (loaded / "reader-commands").read_text()
     (archive.root / "phone-live").unlink()
-
-    prepared = archive.prepared.run_entrypoint(
-        "fplinux.py", "prepare", "--from-dump", str(archive.prepared.dump)
-    )
-    assert prepared.returncode == 0, prepared.stderr
-    assert (archive.phone / "groups/bluetooth/radio.bin").read_bytes() == b"radio"
 
     second = archive.run()
 
     assert second.returncode == 0, second.stderr
-    assert not (loaded / "reader-commands").exists()
+    assert (loaded / "reader-commands").read_text() == readers
+    assert (archive.phone / "groups/bluetooth/radio.bin").read_bytes() == b"radio"
     assert _capsule_files(loaded / "2.cpio", tmp_path / "prepared-capsule") == {
         "lib/firmware/chip/radio.bin": b"radio",
         "lib/firmware/chip/fm.bin": b"fm",
@@ -344,9 +443,9 @@ def test_unavailable_phone_progress_warns_once_and_keeps_preparation_successful(
     result = archive.run()
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.count("phone preparation progress is unavailable") == 1
-    assert "Your phone data is ready in" in result.stdout
-    assert "Run the same launcher again" in result.stdout
+    assert result.stderr.count("phone preparation progress is unavailable") == 1
+    assert "Phone data preparation is complete." in result.stderr
+    assert "Run the same launcher again" in result.stderr
     assert archive.backup.stat().st_size == 138412032
     assert (archive.phone / "groups/bluetooth/radio.bin").read_bytes() == b"radio"
     assert not (archive.data / "reader").exists()
@@ -380,13 +479,15 @@ def test_failed_nand_read_retains_access_and_its_original_diagnostic(
     assert not archive.backup.exists()
     assert not archive.phone.exists()
     assert not list(archive.data.glob(".nand.bin.*"))
-    assert not list(archive.backup.parent.glob(".nand.bin.*"))
+    pairs = archive.backup.parent / ".nand.bin.pairs"
+    assert not (pairs / "current").exists()
+    assert not list(pairs.glob("g-*"))
     stages = [
         json.loads(line)["arguments"][1]
         for line in (archive.data / "loaded/preparation-stages").read_text().splitlines()
     ]
     assert stages == ["waiting", "reading", "error"]
-    assert result.stdout.count("phone preparation progress is unavailable") == int(
+    assert result.stderr.count("phone preparation progress is unavailable") == int(
         progress_failure
     )
 
@@ -403,13 +504,14 @@ def test_cancelled_nand_read_reports_cancelled_on_phone_and_preserves_reader_acc
         stdout, stderr = process.communicate(timeout=10)
 
     assert process.returncode == 130, (stdout, stderr)
-    assert "Cancelled." in stdout
-    assert not stderr
+    assert "Cancelled." in stderr
     assert (archive.data / "reader/session/session.json").exists()
     assert not archive.backup.exists()
     assert not archive.phone.exists()
     assert not list(archive.data.glob(".nand.bin.*"))
-    assert not list(archive.backup.parent.glob(".nand.bin.*"))
+    pairs = archive.backup.parent / ".nand.bin.pairs"
+    assert not (pairs / "current").exists()
+    assert not list(pairs.glob("g-*"))
     stages = [
         json.loads(line)["arguments"][1]
         for line in (archive.data / "loaded/preparation-stages").read_text().splitlines()
@@ -417,7 +519,7 @@ def test_cancelled_nand_read_reports_cancelled_on_phone_and_preserves_reader_acc
     assert stages == ["waiting", "reading", "cancelled"]
 
 
-def test_invalid_dump_preserves_existing_reader_when_the_phone_is_disconnected(
+def test_removed_dump_option_preserves_existing_reader_when_the_phone_is_disconnected(
     autonomous_archive: AutonomousArchive,
     tmp_path: Path,
 ) -> None:
@@ -434,11 +536,11 @@ def test_invalid_dump_preserves_existing_reader_when_the_phone_is_disconnected(
 
     result = archive.run("--from-dump", str(invalid))
 
-    assert result.returncode == 1
-    assert "expected a complete 138412032-byte physical NAND backup" in result.stderr
+    assert result.returncode == 2
+    assert "unrecognized arguments: --from-dump" in result.stderr
     assert reader.read_bytes() == saved_keys
     assert not archive.phone.exists()
-    assert len(list((archive.data / "loaded").glob("*.cpio"))) == 1
+    assert not list((archive.data / "loaded").glob("*.cpio"))
 
 
 @pytest.mark.parametrize("storage", ["mounted", "swap", "loop"])
@@ -446,7 +548,7 @@ def test_reader_keys_survive_preparation_until_persistent_storage_is_released(
     autonomous_archive: AutonomousArchive,
     storage: str,
 ) -> None:
-    """A retained reader can finish its safety check without another backup or user boot."""
+    """A retained reader finishes safely before a manually reconnected user boot."""
     archive = autonomous_archive
     marker = archive.root / f"phone-storage-{storage}"
     marker.touch()
@@ -467,13 +569,20 @@ def test_reader_keys_survive_preparation_until_persistent_storage_is_released(
     reader_commands = (archive.data / "loaded/reader-commands").read_text()
     marker.unlink()
 
-    resumed = archive.run()
+    (archive.root / "phone-expect-manual-reconnect").touch()
+    with archive.running() as resumed:
+        _wait_for_file(archive.data / "loaded/disconnect-waiting", resumed)
+        assert not (archive.data / "session").exists()
+        assert not (archive.data / "loaded/shell-opened").exists()
+        (archive.root / "phone-live").unlink()
+        (archive.root / "phone-bootrom").touch()
+        stdout, stderr = resumed.communicate(timeout=60)
+        assert resumed.returncode == 0, (stdout, stderr)
 
-    assert resumed.returncode == 0, resumed.stderr
-    assert "Disconnect USB." in resumed.stdout
+    assert "Disconnect USB." in stderr
     assert not (archive.data / "reader").exists()
-    assert not (archive.data / "session").exists()
-    assert not (archive.data / "loaded/shell-opened").exists()
+    assert (archive.data / "session/session.json").exists()
+    assert (archive.data / "loaded/shell-opened").read_text() == "opened\n"
     assert (archive.data / "loaded/reader-commands").read_text() == reader_commands
     assert len(list((archive.data / "loaded").glob("*.cpio"))) == 1
     stages = [
@@ -504,7 +613,7 @@ def test_explicit_reconnect_does_not_retire_or_promote_a_pending_reader(
     assert reader.read_bytes() == saved
     assert not (archive.data / "session").exists()
     assert not (archive.data / "loaded/shell-opened").exists()
-    assert len(list((archive.data / "loaded").glob("*.cpio"))) == 1
+    assert not list((archive.data / "loaded").glob("*.cpio"))
 
 
 def test_nand_identify_entrypoint_keeps_progress_off_the_report_stdout(
@@ -512,12 +621,11 @@ def test_nand_identify_entrypoint_keeps_progress_off_the_report_stdout(
 ) -> None:
     """The shared CLI emits the raw geometry document unchanged after authenticated reconnect."""
     archive = autonomous_archive
-    prepared = archive.prepared.run_entrypoint(
-        "fplinux.py", "prepare", "--from-dump", str(archive.prepared.dump)
-    )
-    assert prepared.returncode == 0, prepared.stderr
+    _acquire_phone_data(archive)
     booted = archive.run()
     assert booted.returncode == 0, booted.stderr
+    # NAND identification uses a separate reader after the user session ends.
+    (archive.root / "phone-live").unlink()
 
     result = archive.prepared.run_entrypoint("fplinux.py", "nand", "identify")
 
@@ -549,16 +657,17 @@ def test_corrupt_runtime_identity_is_logged_before_preparation(
     runtime["identity"]["target"]["compatible"] = "not canonical"
     path.write_text(json.dumps(runtime), encoding="utf-8")
 
-    result = archive.run("--from-dump", str(archive.prepared.dump))
+    result = archive.run()
 
     assert result.returncode == 1
-    assert "compatible" in result.stderr
+    assert "Could not prepare or verify the selected runtime" in result.stderr
+    assert "compatible" in next(archive.logs.glob("*/runtime.log")).read_text()
     journal = json.loads(next(archive.logs.glob("*/run.json")).read_text())
     assert journal["status"] == "failed"
     assert not archive.phone.exists()
 
 
-def test_unusable_saved_dump_reports_the_owned_diagnostic_log(
+def test_removed_saved_dump_option_does_not_create_a_log(
     autonomous_archive: AutonomousArchive,
 ) -> None:
     archive = autonomous_archive
@@ -566,10 +675,9 @@ def test_unusable_saved_dump_reports_the_owned_diagnostic_log(
     archive.prepared.dump.with_name(f"{archive.prepared.dump.name}.json").unlink()
     result = archive.run("--from-dump", str(archive.prepared.dump))
 
-    assert result.returncode == 1
-    assert "expected a complete 138412032-byte physical NAND backup" in result.stderr
-    log = next(archive.logs.rglob("*.log"))
-    assert str(log) in result.stderr
+    assert result.returncode == 2
+    assert "unrecognized arguments: --from-dump" in result.stderr
+    assert not archive.logs.exists()
     assert not (archive.data / "loaded").exists()
 
 
@@ -583,7 +691,7 @@ def test_startup_timeout_reports_the_log_without_exposing_the_command(
     result = archive.run()
 
     assert result.returncode == 1
-    assert "Checking the computer and USB access..." in result.stdout
+    assert "Checking the computer and USB access..." in result.stderr
     assert "timed out" in result.stderr
     assert "20" in result.stderr
     assert "logs/" in result.stderr
@@ -598,7 +706,7 @@ def test_startup_timeout_reports_the_log_without_exposing_the_command(
     log = next(archive.logs.rglob("*.log")).read_text()
     assert "TimeoutExpired" in log
     assert "private-command-payload" in log
-    assert "Connect the powered-off phone" not in result.stdout
+    assert "Connect the powered-off phone" not in result.stderr
     assert not (archive.data / "loaded").exists()
     assert not archive.backup.exists()
 
@@ -616,15 +724,17 @@ def test_prefixed_host_failure_reports_one_prefix_and_retains_the_log(
     result = archive.run()
 
     assert result.returncode == 1
-    assert "Checking the computer and USB access..." in result.stdout
+    assert "Checking the computer and USB access..." in result.stderr
     log_path = next(archive.logs.rglob("*.log"))
-    assert result.stderr == (
-        "FPLinux: Session path is not private to the current Windows account: client-key.pub\n"
-        f"See {log_path} for details.\n"
+    assert (
+        "FPLinux: Session path is not private to the current Windows account: client-key.pub"
+        in result.stderr
     )
+    assert "FPLinux: FPLinux:" not in result.stderr
+    assert result.stderr.count(str(log_path)) == 1
     log = log_path.read_text(encoding="utf-8")
     assert "SystemExit: FPLinux: Session path is not private" in log
-    assert "Connect the powered-off phone" not in result.stdout
+    assert "Connect the powered-off phone" not in result.stderr
     assert not (archive.data / "loaded").exists()
     assert not archive.backup.exists()
 
@@ -639,7 +749,7 @@ def test_cancelled_loader_preserves_signal_status_and_reports_cancellation(
     result = archive.run()
 
     assert result.returncode == 130
-    assert "Cancelled." in result.stdout
+    assert "Cancelled." in result.stderr
     assert "FPLinux: 130" not in result.stderr
     assert "Traceback" not in result.stderr
     assert not archive.backup.exists()
@@ -653,10 +763,7 @@ def test_active_launcher_excludes_another_process_and_releases_its_lock(
     """Real Linux process locks cover waiting and SSH; the phone boundary remains controlled."""
     archive = autonomous_archive
     if boundary == "shell":
-        prepared = archive.prepared.run_entrypoint(
-            "fplinux.py", "prepare", "--from-dump", str(archive.prepared.dump)
-        )
-        assert prepared.returncode == 0, prepared.stderr
+        _acquire_phone_data(archive)
     hold = archive.root / f"phone-hold-{boundary}"
     hold.touch()
     marker = (
@@ -687,8 +794,11 @@ def test_active_launcher_excludes_another_process_and_releases_its_lock(
         expected_status = {"normal": 0, "cancel": 130, "crash": -signal.SIGKILL}[exit_kind]
         assert first.returncode == expected_status, (stdout, stderr)
         if exit_kind == "cancel":
-            assert "Cancelled." in stdout
+            assert "Cancelled." in stderr
     hold.unlink(missing_ok=True)
+    if boundary == "loader" and (archive.root / "phone-live").exists():
+        # The reader was not automatically restarted into the user session.
+        (archive.root / "phone-live").unlink()
     reopened = archive.run()
 
     assert reopened.returncode == 0, reopened.stderr
@@ -702,10 +812,7 @@ def test_reconnect_failure_stops_without_starting_another_boot(
     """The real launcher must preserve the controlled transport's safety failure."""
     error = "SSH endpoint proved a different RAM session identity"
     archive = autonomous_archive
-    prepared = archive.prepared.run_entrypoint(
-        "fplinux.py", "prepare", "--from-dump", str(archive.prepared.dump)
-    )
-    assert prepared.returncode == 0, prepared.stderr
+    _acquire_phone_data(archive)
     (archive.root / "phone-reconnect-failure").write_text(error, encoding="utf-8")
 
     stopped = archive.run()
@@ -714,20 +821,22 @@ def test_reconnect_failure_stops_without_starting_another_boot(
     assert error in stopped.stderr
     assert "Starting FPLinux" not in stopped.stdout
     assert "Connect the powered-off phone" not in stopped.stdout
-    assert not (archive.data / "loaded").exists()
+    assert not (archive.data / "session").exists()
     assert archive.backup.stat().st_size == 138412032
     (archive.root / "phone-reconnect-failure").unlink()
     reopened = archive.run()
     assert reopened.returncode == 0, reopened.stderr
 
 
-def test_removed_ssh_mode_is_rejected_before_startup(
+@pytest.mark.parametrize("option", ["--ssh", "--without-phone-data"])
+def test_removed_mode_is_rejected_before_startup(
     autonomous_archive: AutonomousArchive,
+    option: str,
 ) -> None:
-    result = autonomous_archive.run("--ssh")
+    result = autonomous_archive.run(option)
 
     assert result.returncode == 2
-    assert "unrecognized arguments: --ssh" in result.stderr
+    assert f"unrecognized arguments: {option}" in result.stderr
     assert not autonomous_archive.logs.exists()
     assert not autonomous_archive.data.exists()
 
@@ -767,7 +876,7 @@ def test_read_only_archive_writes_admission_diagnostics_to_external_data_only(
     assert result.returncode == 1, result.stdout + result.stderr
     logs = list((managed / "runtime/archives").glob("*/logs/*/runtime.log"))
     assert len(logs) == 1
-    assert str(logs[0]) in result.stdout
+    assert str(logs[0]) in result.stderr
     assert {path.relative_to(root).as_posix() for path in [root, *root.rglob("*")]} == before
     assert retained.read_text(encoding="utf-8") == "unselected previous state\n"
     assert not (root / ".data").exists()
@@ -779,15 +888,12 @@ def test_noninteractive_launch_keeps_the_ready_session_without_opening_a_shell(
 ) -> None:
     """The delivered command supports automation while retaining normal reconnect credentials."""
     archive = autonomous_archive
-    prepared = archive.prepared.run_entrypoint(
-        "fplinux.py", "prepare", "--from-dump", str(archive.prepared.dump)
-    )
-    assert prepared.returncode == 0, prepared.stderr
+    _acquire_phone_data(archive)
 
     result = archive.prepared.run()
 
     assert result.returncode == 0, result.stderr
-    assert "No interactive terminal is attached" in result.stdout
+    assert "No interactive terminal is attached" in result.stderr
     assert (archive.data / "session/session.json").exists()
     assert not (archive.data / "loaded/shell-opened").exists()
 
@@ -855,9 +961,9 @@ def test_sc9820e_first_run_boots_and_same_launcher_reconnects_without_nand_prepa
     archive = sc9820e_archive
     first = archive.run()
     assert first.returncode == 0, first.stderr
-    assert "Xiaomi Qin 1s+" in first.stdout
-    assert "Starting FPLinux..." in first.stdout
-    assert "Opening SSH." in first.stdout
+    assert "Xiaomi Qin 1s+" in first.stderr
+    assert "Starting FPLinux..." in first.stderr
+    assert "Opening SSH." in first.stderr
     loaded = archive.data / "loaded"
     assert (loaded / "ram-loads").read_text() == "loaded\n"
     assert (loaded / "shell-opened").read_text() == "opened\n"
@@ -866,11 +972,11 @@ def test_sc9820e_first_run_boots_and_same_launcher_reconnects_without_nand_prepa
     assert not archive.backup.exists()
     assert not archive.phone.exists()
     assert (archive.data / "session/session.json").is_file()
-    assert "Preparing your phone data" not in first.stdout
+    assert "Preparing your phone data" not in first.stderr
 
     second = archive.run()
     assert second.returncode == 0, second.stderr
-    assert "Connecting to the running phone..." in second.stdout
+    assert "Connecting to the running phone..." in second.stderr
     assert (loaded / "ram-loads").read_text() == "loaded\n"
     assert (loaded / "shell-opened").read_text() == "opened\nopened\n"
     assert len(list(archive.logs.rglob("*.log"))) == 2
@@ -919,6 +1025,6 @@ def test_direct_boot_archive_rejects_preparation_arguments(
     sc9820e_archive: AutonomousArchive,
 ) -> None:
     result = sc9820e_archive.run("--from-dump", str(sc9820e_archive.prepared.dump))
-    assert result.returncode == 1
-    assert "does not require phone-data preparation" in result.stderr
+    assert result.returncode == 2
+    assert "unrecognized arguments: --from-dump" in result.stderr
     assert not sc9820e_archive.phone.exists()

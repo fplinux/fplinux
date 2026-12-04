@@ -33,7 +33,7 @@ static int write_result(const char *path, const unsigned char *bytes,
 	return fclose(stream) == 0 && complete;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	unsigned char arena_storage[ARENA_BYTES + 2U * GUARD_BYTES];
 	unsigned char tree_storage[TREE_BYTES + 2U * GUARD_BYTES];
@@ -54,6 +54,18 @@ int main(void)
 		return 2;
 	tree_bytes = fread(tree, 1, TREE_BYTES, stream);
 	if (ferror(stream) || fclose(stream) != 0)
+		return 2;
+	if (argc == 2 &&
+	    (!strcmp(argv[1], "mode") || !strcmp(argv[1], "reader"))) {
+		int ok = ums9117_boot_session_set_features(
+			tree, tree_bytes, !strcmp(argv[1], "reader") ? 16 : 5);
+
+		if (!write_result("result.dtb", tree, tree_bytes))
+			return 2;
+		printf("%d\n", ok);
+		return 0;
+	}
+	if (argc != 1)
 		return 2;
 	status = ums9117_boot_session_load_device_data(arena, ARENA_BYTES,
 						       &destination, &bytes);

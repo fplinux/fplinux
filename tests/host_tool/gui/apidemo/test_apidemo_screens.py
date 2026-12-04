@@ -120,7 +120,7 @@ def assert_popup_geometry(
 def assert_menu_glyphs(  # noqa: PLR0913, PLR0917 -- capture, semantic expectations and resource reader are independent inputs.
     output: Path,
     name: str,
-    expected: tuple[tuple[str, str], ...],
+    expected: tuple[tuple[str, str | None], ...],
     native: Path,
     icon_size: int,
     reader: ModuleType,
@@ -128,6 +128,10 @@ def assert_menu_glyphs(  # noqa: PLR0913, PLR0917 -- capture, semantic expectati
     frame = json.loads((output / f"{name}.json").read_text(encoding="utf-8"))
     assert [row["text"] for row in frame["menu"]] == [text for text, _ in expected]
     for row, (_, glyph) in zip(frame["menu"], expected, strict=True):
+        if glyph is None:
+            assert not row["icon"]
+            assert row["alpha"] == ""
+            continue
         image = reader.decode_png(
             (native / f"icons/usr/share/fplinux/glyphs/{icon_size}/{glyph}.png").read_bytes()
         )
@@ -181,6 +185,14 @@ def run_canvas_scenario(  # noqa: PLR0913, PLR0917 -- each argument owns a nativ
             ignore=shutil.ignore_patterns("session.sock"),
         )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("motor", [False, True], ids=["no-motor", "motor"])
+def test_limited_search_hides_unavailable_examples(
+    apidemo_native: Path, tmp_path: Path, *, motor: bool
+) -> None:
+    scenario = "limited-motor" if motor else "limited-no-motor"
+    run_canvas_scenario(apidemo_native, tmp_path, (240, 320), "en", "light", scenario)
 
 
 def test_actual_russian_confirmation_title_scrolls_once_then_rests_with_dots(
@@ -708,9 +720,9 @@ def test_actual_apidemo_catalogue_and_returning_search_profiles(  # noqa: PLR091
         )
         assert_popup_geometry(tmp_path, picker, square_size)
         short_menu = (
-            (("Назад", "back"), ("Показать", "view"), ("Вставить пример", "add"))
+            (("Назад", "back"), ("Показать", "view"), ("Вставить пример", "add"), ("Ввод", None))
             if locale == "ru"
-            else (("Back", "back"), ("Show", "view"), ("Insert sample", "add"))
+            else (("Back", "back"), ("Show", "view"), ("Insert sample", "add"), ("Input", None))
         )
         long_menu = (
             (

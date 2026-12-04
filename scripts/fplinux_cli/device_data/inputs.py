@@ -15,6 +15,8 @@ from .store import locked_phone_store, phone_store_directory
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from fplinux_cli.device_data.prepare import DeviceDataSpec, DeviceDataTools
+
 DEVICE_DATA_SNAPSHOT_ROOT = PurePosixPath(".fplinux-inputs/device-data")
 
 
@@ -73,18 +75,41 @@ def capture_external_device_data(
     groups: Mapping[str, list[dict[str, Any]]],
     *,
     root: Path | None = None,
+    spec: DeviceDataSpec | None = None,
+    tools: DeviceDataTools | None = None,
 ) -> dict[str, tuple[FirmwareInput, ...]]:
-    """Snapshot shared prepared groups while no writer can replace their directory."""
-    if not groups:
+    """Snapshot only receipt-admitted groups under the selected phone-store lock."""
+    if (
+        not groups
+        or spec is None
+        or tools is None
+        or spec.target != target
+        or spec.groups != groups
+    ):
         return {}
     store = phone_store_directory(target, root=root)
     if not store.exists() and not store.is_symlink():
         return {}
     with locked_phone_store(target, root=root) as directory:
-        phone = directory / "phone"
-        if not phone.exists() and not phone.is_symlink():
-            return {}
-        return capture_phone_data(groups, phone, require_all=False)
+        from .cache import (  # noqa: PLC0415 -- admission owns the source and receipt checks.
+            current_original_files,
+            selected_original_preparation,
+            selected_preparation,
+        )
+        from .nand_backup import current_backup  # noqa: PLC0415
+
+        selected = None
+        if spec.emmc is not None or spec.nand is None:
+            source = current_original_files(spec, directory / "originals")
+            if source is not None:
+                selected = selected_original_preparation(spec, tools, directory / "phone", source)
+        else:
+            if "acquisition_recipe" not in spec.nand:
+                return {}
+            record = current_backup(directory / "nand.bin", target=target, nand=dict(spec.nand))
+            if record is not None:
+                selected = selected_preparation(spec, tools, directory / "phone", record)
+        return {} if selected is None else selected.groups
 
 
 def capture_phone_data(

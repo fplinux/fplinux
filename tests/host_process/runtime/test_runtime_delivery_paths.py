@@ -14,6 +14,7 @@ import re
 import shutil
 import sys
 import zipfile
+import zlib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -26,6 +27,7 @@ from tests.fixtures.executables import install_python_script
 from tests.fixtures.portable_archive import (
     capsule_files,
     refresh_archive,
+    selected_fixture_backup,
 )
 from tests.fixtures.portable_archive import (
     portable_archive as portable_archive,  # noqa: PLC0414 -- pytest fixture export.
@@ -101,9 +103,15 @@ def _install_external_boundaries(root: Path) -> None:
     boundary = root / "boundary"
     boundary.mkdir()
     (boundary / "bootrom").touch()
-    shutil.copyfile(ROOT / "tests/fixtures/nand-geometry/autonomous.txt", boundary / "geometry")
+    (boundary / "geometry").write_text(
+        "id_bytes=e521\nchip=controlled-chip\npage_main_bytes=2048\noob_bytes=64\n"
+        "pages_per_block=64\nblock_count=1024\nraw_bytes=138412032\n"
+        "geometry_source=table\nfeature_a0=0x00\nfeature_b0=0x00\nfeature_c0=0x00\n",
+        encoding="ascii",
+    )
     (root / "60-fplinux.rules").write_bytes(b'SUBSYSTEM=="usb", MODE="0660"\n')
     (root / "image/ramboot.bin").write_bytes(b"DHTB" + b"p" * 1020 + bytes(512) + b"suffix")
+    (root / "service/ramboot.bin").write_bytes(b"DHTB" + b"s" * 1020 + bytes(512) + b"suffix")
     discovery = (
         ROOT / "tests/host_process/runtime/fixtures/autonomous-runner/autonomous_usb_boundary.py"
     ).read_text(encoding="utf-8")
@@ -134,6 +142,12 @@ def _install_external_boundaries(root: Path) -> None:
     manifest_path = root / "runtime-manifest.json"
     runtime = json.loads(manifest_path.read_text(encoding="utf-8"))
     runtime["personalization"]["template_sha256"] = hashlib.sha256(bytes(512)).hexdigest()
+    template_digest = hashlib.sha256(bytes(512)).hexdigest()
+    runtime["service"]["personalization"]["template_sha256"] = template_digest
+    reader_identity = f"-fplinux-{'34' * 8}\n{'56' * 32}\n"
+    runtime["service"]["device_identity"] = hashlib.sha256(
+        reader_identity.encode("ascii")
+    ).hexdigest()
     for device in runtime["usb"].values():
         device["wait_seconds"] = 3
     runtime["adapter"].update({"handoff_wait_seconds": 3, "usb_release_wait_seconds": 3})
@@ -202,6 +216,17 @@ def _file_sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _boot_frame(image: Path) -> tuple[bytes, int]:
+    """Independently read the loader's recorded image and its checked session frame."""
+    data = image.read_bytes()
+    frame = data[1024:1536]
+    assert len(frame) == 512
+    assert frame[:8] == b"FPLSESS\0"
+    assert int.from_bytes(frame[12:16], "little") == 512
+    assert int.from_bytes(frame[508:512], "little") == zlib.crc32(frame[:508])
+    return data[:1024], int.from_bytes(frame[8:12], "little")
+
+
 def test_first_prepare_then_boot_and_reconnect_share_the_selected_runtime(
     runtime_delivery: RuntimeDelivery,
 ) -> None:
@@ -211,27 +236,30 @@ def test_first_prepare_then_boot_and_reconnect_share_the_selected_runtime(
     first = delivery.run()
 
     assert first.returncode == 0, first.stderr
-    assert "Nokia 105 4G (TA-1618)" in first.stdout
-    assert "Connect the powered-off phone while holding *." in first.stdout
-    assert "Secure phone connection is ready." in first.stdout
-    assert "Phone clock set to 1970-01-01T00:20:34Z (RTC kept)." in first.stdout
-    assert "Reading NAND:" in first.stdout
-    assert "100.0%" in first.stdout
-    assert "Run the same launcher again with the phone powered off." in first.stdout
+    assert first.stdout == ""
+    assert "Nokia 105 4G (TA-1618)" in first.stderr
+    assert "Connect the powered-off phone while holding *." in first.stderr
+    assert "Secure phone connection is ready." in first.stderr
+    assert "Phone clock set to 1970-01-01T00:20:34Z (RTC kept)." in first.stderr
+    assert "Reading NAND:" in first.stderr
+    assert "100.0%" in first.stderr
+    assert "Run the same launcher again with the phone powered off." in first.stderr
     clock_path = delivery.boundary / "clock-commands"
     reader_clock_commands = clock_path.read_text().splitlines()
     assert len(reader_clock_commands) == 1
     assert re.fullmatch(r"fplinux-clock [1-9][0-9]*", reader_clock_commands[0])
-    backup = delivery.phone_store / "nand.bin"
+    backup = selected_fixture_backup(delivery.phone_store)
     backup_digest = _file_sha256(delivery.dump)
     assert backup.stat().st_size == 138412032
     assert _file_sha256(backup) == backup_digest
     backup_stat = backup.stat()
-    receipt_path = delivery.phone_store / "nand.bin.json"
+    receipt_path = backup.with_name("nand.bin.json")
     receipt = receipt_path.read_bytes()
     assert json.loads(receipt) == {
+        "format_version": 1,
+        "interface": "spi",
         "id_bytes": "e521",
-        "chip": "controlled chip",
+        "chip": "controlled-chip",
         "page_main_bytes": 2048,
         "oob_bytes": 64,
         "pages_per_block": 64,
@@ -245,9 +273,11 @@ def test_first_prepare_then_boot_and_reconnect_share_the_selected_runtime(
     assert (phone / "groups/bluetooth/radio.bin").read_bytes() == b"radio"
     assert (phone / "groups/audio-profile/audio.bin").read_bytes() == b"profile"
     assert (phone / "groups/fm-radio/fm.bin").read_bytes() == b"fm"
-    assert capsule_files((delivery.boundary / "capsules/1.cpio").read_bytes()) == {
-        "etc/fplinux/preparation": b"1\n"
-    }
+    assert not (delivery.boundary / "capsules/1.cpio").exists()
+    bridge_boots = delivery.boundary / "bridge-boots.jsonl"
+    assert [json.loads(line) for line in bridge_boots.read_text().splitlines()] == [
+        {"purpose": 1, "capsule": False}
+    ]
     progress_path = delivery.boundary / "preparation-commands"
     progress_commands = progress_path.read_text()
     updates = [json.loads(line) for line in progress_commands.splitlines()]
@@ -272,9 +302,10 @@ def test_first_prepare_then_boot_and_reconnect_share_the_selected_runtime(
     assert completed[0] == 0
     assert completed[-1] == 138412032
     assert completed == sorted(completed)
-    assert "phone preparation progress is unavailable" not in first.stdout
+    assert "phone preparation progress is unavailable" not in first.stderr
     assert not (delivery.boundary / "capsules/2.cpio").exists()
     assert not (delivery.boundary / "shells.jsonl").exists()
+    assert _boot_frame(delivery.boundary / "images/1.bin") == (b"DHTB" + b"s" * 1020, 0x10)
     assert not (delivery.data / "reader").exists()
     assert not (delivery.data / "session").exists()
     assert (delivery.data / ".launcher.lock").is_file()
@@ -289,16 +320,22 @@ def test_first_prepare_then_boot_and_reconnect_share_the_selected_runtime(
     second = delivery.run(loader_trace=True)
 
     assert second.returncode == 0, second.stderr
-    assert "Opening SSH." in second.stdout
-    assert "SSH terminal closed." in second.stdout
-    assert "Phone clock set to 1970-01-01T00:20:34Z (RTC kept)." in second.stdout
-    assert "Reading NAND:" not in second.stdout
-    assert "Preparing your phone data" not in second.stdout
+    assert "Opening SSH." in second.stderr
+    assert "SSH terminal closed." in second.stderr
+    assert "Phone clock set to 1970-01-01T00:20:34Z (RTC kept)." in second.stderr
+    assert "Reading NAND:" not in second.stderr
+    assert "Preparing your phone data" not in second.stderr
     assert capsule_files((delivery.boundary / "capsules/2.cpio").read_bytes()) == {
         "lib/firmware/chip/radio.bin": b"radio",
         "lib/firmware/chip/fm.bin": b"fm",
         "lib/firmware/fplinux/audio.bin": b"profile",
     }
+    boots = bridge_boots.read_text()
+    assert [json.loads(line) for line in boots.splitlines()] == [
+        {"purpose": 1, "capsule": False},
+        {"purpose": 0, "capsule": True},
+    ]
+    assert _boot_frame(delivery.boundary / "images/2.bin") == (b"DHTB" + b"p" * 1020, 0x07)
     session_path = delivery.data / "session/current/nokia-ta1618.json"
     session_bytes = session_path.read_bytes()
     session = json.loads(session_bytes)
@@ -324,29 +361,32 @@ def test_first_prepare_then_boot_and_reconnect_share_the_selected_runtime(
     third = delivery.run()
 
     assert third.returncode == 0, third.stderr
-    assert "Connecting to the running phone..." in third.stdout
-    assert "Loading the phone into RAM" not in third.stdout
-    assert "Opening SSH." in third.stdout
-    assert "Phone clock" not in third.stdout
+    assert "Connecting to the running phone..." in third.stderr
+    assert "Loading the phone into RAM" not in third.stderr
+    assert "Opening SSH." in third.stderr
+    assert "Phone clock" not in third.stderr
     assert session_path.read_bytes() == session_bytes
     assert delivery.shells() == [session, session]
     assert clock_path.read_text() == clock_commands
     assert loader_options.read_text() == loads
+    assert bridge_boots.read_text() == boots
     assert not (delivery.boundary / "capsules/3.cpio").exists()
     assert (delivery.boundary / "reader-commands").read_text() == reader_commands
     assert progress_path.read_text() == progress_commands
     journals = sorted(delivery.logs.glob("*/run.json"))
     assert len(journals) == 3
-    for journal_path in journals:
+    for journal_path, expected_status in zip(
+        journals, ("pending", "success", "success"), strict=True
+    ):
         journal = json.loads(journal_path.read_text())
-        assert journal["status"] == "success"
+        assert journal["status"] == expected_status
         assert journal["stages"] == [
-            {"name": "runtime", "log": "runtime.log", "status": "success"}
+            {"name": "runtime", "log": "runtime.log", "status": expected_status}
         ]
         log = (journal_path.parent / "runtime.log").read_text()
         assert "controlled interactive shell output" not in log
-    assert "controlled interactive shell output" in second.stdout
-    assert "controlled interactive shell output" in third.stdout
+    assert second.stdout == "controlled interactive shell output\n"
+    assert third.stdout == "controlled interactive shell output\n"
 
     prepared_again = delivery.run("prepare")
 
@@ -366,6 +406,7 @@ def test_first_prepare_then_boot_and_reconnect_share_the_selected_runtime(
     assert (delivery.boundary / "reader-commands").read_text() == reader_commands
     assert progress_path.read_text() == progress_commands
     assert loader_options.read_text() == loads
+    assert bridge_boots.read_text() == boots
 
 
 def test_two_extracted_archives_share_raw_backup_and_reprepare_only_for_changed_recipe(
@@ -400,11 +441,17 @@ def test_two_extracted_archives_share_raw_backup_and_reprepare_only_for_changed_
     acquired = first.run()
 
     assert acquired.returncode == 0, acquired.stderr
-    assert "Reading NAND:" in acquired.stdout
-    assert "Run the same launcher again" in acquired.stdout
-    backup = first.phone_store / "nand.bin"
+    assert acquired.stdout == ""
+    assert "Reading NAND:" in acquired.stderr
+    assert "Run the same launcher again" in acquired.stderr
+    assert not (first.boundary / "capsules/1.cpio").exists()
+    assert json.loads((first.boundary / "bridge-boots.jsonl").read_text()) == {
+        "purpose": 1,
+        "capsule": False,
+    }
+    backup = selected_fixture_backup(first.phone_store)
     before = backup.stat()
-    receipt = (first.phone_store / "nand.bin.json").read_bytes()
+    receipt = backup.with_name("nand.bin.json").read_bytes()
     first_commands = (first.boundary / "reader-commands").read_text()
     assert first_commands.splitlines() == [
         "cat /sys/class/misc/raw-nand/device/geometry 3</dev/raw-nand",
@@ -414,8 +461,9 @@ def test_two_extracted_archives_share_raw_backup_and_reprepare_only_for_changed_
     reused = second.run()
 
     assert reused.returncode == 0, reused.stderr
-    assert "Opening SSH." in reused.stdout
-    assert "Reading NAND:" not in reused.stdout
+    assert reused.stdout == "controlled interactive shell output\n"
+    assert "Opening SSH." in reused.stderr
+    assert "Reading NAND:" not in reused.stderr
     assert not (second.boundary / "reader-commands").exists()
     assert capsule_files((second.boundary / "capsules/1.cpio").read_bytes()) == {
         "lib/firmware/chip/radio.bin": b"radio",
@@ -446,8 +494,9 @@ def test_two_extracted_archives_share_raw_backup_and_reprepare_only_for_changed_
     reprepared = second.run()
 
     assert reprepared.returncode == 0, reprepared.stderr
-    assert "Opening SSH." in reprepared.stdout
-    assert "Reading NAND:" not in reprepared.stdout
+    assert reprepared.stdout == "controlled interactive shell output\n"
+    assert "Opening SSH." in reprepared.stderr
+    assert "Reading NAND:" not in reprepared.stderr
     assert not (second.boundary / "reader-commands").exists()
     assert (second.phone_store / "phone/groups/audio-profile/audio.bin").read_bytes() == b"updated"
     assert capsule_files((second.boundary / "capsules/2.cpio").read_bytes()) == {
@@ -461,7 +510,8 @@ def test_two_extracted_archives_share_raw_backup_and_reprepare_only_for_changed_
         before.st_mtime_ns,
         before.st_ctime_ns,
     )
-    assert (second.phone_store / "nand.bin.json").read_bytes() == receipt
+    second_receipt = selected_fixture_backup(second.phone_store).with_name("nand.bin.json")
+    assert second_receipt.read_bytes() == receipt
     assert (first.boundary / "reader-commands").read_text() == first_commands
 
     # Acquisition changes require a fresh reader even when prepared outputs are available.
@@ -475,12 +525,18 @@ def test_two_extracted_archives_share_raw_backup_and_reprepare_only_for_changed_
     reacquired = second.run()
 
     assert reacquired.returncode == 0, reacquired.stderr
-    assert "Reading NAND:" in reacquired.stdout
-    assert "Run the same launcher again" in reacquired.stdout
+    assert reacquired.stdout == ""
+    assert "Reading NAND:" in reacquired.stderr
+    assert "Run the same launcher again" in reacquired.stderr
     assert (second.boundary / "reader-commands").read_text() == first_commands
-    assert capsule_files((second.boundary / "capsules/3.cpio").read_bytes()) == {
-        "etc/fplinux/preparation": b"1\n"
-    }
-    assert json.loads((second.phone_store / "nand.bin.json").read_text())[
-        "acquisition_recipe"
-    ] == ("dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
+    assert not (second.boundary / "capsules/3.cpio").exists()
+    assert [
+        json.loads(line)
+        for line in (second.boundary / "bridge-boots.jsonl").read_text().splitlines()
+    ] == [
+        {"purpose": 0, "capsule": True},
+        {"purpose": 0, "capsule": True},
+        {"purpose": 1, "capsule": False},
+    ]
+    reacquired_receipt = selected_fixture_backup(second.phone_store).with_name("nand.bin.json")
+    assert json.loads(reacquired_receipt.read_text())["acquisition_recipe"] == "d" * 64

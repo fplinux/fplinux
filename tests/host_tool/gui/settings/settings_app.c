@@ -322,6 +322,12 @@ static void reply_result(struct fplinux_ui *ui,
 	reply(ui, kind, FPLINUX_UI_SETTING_RESULT, value, "");
 }
 
+bool fplinux_ui_audio_available(const struct fplinux_ui *ui)
+{
+	(void)ui;
+	return true;
+}
+
 bool fplinux_ui_system_level_get(struct fplinux_ui *ui,
 				 enum fplinux_system_level_kind kind,
 				 struct fplinux_system_level_state *state)

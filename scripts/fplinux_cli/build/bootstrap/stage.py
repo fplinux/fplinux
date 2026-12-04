@@ -40,6 +40,7 @@ class BootstrapInputs:
     uboot: UbootBuild | None = None
     fit_ramdisk: Path | None = None
     panel_data: bytes | None = None
+    device_data_initramfs: Path | None = None
 
 
 def load_boot_producer(root: Path, platform: str) -> ModuleType:

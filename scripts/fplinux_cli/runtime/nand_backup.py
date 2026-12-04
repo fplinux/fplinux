@@ -3,46 +3,31 @@
 
 from __future__ import annotations
 
-import re
-import shlex
-import tempfile
-from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Protocol, cast
+import time
+from dataclasses import replace
+from typing import TYPE_CHECKING, Protocol
 
 from fplinux_cli.common import fail
 from fplinux_cli.device_data.nand_backup import (
     backup_receipt_path,
-    require_backup_destination,
-    write_backup,
+    current_backup_snapshot,
+    resolve_managed_backup,
 )
-from fplinux_cli.device_data.nand_geometry import (
-    GEOMETRY_SIZE_KEYS,
-    NandGeometry,
-    nand_interface,
-    require_consistent_geometry,
-    require_declared_geometry,
-)
+
+from . import nand_stream
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
     from pathlib import Path
     from typing import Any, BinaryIO
 
-BACKUP_TIMEOUT_SECONDS = 15 * 60
-GEOMETRY_TIMEOUT_SECONDS = 60
-_GEOMETRY_REPORT_KEYS = frozenset(
-    {
-        "id_bytes",
-        "chip",
-        *GEOMETRY_SIZE_KEYS,
-        "geometry_source",
-        "feature_a0",
-        "feature_b0",
-        "feature_c0",
-    }
-)
-_SPI_FEATURE_KEYS = ("feature_a0", "feature_b0", "feature_c0")
-_DECIMAL = re.compile(r"[0-9]+")
+    from fplinux_cli.device_data.cache import SelectedPreparation
+    from fplinux_cli.device_data.nand_backup import BackupSnapshot
+    from fplinux_cli.device_data.nand_geometry import NandGeometry
+    from fplinux_cli.device_data.prepare import DeviceDataSpec, DeviceDataTools
+
+    from .events import RunLog
+    from .phone_data import _PreparationProgress
 
 
 class SshTransport(Protocol):
@@ -63,124 +48,208 @@ class SshTransport(Protocol):
 type SessionFactory = Callable[[], tuple[SshTransport, dict[str, Any]]]
 
 
-def parse_geometry_report(report: str, *, target: str, nand: Mapping[str, Any]) -> NandGeometry:
-    """Read the reported geometry after admitting the selected interface."""
-    values: dict[str, str] = {}
-    for line in report.splitlines():
-        key, separator, value = line.partition("=")
-        if not separator or key not in _GEOMETRY_REPORT_KEYS or key in values:
-            fail(f"invalid NAND geometry report line: {line!r}")
-        values[key] = value
-    feature_keys = set(_SPI_FEATURE_KEYS)
-    missing = _GEOMETRY_REPORT_KEYS - feature_keys - set(values)
-    if missing:
-        fail(f"NAND geometry report lacks: {', '.join(sorted(missing))}")
-    source = values["geometry_source"]
-    features = set(values) & feature_keys
-    if source == "parallel" and features:
-        fail("parallel NAND geometry report contains SPI features")
-    if features and features != feature_keys:
-        missing_features = feature_keys - features
-        fail(f"NAND geometry report lacks: {', '.join(sorted(missing_features))}")
-    if source == "unknown":
-        feature_report = "".join(
-            f" {key}={values[key]}" for key in _SPI_FEATURE_KEYS if key in values
-        )
-        fail(
-            f"the running kernel does not identify this NAND chip: "
-            f"id_bytes={values['id_bytes']}{feature_report}; raw NAND reads are unavailable"
-        )
-    if source != "parallel" and not features:
-        fail(f"NAND geometry report lacks: {', '.join(_SPI_FEATURE_KEYS)}")
-    if source not in {"dt", "table", "parallel"}:
-        fail(f"NAND geometry report has an invalid geometry_source: {source}")
-    interface = "parallel" if source == "parallel" else "spi"
-    if interface != nand_interface(nand):
-        fail(f"NAND geometry report source {source!r} does not match target {target}")
-    for key in GEOMETRY_SIZE_KEYS:
-        if _DECIMAL.fullmatch(values[key]) is None:
-            fail(f"NAND geometry report has a non-decimal {key}: {values[key]!r}")
-    geometry = NandGeometry(
-        id_bytes=values["id_bytes"],
-        chip=values["chip"],
-        page_main_bytes=int(values["page_main_bytes"]),
-        oob_bytes=int(values["oob_bytes"]),
-        pages_per_block=int(values["pages_per_block"]),
-        block_count=int(values["block_count"]),
-        raw_bytes=int(values["raw_bytes"]),
-    )
-    return require_consistent_geometry(geometry, "NAND geometry report")
-
-
-def read_geometry_report(ssh: SshTransport, session: dict[str, Any], raw_device: str) -> str:
-    """Open the raw reader, which identifies the chip, and read the geometry it reports."""
-    attribute = f"/sys/class/misc/{PurePosixPath(raw_device).name}/device/geometry"
-    # The redirection keeps the reader open while its sibling attribute is read.
-    command = f"cat {shlex.quote(attribute)} 3<{shlex.quote(raw_device)}"
-    with tempfile.TemporaryFile(mode="w+b") as report:
-        ssh.stream_remote(
-            session,
-            command,
-            cast("BinaryIO", report),
-            timeout=GEOMETRY_TIMEOUT_SECONDS,
-        )
-        report.seek(0)
-        encoded = report.read()
-    try:
-        return encoded.decode("ascii")
-    except UnicodeDecodeError:
-        fail("NAND geometry report is not ASCII text")
-
-
-def backup_nand(
+def backup_nand(  # noqa: PLR0913 -- acquisition, progress and snapshot owners are distinct.
     connect: SessionFactory,
     output: Path,
     *,
     target: str,
     nand: Mapping[str, Any],
     progress: Callable[[int, int], None] | None = None,
+    identified: Callable[[NandGeometry], None] | None = None,
+    snapshot: Callable[[BackupSnapshot], None] | None = None,
 ) -> Path:
     """Acquire one exact session and publish a complete physical NAND image and its receipt."""
-    acquisition_recipe = nand["acquisition_recipe"]
-    raw_device = nand["raw_device"]
-    require_backup_destination(output, acquisition_recipe)
-    ssh, session = connect()
-    geometry = parse_geometry_report(
-        read_geometry_report(ssh, session, raw_device), target=target, nand=nand
-    )
-    require_declared_geometry(geometry, target=target, nand=nand, source="the phone's NAND")
-    read_batch_bytes = 30 * geometry.raw_page_bytes
-
-    def read_progress(completed: int) -> None:
-        if progress is not None and completed < geometry.raw_bytes:
-            progress(completed, geometry.raw_bytes)
-
-    def read_image(stream: BinaryIO) -> None:
-        command = f"exec dd if={shlex.quote(raw_device)} bs={read_batch_bytes}"
-        if progress is None:
-            ssh.stream_remote(session, command, stream, timeout=BACKUP_TIMEOUT_SECONDS)
-        else:
-            progress(0, geometry.raw_bytes)
-            ssh.stream_remote(
-                session, command, stream, timeout=BACKUP_TIMEOUT_SECONDS, progress=read_progress
-            )
-
-    digest = write_backup(
+    selected, digest, geometry = nand_stream.acquire_nand(
+        connect,
         output,
-        geometry,
         target=target,
-        acquisition_recipe=acquisition_recipe,
-        write_image=read_image,
+        nand=nand,
+        progress=progress,
+        identified=identified,
+        snapshot=snapshot,
     )
-    if progress is not None:
-        progress(geometry.raw_bytes, geometry.raw_bytes)
     print(
-        f"NAND backup saved: {output} ({geometry.raw_bytes} bytes, sha256={digest})",
+        f"NAND backup saved: {selected} ({geometry.raw_bytes} bytes, sha256={digest})",
         flush=True,
     )
     print(
-        f"NAND geometry saved: {backup_receipt_path(output)} "
+        f"NAND geometry saved: {backup_receipt_path(selected)} "
         f"(chip {geometry.chip}, id_bytes {geometry.id_bytes})",
         flush=True,
     )
-    return output
+    return selected
+
+
+def read_nand_backup(  # noqa: PLR0913 -- NAND output and phone feedback have distinct owners.
+    connection: tuple[SshTransport, dict[str, Any]],
+    runtime: dict[str, Any],
+    data: Path,
+    log: RunLog,
+    *,
+    output: Path | None = None,
+    phone_progress: _PreparationProgress | None = None,
+    diagnostic: bool = False,
+    identified: Callable[[NandGeometry], None] | None = None,
+    snapshot: Callable[[BackupSnapshot], None] | None = None,
+) -> Path:
+    """Read one full NAND stream with matching host and phone progress."""
+    from .events import Progress  # noqa: PLC0415
+
+    nand = runtime["nand"]
+    if not isinstance(nand, dict) or not isinstance(nand.get("raw_device"), str):
+        fail("This bundle does not declare its read-only NAND reader")
+    started = time.monotonic()
+    last_update = 0.0
+
+    def progress(completed: int, total: int) -> None:
+        nonlocal last_update
+        now = time.monotonic()
+        if completed not in (0, total) and now - last_update < 1:
+            return
+        last_update = now
+        mib = 1024 * 1024
+        elapsed = max(now - started, 0.001)
+        log.progress(
+            Progress(
+                log.operation,
+                "reading",
+                "completed" if completed == total else "running",
+                completed=completed,
+                total=total,
+            ),
+            message=(
+                f"Reading NAND: {completed / total:6.1%} "
+                f"({completed / mib:.1f}/{total / mib:.1f} MiB) "
+                f"· {completed / mib / elapsed:.2f} MiB/s"
+            ),
+        )
+        if phone_progress is not None:
+            phone_progress.reading(completed, total)
+
+    log.message("Reading the complete NAND backup; keep USB connected. Ctrl+C cancels.")
+    log.progress(Progress(log.operation, "identifying", "running"))
+    with log.capture():
+        backup = backup_nand(
+            lambda: connection,
+            output or data / "nand.bin",
+            target=runtime["target"],
+            nand=nand,
+            progress=progress,
+            identified=identified,
+            snapshot=snapshot,
+        )
+    if diagnostic:
+        log.message(f"Backup: {backup}\nReceipt: {backup_receipt_path(backup)}")
+    else:
+        log.message("NAND backup saved and verified.")
+    return backup
+
+
+class NandSource:
+    """The selected platform's physical NAND acquisition and admitted snapshot."""
+
+    supports_unsupported = True
+
+    def __init__(  # noqa: PLR0913 -- source, runtime and reader lifetime inputs are distinct.
+        self,
+        spec: DeviceDataSpec,
+        tools: DeviceDataTools,
+        store: Path,
+        *,
+        data: Path | None,
+        runtime: dict[str, Any],
+        log: RunLog | None,
+    ) -> None:
+        """Bind the selected source and optional live reader context."""
+        self.spec, self.tools = spec, tools
+        self.backup, self.destination = store / "nand.bin", store / "phone"
+        self.data, self.runtime, self.log = data, runtime, log
+        self.snapshot: BackupSnapshot | None = None
+
+    def current(self) -> bool:
+        """Admit the saved NAND pair and retain its bytes."""
+        self.snapshot = current_backup_snapshot(
+            self.backup, target=self.spec.target, nand=self.runtime["nand"]
+        )
+        return self.snapshot is not None
+
+    def acquire(
+        self,
+        connection: tuple[SshTransport, dict[str, Any]],
+        progress: _PreparationProgress | None,
+        identified: Callable[[str], None],
+    ) -> bool:
+        """Read and retain a new complete physical NAND pair."""
+        if self.data is None or self.log is None:
+            fail("NAND acquisition requires an active reader context")
+
+        def retain(snapshot: BackupSnapshot) -> None:
+            self.snapshot = snapshot
+
+        read_nand_backup(
+            connection,
+            self.runtime,
+            self.data,
+            self.log,
+            output=self.backup,
+            phone_progress=progress,
+            identified=lambda geometry: identified(geometry.id_bytes),
+            snapshot=retain,
+        )
+        if self.snapshot is None:
+            fail("The NAND backup did not satisfy the selected reader contract")
+        return True
+
+    def verify(
+        self,
+        connection: tuple[SshTransport, dict[str, Any]],
+        identified: Callable[[str], None],
+    ) -> None:
+        """Match the connected chip to the retained pair before card operations."""
+        from .events import Progress  # noqa: PLC0415
+
+        if self.log is None:
+            fail("NAND identification requires an active reader context")
+        if self.snapshot is None:
+            fail("The selected NAND backup is missing")
+        self.log.progress(Progress(self.log.operation, "identifying", "running"))
+        transport, session = connection
+        with self.log.capture():
+            observed = nand_stream.parse_geometry_report(
+                nand_stream.read_geometry_report(
+                    transport, session, self.runtime["nand"]["raw_device"]
+                ),
+                target=self.spec.target,
+                nand=self.runtime["nand"],
+            )
+        identified(observed.id_bytes)
+        expected = self.snapshot.record.geometry
+        if replace(observed, chip=expected.chip) != expected:
+            fail(
+                "The connected NAND geometry differs from the saved backup. "
+                "Select the correct handset and phone data with --phone-data PATH."
+            )
+
+    def selected(self) -> SelectedPreparation | None:
+        """Admit prepared groups against the retained NAND receipt."""
+        from fplinux_cli.device_data.cache import selected_preparation  # noqa: PLC0415
+
+        if self.snapshot is None:
+            return None
+        return selected_preparation(self.spec, self.tools, self.destination, self.snapshot.record)
+
+    def prepare(self) -> None:
+        """Prepare groups from the retained physical source."""
+        from fplinux_cli.device_data.prepare import prepare_from_nand  # noqa: PLC0415
+
+        backup = resolve_managed_backup(self.backup)
+        if backup is None or self.snapshot is None:
+            fail("The selected NAND backup is missing")
+        prepare_from_nand(
+            self.spec,
+            backup,
+            self.destination,
+            self.tools,
+            replace=self.destination.exists(),
+            snapshot=self.snapshot,
+        )

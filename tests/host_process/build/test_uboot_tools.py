@@ -269,6 +269,10 @@ class UbootToolsTests:
         platform = uboot_inputs.root / "platforms/ums9117"
         (platform / "linux/overlay").mkdir(parents=True)
         shutil.copyfile(ROOT / "platforms/ums9117/platform.toml", platform / "platform.toml")
+        (platform / "build").mkdir()
+        shutil.copyfile(
+            ROOT / "platforms/ums9117/build/manifest.py", platform / "build/manifest.py"
+        )
         defconfig = platform / "uboot/fplinux_ums9117_defconfig"
         defconfig.parent.mkdir()
         defconfig.write_text(base)

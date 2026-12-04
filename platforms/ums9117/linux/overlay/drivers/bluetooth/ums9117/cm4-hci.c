@@ -6,6 +6,7 @@
 #include <linux/kernel.h>
 #include <linux/ktime.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/skbuff.h>
 #include <linux/soc/ums9117/fm-wire.h>
 #include <linux/string.h>
@@ -662,7 +663,16 @@ int ums9117_hci_runtime_register(struct device *dev, const u8 *rx_prefix,
 		ums9117_hci_transport_stop();
 		goto free_device;
 	}
-	runtime.radio = ums9117_fm_register(dev);
+	{
+		struct device_node *session;
+		u32 features = 0;
+
+		session = of_find_node_by_path("/fplinux-session");
+		of_property_read_u32(session, "fplinux,features", &features);
+		of_node_put(session);
+		if ((features & 5U) == 5U)
+			runtime.radio = ums9117_fm_register(dev);
+	}
 	if (IS_ERR(runtime.radio)) {
 		bt_dev_err(hdev, "FM registration failed: %pe", runtime.radio);
 		runtime.radio = NULL;

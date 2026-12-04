@@ -103,7 +103,7 @@ def test_windows_warm_boot_binds_both_loaders_and_the_new_session(
                 assert tool == "libc_server.exe"
                 assert argv.index("--usb-location") < argv.index("--")
 
-    def authenticate(
+    def authenticate(  # noqa: PLR0913 -- match the transport authentication boundary.
         _transport: transport.WindowsTransport,
         selected: dict[str, Any],
         *,
@@ -111,8 +111,11 @@ def test_windows_warm_boot_binds_both_loaders_and_the_new_session(
         timeout: int,
         events: Callable[[str], None],
         usb_location: str,
+        expected_features: int | None,
+        expected_boot_purpose: int | None,
     ) -> None:
         del timeout, events
+        assert (expected_features, expected_boot_purpose) == (5, 0)
         assert expected_device_identity == bundle.device_identity
         assert usb_location == location
         selected["status"] = "ready"
@@ -129,7 +132,12 @@ def test_windows_warm_boot_binds_both_loaders_and_the_new_session(
         return subprocess.CompletedProcess(command, 0, result + "\n", "")
 
     monkeypatch.setattr(boot, "WindowsHost", lambda: Host({}))
-    monkeypatch.setattr(boot, "prepare_session", lambda *_args, **_options: session)
+
+    def prepare_session(*_args: object, **options: object) -> dict[str, Any]:
+        assert (options["features"], options["boot_purpose"]) == (5, 0)
+        return session
+
+    monkeypatch.setattr(boot, "prepare_session", prepare_session)
     monkeypatch.setattr(transport.WindowsTransport, "authenticate", authenticate)
     monkeypatch.setattr(transport.WindowsTransport, "run_remote", read_boot)
     monkeypatch.setattr(
@@ -148,6 +156,7 @@ def test_windows_warm_boot_binds_both_loaders_and_the_new_session(
             on_wait=lambda: resets.append("requested"),
             bootrom_location=location,
             previous_boot_id=previous_boot,
+            features=5,
         )
 
     if same_boot:

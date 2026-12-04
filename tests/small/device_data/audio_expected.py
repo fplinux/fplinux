@@ -15,9 +15,9 @@ INOI_VIBRATE_TONE_SECTION = bytes.fromhex(
 # headphone PGA 7, then the digital gains of volume levels 1..9.
 FITTED_HEADFREE_SECTION = bytes.fromhex("1a00 07 4e 47 3b 35 2f 2a 24 1f 1a")
 
-# The processing section follows the 42-byte header and the 11-byte speaker and
+# The processing section follows the 43-byte header and the 11-byte speaker and
 # 12-byte combined sections; each playback route in it has the same size.
-PROCESSING_OFFSET = 65
+PROCESSING_OFFSET = 66
 
 PROCESSING_ROUTE_SIZE = 241
 

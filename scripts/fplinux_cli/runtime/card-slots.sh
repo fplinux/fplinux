@@ -119,12 +119,12 @@ select_active() {
 	else
 		newer=b older=a newest_record=$record_b oldest_record=$record_a
 	fi
-	if valid_raw_fit "$newer" "$newest_record"; then
-		active=$newer other=$older active_record=$newest_record other_record=$oldest_record
-	elif valid_raw_fit "$older" "$oldest_record"; then
-		active=$older other=$newer active_record=$oldest_record other_record=$newest_record
-	else
+	[ -n "$newest_record" ] ||
 		fail "The system card has no intact boot record and FIT"
+	active=$newer other=$older active_record=$newest_record other_record=$oldest_record
+	if [ "$action" != rollback ] && [ "$action" != plan-rollback ]; then
+		valid_raw_fit "$active" "$active_record" ||
+			fail "The system card has no intact boot record and FIT"
 	fi
 	case "$other" in
 	a) other_promotion_lba=$promotion_a ;;
@@ -156,10 +156,10 @@ pending=
 
 cleanup() {
 	if [ -n "$pending" ]; then
-		rm -f -- "${pending:?}"
+		busybox rm -f -- "${pending:?}"
 	fi
 	if [ -n "$boot_sector" ]; then
-		rm -f -- "${boot_sector:?}"
+		busybox rm -f -- "${boot_sector:?}"
 	fi
 }
 
@@ -232,20 +232,22 @@ next_generation() {
 	printf '%s\n' "$((latest + 1))"
 }
 
-[ "$#" -ge 5 ] || fail "Invalid system card record arguments"
+[ "$#" -ge 4 ] || fail "Invalid system card record arguments"
 system=$1/system
 device=$2
 target=$3
 action=$4
-requested=$5
+requested=${5-}
 case "$action:$#" in
-initialize:5 | plan-update:5 | rollback:5 | activate:5 | activate:6 | confirm:6) ;;
+inspect:4 | initialize:5 | plan-update:5 | rollback:5 | plan-rollback:5 | activate:6 | confirm:6 | status:6) ;;
 *) fail "Invalid system card record arguments" ;;
 esac
 case "$target" in
 '' | [!a-z0-9]* | *[!a-z0-9-]*) fail "Invalid system card target" ;;
 esac
-valid_build_id "$requested" || fail "Invalid system card build identity"
+if [ "$action" != inspect ]; then
+	valid_build_id "$requested" || fail "Invalid system card build identity"
+fi
 real_directory "$system" || fail "The selected card has no FPLinux system directory"
 [ -b "$device" ] || real_file "$device" || fail "Cannot open the whole system card device"
 
@@ -284,6 +286,31 @@ matching_record "$system/target" "$target" || fail "The system card belongs to a
 select_active
 
 case "$action" in
+inspect)
+	current=$(slot_build_id "$active") || exit 1
+	matching_fit "$active" "$active_record" || fail "The active FIT does not match its boot record"
+	if confirmed_build "$active" "$current" "$active_record"; then
+		state=confirmed
+	elif [ ! -e "$system/$active/ready" ] && [ ! -L "$system/$active/ready" ]; then
+		state=pending
+	else
+		fail "The active pair differs from its confirmed boot"
+	fi
+	printf 'Selected slot: %s; build: %s; FIT: verified; ready: %s\n' "$active" "$current" "$state"
+	;;
+status)
+	[ "$active" = "$6" ] || fail "The running slot is not active on this system card"
+	current=$(slot_build_id "$active") || exit 1
+	[ "$current" = "$requested" ] || fail "The running build is not active on this system card"
+	matching_fit "$active" "$active_record" || fail "The active FIT does not match its boot record"
+	if confirmed_build "$active" "$current" "$active_record"; then
+		printf '%s\n' confirmed
+	elif [ ! -e "$system/$active/ready" ] && [ ! -L "$system/$active/ready" ]; then
+		printf '%s\n' pending
+	else
+		fail "The active pair differs from its confirmed boot"
+	fi
+	;;
 plan-update)
 	current=$(slot_build_id "$active") || exit 1
 	if [ "$current" = "$requested" ]; then
@@ -295,13 +322,18 @@ plan-update)
 		printf 'inactive %s\n' "$other"
 	fi
 	;;
-rollback)
-	if confirmed_build "$active" "$requested" "$active_record" 2>/dev/null; then
-		flush_card
+rollback | plan-rollback)
+	if confirmed_build "$active" "$requested" "$active_record" 2>/dev/null &&
+		valid_raw_fit "$active" "$active_record"; then
+		:
+	elif [ -e "$system/$active/ready" ] || [ -L "$system/$active/ready" ]; then
+		fail "The active system has already been confirmed; rollback is not supported"
 	elif confirmed_build "$other" "$requested" "$other_record" 2>/dev/null && valid_raw_fit "$other" "$other_record"; then
-		generation=$(next_generation) || exit 1
-		flush_card
-		publish_boot_record "$other_promotion_lba" "$generation" "${other_record#* }"
+		if [ "$action" = rollback ]; then
+			generation=$(next_generation) || exit 1
+			flush_card
+			publish_boot_record "$other_promotion_lba" "$generation" "${other_record#* }"
+		fi
 	else
 		fail "The requested system has no intact confirmed boot"
 	fi
@@ -329,21 +361,14 @@ activate)
 		confirmed_build "$active" "$current" "$active_record" ||
 			fail "Confirm that the active system boots before updating again"
 		generation=$(next_generation) || exit 1
-		prepared=${6-}
-		if [ -n "$prepared" ]; then
-			[ "$(pair_build_id "$prepared" "The prepared system")" = "$requested" ] ||
-				fail "The prepared pair belongs to another build"
-			fit_fields=$(pair_fit_fields "$prepared/FPLINUX.ITB") || exit 1
-		else
-			[ "$(slot_build_id "$other")" = "$requested" ] || fail "The other slot belongs to another build"
-			fit_fields=$(pair_fit_fields "$system/$other/FPLINUX.ITB") || exit 1
-		fi
+		prepared=$6
+		[ "$(pair_build_id "$prepared" "The prepared system")" = "$requested" ] ||
+			fail "The prepared pair belongs to another build"
+		fit_fields=$(pair_fit_fields "$prepared/FPLINUX.ITB") || exit 1
 		# Retire both copies before the inactive ext4 pair or raw FIT can change.
 		retire_boot_records "$other" "$other_promotion_lba"
-		if [ -n "$prepared" ]; then
-			busybox rm -rf -- "$system/$other" || fail "Cannot remove the previous inactive slot"
-			busybox mv -T "$prepared" "$system/$other" || fail "Cannot install the prepared system pair"
-		fi
+		busybox rm -rf -- "$system/$other" || fail "Cannot remove the previous inactive slot"
+		busybox mv -T "$prepared" "$system/$other" || fail "Cannot install the prepared system pair"
 		flush_card
 		write_raw_fit "$other" "$fit_fields"
 		publish_boot_record "$(record_lba "$other" primary)" "$generation" "$fit_fields"

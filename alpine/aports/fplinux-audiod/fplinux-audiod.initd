@@ -27,6 +27,11 @@ depend() {
 }
 
 start_pre() {
+	/usr/libexec/fplinux/guest-feature audio || return 0
 	# setgid, so that the sockets get group fplinux.
 	checkpath -d -o root:fplinux -m 2750 /run/fplinux-audio
 }
+
+guest_features=audio
+# shellcheck source=/dev/null
+. /usr/libexec/fplinux/guest-service.sh

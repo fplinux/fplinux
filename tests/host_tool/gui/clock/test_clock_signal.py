@@ -177,6 +177,32 @@ def test_unavailable_outputs_retry_without_log_flood_and_return_failure(
     assert result.stderr.count("clock-signal: vibration unavailable:") == 1
 
 
+def test_vibration_only_alert_never_connects_audio(clock_signal: Path, audio_work: Path) -> None:
+    vibration = audio_work / "vibration"
+
+    def dismiss_after_vibration(process: subprocess.Popen[str], deadline: float) -> None:
+        while time.monotonic() < deadline:
+            if vibration.exists() and "start\n" in vibration.read_text(encoding="ascii"):
+                stop_signal(process)
+                return
+            time.sleep(0.02)
+        pytest.fail("vibration-only alert did not start the motor")
+
+    result = run_process(
+        [str(clock_signal), "--no-audio"],
+        name="ring with a motor and without opening audio",
+        timeout=5,
+        env=audio_environment(audio_work, vibration=vibration),
+        while_running=dismiss_after_vibration,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "audio-connect" not in result.stdout
+    assert "audio unavailable" not in result.stderr
+    events = vibration.read_text(encoding="ascii").splitlines()
+    assert "start" in events
+    assert events[-3:] == ["stop", "remove", "close"]
+
+
 def test_clock_tones_preempt_app_pcm_and_dismiss_resumes_the_app(
     clock_signal: Path, clock_audio: ClockAudioService
 ) -> None:

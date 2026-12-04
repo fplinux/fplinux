@@ -30,6 +30,7 @@ model_name() (
 )
 
 start_pre() {
+	/usr/libexec/fplinux/guest-feature bluetooth || return 0
 	[ -n "${fplinux_bluetooth_config:-}" ] || return 0
 	command_args="--configfile $fplinux_bluetooth_config"
 	bluetooth_model=$(model_name /proc/device-tree/model) || return 0
@@ -40,3 +41,7 @@ start_pre() {
 	} >"$bluetooth_runtime_config" || return 1
 	command_args="--configfile $bluetooth_runtime_config"
 }
+
+guest_features=bluetooth
+# shellcheck source=/dev/null
+. /usr/libexec/fplinux/guest-service.sh

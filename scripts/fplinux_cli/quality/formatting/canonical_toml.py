@@ -71,7 +71,6 @@ _TARGET_ORDER = {
         "memory",
         "dtb",
         "debug_dtb",
-        "nand_expected_id",
         "patches",
         "additional_forbidden_dtb_markers",
         "additional_forbidden_config",
@@ -97,6 +96,7 @@ _TARGET_ORDER = {
     "bluetooth": ("firmware",),
     "bluetooth.firmware": _FIRMWARE_FIELDS,
     "audio_profile": (
+        "outputs",
         "speaker_vibration",
         "speaker_from_headphones",
         "headfree_headphones_only",

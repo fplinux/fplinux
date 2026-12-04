@@ -8,10 +8,12 @@ case "${1-}" in
 wifi)
 	service=fplinux-wifi
 	bus_name=fi.w1.wpa_supplicant1
+	features=wifi
 	;;
 bluetooth)
 	service=bluealsa
 	bus_name=org.bluealsa
+	features="audio bluetooth"
 	;;
 *) exit 2 ;;
 esac
@@ -19,6 +21,13 @@ case "$#:${2-}" in
 2:start | 2:stop) ;;
 *) exit 2 ;;
 esac
+
+# The cases above select a fixed list of required features.
+# shellcheck disable=SC2086
+if ! /usr/libexec/fplinux/guest-feature $features; then
+	[ "$2" = stop ]
+	exit $?
+fi
 
 # The radio can be fitted without the optional Bluetooth audio package.
 if [ ! -x "/etc/init.d/$service" ]; then

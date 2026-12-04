@@ -24,7 +24,6 @@
 #include <sound/core.h>
 #include <sound/initval.h>
 #include <sound/pcm.h>
-#include <sound/tlv.h>
 
 #include "ums9117-sc2720-codec.h"
 #include "ums9117-audio.h"
@@ -126,16 +125,6 @@ ums9117_pcm_stream(struct ums9117_pcm *audio,
 							       &audio->playback;
 }
 
-static const DECLARE_TLV_DB_SCALE(ums9117_headphone_volume_tlv, -1800, 300, 1);
-
-static unsigned int
-ums9117_headphone_volume_max(const struct ums9117_pcm *audio)
-{
-	if (audio->profile.fitted)
-		return UMS9117_AUDIO_PROFILE_LEVEL_COUNT;
-	return UMS9117_SC2720_HEADPHONE_VOLUME_MAX;
-}
-
 /* Logical mute is analog; retain the lowest fitted digital level. */
 static unsigned int ums9117_profile_level_index(unsigned int volume)
 {
@@ -168,8 +157,6 @@ static void ums9117_pcm_apply_output_gain(struct ums9117_pcm *audio)
 	unsigned int index = ums9117_profile_level_index(audio->speaker_volume);
 	u8 gain;
 
-	if (!profile->fitted)
-		return;
 	switch (audio->outputs) {
 	case UMS9117_SC2720_OUTPUT_HEADPHONES:
 		ums9117_pcm_apply_profile_dac_gain(audio, audio->volume_left,
@@ -239,12 +226,10 @@ static int ums9117_pcm_set_profile_volume_locked(struct ums9117_pcm *audio,
 static int ums9117_headphone_volume_info(struct snd_kcontrol *kcontrol,
 					 struct snd_ctl_elem_info *info)
 {
-	struct ums9117_pcm *audio = snd_kcontrol_chip(kcontrol);
-
 	info->type = SNDRV_CTL_ELEM_TYPE_INTEGER;
 	info->count = 2;
 	info->value.integer.min = 0;
-	info->value.integer.max = ums9117_headphone_volume_max(audio);
+	info->value.integer.max = UMS9117_AUDIO_PROFILE_LEVEL_COUNT;
 	return 0;
 }
 
@@ -256,12 +241,8 @@ static int ums9117_headphone_volume_get(struct snd_kcontrol *kcontrol,
 	unsigned int right;
 
 	mutex_lock(&audio->lock);
-	if (audio->profile.fitted) {
-		left = audio->volume_left;
-		right = audio->volume_right;
-	} else {
-		ums9117_sc2720_codec_get_volume(audio->codec, &left, &right);
-	}
+	left = audio->volume_left;
+	right = audio->volume_right;
 	mutex_unlock(&audio->lock);
 	value->value.integer.value[0] = left;
 	value->value.integer.value[1] = right;
@@ -276,31 +257,16 @@ static int ums9117_headphone_volume_put(struct snd_kcontrol *kcontrol,
 	long right = value->value.integer.value[1];
 	int ret;
 
-	if (left < 0 || left > ums9117_headphone_volume_max(audio) ||
-	    right < 0 || right > ums9117_headphone_volume_max(audio))
+	if (left < 0 || left > UMS9117_AUDIO_PROFILE_LEVEL_COUNT ||
+	    right < 0 || right > UMS9117_AUDIO_PROFILE_LEVEL_COUNT)
 		return -EINVAL;
 	mutex_lock(&audio->lock);
-	if (audio->profile.fitted)
-		ret = ums9117_pcm_set_profile_volume_locked(audio, left, right);
-	else
-		ret = ums9117_sc2720_codec_set_volume(audio->codec, left,
-						      right);
+	ret = ums9117_pcm_set_profile_volume_locked(audio, left, right);
 	mutex_unlock(&audio->lock);
 	return ret;
 }
 
-static const struct snd_kcontrol_new ums9117_headphone_generic_volume_control = {
-	.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
-	.name = "Headphone Playback Volume",
-	.access = SNDRV_CTL_ELEM_ACCESS_READWRITE |
-		  SNDRV_CTL_ELEM_ACCESS_TLV_READ,
-	.info = ums9117_headphone_volume_info,
-	.get = ums9117_headphone_volume_get,
-	.put = ums9117_headphone_volume_put,
-	.tlv.p = ums9117_headphone_volume_tlv,
-};
-
-static const struct snd_kcontrol_new ums9117_headphone_profile_volume_control = {
+static const struct snd_kcontrol_new ums9117_headphone_volume_control = {
 	.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
 	.name = "Headphone Playback Volume",
 	.access = SNDRV_CTL_ELEM_ACCESS_READWRITE,
@@ -433,8 +399,6 @@ ums9117_pcm_route_processing(const struct ums9117_pcm *audio)
 {
 	const struct ums9117_audio_profile *profile = &audio->profile;
 
-	if (!profile->fitted)
-		return NULL;
 	switch (audio->outputs) {
 	case UMS9117_SC2720_OUTPUT_HEADPHONES:
 		return &profile->headphone_processing;
@@ -471,12 +435,10 @@ static int ums9117_pcm_apply_output_levels_locked(struct ums9117_pcm *audio)
 	ret = ums9117_pcm_apply_processing_locked(audio);
 	if (ret)
 		return ret;
-	if (audio->profile.fitted) {
-		ret = ums9117_pcm_set_codec_volume_locked(
-			audio, audio->volume_left, audio->volume_right);
-		if (ret < 0)
-			return ret;
-	}
+	ret = ums9117_pcm_set_codec_volume_locked(
+		audio, audio->volume_left, audio->volume_right);
+	if (ret < 0)
+		return ret;
 	if (outputs & UMS9117_SC2720_OUTPUT_SPEAKER) {
 		ret = ums9117_sc2720_codec_set_speaker_mute(
 			audio->codec, !audio->speaker_volume);
@@ -730,12 +692,6 @@ int ums9117_pcm_vibrate_locked(struct ums9117_pcm *audio)
 
 	if (audio->removing || audio->suspended)
 		return -ESHUTDOWN;
-	if (!audio->profile.fitted) {
-		dev_info_once(
-			audio->dev,
-			"speaker vibration needs the fitted audio profile\n");
-		return 0;
-	}
 	if (!vibrator->session) {
 		vibrator->session = true;
 		ret = ums9117_pcm_apply_vibration_locked(audio);
@@ -987,7 +943,9 @@ static int ums9117_pcm_set_outputs_locked(struct ums9117_pcm *audio,
 
 	if (audio->removing || audio->suspended)
 		return audio->removing ? -ENODEV : -ESTRPIPE;
-	if (audio->headphones_only && (outputs & UMS9117_SC2720_OUTPUT_SPEAKER))
+	if (outputs & ~UMS9117_SC2720_OUTPUT_MASK)
+		return -EINVAL;
+	if (outputs & ~audio->allowed_outputs)
 		return -EOPNOTSUPP;
 	if (audio->outputs == outputs)
 		return 0;
@@ -1983,7 +1941,6 @@ static void ums9117_pcm_remove(struct platform_device *pdev);
 
 static int ums9117_pcm_probe(struct platform_device *pdev)
 {
-	const struct snd_kcontrol_new *volume_control;
 	const char *card_longname;
 	struct ums9117_pcm *audio;
 	struct snd_card *card;
@@ -1996,7 +1953,6 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 	audio->dev = &pdev->dev;
 	audio->rate = UMS9117_PCM_IDLE_RATE;
 	audio->capture_source = UMS9117_SC2720_CAPTURE_INTERNAL;
-	audio->outputs = UMS9117_SC2720_OUTPUT_HEADPHONES;
 	audio->speaker_volume = 1;
 	audio->idle_silence = true;
 	audio->eq_enabled = true;
@@ -2018,15 +1974,28 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 		&pdev->dev, "fplinux,microphone-capture");
 	audio->speaker_vibration = device_property_read_bool(
 		&pdev->dev, "fplinux,speaker-vibration");
-	audio->headphones_only = device_property_read_bool(
-		&pdev->dev, "fplinux,headphones-only");
-	if (audio->speaker_vibration && audio->headphones_only)
+	ret = device_property_read_u32(&pdev->dev, "fplinux,audio-outputs",
+				       &audio->allowed_outputs);
+	if (ret || !audio->allowed_outputs ||
+	    (audio->allowed_outputs & ~UMS9117_SC2720_OUTPUT_MASK))
+		return dev_err_probe(&pdev->dev, -EINVAL,
+				     "invalid audio outputs\n");
+	audio->outputs = audio->allowed_outputs &
+				 UMS9117_SC2720_OUTPUT_HEADPHONES ?
+				 UMS9117_SC2720_OUTPUT_HEADPHONES :
+				 UMS9117_SC2720_OUTPUT_SPEAKER;
+	if (audio->speaker_vibration &&
+	    !(audio->allowed_outputs & UMS9117_SC2720_OUTPUT_SPEAKER))
 		return dev_err_probe(&pdev->dev, -EINVAL,
 				     "headphone-only output cannot vibrate\n");
 	audio->headfree_headphones_only = device_property_read_bool(
 		&pdev->dev, "fplinux,headfree-headphones-only");
 	audio->speaker_from_headphones = device_property_read_bool(
 		&pdev->dev, "fplinux,headphone-fed-speaker");
+	if (audio->speaker_from_headphones &&
+	    audio->allowed_outputs != UMS9117_SC2720_OUTPUT_MASK)
+		return dev_err_probe(&pdev->dev, -EINVAL,
+				     "headphone-fed speaker requires both outputs\n");
 	if (audio->speaker_from_headphones && audio->speaker_vibration)
 		return dev_err_probe(&pdev->dev, -EINVAL,
 				     "headphone-fed speaker cannot vibrate\n");
@@ -2034,7 +2003,7 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 		return dev_err_probe(
 			&pdev->dev, -EINVAL,
 			"headphone-fed speaker cannot use headphone-only Headfree\n");
-	ret = ums9117_audio_profile_load(audio->dev, audio->headphones_only,
+	ret = ums9117_audio_profile_load(audio->dev, audio->allowed_outputs,
 					 audio->speaker_vibration,
 					 &audio->profile);
 	if (ret)
@@ -2042,41 +2011,40 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 	audio->digital = ums9117_audio_create(pdev);
 	if (IS_ERR(audio->digital))
 		return PTR_ERR(audio->digital);
-	audio->codec = ums9117_sc2720_codec_create(&pdev->dev);
+	audio->codec = ums9117_sc2720_codec_create(&pdev->dev,
+						   audio->allowed_outputs);
 	if (IS_ERR(audio->codec))
 		return PTR_ERR(audio->codec);
-	audio->speaker_supported =
-		audio->profile.fitted &&
-		ums9117_sc2720_codec_has_speaker(audio->codec);
-	if (audio->speaker_vibration && audio->profile.fitted)
+	audio->speaker_supported = ums9117_sc2720_codec_has_speaker(audio->codec);
+	if (audio->speaker_vibration)
 		ums9117_audio_set_vibrate_tone(audio->digital,
 					       &audio->profile.vibrate_tone);
-	if (audio->profile.fitted) {
-		mutex_lock(&audio->lock);
-		ret = ums9117_pcm_set_profile_volume_locked(audio, 1, 1);
-		/* The first prepare programs the selected processing. */
-		if (ret >= 0)
-			ret = ums9117_pcm_apply_processing_locked(audio);
-		mutex_unlock(&audio->lock);
-		if (ret < 0)
-			return ret;
-	}
+	mutex_lock(&audio->lock);
+	ret = ums9117_pcm_set_profile_volume_locked(audio, 1, 1);
+	/* The first prepare programs the selected processing. */
+	if (ret >= 0)
+		ret = ums9117_pcm_apply_processing_locked(audio);
+	mutex_unlock(&audio->lock);
+	if (ret < 0)
+		return ret;
 
 	ret = snd_devm_card_new(&pdev->dev, SNDRV_DEFAULT_IDX1,
 				SNDRV_DEFAULT_STR1, THIS_MODULE, 0, &card);
 	if (ret)
 		return ret;
 	audio->card = card;
-	volume_control = audio->profile.fitted ?
-				 &ums9117_headphone_profile_volume_control :
-				 &ums9117_headphone_generic_volume_control;
-	ret = snd_ctl_add(card, snd_ctl_new1(volume_control, audio));
-	if (ret)
-		return snd_card_free_on_error(&pdev->dev, ret);
-	ret = snd_ctl_add(card, snd_ctl_new1(&ums9117_headphone_switch_control,
-					     audio));
-	if (ret)
-		return snd_card_free_on_error(&pdev->dev, ret);
+	if (audio->allowed_outputs & UMS9117_SC2720_OUTPUT_HEADPHONES) {
+		ret = snd_ctl_add(card, snd_ctl_new1(
+						&ums9117_headphone_volume_control,
+						audio));
+		if (ret)
+			return snd_card_free_on_error(&pdev->dev, ret);
+		ret = snd_ctl_add(card, snd_ctl_new1(
+						&ums9117_headphone_switch_control,
+						audio));
+		if (ret)
+			return snd_card_free_on_error(&pdev->dev, ret);
+	}
 	ret = snd_ctl_add(card,
 			  snd_ctl_new1(&ums9117_idle_silence_control, audio));
 	if (ret)
@@ -2100,16 +2068,12 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 		if (ret)
 			return snd_card_free_on_error(&pdev->dev, ret);
 	}
-	if (audio->profile.fitted) {
-		ret = snd_ctl_add(card, snd_ctl_new1(&ums9117_eq_switch_control,
-						     audio));
-		if (ret)
-			return snd_card_free_on_error(&pdev->dev, ret);
-		ret = snd_ctl_add(
-			card, snd_ctl_new1(&ums9117_alc_switch_control, audio));
-		if (ret)
-			return snd_card_free_on_error(&pdev->dev, ret);
-	}
+	ret = snd_ctl_add(card, snd_ctl_new1(&ums9117_eq_switch_control, audio));
+	if (ret)
+		return snd_card_free_on_error(&pdev->dev, ret);
+	ret = snd_ctl_add(card, snd_ctl_new1(&ums9117_alc_switch_control, audio));
+	if (ret)
+		return snd_card_free_on_error(&pdev->dev, ret);
 	if (audio->capture_supported) {
 		ret = snd_ctl_add(card,
 				  snd_ctl_new1(&ums9117_capture_source_control,
@@ -2183,7 +2147,6 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 		}
 	}
 	if (audio->speaker_vibration) {
-		/* Applications find the vibrator even before device data exists. */
 		ret = ums9117_vibrator_register(audio);
 		if (ret) {
 			ums9117_pcm_remove(pdev);
@@ -2191,9 +2154,6 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 		}
 	}
 	ums9117_jack_start(audio->jack);
-	dev_dbg(audio->dev, "headphone volume source: %s\n",
-		audio->profile.fitted ? "fitted gain profile" :
-					"generic defaults");
 	return 0;
 }
 

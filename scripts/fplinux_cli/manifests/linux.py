@@ -77,8 +77,6 @@ def linux_adapter_nand_policy(
     """Apply the platform's NAND policy when it provides one."""
     if adapter is not None and hasattr(adapter, "linux_nand_policy"):
         return adapter.linux_nand_policy(nand, linux)
-    if "nand_expected_id" in linux:
-        fail("target linux nand_expected_id requires a declared NAND reader")
     return None
 
 
@@ -373,7 +371,10 @@ def discover_linux_targets(
         if adapter is not None and hasattr(adapter, "peer_linux_inputs"):
             adapter.peer_linux_inputs(raw, config)
         try:
-            config["audio_policy"] = audio_policy_from_profile(raw.get("audio_profile"))
+            config["audio_policy"] = audio_policy_from_profile(
+                raw.get("audio_profile"),
+                require_outputs=platform_name == "ums9117" and "audio_profile" in raw,
+            )
         except AudioPolicyError as error:
             fail(str(error))
         targets.append(

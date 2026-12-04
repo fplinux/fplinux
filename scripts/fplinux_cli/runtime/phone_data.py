@@ -6,22 +6,22 @@ from __future__ import annotations
 import hashlib
 import importlib.abc
 import importlib.util
-import os
+import json
 import re
 import shlex
 import shutil
 import subprocess
 import sys
 import threading
-import time
 from contextlib import contextmanager, suppress
-from dataclasses import replace as replace_fields
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from fplinux_cli.common import replace_file_atomically
 
 from . import boot
-from .bundle import fail
+from .bundle import adapter_path, fail, load_adapter
+from .connection import ReconnectFailure
 from .state import private_directory
 
 if TYPE_CHECKING:
@@ -30,15 +30,51 @@ if TYPE_CHECKING:
     from pathlib import Path
     from types import ModuleType
 
+    from fplinux_cli.device_data.cache import SelectedPreparation
     from fplinux_cli.device_data.inputs import FirmwareInput
-    from fplinux_cli.device_data.nand_geometry import NandGeometry
     from fplinux_cli.device_data.prepare import DeviceDataSpec, DeviceDataTools
 
     from .bundle import ValidatedBundle
     from .events import RunLog
+    from .nand_stream import UnsupportedSpiNand
 
 
 _platform_import_lock = threading.RLock()
+
+
+class PhoneDataSource(Protocol):
+    """Source-specific operations under one selected phone-store lock."""
+
+    supports_unsupported: bool
+
+    def current(self) -> bool:
+        """Admit the saved source once for this operation."""
+        ...
+
+    def acquire(
+        self,
+        connection: tuple[Any, dict[str, Any]],
+        progress: _PreparationProgress | None,
+        identified: Callable[[str], None],
+    ) -> bool:
+        """Acquire a source and indicate whether the action must be repeated."""
+        ...
+
+    def verify(
+        self,
+        connection: tuple[Any, dict[str, Any]],
+        identified: Callable[[str], None],
+    ) -> None:
+        """Validate a retained reader against an admitted source."""
+        ...
+
+    def selected(self) -> SelectedPreparation | None:
+        """Admit prepared groups against the retained source."""
+        ...
+
+    def prepare(self) -> None:
+        """Prepare and publish groups from the retained source."""
+        ...
 
 
 class _BundlePlatformFinder(importlib.abc.MetaPathFinder):
@@ -111,7 +147,11 @@ def device_data_spec(bundle: Path, runtime: dict[str, Any]) -> DeviceDataSpec | 
         groups=descriptor["groups"],
         required_groups=tuple(descriptor["required_groups"]),
         audio=AudioProfileContext(
-            runtime["identity"]["target"]["compatible"].encode(), **descriptor["audio_policy"]
+            runtime["identity"]["target"]["compatible"].encode(),
+            **{
+                **descriptor["audio_policy"],
+                "outputs": tuple(descriptor["audio_policy"]["outputs"]),
+            },
         ),
         preparation_recipe=descriptor["preparation_recipe"],
         nand=runtime["nand"],
@@ -128,34 +168,101 @@ def _phone_data_tools(admitted: ValidatedBundle) -> DeviceDataTools:
     return DeviceDataTools(
         nand_ecc=admitted.root / tool if tool is not None else None,
         protect_private=private_directory,
-        python_modules=admitted.root / "scripts" if admitted.runtime["emmc"] is not None else None,
     )
+
+
+def _phone_source(
+    admitted: ValidatedBundle,
+    spec: DeviceDataSpec,
+    store: Path,
+    data: Path | None,
+    log: RunLog | None,
+) -> PhoneDataSource:
+    """Ask the selected platform adapter for its source-specific operations."""
+    adapter = load_adapter(admitted.root / adapter_path(admitted.runtime))
+    return cast(
+        "PhoneDataSource",
+        adapter.phone_data_source(
+            spec, _phone_data_tools(admitted), store, data=data, runtime=admitted.runtime, log=log
+        ),
+    )
+
+
+def _current_selection(
+    admitted: ValidatedBundle, spec: DeviceDataSpec, store: Path
+) -> SelectedPreparation | None:
+    source = _phone_source(admitted, spec, store, None, None)
+    return source.selected() if source.current() else None
 
 
 def selected_phone_data(
-    spec: DeviceDataSpec, destination: Path
+    admitted: ValidatedBundle, spec: DeviceDataSpec, store: Path, *, log: RunLog | None = None
 ) -> dict[str, tuple[FirmwareInput, ...]]:
-    """Require normal-boot groups and retain any separately imported optional firmware."""
-    from fplinux_cli.device_data.inputs import capture_phone_data  # noqa: PLC0415
+    """Use only groups admitted against their current source and preparation receipt."""
+    selected = _current_selection(admitted, spec, store)
+    if selected is None:
+        if not spec.required_declarations:
+            return {}
+        fail("The selected phone data has no current preparation receipt")
+    if log is not None:
+        for name, reason in sorted(selected.unavailable.items()):
+            log.message(f"Phone data {name} unavailable: {reason}")
+    return selected.groups
 
-    required = spec.required_declarations
-    if not required and not destination.exists() and not destination.is_symlink():
-        return {}
-    captured = capture_phone_data(spec.groups, destination, require_all=False)
-    missing = set(required) - captured.keys()
-    if missing:
-        fail(f"Required phone data is absent: {', '.join(sorted(missing))}")
-    return captured
+
+def current_phone_data(
+    admitted: ValidatedBundle, spec: DeviceDataSpec, store: Path
+) -> dict[str, tuple[FirmwareInput, ...]] | None:
+    """Return admitted groups once, or None when the source or receipt is not current."""
+    selected = _current_selection(admitted, spec, store)
+    return None if selected is None else selected.groups
+
+
+def feature_mask(runtime: dict[str, Any], selected: dict[str, tuple[FirmwareInput, ...]]) -> int:
+    """Derive early hardware gates from declared groups and admitted firmware."""
+    descriptor = runtime["device_data"]
+    if descriptor is None:
+        return 0xF
+    declared = descriptor["groups"]
+
+    def available(group: str) -> bool:
+        return group not in declared or group in selected
+
+    audio = available("audio-profile")
+    radio_controller = (
+        ("bluetooth" in selected or "wcn-firmware" in selected)
+        and available("bluetooth")
+        and available("wcn-firmware")
+    )
+    radio_features = descriptor["marlin2_features"]
+    if radio_features is None:
+        bluetooth = radio_controller and "wcn-firmware" not in declared
+        fm = audio and bluetooth and "fm-radio" in selected
+        wifi = False
+    else:
+        bluetooth = radio_controller and bool(radio_features & 2)
+        fm = audio and radio_controller and bool(radio_features & 4)
+        wifi = "wcn-firmware" in selected and bool(radio_features & 8)
+    return int(audio) | (int(bluetooth) << 1) | (int(fm) << 2) | (int(wifi) << 3)
+
+
+def describe_features(mask: int) -> str:
+    """Describe the phone-data feature gates without claiming fitted hardware."""
+    names = ("audio", "Bluetooth", "FM", "Wi-Fi")
+    enabled = [name for bit, name in enumerate(names) if mask & (1 << bit)]
+    disabled = [name for bit, name in enumerate(names) if not mask & (1 << bit)]
+    return (
+        f"Phone-data gates: enabled {', '.join(enabled) or 'none'}; "
+        f"disabled {', '.join(disabled) or 'none'}."
+    )
 
 
 def capsule_bytes(
-    selected: dict[str, tuple[FirmwareInput, ...]], *, preparation: bool = False
+    selected: dict[str, tuple[FirmwareInput, ...]],
 ) -> bytes:
     from fplinux_cli.device_data.cpio import create_device_data_initramfs  # noqa: PLC0415
 
-    return create_device_data_initramfs(
-        selected, usb_transport="rndis" if os.name == "nt" else None, preparation=preparation
-    )
+    return create_device_data_initramfs(selected)
 
 
 def content_identity(contents: bytes | None) -> str | None:
@@ -165,26 +272,10 @@ def content_identity(contents: bytes | None) -> str | None:
 def selected_capsule(
     selected: dict[str, tuple[FirmwareInput, ...]] | None,
 ) -> bytes | None:
-    """Supply firmware or the native Windows transport choice for this boot."""
+    """Supply firmware only when a prepared selection is present."""
     if selected is not None:
         return capsule_bytes(selected)
-    if os.name == "nt":
-        return capsule_bytes({})
     return None
-
-
-def prepared_content_identity(
-    bundle: Path, runtime: dict[str, Any], *, phone_data: Path | None = None
-) -> str | None:
-    """Bind reconnect operations to the admitted bytes selected for a normal RAM boot."""
-    spec = device_data_spec(bundle, runtime)
-    selected = None
-    if spec is not None:
-        from fplinux_cli.device_data.store import locked_phone_store  # noqa: PLC0415
-
-        with locked_phone_store(runtime["target"], root=phone_data) as store:
-            selected = selected_phone_data(spec, store / "phone")
-    return content_identity(selected_capsule(selected))
 
 
 def _reader_connection(  # noqa: PLR0913 -- distinct boot inputs and policies stay explicit.
@@ -195,14 +286,36 @@ def _reader_connection(  # noqa: PLR0913 -- distinct boot inputs and policies st
     *,
     loader_trace: bool,
     restart_from: boot.RestartSource | None = None,
+    inspection: bool = False,
 ) -> tuple[Any, dict[str, Any]]:
     reader = private_directory(data / "reader")
-    contents = capsule_bytes({}, preparation=True)
-    identity = content_identity(contents)
     if restart_from is None:
+        if inspection:
+            with log.capture():
+                saved = boot.saved_bundle_connection(admitted, session_root=reader / "session")
+            if saved is not None:
+                try:
+                    with log.capture():
+                        return boot.reconnect_saved_connection(
+                            admitted, saved, prepared_data_sha256=None, features=0, boot_purpose=1
+                        )
+                except (OSError, subprocess.SubprocessError, SystemExit) as error:
+                    if isinstance(error, SystemExit) and error.code in (129, 130, 143):
+                        raise
+                    if isinstance(error, ReconnectFailure) and error.diagnostic:
+                        log.record(f"SSH reconnect probe stderr:\n{error.diagnostic}")
+                    log.record(f"Saved reader reconnect failed: {error}")
+                    fail(
+                        "Cannot reconnect the saved reader. Keep USB and power connected; "
+                        "retry inspection."
+                    )
         with log.capture():
             connection = boot.reconnect_live_bundle(
-                admitted, session_root=reader / "session", prepared_data_sha256=identity
+                admitted,
+                session_root=reader / "session",
+                prepared_data_sha256=None,
+                features=0,
+                boot_purpose=1,
             )
         if connection is not None:
             log.message("Continuing the saved read-only preparation session...")
@@ -210,17 +323,17 @@ def _reader_connection(  # noqa: PLR0913 -- distinct boot inputs and policies st
         log.message("First run: keep the phone powered off and disconnected.")
     else:
         log.message("Restarting the system card into the RAM reader. Keep USB connected.")
-    capsule = reader / "device-data.cpio"
-    replace_file_atomically(capsule, contents, 0o600)
     return boot.boot_connection(
         admitted,
         reader / "session",
         log,
         emit,
-        capsule=capsule,
-        prepared_data_sha256=identity,
+        capsule=None,
+        prepared_data_sha256=None,
         loader_trace=loader_trace,
         restart_from=restart_from,
+        features=0,
+        boot_purpose=1,
     )
 
 
@@ -290,104 +403,33 @@ def preparation_progress(
         raise
 
 
-def _read_backup(  # noqa: PLR0913 -- NAND output and optional phone feedback have distinct owners.
-    connection: tuple[Any, dict[str, Any]],
-    runtime: dict[str, Any],
-    data: Path,
-    log: RunLog,
-    *,
-    output: Path | None = None,
-    phone_progress: _PreparationProgress | None = None,
-) -> Path:
-    from .nand_backup import backup_nand  # noqa: PLC0415
-
-    nand = runtime["nand"]
-    if not isinstance(nand, dict):
-        fail("This bundle does not declare a read-only NAND reader")
-    if not isinstance(nand.get("raw_device"), str):
-        fail("This bundle does not declare its read-only NAND reader")
-    started = time.monotonic()
-    last_update = 0.0
-
-    def progress(completed: int, total: int) -> None:
-        nonlocal last_update
-        now = time.monotonic()
-        if completed not in (0, total) and now - last_update < 1:
-            return
-        last_update = now
-        mib = 1024 * 1024
-        elapsed = max(now - started, 0.001)
-        log.message(
-            f"Reading NAND: {completed / total:6.1%} "
-            f"({completed / mib:.1f}/{total / mib:.1f} MiB) "
-            f"· {completed / mib / elapsed:.2f} MiB/s"
-        )
-        if phone_progress is not None:
-            phone_progress.reading(completed, total)
-
-    log.message("Reading the complete NAND backup; keep USB connected. Ctrl+C cancels.")
-    with log.capture():
-        backup = backup_nand(
-            lambda: connection,
-            output or data / "nand.bin",
-            target=runtime["target"],
-            nand=nand,
-            progress=progress,
-        )
-    log.message(f"Backup saved: {backup}")
-    return backup
-
-
-def _verify_reader_backup(
-    connection: tuple[Any, dict[str, Any]],
-    nand: dict[str, Any],
-    expected: NandGeometry,
-    log: RunLog,
-    *,
-    target: str,
-) -> None:
-    """Confirm the fitted chip before using a saved backup to install a card."""
-    from .nand_backup import parse_geometry_report, read_geometry_report  # noqa: PLC0415
-
-    transport, session = connection
-    with log.capture():
-        observed = parse_geometry_report(
-            read_geometry_report(transport, session, nand["raw_device"]), target=target, nand=nand
-        )
-    if replace_fields(observed, chip=expected.chip) != expected:
-        fail(
-            "The connected NAND geometry differs from the saved backup. "
-            "Select the correct handset and phone data with --phone-data PATH."
-        )
-
-
 def run_nand(  # noqa: PLR0913 -- the admitted connection, action and selected data stay explicit.
     admitted: ValidatedBundle,
     data: Path,
     log: RunLog,
+    emit: Callable[[str], None],
     *,
     action: str,
     output: Path | None,
     phone_data: Path | None,
 ) -> None:
-    """Use the same saved normal session and content binding for explicit NAND commands."""
-    bundle, runtime = admitted.root, admitted.runtime
+    """Use an authenticated service reader for explicit NAND commands."""
+    del phone_data
+    runtime = admitted.runtime
     nand = runtime["nand"]
     if not isinstance(nand, dict) or not isinstance(nand.get("raw_device"), str):
         fail("This bundle does not declare a read-only NAND reader")
-    with log.capture():
-        connection = boot.reconnect_live_bundle(
-            admitted,
-            session_root=data / "session",
-            prepared_data_sha256=prepared_content_identity(bundle, runtime, phone_data=phone_data),
-            required=True,
-        )
-    if connection is None:
-        fail("No authenticated phone session is available")
+    connection = _reader_connection(admitted, data, log, emit, loader_trace=False)
     if action == "backup":
         if output is None:
             fail("NAND backup requires an output path")
-        _read_backup(connection, runtime, data, log, output=output)
+        from .nand_backup import read_nand_backup  # noqa: PLC0415
+        from .nand_stream import UnsupportedSpiNand  # noqa: PLC0415
+
+        try:
+            read_nand_backup(connection, runtime, data, log, output=output, diagnostic=True)
+        except UnsupportedSpiNand as error:
+            fail(f"Unsupported NAND {error.id_bytes}; no NAND pages were read")
         return
     from .nand_identify import read_identification_report  # noqa: PLC0415
 
@@ -446,24 +488,142 @@ def require_reader_storage_released(
         )
 
 
-def finish_reader(
+def finish_reader(  # noqa: PLR0913 -- reader state, logging and completion policies are distinct.
     connection: tuple[Any, dict[str, Any]],
     data: Path,
     log: RunLog,
     *,
     progress: _PreparationProgress | None,
     restart: bool = True,
+    repeat_action: bool = True,
+    card_pending: bool = False,
 ) -> None:
     """Complete a standalone preparation or card operation and drop its reader state."""
     require_reader_storage_released(connection, data, log)
-    if progress is not None:
+    if not restart:
+        (progress or _PreparationProgress(connection, log)).stage(
+            "card-pending" if card_pending else "card-ready"
+        )
+    elif progress is not None:
         progress.stage("ready")
-    elif not restart:
-        _PreparationProgress(connection, log).stage("card-ready")
     shutil.rmtree(data / "reader")
     if restart:
         log.message("Disconnect USB. If the phone stays on, remove and reinsert its battery.")
-        log.message("Run the same launcher again with the phone powered off.")
+        if repeat_action:
+            log.message("Run the same launcher again with the phone powered off.")
+        else:
+            log.message("Continue when the loader asks you to connect the powered-off phone.")
+
+
+@dataclass(frozen=True)
+class PreparationResult:
+    """Distinguish a fresh live acquisition from merely using the reader."""
+
+    reader_used: bool
+    fresh_read: bool = False
+    unsupported: bool = False
+    selected: dict[str, tuple[FirmwareInput, ...]] | None = None
+
+
+def _unsupported_diagnosis(store: Path, runtime: dict[str, Any]) -> dict[str, Any] | None:
+    """Read a diagnosis only for this store and the current acquisition recipe."""
+    path = store / "unsupported-nand.json"
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except OSError, ValueError:
+        return None
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"target", "recipe", "id", "features", "actions"}
+        or value["target"] != runtime["target"]
+        or value["recipe"] != runtime["nand"]["acquisition_recipe"]
+        or not isinstance(value["id"], str)
+        or re.fullmatch(r"[0-9a-f]{4}", value["id"]) is None
+        or any(value["id"][index : index + 2] in {"00", "ff"} for index in (0, 2))
+        or not isinstance(value["features"], list)
+        or len(value["features"]) != 3
+        or any(type(item) is not int or not 0 <= item <= 255 for item in value["features"])
+        or not isinstance(value["actions"], list)
+        or any(
+            not isinstance(item, str) or item not in {"ram", "card install", "card update"}
+            for item in value["actions"]
+        )
+    ):
+        return None
+    return value
+
+
+def unsupported_acknowledged(store: Path, runtime: dict[str, Any], operation: str) -> bool:
+    """Accept a diagnosis only after this exact operation has already refused it."""
+    diagnosis = _unsupported_diagnosis(store, runtime)
+    return diagnosis is not None and operation in diagnosis["actions"]
+
+
+def _refuse_unsupported(  # noqa: PLR0913 -- diagnosis and operation state have distinct owners.
+    store: Path,
+    runtime: dict[str, Any],
+    error: UnsupportedSpiNand,
+    *,
+    operation: str,
+    previous: dict[str, Any] | None,
+    log: RunLog,
+) -> None:
+    """Record only a typed complete diagnosis and require the same action again."""
+    from .nand_report import unsupported_report  # noqa: PLC0415
+
+    actions = (
+        list(previous["actions"])
+        if previous is not None and previous["id"] == error.id_bytes
+        else []
+    )
+    if operation not in actions:
+        actions.append(operation)
+    diagnosis = {
+        "target": runtime["target"],
+        "recipe": runtime["nand"]["acquisition_recipe"],
+        "id": error.id_bytes,
+        "features": list(error.features),
+        "actions": actions,
+    }
+    try:
+        replace_file_atomically(
+            store / "unsupported-nand.json",
+            (json.dumps(diagnosis, sort_keys=True) + "\n").encode(),
+            0o600,
+        )
+    except OSError:
+        fail(
+            f"Unsupported NAND {error.id_bytes}. NAND pages were not read; the microSD card "
+            "was not changed. The diagnosis could not be saved; retry after checking storage."
+        )
+    report_path = store / f"nand-{runtime['target']}-{error.id_bytes}.txt"
+    report_message = ""
+    try:
+        report = unsupported_report(
+            error,
+            operation=operation,
+            target=runtime["target"],
+            model=runtime["identity"]["target"]["display_name"],
+            build=runtime["release_id"],
+            reader=runtime["nand"]["acquisition_recipe"],
+        )
+        replace_file_atomically(report_path, report.encode("utf-8"), 0o600)
+        report_message = (
+            f"\nReport: {report_path}\n"
+            "https://github.com/fplinux/fplinux/issues/new?template=phone-data.yml"
+        )
+    except OSError, ValueError:
+        report_message = "\nThe report could not be saved."
+    from .events import Progress  # noqa: PLC0415
+
+    log.progress(
+        Progress(operation.replace(" ", "-"), "repeat-required", "running", scope="action")
+    )
+    fail(
+        f"Unsupported NAND {error.id_bytes}. NAND pages were not read; the microSD card "
+        f"was not changed.{report_message}\nSafely finish the reader and repeat {operation}. "
+        "Phone-data-dependent functions will be unavailable."
+    )
 
 
 def prepare_phone_data(  # noqa: PLR0913 -- preparation inputs and their state owners are distinct.
@@ -473,52 +633,53 @@ def prepare_phone_data(  # noqa: PLR0913 -- preparation inputs and their state o
     emit: Callable[[str], None],
     *,
     store: Path,
-    from_dump: Path | None,
     replace: bool,
     loader_trace: bool,
     retain_reader: bool = False,
     defer_reader_finish: bool = False,
     restart_from: boot.RestartSource | None = None,
-) -> bool:
+    operation: str | None = None,
+) -> PreparationResult:
     """Refresh shared data and keep any reader needed for the next RAM boot."""
-    from fplinux_cli.device_data.cache import prepared_data_current  # noqa: PLC0415
-    from fplinux_cli.device_data.nand_backup import current_backup  # noqa: PLC0415
-    from fplinux_cli.device_data.prepare import (  # noqa: PLC0415
-        import_phone_backup,
-        prepare_from_nand,
-    )
+    from .nand_stream import UnsupportedSpiNand  # noqa: PLC0415
 
     bundle, runtime = admitted.root, admitted.runtime
     spec = device_data_spec(bundle, runtime)
     if spec is None:
         fail("This bundle does not require phone-data preparation")
-    if spec.emmc is not None:
-        return _prepare_emmc_data(
-            admitted,
-            data,
-            log,
-            emit,
-            store=store,
-            from_dump=from_dump,
-            replace=replace,
-            loader_trace=loader_trace,
-            retain_reader=retain_reader,
-        )
-    tools = _phone_data_tools(admitted)
+    source = _phone_source(admitted, spec, store, data, log)
     connection = None
-    backup = store / "nand.bin"
-    if from_dump is not None:
-        import_phone_backup(
-            spec,
-            tools,
-            from_dump,
-            backup,
-            acquisition_recipe=runtime["nand"]["acquisition_recipe"],
+    current = source.current()
+    diagnosis = _unsupported_diagnosis(store, runtime) if source.supports_unsupported else None
+
+    def clear_changed_diagnosis(observed_id: str) -> None:
+        nonlocal diagnosis
+        if diagnosis is not None and observed_id != diagnosis["id"]:
+            (store / "unsupported-nand.json").unlink()
+            diagnosis = None
+
+    if (
+        not current
+        and operation is not None
+        and diagnosis is not None
+        and operation not in diagnosis["actions"]
+    ):
+        _refuse_unsupported(
+            store,
+            runtime,
+            UnsupportedSpiNand(diagnosis["id"], tuple(diagnosis["features"])),
+            operation=operation,
+            previous=diagnosis,
+            log=log,
         )
-    record = current_backup(backup, target=runtime["target"], nand=runtime["nand"])
-    if record is None:
-        log.message("No compatible NAND backup is available; a new backup is required.")
-    if record is None or retain_reader:
+    if not current and operation is not None and diagnosis is not None and not retain_reader:
+        log.message(
+            "Continuing without NAND-dependent phone data: sound and radio may be unavailable."
+        )
+        return PreparationResult(reader_used=False, unsupported=True)
+    if not current:
+        log.message("No compatible phone data source is available; reading the phone is required.")
+    if not current or retain_reader:
         connection = _reader_connection(
             admitted, data, log, emit, loader_trace=loader_trace, restart_from=restart_from
         )
@@ -527,150 +688,55 @@ def prepare_phone_data(  # noqa: PLR0913 -- preparation inputs and their state o
             connection = boot.reconnect_live_bundle(
                 admitted,
                 session_root=data / "reader/session",
-                prepared_data_sha256=content_identity(capsule_bytes({}, preparation=True)),
+                prepared_data_sha256=None,
+                features=0,
+                boot_purpose=1,
             )
+    fresh_read = False
     with preparation_progress(connection, log) as progress:
-        if record is None and connection is not None:
-            _read_backup(connection, runtime, data, log, output=backup, phone_progress=progress)
-            record = current_backup(backup, target=runtime["target"], nand=runtime["nand"])
-        elif record is not None and retain_reader and connection is not None:
-            _verify_reader_backup(
-                connection,
-                runtime["nand"],
-                record.geometry,
-                log,
-                target=runtime["target"],
-            )
-        if record is None:
-            fail("The NAND backup did not satisfy the selected reader contract")
-        destination = store / "phone"
-        if replace or not prepared_data_current(spec, tools, destination, record):
-            log.message("Preparing your phone data from the saved NAND backup...")
+        if connection is not None:
+            try:
+                if not current:
+                    fresh_read = source.acquire(connection, progress, clear_changed_diagnosis)
+                elif retain_reader:
+                    source.verify(connection, clear_changed_diagnosis)
+            except UnsupportedSpiNand as error:
+                if operation is None:
+                    fail(f"Unsupported NAND {error.id_bytes}; no NAND pages were read")
+                if (
+                    diagnosis is None
+                    or diagnosis["id"] != error.id_bytes
+                    or operation not in diagnosis["actions"]
+                ):
+                    _refuse_unsupported(
+                        store, runtime, error, operation=operation, previous=diagnosis, log=log
+                    )
+                log.message(
+                    "Continuing without NAND-dependent phone data: "
+                    "sound and radio may be unavailable."
+                )
+                return PreparationResult(reader_used=True, unsupported=True)
+        selected = source.selected()
+        if replace or selected is None:
+            log.message("Preparing your phone data from the saved source...")
+            from .events import Progress  # noqa: PLC0415
+
+            operation_name = log.operation
+            log.progress(Progress(operation_name, "extracting", "running"))
             if progress is not None:
                 progress.stage("extracting")
             with log.capture(), _bundle_platform_imports(admitted):
-                prepare_from_nand(spec, backup, destination, tools, replace=destination.exists())
+                source.prepare()
+            selected = source.selected()
         else:
             log.message("Using your saved phone data.")
-        log.message(f"Your phone data is ready in {destination}.")
+        if selected is None:
+            fail("The prepared phone data did not satisfy its receipt")
+        for name, reason in sorted(selected.unavailable.items()):
+            log.message(f"Phone data {name} unavailable: {reason}")
+        log.message("Phone data preparation is complete.")
         if connection is not None and not retain_reader and not defer_reader_finish:
-            finish_reader(connection, data, log, progress=progress)
-        elif connection is None and (data / "reader").is_dir():
-            shutil.rmtree(data / "reader")
-    return connection is not None
-
-
-def _prepare_emmc_data(  # noqa: PLR0913 -- selected source and reader lifetime remain explicit.
-    admitted: ValidatedBundle,
-    data: Path,
-    log: RunLog,
-    emit: Callable[[str], None],
-    *,
-    store: Path,
-    from_dump: Path | None,
-    replace: bool,
-    loader_trace: bool,
-    retain_reader: bool = False,
-) -> bool:
-    """Capture selected stock files once and reprepare them without another full disk dump."""
-    from fplinux_cli.device_data.cache import (  # noqa: PLC0415
-        current_original_files,
-        prepared_originals_current,
+            finish_reader(connection, data, log, progress=progress, repeat_action=fresh_read)
+    return PreparationResult(
+        reader_used=connection is not None, fresh_read=fresh_read, selected=selected.groups
     )
-    from fplinux_cli.device_data.emmc import (  # noqa: PLC0415
-        extract_files,
-        validate_file_selections,
-    )
-    from fplinux_cli.device_data.original_files import save_original_files  # noqa: PLC0415
-    from fplinux_cli.device_data.prepare import prepare_from_originals  # noqa: PLC0415
-
-    from .emmc_files import read_originals  # noqa: PLC0415
-
-    spec = device_data_spec(admitted.root, admitted.runtime)
-    if spec is None or spec.emmc is None:
-        fail("This bundle does not declare eMMC preparation")
-    tools = _phone_data_tools(admitted)
-    selected = validate_file_selections(spec.emmc["files"])
-    originals = store / "originals"
-    connection = None
-    if from_dump is not None:
-        log.message("Reading selected phone files from the eMMC backup...")
-        if tools.python_modules is None:
-            fail("This bundle lacks its eMMC filesystem reader")
-        with log.capture():
-            files = extract_files(from_dump, selected, python_modules=tools.python_modules)
-            save_original_files(
-                spec.target,
-                files,
-                originals,
-                acquisition_recipe=spec.emmc["acquisition_recipe"],
-            )
-    source = current_original_files(spec, originals)
-    if source is None:
-        log.message("The phone's saved settings are not available; reading them from eMMC.")
-    if source is None or retain_reader:
-        connection = _reader_connection(admitted, data, log, emit, loader_trace=loader_trace)
-    elif (data / "reader").is_dir():
-        with log.capture():
-            connection = boot.reconnect_live_bundle(
-                admitted,
-                session_root=data / "reader/session",
-                prepared_data_sha256=content_identity(capsule_bytes({}, preparation=True)),
-            )
-    with preparation_progress(connection, log) as progress:
-        if source is None and connection is not None:
-            transport, session = connection
-            log.message("Reading the phone's sound settings; keep USB connected. Ctrl+C cancels.")
-            with log.capture():
-                files = read_originals(transport, session, spec.emmc["raw_device"], selected)
-                save_original_files(
-                    spec.target,
-                    files,
-                    originals,
-                    acquisition_recipe=spec.emmc["acquisition_recipe"],
-                )
-            source = current_original_files(spec, originals)
-        if source is None:
-            fail("The saved phone files did not satisfy the selected acquisition contract")
-        destination = store / "phone"
-        if replace or not prepared_originals_current(spec, tools, destination, source):
-            log.message("Preparing your phone data from the saved settings...")
-            if progress is not None:
-                progress.stage("extracting")
-            with log.capture(), _bundle_platform_imports(admitted):
-                prepare_from_originals(
-                    spec,
-                    originals / "manifest.json",
-                    destination,
-                    tools,
-                    replace=destination.exists(),
-                )
-        else:
-            log.message("Using your saved phone data.")
-        log.message(f"Your phone data is ready in {destination}.")
-        if connection is not None and not retain_reader:
-            finish_reader(connection, data, log, progress=progress)
-        elif connection is None and (data / "reader").is_dir():
-            shutil.rmtree(data / "reader")
-    return connection is not None
-
-
-def phone_preparation_current(
-    admitted: ValidatedBundle, spec: DeviceDataSpec, store: Path
-) -> bool:
-    """Use the acquisition contract matching the selected medium before reconnecting."""
-    from fplinux_cli.device_data.cache import (  # noqa: PLC0415
-        current_original_files,
-        prepared_data_current,
-        prepared_originals_current,
-    )
-    from fplinux_cli.device_data.nand_backup import current_backup  # noqa: PLC0415
-
-    tools = _phone_data_tools(admitted)
-    if spec.emmc is not None:
-        source = current_original_files(spec, store / "originals")
-        return source is not None and prepared_originals_current(
-            spec, tools, store / "phone", source
-        )
-    record = current_backup(store / "nand.bin", target=spec.target, nand=admitted.runtime["nand"])
-    return record is not None and prepared_data_current(spec, tools, store / "phone", record)

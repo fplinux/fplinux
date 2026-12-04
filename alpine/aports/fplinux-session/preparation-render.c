@@ -49,13 +49,39 @@ bool fplinux_preparation_render(
 		view.detail = "Keep USB connected.";
 		view.indicator = FPLINUX_STATUS_BUSY;
 		break;
+	case FPLINUX_PREPARATION_IDENTIFYING:
+		view.heading = "Identifying phone";
+		view.detail = "Keep USB connected.";
+		view.indicator = FPLINUX_STATUS_BUSY;
+		break;
+	case FPLINUX_PREPARATION_CARD_CONSENT:
+		view.heading = "Waiting for confirmation";
+		view.detail = "Continue on the computer.";
+		view.indicator = FPLINUX_STATUS_BUSY;
+		break;
+	case FPLINUX_PREPARATION_CARD_SELECTING:
+		view.heading = "Selecting slot";
+		view.detail = "Keep USB connected.";
+		view.indicator = FPLINUX_STATUS_BUSY;
+		break;
+	case FPLINUX_PREPARATION_CARD_SYNCING:
+		view.heading = "Finishing microSD";
+		view.detail = "Keep USB connected.";
+		view.indicator = FPLINUX_STATUS_BUSY;
+		break;
+	case FPLINUX_PREPARATION_CARD_PENDING:
+		view.heading = "Slot ready to test";
+		view.detail = "Wait for the computer.";
+		break;
 	case FPLINUX_PREPARATION_CARD_WRITING:
 		view.heading = "Writing microSD";
 		view.detail = "Keep USB connected.";
+		view.indicator = FPLINUX_STATUS_BUSY;
 		break;
 	case FPLINUX_PREPARATION_CARD_VERIFYING:
 		view.heading = "Verifying microSD";
 		view.detail = "Keep USB connected.";
+		view.indicator = FPLINUX_STATUS_BUSY;
 		break;
 	case FPLINUX_PREPARATION_CARD_READY:
 		view.heading = "microSD ready";

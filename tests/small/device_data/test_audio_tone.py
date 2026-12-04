@@ -88,11 +88,12 @@ class SpeakerVibrateToneTests:
             struct.pack_into("<9H", arm, INOI_HANDSFREE_VIBRATE_TONE_OFFSET, *words)
             records[426] = bytes(arm)
         with pytest.raises(ValueError, match=error):
-            audio_profile.prepare_headset_gain_profile(
+            audio_profile.prepare_fixed_playback_profile(
                 downloaded,
                 protected,
                 prefix="inoi240",
                 machine_compatible=b"inoi,240-modern-4g",
+                outputs=("headphones", "speaker"),
                 speaker_vibration=True,
             )
 
@@ -104,10 +105,11 @@ class SpeakerVibrateToneTests:
         protected[426] = bytes(arm)
 
         with pytest.raises(ValueError, match="Handsfree NV426 differs"):
-            audio_profile.prepare_headset_gain_profile(
+            audio_profile.prepare_fixed_playback_profile(
                 downloaded,
                 protected,
                 prefix="inoi240",
                 machine_compatible=b"inoi,240-modern-4g",
+                outputs=("headphones", "speaker"),
                 speaker_vibration=True,
             )

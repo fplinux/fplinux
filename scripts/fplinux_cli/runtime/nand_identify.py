@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, cast
 
 from fplinux_cli.common import fail
 
-from .nand_backup import GEOMETRY_TIMEOUT_SECONDS
+from .nand_stream import GEOMETRY_TIMEOUT_SECONDS
 
 if TYPE_CHECKING:
     from collections.abc import Callable

@@ -17,6 +17,7 @@ from fplinux_cli.artifacts.bundles import publish_current_bundle
 from fplinux_cli.manifests import targets
 from fplinux_cli.runtime import runner
 from fplinux_cli.runtime.data_paths import checkout_runtime_root
+from fplinux_cli.runtime.operations import RunRequest
 
 from tests.small.command_fixtures import (
     command_bundle as command_bundle,  # noqa: PLC0414 -- pytest fixture export.
@@ -38,7 +39,7 @@ class RunLifecycleTests:
             mock.patch.object(os, "execv") as execute,
             pytest.raises(SystemExit, match="build phone --build-type debug"),
         ):
-            runner.run_target("phone", build_type="debug")
+            runner.run_target(RunRequest(target="phone"), build_type="debug")
         execute.assert_not_called()
 
     @pytest.mark.parametrize("loader_trace", [False, True], ids=["default", "loader-trace"])
@@ -50,7 +51,7 @@ class RunLifecycleTests:
             mock.patch.object(common, "ROOT", command_bundle.root),
             mock.patch.object(os, "execv") as execute,
         ):
-            runner.run_target("phone", loader_trace=loader_trace)
+            runner.run_target(RunRequest(target="phone", loader_trace=loader_trace))
         expected = [
             sys.executable,
             "-I",
@@ -67,10 +68,10 @@ class RunLifecycleTests:
             expected.append("--loader-trace")
         execute.assert_called_once_with(sys.executable, expected)
 
-    def test_dump_and_event_paths_are_resolved_from_the_invoking_directory(
+    def test_phone_data_path_is_resolved_from_the_invoking_directory(
         self, command_bundle: CommandBundleContext
     ) -> None:
-        """Run and explicit preparation retain the caller's input and event destinations."""
+        """Run and explicit preparation retain the caller's selected phone store."""
         with (
             contextlib.chdir(command_bundle.root),
             mock.patch.object(common, "ROOT", command_bundle.root),
@@ -80,14 +81,15 @@ class RunLifecycleTests:
             ) as child,
         ):
             runner.run_target(
-                "phone", from_dump=Path("saved/nand.bin"), events=Path("events/load.jsonl")
+                RunRequest(
+                    target="phone",
+                    phone_data=Path("selected-phone"),
+                )
             )
-            runner.prepare_target("phone", replace=True, events=Path("events/load.jsonl"))
-        assert execute.call_args.args[1][-4:] == [
-            "--from-dump",
-            str(command_bundle.root / "saved/nand.bin"),
-            "--events",
-            str(command_bundle.root / "events/load.jsonl"),
+            runner.prepare_target("phone", replace=True, phone_data=Path("selected-phone"))
+        assert execute.call_args.args[1][-2:] == [
+            "--phone-data",
+            str(command_bundle.root / "selected-phone"),
         ]
         arguments = child.call_args.args[0]
         assert arguments[:4] == [
@@ -97,9 +99,9 @@ class RunLifecycleTests:
             "prepare",
         ]
         assert arguments[-3:] == [
+            "--phone-data",
+            str(command_bundle.root / "selected-phone"),
             "--replace",
-            "--events",
-            str(command_bundle.root / "events/load.jsonl"),
         ]
         assert child.call_args.kwargs == {"stdin": subprocess.DEVNULL, "check": False}
 
@@ -131,7 +133,7 @@ class RunLifecycleTests:
             ),
             mock.patch.object(os, "execv") as execute,
         ):
-            runner.run_target("phone", profile=profile)
+            runner.run_target(RunRequest(target="phone", profile=profile))
         arguments = execute.call_args.args[1]
         assert arguments[2] == str(profile_path / "fplinux.py")
         assert arguments[5] == str(profile_path)
@@ -155,5 +157,5 @@ class RunLifecycleTests:
             mock.patch.object(os, "execv") as execute,
             pytest.raises(SystemExit, match="profile bundle is build-only"),
         ):
-            runner.run_target("phone", profile=profile)
+            runner.run_target(RunRequest(target="phone", profile=profile))
         execute.assert_not_called()

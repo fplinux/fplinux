@@ -75,6 +75,19 @@ def test_amplifier_identification_finishes_off_and_propagates_errors(
     )
 
 
+@pytest.mark.parametrize("scenario", ["reset-only", "reset-only-unsupported-bus"])
+def test_amplifier_without_audio_keeps_reset_without_i2c(
+    amplifier_component: Path, scenario: str
+) -> None:
+    """Probe, get, start, suspend, resume and shutdown never release reset."""
+    run_process(
+        [str(amplifier_component), scenario],
+        name=f"exercise AW87339 host reset-only mode: {scenario}",
+        timeout=5,
+        check=True,
+    )
+
+
 @pytest.mark.parametrize(
     "scenario",
     [

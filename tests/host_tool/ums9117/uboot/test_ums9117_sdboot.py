@@ -99,6 +99,32 @@ class SdbootFitAdmissionTests:
             name="select the board USB controller",
             timeout=10,
         )
+        for name, value in (("features", "b"), ("boot-purpose", "0")):
+            run_process(
+                ["fdtput", "-t", "x", str(tree), "/fplinux-session", f"fplinux,{name}", value],
+                name=f"personalize {name}",
+                timeout=10,
+                check=True,
+            )
+        for name, value, length in (
+            ("ssh-client-key", "b2", 68),
+            ("session-id", "c3", 32),
+            ("usb-session", "d4", 256),
+        ):
+            run_process(
+                [
+                    "fdtput",
+                    "-t",
+                    "bx",
+                    str(tree),
+                    "/fplinux-session",
+                    f"fplinux,{name}",
+                    *([value] * length),
+                ],
+                name=f"personalize {name}",
+                timeout=10,
+                check=True,
+            )
         dtb = tree.read_bytes()
         fit, alignment = self.make_fit(tmp_path, dtb, "padding")
         payload = fit.read_bytes()

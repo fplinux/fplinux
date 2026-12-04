@@ -91,8 +91,6 @@ font and its notice.
 
 Linux and Windows archives include Python 3.15.2. Linux archives include OpenSSH 10.3p1 and Windows archives include Win32-OpenSSH 10.4.0.0p1-Preview. Their included license directories retain the notices for these runtimes and their libraries. The Windows driver helper uses libwdi 1.5.1 under LGPL-3.0-or-later and includes its GNU GPL and LGPL license texts. It installs the WinUSB driver included with Windows 10 and 11.
 
-Qin runtime archives include ext4 1.4.1, cachetools 8.0.2 and crcmod 1.7 for reading selected files from a saved eMMC image. These packages use the MIT license; their original notices are included under `licenses/phone-data/`, and their pinned originals are included in the matching source companion.
-
 The Git tree does not contain `spreadtrum_flash` source, `spd_dump`, `fphelper_t117` or `t117_fdl1.bin`. Setup downloads and verifies exact locked inputs under the selected working data directory (`.data/` by default). Builds use the prepared inputs without downloading them.
 
 The contributor board-report command uses `fphelper_t117` to read tables from the owner's phone backup. This tool is not part of the runnable archives.

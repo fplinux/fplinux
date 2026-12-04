@@ -71,6 +71,7 @@ def test_declared_ecc_publishes_corrected_partition_and_keeps_raw_backup(
     with extraction.backup.open("rb") as stream:
         original_digest = hashlib.file_digest(stream, "sha256").hexdigest()
 
+    extraction.write_receipt(oob_bytes=128)
     phone = extraction.prepare()
 
     assert (phone / "groups/bluetooth/radio.bin").read_bytes() == b"selected"
@@ -84,8 +85,9 @@ def test_uncorrectable_selected_sector_does_not_publish_phone_data(
     shared_ecc_extraction: SharedExtraction,
 ) -> None:
     extraction = shared_ecc_extraction
-    (extraction.tools / "exit-status.txt").write_text("1", encoding="ascii")
+    (extraction.tools / "exit-status.txt").write_text("3", encoding="ascii")
     (extraction.tools / "diagnostic.txt").write_text("uncorrectable codeword\n", encoding="utf-8")
+    extraction.write_receipt(oob_bytes=128)
 
     with pytest.raises(
         SystemExit, match="NAND ECC correction at main offset 0x400: uncorrectable codeword"
@@ -105,6 +107,7 @@ def test_corrected_partition_with_raw_factory_marker_is_not_published(
         stream.seek(marker)
         stream.write(b"\x00")
 
+    extraction.write_receipt(oob_bytes=128)
     with pytest.raises(SystemExit, match="selected NAND block 0 is marked bad"):
         extraction.prepare()
 

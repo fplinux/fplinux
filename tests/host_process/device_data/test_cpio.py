@@ -167,43 +167,13 @@ def test_external_radio_data_reaches_the_capsule_and_calibration_changes_it(
     assert (changed_firmware / "bluetooth.bin").read_bytes() == bluetooth
 
 
-@pytest.mark.parametrize("transport", [None, "ncm", "rndis"])
-def test_empty_firmware_archive_contains_only_explicit_rndis_configuration(
-    tmp_path: Path, cpio: str, transport: str | None
-) -> None:
-    archive = create_device_data_initramfs({}, usb_transport=transport)
+def test_empty_firmware_archive_contains_no_configuration(tmp_path: Path, cpio: str) -> None:
+    archive = create_device_data_initramfs({})
     _extract(archive, tmp_path, cpio)
 
     paths = {path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*")}
-    if transport == "rndis":
-        assert paths == {"etc", "etc/fplinux", "etc/fplinux/usb-transport"}
-        config = tmp_path / "etc/fplinux/usb-transport"
-        assert config.read_bytes() == b"rndis\n"
-        assert config.stat().st_mode & 0o777 == 0o600
-        assert (tmp_path / "etc").stat().st_mode & 0o777 == 0o755
-        assert (tmp_path / "etc/fplinux").stat().st_mode & 0o777 == 0o755
-    else:
-        assert paths == set()
+    assert paths == set()
     assert len(archive) % 512 == 0
-
-
-@pytest.mark.parametrize("transport", [None, "rndis"])
-def test_preparation_archive_explicitly_selects_the_phone_progress_screen(
-    tmp_path: Path, cpio: str, transport: str | None
-) -> None:
-    archive = create_device_data_initramfs({}, usb_transport=transport, preparation=True)
-    _extract(archive, tmp_path, cpio)
-
-    files = {
-        path.relative_to(tmp_path).as_posix(): path.read_bytes()
-        for path in tmp_path.rglob("*")
-        if path.is_file()
-    }
-    expected = {"etc/fplinux/preparation": b"1\n"}
-    if transport == "rndis":
-        expected["etc/fplinux/usb-transport"] = b"rndis\n"
-    assert files == expected
-    assert (tmp_path / "etc/fplinux/preparation").stat().st_mode & 0o777 == 0o600
 
 
 def test_duplicate_firmware_destinations_are_rejected() -> None:
@@ -214,8 +184,3 @@ def test_duplicate_firmware_destinations_are_rejected() -> None:
                 "fm-radio": (_firmware("shared.bin", b"radio"),),
             }
         )
-
-
-def test_unsupported_usb_transport_is_rejected() -> None:
-    with pytest.raises(SystemExit, match="unsupported USB transport"):
-        create_device_data_initramfs({}, usb_transport="unknown")

@@ -316,7 +316,9 @@ void fplinux_session_ssh_update(struct fplinux_session_ssh *ssh,
 	char *args[] = { FPLINUX_WIFI_SSH_EXECUTABLE, "serve", (char *)name,
 			 (char *)address, NULL };
 
-	if (!ssh->state.wifi_available || !ssh->state.enabled ||
+	if ((access("/run/fplinux-card-trial", F_OK) == 0 &&
+	     access("/run/fplinux-card-trial/released", F_OK) != 0) ||
+	    !ssh->state.wifi_available || !ssh->state.enabled ||
 	    !has_credentials(&ssh->state) || !interface || !address[0]) {
 		if (ssh->interface) {
 			fplinux_session_ssh_stop(ssh);

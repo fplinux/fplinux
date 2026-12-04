@@ -113,6 +113,7 @@ def test_compiled_audio_policy_contains_only_the_selected_topology_property(
         "speaker_vibration": False,
         "speaker_from_headphones": False,
         "headfree_headphones_only": False,
+        "outputs": ["headphones", "speaker"],
     }
     policy[field] = True
     target = targets.load_target("nokia-ta1618")
@@ -129,7 +130,10 @@ def test_compiled_audio_policy_contains_only_the_selected_topology_property(
         timeout=15,
         check=True,
     )
-    assert exact_path_properties(dtb, "/audio")["/audio"] == {property_name: b""}
+    assert exact_path_properties(dtb, "/audio")["/audio"] == {
+        "fplinux,audio-outputs": bytes.fromhex("00000003"),
+        property_name: b"",
+    }
 
 
 @pytest.fixture
@@ -381,6 +385,147 @@ def test_compiled_board_includes_bluetooth_firmware_projection(tmp_path: Path) -
 
 
 @pytest.mark.parametrize(
+    ("target", "radio"),
+    [
+        ("nokia-ta1618", "/soc/bluetooth@80000000"),
+        ("inoi-244-modern-4g", "/soc/bluetooth@80000000"),
+        ("bq-2830l-tank-connect-max", "/radio"),
+        ("itel-neo-r60-plus", "/radio"),
+        ("konrow-senior-280-plus", None),
+    ],
+)
+def test_ums_ram_tree_marks_audio_and_radio_requirements(
+    tmp_path: Path, target: str, radio: str | None
+) -> None:
+    """The gate leaves internal storage, USB and removable SD available."""
+    dtb = _compile_target_dtb(tmp_path, target)
+    gated = {"/soc/audio@40000000": ("fplinux,required-features", 1)}
+    if radio:
+        gated[radio] = (
+            ("fplinux,required-any-feature", 14)
+            if radio == "/radio"
+            else ("fplinux,required-features", 2)
+        )
+    unaffected = ["/soc/nand-controller@21a00000", "/soc/mmc@20300000", "/soc/usb@20200000"]
+    nodes = exact_path_properties(dtb, ("/chosen", "/fplinux-session", *gated, *unaffected))
+    assert nodes["/fplinux-session"]["fplinux,features"] == bytes(4)
+    assert nodes["/fplinux-session"]["fplinux,boot-purpose"] == bytes(4)
+    for path, (name, mask) in gated.items():
+        assert nodes[path][name] == mask.to_bytes(4, "big")
+    for path in unaffected:
+        assert "fplinux,required-features" not in nodes[path]
+        assert "fplinux,required-any-feature" not in nodes[path]
+
+
+def test_ums_ram_tree_preserves_separate_vibration_motor(tmp_path: Path) -> None:
+    dtb = _compile_target_dtb(tmp_path, "nokia-ta1618")
+    path = "/soc/spi@40600000/pmic@0/vibrator@e00"
+    motor = exact_path_properties(dtb, path)[path]
+    assert motor["status"] == b"okay\0"
+    assert "fplinux,required-features" not in motor
+
+
+def test_speaker_vibration_depends_on_gated_audio_device(tmp_path: Path) -> None:
+    dtb = _compile_target_dtb(tmp_path, "inoi-244-modern-4g")
+    path = "/soc/audio@40000000"
+    audio = exact_path_properties(dtb, path)[path]
+    assert audio["fplinux,speaker-vibration"] == b""
+    assert audio["fplinux,required-features"] == b"\0\0\0\1"
+
+
+def test_qin_separate_vibration_motor_does_not_depend_on_audio(tmp_path: Path) -> None:
+    dtb = _compile_target_dtb(tmp_path, "xiaomi-qin-1s-plus")
+    path = "/spi@40380000/pmic@0/vibrator@eb4"
+    motor = exact_path_properties(dtb, path)[path]
+    assert motor["status"] == b"okay\0"
+    assert "fplinux,required-features" not in motor
+    assert "fplinux,required-any-feature" not in motor
+
+
+def test_qin_ram_tree_marks_audio_and_radio_but_keeps_amp_reset_owner(
+    tmp_path: Path,
+) -> None:
+    """Keep the PMIC, removable SD, USB and amplifier reset driver available."""
+    dtb = _compile_target_dtb(tmp_path, "xiaomi-qin-1s-plus")
+    gated = {
+        "/spi@40380000/pmic@0/audio-capture@700": ("fplinux,required-features", 1),
+        "/wcn-transport": ("fplinux,required-any-feature", 10),
+        "/btwf": ("fplinux,required-any-feature", 10),
+        "/bluetooth": ("fplinux,required-features", 2),
+    }
+    unaffected = (
+        "/mmc@20600000",
+        "/mmc@20300000",
+        "/usb@20200000",
+        "/spi@40380000/pmic@0",
+        "/i2c@70700000",
+        "/i2c@70700000/amplifier@59",
+    )
+    nodes = exact_path_properties(dtb, ("/chosen", "/fplinux-session", *gated, *unaffected))
+    assert nodes["/fplinux-session"]["fplinux,features"] == bytes(4)
+    assert nodes["/fplinux-session"]["fplinux,boot-purpose"] == bytes(4)
+    for path, (name, mask) in gated.items():
+        assert nodes[path][name] == mask.to_bytes(4, "big")
+    for path in unaffected:
+        assert "fplinux,required-features" not in nodes[path]
+        assert "fplinux,required-any-feature" not in nodes[path]
+    assert nodes["/i2c@70700000/amplifier@59"]["reset-gpios"]
+
+
+@pytest.mark.parametrize("target", ["nokia-ta1618", "xiaomi-qin-1s-plus"])
+def test_ram_session_binding_accepts_feature_mask_and_rejects_unknown_bits(
+    tmp_path: Path, target: str
+) -> None:
+    """Validate each platform's projected binding against its compiled RAM tree."""
+    dtb = _compile_target_dtb(tmp_path, target)
+    config = targets.load_target(target)
+    platform = platforms.load_platform(config["platform"])
+    destination = "Documentation/devicetree/bindings/firmware/fplinux,ram-session.yaml"
+    projections = [
+        (path, dest)
+        for operation, _identity, dest, path in integration_inputs(target, config, platform)
+        if operation.endswith("copy") and dest == destination
+    ]
+    source = tmp_path / "binding-source"
+    copy_steps(source, projections)
+    binding = source / destination
+    schema = tmp_path / "ram-session-schema.json"
+    for command in (
+        ["dt-doc-validate", str(binding)],
+        ["dt-mk-schema", "-j", "-o", str(schema), str(binding)],
+    ):
+        result = run_process(command, name="prepare RAM session binding", timeout=30, check=True)
+        assert result.stdout + result.stderr == ""
+
+    for value in (0, 15, 16):
+        run_process(
+            [
+                "fdtput",
+                "-t",
+                "u",
+                str(dtb),
+                "/fplinux-session",
+                "fplinux,features",
+                str(value),
+            ],
+            name="set RAM session mode",
+            timeout=15,
+            check=True,
+        )
+        result = run_process(
+            ["dt-validate", "-s", str(schema), "-l", "fplinux,ram-session", str(dtb)],
+            name="validate RAM session mode",
+            timeout=30,
+            check=True,
+        )
+        diagnostics = result.stdout + result.stderr
+        if value == 16:
+            assert "fplinux,features" in diagnostics
+        else:
+            assert diagnostics == ""
+
+
+@pytest.mark.parametrize(
     ("target", "compatible", "control", "absent_control"),
     [
         ("nokia-110-4g", b"nokia,110-4g-bf30a2\0", "front-powerdown-gpios", "camera-core-supply"),
@@ -544,39 +689,34 @@ def test_compiled_display_applies_the_board_brightness_policy(  # noqa: PLR0913 
 
 
 @pytest.mark.parametrize(
-    ("target", "kernel_id", "host_id", "host_page_bytes"),
+    "target",
     [
-        ("bq-2830l-tank-connect-max", None, 0x81C8, 2176),
-        ("inoi-240-modern-4g", 0x21E5, 0x21E5, 2112),
-        ("inoi-244-modern-4g", None, None, None),
-        ("itel-neo-r60-plus", None, 0x81C8, 2176),
-        ("maxvi-k15n-4g", 0x61CD, None, None),
-        ("nokia-110-4g", None, 0x61CD, 2112),
-        ("nokia-ta1618", 0xB1A1, 0xB1A1, 2176),
-        ("uniwa-v1000-4g", 0x61CD, 0x61CD, 2112),
+        "bq-2830l-tank-connect-max",
+        "inoi-240-modern-4g",
+        "inoi-244-modern-4g",
+        "itel-neo-r60-plus",
+        "maxvi-k15n-4g",
+        "nokia-110-4g",
+        "nokia-ta1618",
+        "uniwa-v1000-4g",
     ],
 )
-def test_compiled_spi_nand_keeps_kernel_chip_checks_and_host_geometry_distinct(
-    tmp_path: Path,
-    target: str,
-    kernel_id: int | None,
-    host_id: int | None,
-    host_page_bytes: int | None,
+def test_compiled_spi_nand_leaves_chip_identification_to_reader(
+    tmp_path: Path, target: str
 ) -> None:
-    """The reader's fixed chip check and the host's raw layout are independent."""
+    """SPI board wiring does not restrict the chip ID or fix its geometry."""
     dtb = _compile_target_dtb(tmp_path, target)
     path = "/soc/nand-controller@21a00000"
     properties = exact_path_properties(dtb, (path,))[path]
     assert properties["compatible"] == b"fplinux,ums9117-nandc-ro\0"
-    expected_property = None if kernel_id is None else kernel_id.to_bytes(4, "big")
-    assert properties.get("fplinux,nand-id") == expected_property
+    assert "fplinux,nand-id" not in properties
     assert properties["sprd,pinconf-values"] == bytes.fromhex("00300000" * 14 + "0030008000301000")
     declaration = targets.load_target(target)["nand"]
-    assert declaration.get("id") == host_id
-    assert declaration.get("raw_page_bytes") == host_page_bytes
+    assert "id" not in declaration
+    assert "raw_page_bytes" not in declaration
 
 
-def test_compiled_peer_nand_uses_captured_id_not_new_checkout(tmp_path: Path) -> None:
+def test_compiled_peer_nand_uses_captured_interface_not_new_checkout(tmp_path: Path) -> None:
     linux_inputs.platform(tmp_path, "ums9117", source_lock="base", arch="arm")
     linux_inputs.write(
         tmp_path,
@@ -584,19 +724,19 @@ def test_compiled_peer_nand_uses_captured_id_not_new_checkout(tmp_path: Path) ->
         (ROOT / "platforms/ums9117/build/linux.py").read_text(encoding="utf-8"),
     )
     manifest = linux_inputs.target(tmp_path, "phone", platform_name="ums9117")
-    declaration = (
-        manifest.read_text(encoding="utf-8").replace(
-            "[linux]\n", '[linux]\nnand_expected_id = "declared"\n'
-        )
-        + "\n[nand]\nid = 0x21e5\nraw_page_bytes = 2112\n"
-    )
+    declaration = manifest.read_text(encoding="utf-8") + '\n[nand]\ninterface = "spi"\n'
     manifest.write_text(declaration, encoding="utf-8")
     captured = {
         path.relative_to(tmp_path).as_posix(): path.read_bytes()
         for path in tmp_path.rglob("*")
         if path.is_file()
     }
-    manifest.write_text(declaration.replace("0x21e5", "0x61cd"), encoding="utf-8")
+    parallel = (
+        '[nand]\ninterface = "parallel"\nid = 0xba98\nraw_page_bytes = 1088\n'
+        "page_main_bytes = 1024\noob_bytes = 64\npages_per_block = 64\n"
+        'block_count = 2048\necc_format = "ums9117-bch12"\n'
+    )
+    manifest.write_text(declaration.replace('[nand]\ninterface = "spi"\n', parallel))
     sources = {
         "base": {
             "version": "test",
@@ -612,7 +752,10 @@ def test_compiled_peer_nand_uses_captured_id_not_new_checkout(tmp_path: Path) ->
     (work / "ums9117-nand-spi-pinconf.dtsi").write_text("")
     source = work / "board.dts"
     source.write_text('/dts-v1/;\n#include "nand.dtsi"\n')
-    for label, snapshot, expected in (("captured", captured, 0x21E5), ("live", None, 0x61CD)):
+    for label, snapshot, expected in (
+        ("captured", captured, b"fplinux,ums9117-nandc-ro\0"),
+        ("live", None, b"fplinux,ums9117-nandc-parallel-ro\0"),
+    ):
         (peer,) = discover_linux_targets(
             tmp_path, sources, "1" * 64, platform="ums9117", captured=snapshot
         )
@@ -644,7 +787,7 @@ def test_compiled_peer_nand_uses_captured_id_not_new_checkout(tmp_path: Path) ->
             check=True,
         )
         properties = exact_path_properties(dtb, "/nand")["/nand"]
-        assert properties["fplinux,nand-id"] == expected.to_bytes(4, "big")
+        assert properties["compatible"] == expected
 
 
 def test_konrow_compiled_nand_uses_parallel_reader(tmp_path: Path) -> None:
@@ -656,6 +799,10 @@ def test_konrow_compiled_nand_uses_parallel_reader(tmp_path: Path) -> None:
     assert properties["compatible"] == b"fplinux,ums9117-nandc-parallel-ro\0"
     assert "fplinux,nand-id" not in properties
     assert len(properties["sprd,pinconf-values"]) == 17 * 4
+    nand = targets.load_target("konrow-senior-280-plus")["nand"]
+    assert nand["interface"] == "parallel"
+    assert nand["id"] == 0xBA98
+    assert nand["raw_page_bytes"] == 1088
 
 
 @pytest.fixture
@@ -762,7 +909,7 @@ def test_konrow_compiled_peripherals_enable_card_headphones_and_battery(tmp_path
     assert audio["status"] == b"okay\0"
     assert audio["pinctrl-names"] == b"audio\0"
     assert audio["firmware-name"] == b"fplinux/konrow280plus-audio-profile.bin\0"
-    assert audio["fplinux,headphones-only"] == b""
+    assert audio["fplinux,audio-outputs"] == bytes.fromhex("00000001")
     assert "fplinux,microphone-capture" not in audio
     assert "speaker-enable-gpios" not in audio
     gauge = nodes["/soc/spi@40600000/pmic@0/fuel-gauge"]
@@ -809,6 +956,30 @@ def test_nokia110_compiled_microsd_tree_preserves_the_boot_display_reservation(
     assert nodes["/memory@80200000"]["reg"] == b"\x80\x20\x00\x00\x03\xc0\x00\x00"
     reservation = nodes["/reserved-memory/framebuffer@83f00000"]
     assert reservation["reg"] == b"\x83\xf0\x00\x00\x00\x10\x00\x00"
+    assert reservation["no-map"] == b""
+
+
+def test_konrow_compiled_microsd_tree_preserves_the_boot_display_reservation(
+    tmp_path: Path,
+) -> None:
+    """The compact board layout keeps Linux RAM and scanout memory separate."""
+    dtb = _compile_target_dtb(tmp_path, "konrow-senior-280-plus", profile="microsd-uboot")
+    layout = {
+        "ram_base": 0x80000000,
+        "ram_size": 0x03000000,
+        "fdt_load": 0x82E00000,
+        "fdt_size": 0x00010000,
+        "fdt_pad": 0x00003000,
+        "framebuffer": 0x82F00000,
+        "framebuffer_size": 0x00100000,
+    }
+    verify_profile_dtb_layout(dtb, layout, {"base": 0x80200000, "size": 0x02C00000})
+    nodes = exact_path_properties(
+        dtb, ("/memory@80200000", "/reserved-memory/framebuffer@82f00000")
+    )
+    assert nodes["/memory@80200000"]["reg"] == bytes.fromhex("80200000 02c00000")
+    reservation = nodes["/reserved-memory/framebuffer@82f00000"]
+    assert reservation["reg"] == bytes.fromhex("82f00000 00100000")
     assert reservation["no-map"] == b""
 
 
@@ -959,30 +1130,6 @@ class LinuxDeviceTreeProfileTests:
                     linux_identity_dtsi(identity, platform)
                 )
             identity_tree = (TREE_FIXTURES / "identity.dts.fixture").read_text(encoding="ascii")
-def test_konrow_compiled_microsd_tree_preserves_the_boot_display_reservation(
-    tmp_path: Path,
-) -> None:
-    """The compact board layout keeps Linux RAM and scanout memory separate."""
-    dtb = _compile_target_dtb(tmp_path, "konrow-senior-280-plus", profile="microsd-uboot")
-    layout = {
-        "ram_base": 0x80000000,
-        "ram_size": 0x03000000,
-        "fdt_load": 0x82E00000,
-        "fdt_size": 0x00010000,
-        "fdt_pad": 0x00003000,
-        "framebuffer": 0x82F00000,
-        "framebuffer_size": 0x00100000,
-    }
-    verify_profile_dtb_layout(dtb, layout, {"base": 0x80200000, "size": 0x02C00000})
-    nodes = exact_path_properties(
-        dtb, ("/memory@80200000", "/reserved-memory/framebuffer@82f00000")
-    )
-    assert nodes["/memory@80200000"]["reg"] == bytes.fromhex("80200000 02c00000")
-    reservation = nodes["/reserved-memory/framebuffer@82f00000"]
-    assert reservation["reg"] == bytes.fromhex("82f00000 00100000")
-    assert reservation["no-map"] == b""
-
-
             for target in ("first", "second"):
                 (source / f"{target}.dts").write_text(
                     identity_tree.format(target=target), encoding="ascii"

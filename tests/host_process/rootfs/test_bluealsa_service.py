@@ -4,14 +4,16 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 
 from tests import ROOT
+from tests.host_process.rootfs.test_guest_services import install_guest_features
 
 SERVICE = ROOT / "alpine/aports/fplinux-bluealsa/bluealsa.initd"
-ENDPOINT = ROOT / "tests/host_process/rootfs/fixtures/bluealsa-service/dbus_reload_endpoint.py"
+ENDPOINT = ROOT / "tests/host_process/rootfs/fixtures/bluealsa-service/dbus-reload-endpoint.sh"
 
 
 class BluealsaServiceHookTests:
@@ -21,16 +23,26 @@ class BluealsaServiceHookTests:
         self, directory: Path, *, reject_reload: bool
     ) -> subprocess.CompletedProcess[str]:
         """Source the complete init script and replace only the external sender."""
-        tools = directory / "tools"
-        tools.mkdir()
-        (tools / "dbus-send").symlink_to(ENDPOINT)
+        install_guest_features(directory, b"\0\0\0\3", b"\0\0\0\0")
+        service = directory / "etc/init.d/bluealsa"
+        service.parent.mkdir(parents=True)
+        shutil.copyfile(SERVICE, service)
+        shutil.copyfile(ENDPOINT, directory / "bin/dbus-send")
+        (directory / "bin/dbus-send").chmod(0o755)
         environment = os.environ | {
-            "PATH": str(tools) + os.pathsep + os.environ["PATH"],
-            "FPLINUX_TEST_RELOAD_ACCEPTED": str(directory / "reload-accepted"),
+            "PATH": "/bin",
+            "FPLINUX_TEST_RELOAD_ACCEPTED": "/reload-accepted",
             "FPLINUX_TEST_RELOAD_FAILURE": "1" if reject_reload else "0",
         }
         return subprocess.run(
-            ["sh", "-c", '. "$1"; start_pre', "bluealsa-hook", str(SERVICE)],
+            [
+                "/bin/busybox",
+                "chroot",
+                str(directory),
+                "/bin/sh",
+                "-c",
+                ". /etc/init.d/bluealsa; start_pre",
+            ],
             env=environment,
             capture_output=True,
             text=True,

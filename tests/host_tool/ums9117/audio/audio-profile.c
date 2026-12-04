@@ -43,17 +43,18 @@ static void make_processing_bytes(u8 bytes[241], bool alc_enabled)
 		memcpy(bytes + 25 + section * 12, unity_section, 12);
 }
 
-static void make_headphone_profile_bytes(u8 bytes[283])
+static void make_headphone_profile_bytes(u8 bytes[284])
 {
-	memset(bytes, 0, 283);
-	memcpy(bytes, "FPAUDHP", 8);
+	memset(bytes, 0, 284);
+	memcpy(bytes, "FPAUDIO", 8);
 	memcpy(bytes + 8, "fplinux,test-phone", 18);
-	bytes[32] = 2;
-	memcpy(bytes + 33, headphone_gains, 9);
-	make_processing_bytes(bytes + 42, false);
+	bytes[32] = 1;
+	bytes[33] = 2;
+	memcpy(bytes + 34, headphone_gains, 9);
+	make_processing_bytes(bytes + 43, false);
 }
 
-static void make_profile_bytes(u8 bytes[822])
+static void make_profile_bytes(u8 bytes[823])
 {
 	static const u8 tone[34] = {
 		0,    0,    0,	  0,	0,    0,    0,	  0,	0,
@@ -61,22 +62,23 @@ static void make_profile_bytes(u8 bytes[822])
 		0,    0x40, 0,	  0,	0,    0x40, 0x34, 0x12, 0x78,
 		0x56, 0xbc, 0x9a, 0xf0, 0xde, 0x23, 0x01,
 	};
-	static const size_t routes[3] = { 65, 306, 547 };
+	static const size_t routes[3] = { 66, 307, 548 };
 	size_t route;
 
-	memset(bytes, 0, 822);
+	memset(bytes, 0, 823);
 	memcpy(bytes, "FPAUDIO", 8);
 	memcpy(bytes + 8, "fplinux,test-phone", 18);
-	bytes[32] = 2;
-	memcpy(bytes + 33, headphone_gains, 9);
-	bytes[42] = 255;
-	memcpy(bytes + 44, speaker_gains, 9);
-	bytes[53] = 17;
-	bytes[55] = 7;
-	memcpy(bytes + 56, combined_gains, 9);
+	bytes[32] = 3;
+	bytes[33] = 2;
+	memcpy(bytes + 34, headphone_gains, 9);
+	bytes[43] = 255;
+	memcpy(bytes + 45, speaker_gains, 9);
+	bytes[54] = 17;
+	bytes[56] = 7;
+	memcpy(bytes + 57, combined_gains, 9);
 	for (route = 0; route < 3; route++)
 		make_processing_bytes(bytes + routes[route], route != 0);
-	memcpy(bytes + 788, tone, 34);
+	memcpy(bytes + 789, tone, 34);
 }
 
 static void
@@ -108,7 +110,6 @@ check_processing(const struct ums9117_audio_dac_processing *processing,
 
 static void check_decoded_profile(const struct ums9117_audio_profile *profile)
 {
-	CHECK(profile->fitted);
 	CHECK(profile->codec_volume == 1);
 	CHECK(profile->combined_codec_volume == 6);
 	CHECK(profile->speaker_pa_word == 255);
@@ -140,21 +141,20 @@ static int parse(const u8 *bytes, size_t size, bool vibration,
 		 struct ums9117_audio_profile *profile)
 {
 	return ums9117_audio_profile_parse("fplinux,test-phone", bytes, size,
-					   false, vibration, profile);
+					   3, vibration, profile);
 }
 
 static void test_headphone_only_profile(void)
 {
-	static const size_t invalid_sizes[] = { 0, 42, 282, 284, 788, 822 };
+	static const size_t invalid_sizes[] = { 0, 43, 283, 285, 789, 823 };
 	static const u8 no_gains[9] = {};
 	struct ums9117_audio_profile profile = {};
-	u8 bytes[822] = {};
+	u8 bytes[823] = {};
 	size_t i;
 
 	make_headphone_profile_bytes(bytes);
-	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 283,
-					  true, false, &profile) == 0);
-	CHECK(profile.fitted);
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284,
+					  1, false, &profile) == 0);
 	CHECK(profile.codec_volume == 1);
 	CHECK(!memcmp(profile.dac_gain, headphone_gains, 9));
 	check_processing(&profile.headphone_processing, false);
@@ -166,53 +166,89 @@ static void test_headphone_only_profile(void)
 	CHECK(!profile.combined_pa_word);
 	for (i = 0; i < sizeof(invalid_sizes) / sizeof(invalid_sizes[0]); i++)
 		CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes,
-						  invalid_sizes[i], true, false,
+						  invalid_sizes[i], 1, false,
 						  &profile) == -22);
-	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 283,
-					  false, false, &profile) == -22);
-	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 283,
-					  true, true, &profile) == -22);
-	CHECK(ums9117_audio_profile_parse("fplinux,other-phone", bytes, 283,
-					  true, false, &profile) == -22);
-	memcpy(bytes, "FPAUDIO", 8);
-	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 283,
-					  true, false, &profile) == -22);
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284,
+					  3, false, &profile) == -22);
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284,
+					  1, true, &profile) == -22);
+	CHECK(ums9117_audio_profile_parse("fplinux,other-phone", bytes, 284,
+					  1, false, &profile) == -22);
+	memcpy(bytes, "FPAUDHP", 8);
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284,
+					  1, false, &profile) == -22);
 	make_headphone_profile_bytes(bytes);
-	bytes[44] = 2;
-	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 283,
-					  true, false, &profile) == -22);
+	bytes[45] = 2;
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284,
+					  1, false, &profile) == -22);
 	make_profile_bytes(bytes);
-	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 788,
-					  true, false, &profile) == -22);
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 789,
+					  1, false, &profile) == -22);
+}
+
+static void test_speaker_only_profile_and_masks(void)
+{
+	struct ums9117_audio_profile profile = {};
+	u8 bytes[285] = {};
+	unsigned int mask;
+
+	memcpy(bytes, "FPAUDIO", 8);
+	memcpy(bytes + 8, "fplinux,test-phone", 18);
+	bytes[32] = 2;
+	bytes[33] = 0x27;
+	memcpy(bytes + 35, speaker_gains, 9);
+	make_processing_bytes(bytes + 44, true);
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 285, 2,
+					  false, &profile) == 0);
+	CHECK(profile.speaker_pa_word == 0x27);
+	CHECK(!memcmp(profile.speaker_dac_gain, speaker_gains, 9));
+	check_processing(&profile.speaker_processing, true);
+	CHECK(!profile.headphone_processing.output_scale);
+	CHECK(!profile.combined_processing.output_scale);
+	for (mask = 0; mask <= 7; mask++) {
+		if (mask == 2)
+			continue;
+		CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes,
+						  285, mask, false,
+						  &profile) == -EINVAL);
+	}
+	bytes[32] = 3;
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 285, 2,
+					  false, &profile) == -EINVAL);
+	bytes[32] = 0x82;
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 285, 2,
+					  false, &profile) == -EINVAL);
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284, 2,
+					  false, &profile) == -EINVAL);
 }
 
 static void test_decoded_values(void)
 {
 	struct ums9117_audio_profile profile = {};
 	struct ums9117_audio_vibrate_tone untouched = {};
-	u8 bytes[822];
+	u8 bytes[823];
 	size_t group;
 	size_t level;
 
 	make_profile_bytes(bytes);
-	CHECK(parse(bytes, 788, false, &profile) == 0);
+	CHECK(parse(bytes, 789, false, &profile) == 0);
 	check_decoded_profile(&profile);
 	CHECK(!memcmp(&profile.vibrate_tone, &untouched, sizeof(untouched)));
 	memset(&profile, 0, sizeof(profile));
-	CHECK(parse(bytes, 822, true, &profile) == 0);
+	CHECK(parse(bytes, 823, true, &profile) == 0);
 	check_decoded_profile(&profile);
 	check_decoded_tone(&profile.vibrate_tone);
 
 	/* Both legal PGA extremes translate to codec levels, including combined. */
-	bytes[32] = 7;
-	bytes[55] = 2;
-	bytes[42] = 0;
-	bytes[53] = 255;
+	bytes[33] = 7;
+	bytes[56] = 2;
+	bytes[43] = 0;
+	bytes[54] = 255;
 	for (group = 0; group < 2; group++) {
-		memset(bytes + 33, group ? 127 : 0, 9);
-		memset(bytes + 44, group ? 127 : 0, 9);
-		memset(bytes + 56, group ? 127 : 0, 9);
-		CHECK(parse(bytes, 788, false, &profile) == 0);
+		memset(bytes + 34, group ? 127 : 0, 9);
+		memset(bytes + 45, group ? 127 : 0, 9);
+		memset(bytes + 57, group ? 127 : 0, 9);
+		CHECK(parse(bytes, 789, false, &profile) == 0);
 		CHECK(profile.codec_volume == 6);
 		CHECK(profile.combined_codec_volume == 1);
 		CHECK(profile.speaker_pa_word == 0);
@@ -230,17 +266,16 @@ static void test_decoded_values(void)
 static void test_headphone_fed_speaker_profile(void)
 {
 	struct ums9117_audio_profile profile = {};
-	u8 bytes[822];
+	u8 bytes[823];
 
 	make_profile_bytes(bytes);
 	memset(bytes + 8, 0, 24);
 	memcpy(bytes + 8, "bq,2830l", 8);
-	bytes[32] = 7;
-	bytes[42] = 0;
-	bytes[53] = 0;
-	CHECK(ums9117_audio_profile_parse("bq,2830l", bytes, 788, false, false,
+	bytes[33] = 7;
+	bytes[43] = 0;
+	bytes[54] = 0;
+	CHECK(ums9117_audio_profile_parse("bq,2830l", bytes, 789, 3, false,
 					  &profile) == 0);
-	CHECK(profile.fitted);
 	CHECK(profile.codec_volume == 6);
 	CHECK(profile.combined_codec_volume == 6);
 	CHECK(profile.speaker_pa_word == 0);
@@ -259,16 +294,15 @@ static void test_nonmonotonic_gains_preserve_level_order(void)
 					    0x2c, 0x1a, 0x25, 0x12 };
 	static const u8 expected_gains[9] = { 110, 97, 82, 69, 55,
 					      44,  26, 37, 18 };
-	static const size_t offsets[3] = { 33, 44, 56 };
+	static const size_t offsets[3] = { 34, 45, 57 };
 	struct ums9117_audio_profile profile = {};
-	u8 bytes[822];
+	u8 bytes[823];
 	size_t route;
 
 	for (route = 0; route < 3; route++) {
 		make_profile_bytes(bytes);
 		memcpy(bytes + offsets[route], packed_gains, 9);
-		CHECK(parse(bytes, 788, false, &profile) == 0);
-		CHECK(profile.fitted);
+		CHECK(parse(bytes, 789, false, &profile) == 0);
 		CHECK(!memcmp(profile.dac_gain,
 			      route == 0 ? expected_gains : headphone_gains,
 			      9));
@@ -290,7 +324,7 @@ static void check_invalid_fields(const struct invalid_field *fields,
 				 size_t count)
 {
 	struct ums9117_audio_profile profile;
-	u8 bytes[822];
+	u8 bytes[823];
 	size_t i;
 
 	for (i = 0; i < count; i++) {
@@ -299,8 +333,7 @@ static void check_invalid_fields(const struct invalid_field *fields,
 		if (fields[i].word)
 			bytes[fields[i].offset + 1] = fields[i].high;
 		memset(&profile, 0, sizeof(profile));
-		CHECK(parse(bytes, 788, false, &profile) == -22);
-		CHECK(!profile.fitted);
+		CHECK(parse(bytes, 789, false, &profile) == -22);
 	}
 }
 
@@ -311,44 +344,44 @@ static void test_identity_and_length(void)
 		{ 8, 'X', 0, false }, { 26, 1, 0, false },
 		{ 31, 1, 0, false },
 	};
-	static const size_t no_tone_sizes[] = { 0, 42, 787, 789, 822 };
-	static const size_t tone_sizes[] = { 788, 821, 823 };
+	static const size_t no_tone_sizes[] = { 0, 43, 788, 790, 823 };
+	static const size_t tone_sizes[] = { 789, 822, 824 };
 	struct ums9117_audio_profile profile = {};
-	u8 bytes[823];
+	u8 bytes[824];
 	size_t i;
 
 	check_invalid_fields(identity, sizeof(identity) / sizeof(identity[0]));
 	make_profile_bytes(bytes);
-	bytes[822] = 0;
+	bytes[823] = 0;
 	for (i = 0; i < sizeof(no_tone_sizes) / sizeof(no_tone_sizes[0]); i++)
 		CHECK(parse(bytes, no_tone_sizes[i], false, &profile) == -22);
 	for (i = 0; i < sizeof(tone_sizes) / sizeof(tone_sizes[0]); i++)
 		CHECK(parse(bytes, tone_sizes[i], true, &profile) == -22);
-	CHECK(ums9117_audio_profile_parse("fplinux,other-phone", bytes, 788,
-					  false, false, &profile) == -22);
+	CHECK(ums9117_audio_profile_parse("fplinux,other-phone", bytes, 789,
+					  3, false, &profile) == -22);
 	CHECK(ums9117_audio_profile_parse("123456789012345678901234", bytes,
-					  788, false, false, &profile) == -22);
+					  789, 3, false, &profile) == -22);
 }
 
 static void test_gain_and_processing_safety(void)
 {
 	static const struct invalid_field gain_fields[] = {
-		{ 32, 1, 0, false },   { 32, 8, 0, false },
-		{ 55, 1, 0, false },   { 55, 8, 0, false },
-		{ 33, 128, 0, false }, { 44, 128, 0, false },
-		{ 56, 128, 0, false }, { 41, 255, 0, false },
-		{ 52, 255, 0, false }, { 64, 255, 0, false },
-		{ 42, 0, 1, true },    { 53, 0, 1, true },
+		{ 33, 1, 0, false },   { 33, 8, 0, false },
+		{ 56, 1, 0, false },   { 56, 8, 0, false },
+		{ 34, 128, 0, false }, { 45, 128, 0, false },
+		{ 57, 128, 0, false }, { 42, 255, 0, false },
+		{ 53, 255, 0, false }, { 65, 255, 0, false },
+		{ 43, 0, 1, true },    { 54, 0, 1, true },
 	};
 	static const struct invalid_field processing_fields[] = {
-		{ 65, 0, 0, true },    { 306, 0, 128, true },
-		{ 549, 2, 0, false },  { 90, 0, 0, true },
-		{ 331, 0, 128, true }, { 582, 0, 64, true },
-		{ 582, 0, 192, true }, { 96, 0, 64, true },
-		{ 337, 0, 192, true },
+		{ 66, 0, 0, true },    { 307, 0, 128, true },
+		{ 550, 2, 0, false },  { 91, 0, 0, true },
+		{ 332, 0, 128, true }, { 583, 0, 64, true },
+		{ 583, 0, 192, true }, { 97, 0, 64, true },
+		{ 338, 0, 192, true },
 	};
 	struct ums9117_audio_profile profile = {};
-	u8 bytes[822];
+	u8 bytes[823];
 	const struct sprd_vbc_eq6_section *last;
 
 	check_invalid_fields(gain_fields,
@@ -358,15 +391,15 @@ static void test_gain_and_processing_safety(void)
 				     sizeof(processing_fields[0]));
 	/* Signed coefficients at the final section retain their wire values. */
 	make_profile_bytes(bytes);
-	bytes[780] = 0x85;
-	bytes[781] = 0xff;
-	bytes[782] = 0x00;
-	bytes[783] = 0x20;
-	bytes[784] = 0xc8;
-	bytes[785] = 0x01;
-	bytes[786] = 0x00;
-	bytes[787] = 0xf0;
-	CHECK(parse(bytes, 788, false, &profile) == 0);
+	bytes[781] = 0x85;
+	bytes[782] = 0xff;
+	bytes[783] = 0x00;
+	bytes[784] = 0x20;
+	bytes[785] = 0xc8;
+	bytes[786] = 0x01;
+	bytes[787] = 0x00;
+	bytes[788] = 0xf0;
+	CHECK(parse(bytes, 789, false, &profile) == 0);
 	last = &profile.combined_processing.section[2][5];
 	CHECK(last->b1 == -123);
 	CHECK(last->minus_a1 == 8192);
@@ -376,27 +409,25 @@ static void test_gain_and_processing_safety(void)
 
 static void test_tone_capability(void)
 {
-	static const size_t silent_words[] = { 812, 814, 820 };
+	static const size_t silent_words[] = { 813, 815, 821 };
 	struct ums9117_audio_profile profile;
-	u8 bytes[822];
+	u8 bytes[823];
 	size_t i;
 	int expected = -22;
 
 	for (i = 0; i < 3; i++) {
 		make_profile_bytes(bytes);
 		/* Removing each rate's cosine destroys its unit-norm pair. */
-		memset(bytes + 800 + i * 4, 0, 4);
+		memset(bytes + 801 + i * 4, 0, 4);
 		memset(&profile, 0, sizeof(profile));
-		CHECK(parse(bytes, 822, true, &profile) == expected);
-		CHECK(profile.fitted == !expected);
-		CHECK(parse(bytes, 788, false, &profile) == 0);
+		CHECK(parse(bytes, 823, true, &profile) == expected);
+		CHECK(parse(bytes, 789, false, &profile) == 0);
 	}
 	for (i = 0; i < 3; i++) {
 		make_profile_bytes(bytes);
 		memset(bytes + silent_words[i], 0, 2);
 		memset(&profile, 0, sizeof(profile));
-		CHECK(parse(bytes, 822, true, &profile) == expected);
-		CHECK(profile.fitted == !expected);
+		CHECK(parse(bytes, 823, true, &profile) == expected);
 	}
 }
 
@@ -406,10 +437,12 @@ struct device {
 	int property_error;
 	int request_error;
 	int compatible_error;
-	u8 bytes[822];
+	u8 bytes[823];
 	struct firmware firmware;
 	unsigned int acquired;
 	unsigned int released;
+	unsigned int requests;
+	const char *error_message;
 	bool firmware_live;
 };
 
@@ -421,16 +454,12 @@ static struct device_node root;
 struct device_node *of_root = &root;
 static struct device *active_device;
 
-bool device_property_present(struct device *dev, const char *name)
-{
-	CHECK(!strcmp(name, "firmware-name"));
-	return dev->property_present;
-}
-
 int device_property_read_string(struct device *dev, const char *name,
 				const char **value)
 {
 	CHECK(!strcmp(name, "firmware-name"));
+	if (!dev->property_present)
+		return -EINVAL;
 	if (dev->property_error)
 		return dev->property_error;
 	*value = "test-audio.bin";
@@ -442,6 +471,7 @@ int request_firmware(const struct firmware **firmware, const char *name,
 {
 	CHECK(!strcmp(name, "test-audio.bin"));
 	CHECK(!dev->firmware_live);
+	dev->requests++;
 	if (dev->request_error)
 		return dev->request_error;
 	dev->firmware_live = true;
@@ -476,6 +506,7 @@ int dev_err_probe(struct device *dev, int error, const char *format, ...)
 {
 	CHECK(dev == active_device);
 	CHECK(format != NULL);
+	dev->error_message = format;
 	return error;
 }
 
@@ -485,7 +516,7 @@ static void prepare_device(struct device *dev)
 	dev->property_present = true;
 	make_profile_bytes(dev->bytes);
 	dev->firmware.data = dev->bytes;
-	dev->firmware.size = 788;
+	dev->firmware.size = 789;
 	active_device = dev;
 }
 
@@ -495,7 +526,7 @@ static void check_firmware_balance(const struct device *dev)
 	CHECK(!dev->firmware_live);
 }
 
-static void test_loader_fallback_and_errors(void)
+static void test_loader_missing_profile_and_errors(void)
 {
 	struct ums9117_audio_profile original;
 	struct ums9117_audio_profile profile;
@@ -503,7 +534,6 @@ static void test_loader_fallback_and_errors(void)
 	size_t scenario;
 
 	memset(&original, 0x5a, sizeof(original));
-	original.fitted = false;
 	for (scenario = 0; scenario < 2; scenario++) {
 		prepare_device(&dev);
 		if (!scenario)
@@ -511,26 +541,35 @@ static void test_loader_fallback_and_errors(void)
 		else
 			dev.request_error = -ENOENT;
 		memcpy(&profile, &original, sizeof(profile));
-		CHECK(ums9117_audio_profile_load(&dev, false, false,
-						 &profile) == 0);
+		CHECK(ums9117_audio_profile_load(&dev, 3, false,
+						 &profile) ==
+		      (scenario ? -ENOENT : -EINVAL));
 		CHECK(!memcmp(&profile, &original, sizeof(profile)));
+		CHECK(dev.requests == scenario);
+		CHECK(!strcmp(dev.error_message,
+			      scenario ? "cannot load audio profile\n" :
+					 "invalid audio firmware name\n"));
 		check_firmware_balance(&dev);
 	}
 	prepare_device(&dev);
 	dev.property_error = -EINVAL;
-	CHECK(ums9117_audio_profile_load(&dev, false, false, &profile) == -22);
+	CHECK(ums9117_audio_profile_load(&dev, 3, false, &profile) == -22);
+	CHECK(!strcmp(dev.error_message, "invalid audio firmware name\n"));
 	check_firmware_balance(&dev);
 	prepare_device(&dev);
 	dev.request_error = -EAGAIN;
-	CHECK(ums9117_audio_profile_load(&dev, false, false, &profile) == -11);
+	CHECK(ums9117_audio_profile_load(&dev, 3, false, &profile) == -11);
+	CHECK(!strcmp(dev.error_message, "cannot load audio profile\n"));
 	check_firmware_balance(&dev);
 	prepare_device(&dev);
 	dev.compatible_error = -ENODATA;
-	CHECK(ums9117_audio_profile_load(&dev, false, false, &profile) == -61);
+	CHECK(ums9117_audio_profile_load(&dev, 3, false, &profile) == -61);
+	CHECK(!strcmp(dev.error_message, "cannot read machine compatible\n"));
 	check_firmware_balance(&dev);
 	prepare_device(&dev);
 	dev.bytes[0] = 'X';
-	CHECK(ums9117_audio_profile_load(&dev, false, false, &profile) == -22);
+	CHECK(ums9117_audio_profile_load(&dev, 3, false, &profile) == -22);
+	CHECK(!strcmp(dev.error_message, "invalid audio profile\n"));
 	check_firmware_balance(&dev);
 }
 
@@ -541,26 +580,25 @@ static void test_loader_copies_decoded_values(void)
 
 	prepare_device(&dev);
 	memset(&profile, 0, sizeof(profile));
-	CHECK(ums9117_audio_profile_load(&dev, false, false, &profile) == 0);
+	CHECK(ums9117_audio_profile_load(&dev, 3, false, &profile) == 0);
 	check_firmware_balance(&dev);
 	CHECK(dev.released > 0);
 	check_decoded_profile(&profile);
 	prepare_device(&dev);
-	dev.firmware.size = 822;
+	dev.firmware.size = 823;
 	memset(&profile, 0, sizeof(profile));
-	CHECK(ums9117_audio_profile_load(&dev, false, true, &profile) == 0);
+	CHECK(ums9117_audio_profile_load(&dev, 3, true, &profile) == 0);
 	check_firmware_balance(&dev);
 	CHECK(dev.released > 0);
 	check_decoded_profile(&profile);
 	check_decoded_tone(&profile.vibrate_tone);
 	prepare_device(&dev);
 	make_headphone_profile_bytes(dev.bytes);
-	dev.firmware.size = 283;
+	dev.firmware.size = 284;
 	memset(&profile, 0, sizeof(profile));
-	CHECK(ums9117_audio_profile_load(&dev, true, false, &profile) == 0);
+	CHECK(ums9117_audio_profile_load(&dev, 1, false, &profile) == 0);
 	check_firmware_balance(&dev);
 	CHECK(dev.released > 0);
-	CHECK(profile.fitted);
 	CHECK(profile.codec_volume == 1);
 	CHECK(!memcmp(profile.dac_gain, headphone_gains, 9));
 	check_processing(&profile.headphone_processing, false);
@@ -570,12 +608,13 @@ int main(void)
 {
 	test_decoded_values();
 	test_headphone_only_profile();
+	test_speaker_only_profile_and_masks();
 	test_headphone_fed_speaker_profile();
 	test_nonmonotonic_gains_preserve_level_order();
 	test_identity_and_length();
 	test_gain_and_processing_safety();
 	test_tone_capability();
-	test_loader_fallback_and_errors();
+	test_loader_missing_profile_and_errors();
 	test_loader_copies_decoded_values();
 	puts("audio-profile host parsing and firmware lifetime: ok");
 	return 0;

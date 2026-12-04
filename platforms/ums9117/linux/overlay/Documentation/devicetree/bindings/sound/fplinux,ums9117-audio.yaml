@@ -21,14 +21,23 @@ allOf:
   - if:
       properties:
         status:
-          const: okay
-      required:
-        - status
+          enum: [okay, ok]
     then:
       required:
+        - firmware-name
         - pinctrl-names
         - pinctrl-0
         - fplinux,card-longname
+        - fplinux,audio-outputs
+  - if:
+      required:
+        - fplinux,headphone-fed-speaker
+    then:
+      properties:
+        fplinux,audio-outputs:
+          const: 3
+      required:
+        - fplinux,audio-outputs
 
 properties:
   compatible:
@@ -52,6 +61,10 @@ properties:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: Always-on APB syscon used by the audio device.
 
+  fplinux,required-features:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Session features required before this device may probe.
+
   sprd,pmic:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: SC2720 PMIC containing the audio codec registers.
@@ -65,12 +78,11 @@ properties:
   firmware-name:
     $ref: /schemas/types.yaml#/definitions/string
     description: |
-      Optional fitted audio profile with the headphone, speaker and combined
-      headphone-and-speaker gains, the stock equalizer and ALC processing of
-      each of these outputs, and the vibrate tone on boards with
-      fplinux,speaker-vibration. The profile's machine identity must match
-      the first compatible string of the root Devicetree node. Without it
-      the speaker output is not exposed.
+      Fitted gains and processing for each available output and, when both
+      outputs are available, the combined route. Boards with
+      fplinux,speaker-vibration also provide the vibrate tone. The profile's
+      output mask and machine identity must match fplinux,audio-outputs and
+      the first compatible string of the root Devicetree node.
 
   fplinux,card-longname:
     $ref: /schemas/types.yaml#/definitions/string
@@ -102,28 +114,28 @@ properties:
       motor. Expose a force-feedback vibrator that plays the fitted vibrate
       tone through the speaker amplifier.
 
-  fplinux,headphones-only:
-    type: boolean
+  fplinux,audio-outputs:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    enum: [1, 2, 3]
     description: |
-      Limit playback to the headphone jack. Supplied calibration must use
-      the headphone-only profile. Speaker controls, combined output and
-      speaker-driven vibration are unavailable with this policy.
+      Available output bitmask: bit 0 is headphones, bit 1 is speaker.
+      Combined output is available only when both bits are set.
 
   fplinux,headphone-fed-speaker:
     type: boolean
     description: |
       The loudspeaker uses the headphone codec output and an external
       amplifier. The integrated speaker amplifier is not used. This topology
-      shares the codec signal between the jack and loudspeaker.
+      shares the codec signal between the jack and loudspeaker and requires
+      both outputs in fplinux,audio-outputs.
 
   fplinux,headfree-headphones-only:
     type: boolean
     description: |
       The fitted Headfree mode selects headphones without the integrated
       speaker amplifier. Requesting both playback outputs uses the Headfree
-      gains and processing while opening only the headphones. This routing
-      also applies without a fitted profile. Speaker-only playback retains
-      its integrated amplifier and fitted Handsfree settings.
+      gains and processing while opening only the headphones. Speaker-only
+      playback retains its integrated amplifier and fitted Handsfree settings.
 
   speaker-enable-gpios:
     maxItems: 1
@@ -190,8 +202,10 @@ examples:
         sprd,pmic = <&sc2720_pmic>;
         clocks = <&sc2720_xtal>;
         clock-names = "xtal";
+        firmware-name = "fplinux/ta1618-audio-profile.bin";
         pinctrl-names = "audio";
         pinctrl-0 = <&audio_mux_pins &audio_pad_pins>;
         fplinux,card-longname = "Nokia TA-1618 headphone output";
+        fplinux,audio-outputs = <1>;
         status = "okay";
     };

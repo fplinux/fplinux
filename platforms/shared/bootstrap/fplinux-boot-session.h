@@ -6,8 +6,9 @@
 #include <stddef.h>
 
 #define FPLINUX_SESSION_BYTES 512U
-#define FPLINUX_SESSION_HEADER_RESERVED_OFFSET 0x008U
-#define FPLINUX_SESSION_HEADER_RESERVED_BYTES 4U
+#define FPLINUX_SESSION_FLAGS_OFFSET 0x008U
+#define FPLINUX_SESSION_FEATURES_MASK 0x0fU
+#define FPLINUX_SESSION_READER 0x10U
 #define FPLINUX_SESSION_SIZE_OFFSET 0x00cU
 #define FPLINUX_SESSION_ID_OFFSET 0x010U
 #define FPLINUX_SESSION_ID_BYTES 32U
@@ -139,9 +140,13 @@ fplinux_session_validate(const unsigned char *record, size_t bytes)
 	if (fplinux_session_le32(record + FPLINUX_SESSION_CRC_OFFSET) !=
 	    fplinux_session_crc32(record, FPLINUX_SESSION_CRC_OFFSET))
 		return FPLINUX_SESSION_BAD_CRC;
-	if (!fplinux_session_zero(
-		    record + FPLINUX_SESSION_HEADER_RESERVED_OFFSET,
-		    FPLINUX_SESSION_HEADER_RESERVED_BYTES) ||
+	if ((fplinux_session_le32(record + FPLINUX_SESSION_FLAGS_OFFSET) &
+	     ~((unsigned long)(FPLINUX_SESSION_FEATURES_MASK |
+			       FPLINUX_SESSION_READER))) ||
+	    ((fplinux_session_le32(record + FPLINUX_SESSION_FLAGS_OFFSET) &
+	      FPLINUX_SESSION_READER) &&
+	     (fplinux_session_le32(record + FPLINUX_SESSION_FLAGS_OFFSET) &
+	      FPLINUX_SESSION_FEATURES_MASK)) ||
 	    !fplinux_session_zero(record + FPLINUX_SESSION_RESERVED_OFFSET,
 				  FPLINUX_SESSION_RESERVED_BYTES))
 		return FPLINUX_SESSION_BAD_RESERVED;

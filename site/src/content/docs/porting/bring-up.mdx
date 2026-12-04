@@ -49,7 +49,7 @@ The new target uses <Key>\*</Key> as the boot key and `exec_distance = 0` in the
 
 Check that the phone supplies USB from the SC2720 USB33 regulator at 3.3 V before using the template's USB setup. The [platform requirements](/fplinux/porting/ums9117/#headless-targets) describe the options for a board with different wiring.
 
-When adding a NAND parser and firmware groups, set `required_groups = []` in the target's `[device_data]` table to keep normal RAM boot independent of a NAND backup. Omitting the key makes every declared group required. The launcher still loads prepared optional groups from the phone store, and you can [prepare them explicitly](/fplinux/guides/device-data/#prepare-data-from-a-saved-backup) when needed.
+When adding a NAND parser and firmware groups, declare the groups the target uses. The launcher checks and prepares phone data as described in [Device data](/fplinux/guides/device-data/); unavailable groups do not justify using unverified files.
 
 ## Boot without a screen
 
@@ -180,8 +180,8 @@ feature_c0=0x00
 
 `geometry_source=table` means that the reader recognised the chip from its list of known chips. Raw reads on supported phones are established for FM25LG01B, DS35M1GA, F35UQA001G and GD5F1GM7RExxG. Identification of another chip does not establish its raw read path. The [NAND reference](#nand-backup-reference) describes every field.
 
-- **`chip=unknown`**: the reader does not know the chip. The report shows zero sizes and `geometry_source=unknown`, but still the chip's `id_bytes` and feature values. A backup is not possible. [Report the phone](#report-the-phone) with the complete `nand identify` output and a photo of the markings on the flash chip.
-- **A recognised chip**: continue with the backup and include the complete identification output in the report. For a chip outside the group above, state that its reader entry has not been checked on a supported phone.
+- **`geometry_source=unknown`**: the reader has not admitted a chip. The report shows zero sizes and `chip=unknown`, but still the chip's `id_bytes` and available feature values. A backup is not possible. For SPI NAND, this source means the chip is not in the reader's supported table. Follow [Report the phone](#report-the-phone) and review any identification details before sharing.
+- **A recognised chip**: continue with the backup. For a chip outside the group above, state in the report that its reader entry has not been checked on a supported phone.
 
 ## Save a NAND backup
 
@@ -227,13 +227,11 @@ Open a [new phone report](https://github.com/fplinux/fplinux/issues/new?template
 - the phone's brand, product name and any model code printed on it or under its battery;
 - the boot key that worked;
 - the `lsusb` line;
-- the complete `run` output, including any error;
-- the complete `nand identify` output, if Linux started;
-- the contents of the geometry receipt `nand.bin.json`;
-- the `board-report.json` file;
+- a concise description of the result and any error, with private details removed;
+- the identification and board information requested by the form, reviewed for private data;
 - photos of the markings on the SoC and on the flash chip.
 
-Do not attach the NAND backup or any stock firmware image.
+Do not attach the NAND backup, firmware, a full runtime log, personal numbers or unreviewed photo metadata. For an unsupported NAND reported during preparation, use the generated report and the dedicated issue form linked by the launcher.
 
 ## After the report
 

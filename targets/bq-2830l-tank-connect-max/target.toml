@@ -8,8 +8,6 @@ hardware_codes = []
 compatible = "bq,2830l"
 
 [nand]
-id = 0x81c8
-raw_page_bytes = 2176
 ecc_format = "ums9117-bch12"
 
 [display]
@@ -87,9 +85,10 @@ boot_instructions = "Power the phone off, hold the green call key, then connect 
 parser = "device-data/bq2830l_device_data.py"
 
 [audio_profile]
+outputs = ["headphones", "speaker"]
 speaker_from_headphones = true
 firmware = [
-  { source = "bq-2830l-tank-connect-max-audio-profile.bin", destination = "fplinux/bq-2830l-tank-connect-max-audio-profile.bin", size = 788 },
+  { source = "bq-2830l-tank-connect-max-audio-profile.bin", destination = "fplinux/bq-2830l-tank-connect-max-audio-profile.bin", size = 789 },
 ]
 
 [wcn_firmware]

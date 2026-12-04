@@ -15,20 +15,24 @@ def main() -> None:
     mode = os.environ["FPLINUX_LOADER_TEST_MODE"]
     command = sys.argv[-1]
     with (root / "ssh-commands.txt").open("a", encoding="utf-8") as trace:
-        trace.write(command + "\n")
+        trace.write(json.dumps(command) + "\n")
     if command.startswith("uname -r && "):
         suffix = "8" * 16 if mode == "identity-failure" else "9" * 16
         print(f"6.18.42-fplinux-{suffix}")
         print("9" * 64)
+    elif command == (
+        "set -e\n"
+        "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,features\n"
+        "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,boot-purpose"
+    ):
+        print(" 00 00 00 00")
+        print(" 00 00 00 00")
     elif command.startswith("fplinux-clock "):
         print("system=1234 rtc=kept")
     elif "-tt" in sys.argv:
         snapshot = {
             "pid": os.getpid(),
-            "events": [
-                json.loads(line)
-                for line in (root / "events.jsonl").read_text(encoding="utf-8").splitlines()
-            ],
+            "stages": (root / "loader-stages").read_text(encoding="utf-8").splitlines(),
         }
         (root / "shell.json").write_text(json.dumps(snapshot), encoding="utf-8")
         raise SystemExit(23)

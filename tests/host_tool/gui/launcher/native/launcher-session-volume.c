@@ -37,13 +37,17 @@ struct fixture {
 	char settings[PATH_MAX];
 	char audio_socket[PATH_MAX];
 	char session_socket[PATH_MAX];
+	char features_path[PATH_MAX];
+	char boot_purpose_path[PATH_MAX];
 	char applications[PATH_MAX];
 	char clock_directory[PATH_MAX];
 };
 
 /* Wireless discovery is outside the volume/session boundary. */
-struct fplinux_session_wireless *__wrap_fplinux_session_wireless_create(void)
+struct fplinux_session_wireless *
+__wrap_fplinux_session_wireless_create(bool radio)
 {
+	(void)radio;
 	return NULL;
 }
 
@@ -210,6 +214,9 @@ static void start(struct fixture *fixture, char **arguments)
 	struct passwd *account = getpwuid(getuid());
 	struct sockaddr_un address = { .sun_family = AF_UNIX };
 	char desktop[PATH_MAX * 2], path[PATH_MAX], descriptor[32];
+	const unsigned char features_value[] = { 0, 0, 0, 15 };
+	const unsigned char purpose_value[] = { 0, 0, 0, 0 };
+	FILE *handoff;
 	int wayland[2], observer[2];
 	const char *root = arguments[3];
 
@@ -220,6 +227,16 @@ static void start(struct fixture *fixture, char **arguments)
 	path_join(fixture->session_socket, root, "session.sock");
 	path_join(fixture->applications, root, "applications");
 	path_join(fixture->clock_directory, root, "clock");
+	path_join(fixture->features_path, root, "features");
+	path_join(fixture->boot_purpose_path, root, "boot-purpose");
+	handoff = fopen(fixture->features_path, "wb");
+	assert(handoff && fwrite(features_value, 1, sizeof(features_value),
+				 handoff) == sizeof(features_value));
+	assert(fclose(handoff) == 0);
+	handoff = fopen(fixture->boot_purpose_path, "wb");
+	assert(handoff && fwrite(purpose_value, 1, sizeof(purpose_value),
+				 handoff) == sizeof(purpose_value));
+	assert(fclose(handoff) == 0);
 	assert(mkdir(fixture->applications, 0700) == 0);
 	assert(mkdir(fixture->clock_directory, 0700) == 0);
 	path_join(path, fixture->applications, "org.fplinux.launcher.desktop");
@@ -268,6 +285,8 @@ static void start(struct fixture *fixture, char **arguments)
 		.audio_socket = fixture->audio_socket,
 		.audio_service = "/proc/self/exe",
 		.audio_device = "/dev/null",
+		.features_path = fixture->features_path,
+		.boot_purpose_path = fixture->boot_purpose_path,
 	};
 
 	fixture->session = fplinux_session_create(&options);

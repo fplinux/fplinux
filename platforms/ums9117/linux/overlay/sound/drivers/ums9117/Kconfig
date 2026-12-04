@@ -10,9 +10,9 @@ config SND_UMS9117
 	  Enable the 24 kHz and 48 kHz stereo S16_LE ALSA playback PCM device
 	  for supported UMS9117 boards.
 	  Provide stereo mixer controls, output switches and idle zero-PCM
-	  playback that is on by default. A fitted audio profile enables the
-	  speaker, alone or together with the headphones, and switchable stock
-	  equalizer and ALC processing for each output selection. Boards with
+	  playback that is on by default. The device tree selects available
+	  outputs, and a fitted audio profile supplies their gains and
+	  switchable equalizer and ALC processing. Boards with
 	  microphone capture pads also provide 48 kHz mono S16_LE capture,
 	  which can run at the same time as 48 kHz playback.
 	  The FM mixer switch routes a board-selected 32 kHz IIS source to the

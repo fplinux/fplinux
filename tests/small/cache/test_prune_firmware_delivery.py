@@ -11,9 +11,10 @@ from fplinux_cli.alpine import recipes, rootfs_state, signing
 from fplinux_cli.artifacts.release_identity import ReleaseContext
 from fplinux_cli.cache.prune import alpine as prune_alpine
 from fplinux_cli.cache.prune.operations import discard_obsolete_rootfs
-from fplinux_cli.device_data.inputs import capture_external_device_data
+from fplinux_cli.device_data.inputs import capture_phone_data
 from fplinux_cli.environment.definition import environment_artifact_recipe_digest
 from fplinux_cli.environment.state import EnvironmentState, publish_environment_state
+from fplinux_cli.workspace import build_inputs
 
 from tests.small.alpine.fixtures import (
     alpine_source as alpine_source,  # noqa: PLC0414 -- pytest fixture export.
@@ -45,9 +46,10 @@ def test_prune_retains_qin_system_root_variants_and_expires_changed_inputs(
         root=alpine_source.root,
         release=release_context,
     )
+    phone = qin_firmware.root / "data/fplinux/phones" / qin_firmware.target / "phone"
 
     def selected_recipe() -> str:
-        selected = capture_external_device_data(qin_firmware.target, qin_firmware.groups)
+        selected = capture_phone_data(qin_firmware.groups, phone)
         return rootfs_recipe(
             environment_recipe,
             signing_key,
@@ -75,6 +77,7 @@ def test_prune_retains_qin_system_root_variants_and_expires_changed_inputs(
         "display": {"panel": None},
         "device_data": {"groups": qin_firmware.groups},
     }
+    # Replace reader-bundle admission; preserve the prepared bytes used by rootfs recipes.
     with (
         mock.patch.object(prune_alpine, "discover_targets", return_value=(qin_firmware.target,)),
         mock.patch.object(prune_alpine, "discover_profiles", return_value=("microsd-uboot",)),
@@ -87,6 +90,11 @@ def test_prune_retains_qin_system_root_variants_and_expires_changed_inputs(
         mock.patch.object(prune_alpine, "current_release_context", return_value=release_context),
         mock.patch.object(prune_alpine, "alpine_rootfs_recipe", new=rootfs_recipe),
         mock.patch.object(prune_alpine, "environment_recipe_digest", return_value="a" * 64),
+        mock.patch.object(
+            build_inputs,
+            "capture_current_external_device_data",
+            side_effect=lambda *_args, **_kwargs: capture_phone_data(qin_firmware.groups, phone),
+        ),
     ):
         initial = {entry.path: entry.action for entry in prune_alpine.rootfs_entries(cache)}
         assert initial == {f"rootfs/{first}": "protected", f"rootfs/{bare}": "protected"}
@@ -114,6 +122,14 @@ def test_prune_retains_qin_system_root_variants_and_expires_changed_inputs(
             f"rootfs/{bare}": "protected",
             f"rootfs/{changed}": "protected",
         }
+        with mock.patch.object(
+            build_inputs, "capture_current_external_device_data", return_value=None
+        ):
+            unavailable = prune_alpine.rootfs_entries(cache)
+            assert {entry.path for entry in unavailable} == set(after_calibration)
+            assert all(entry.action == "protected" for entry in unavailable)
+            assert discard_obsolete_rootfs(cache) == ()
+            assert rootfs_state.rootfs_output(cache, first).exists()
         assert discard_obsolete_rootfs(cache) == (f"rootfs/{first}",)
         assert not rootfs_state.rootfs_output(cache, first).exists()
         for recipe in (bare, changed):

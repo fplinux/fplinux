@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+# Model root ownership for unprivileged tests while retaining the real file mode.
+if [ "$1" = stat ]; then
+	mode=$(stat -c %a "$4") || exit 1
+	printf '%s:0:0\n' "$mode"
+elif [ "$1" = sha256sum ] && [ "$2" = -cs ]; then
+	if [ -n "${FPLINUX_TEST_BUSYBOX:-}" ]; then
+		exec "$FPLINUX_TEST_BUSYBOX" "$@"
+	fi
+	exec sha256sum -c "$3" >/dev/null
+elif [ -n "${FPLINUX_TEST_BUSYBOX:-}" ]; then
+	exec "$FPLINUX_TEST_BUSYBOX" "$@"
+else
+	exec "$@"
+fi

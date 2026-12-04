@@ -14,7 +14,13 @@ from . import boot
 from . import phone_data as phone_data_runtime
 from .bundle import admit_bundle, boots_system_card, fail, host_preflight, load_runtime_manifest
 from .card_access import enrolled_endpoints
-from .connection import CardBootEntry, RunningBuild, read_running_build, read_running_card
+from .connection import (
+    CardBootEntry,
+    RunningBuild,
+    read_boot_features,
+    read_running_build,
+    read_running_card,
+)
 from .events import RunLog
 from .operations import BundlePaths, LiveRequest, SelectedConnection, file_transfer_available
 from .screenshot import capture_screenshot
@@ -23,6 +29,7 @@ from .ssh import transport as ssh_transport
 from .state import exclusive_lock, private_directory
 from .workflow import (
     RemoteExit,
+    announce_log,
     cancellation_signals,
     interactive_shell,
     report_runtime_error,
@@ -179,21 +186,28 @@ def system_card_restart(admitted: ValidatedBundle, cid: str) -> boot.RestartSour
     return boot.RestartSource(card.connection, mode="system-card")
 
 
-def _prepared_identity(admitted: ValidatedBundle, phone_data: Path | None) -> str | None:
+def _prepared_identity(
+    admitted: ValidatedBundle, phone_data: Path | None
+) -> tuple[str | None, int]:
     if boots_system_card(admitted.runtime):
-        return None
+        return None, 0
     spec = phone_data_runtime.device_data_spec(admitted.root, admitted.runtime)
     selected = None
     if spec is not None:
         from fplinux_cli.device_data.store import locked_phone_store  # noqa: PLC0415
 
         with locked_phone_store(admitted.runtime["target"], root=phone_data) as store:
-            if spec.required_declarations and not phone_data_runtime.phone_preparation_current(
-                admitted, spec, store
-            ):
-                fail("Prepare the phone data before reconnecting")
-            selected = phone_data_runtime.selected_phone_data(spec, store / "phone")
-    return phone_data_runtime.content_identity(phone_data_runtime.selected_capsule(selected))
+            selected = phone_data_runtime.current_phone_data(admitted, spec, store)
+            if selected is None:
+                if spec.required_declarations and not phone_data_runtime.unsupported_acknowledged(
+                    store, admitted.runtime, "ram"
+                ):
+                    fail("Prepare the phone data before reconnecting")
+                selected = {}
+    return (
+        phone_data_runtime.content_identity(phone_data_runtime.selected_capsule(selected)),
+        phone_data_runtime.feature_mask(admitted.runtime, selected or {}),
+    )
 
 
 def _show_running_build(
@@ -283,7 +297,11 @@ def console_connection(  # noqa: PLR0913 -- selected session and action policies
             if log is None:
                 private_directory(log_root)
                 log = RunLog(log_root, protect=private_directory, visible=sys.stderr)
-                log.message(f"Log: {log.path}")
+                announce_log(log)
+            if admitted is not None:
+                from .workflow import record_optional_apks  # noqa: PLC0415
+
+                record_optional_apks(admitted, log)
             if verify_only and (admitted is None or shutdown or remote_action):
                 fail("Verification requires a selected build and no remote action")
             if shutdown and (remote_action or phone_data is not None):
@@ -292,6 +310,27 @@ def console_connection(  # noqa: PLR0913 -- selected session and action policies
                 fail("Shutdown requires a selected microSD system build")
             if transfer is not None and not file_transfer_available():
                 fail("File transfer is available from a Linux host")
+            target = str(connection[1]["target"])
+            if admitted is None:
+                model = target
+                build = "unverified"
+            else:
+                model = admitted.runtime["identity"]["target"]["display_name"]
+                build = admitted.runtime["release_id"]
+            action = (
+                "verify"
+                if verify_only
+                else "shutdown"
+                if shutdown
+                else transfer.direction
+                if transfer is not None
+                else "screenshot"
+                if screenshot is not None
+                else "command"
+                if exec_command is not None
+                else "console"
+            )
+            log.message(f"FPLinux — {model} — {action} — build {build}")
             if admitted is None:
                 log.message("Diagnostic connection: the current build is not being verified.")
             identity: str | None = None
@@ -303,17 +342,23 @@ def console_connection(  # noqa: PLR0913 -- selected session and action policies
                 if revalidate is not None:
                     revalidate()
                 if card is not None and card.entry == "sd":
+                    transport, session = current
+                    current = transport, transport.reacquire_card_session(session)
                     card_build = _checked_card_build(card, current, admitted)
                     return current
                 if admitted is not None:
                     if current[1]["target"] != admitted.runtime["target"]:
                         fail("The selected build belongs to another phone target")
-                    current_identity = _prepared_identity(admitted, phone_data)
+                    current_identity, features = _prepared_identity(admitted, phone_data)
                     if identity_captured and current_identity != identity:
                         fail("The selected phone data changed while the console was open")
                     identity, identity_captured = current_identity, True
                     current = boot.reconnect_saved_connection(
-                        admitted, current, prepared_data_sha256=identity
+                        admitted,
+                        current,
+                        prepared_data_sha256=identity,
+                        features=features,
+                        boot_purpose=0,
                     )
                 else:
                     transport, session = current
@@ -354,6 +399,10 @@ def console_connection(  # noqa: PLR0913 -- selected session and action policies
                 fail("The running microSD root has a different build identity")
             _show_running_build(str(session["target"]), observed, log)
             if verify_only:
+                features, purpose = read_boot_features(connection)
+                if purpose != 0:
+                    fail("The running phone is a service reader, not a user system")
+                log.message(phone_data_runtime.describe_features(features))
                 log.message("The running phone matches the selected build.")
             elif shutdown:
                 _shutdown_card(connection, log)
@@ -362,10 +411,12 @@ def console_connection(  # noqa: PLR0913 -- selected session and action policies
                 if result.returncode:
                     raise RemoteExit(result.returncode)
             elif transfer is not None:
-                if transfer.direction == "upload":
-                    transport.upload(session, str(transfer.local), transfer.remote)
-                else:
-                    transport.pull(session, transfer.remote, str(transfer.local))
+                with log.capture():
+                    if transfer.direction == "upload":
+                        transport.upload(session, str(transfer.local), transfer.remote)
+                    else:
+                        transport.pull(session, transfer.remote, str(transfer.local))
+                log.message("File transfer complete.")
             elif screenshot is not None:
                 capture_screenshot(transport, session, screenshot)
                 log.message(f"Screenshot saved: {screenshot}")
@@ -393,6 +444,7 @@ def console_card(request: LiveRequest, paths: BundlePaths | SelectedConnection) 
     revalidate = None
     bundle = None
     runtime = None
+    admission = False
     try:
         with cancellation_signals():
             if target is None or cid is None:
@@ -405,8 +457,10 @@ def console_card(request: LiveRequest, paths: BundlePaths | SelectedConnection) 
             else:
                 host_preflight()
                 bundle = paths.bundle
+                admission = True
                 runtime = load_runtime_manifest(bundle / "runtime-manifest.json")
                 admitted = None if request.allow_other_build else admit_bundle(bundle)
+                admission = False
             if runtime is not None and (
                 runtime["target"] != target or not boots_system_card(runtime)
             ):
@@ -419,7 +473,10 @@ def console_card(request: LiveRequest, paths: BundlePaths | SelectedConnection) 
         SystemExit,
         subprocess.TimeoutExpired,
     ) as error:
-        _, code = report_runtime_error(error, None)
+        log = paths.log if isinstance(paths, BundlePaths) else None
+        status, code = report_runtime_error(error, log, private_detail=admission)
+        if log is not None:
+            log.close(status)
         return code
     return console_connection(
         card.connection,
@@ -433,6 +490,7 @@ def console_card(request: LiveRequest, paths: BundlePaths | SelectedConnection) 
         verify_only=request.verify_only,
         shutdown=request.shutdown,
         card=card,
+        log=paths.log if isinstance(paths, BundlePaths) else None,
     )
 
 
@@ -449,17 +507,22 @@ def console_bundle(  # noqa: PLR0913 -- archive selectors and remote actions are
     verify_only: bool = False,
     shutdown: bool = False,
     connection: tuple[Any, dict[str, Any]] | None = None,
+    log: RunLog | None = None,
 ) -> int:
     """Select this archive's saved phone and apply its chosen build policy."""
-    log = None
+    admission = False
     try:
         with cancellation_signals():
             private_directory(data_root)
             private_directory(log_root)
-            log = RunLog(log_root, protect=private_directory, visible=sys.stderr)
-            log.message(f"Log: {log.path}")
+            if log is None:
+                log = RunLog(log_root, protect=private_directory, visible=sys.stderr)
+                announce_log(log)
             host_preflight()
+            admission = True
             runtime = load_runtime_manifest(bundle / "runtime-manifest.json")
+            admission = False
+            log.event("connection-selection", invitation="")
             if connection is None:
                 connection = select_connection(
                     load_connections(
@@ -471,7 +534,12 @@ def console_bundle(  # noqa: PLR0913 -- archive selectors and remote actions are
                 )
             elif connection[1]["target"] != runtime["target"]:
                 fail("The selected build belongs to another phone target")
-            admitted = None if allow_other_build else admit_bundle(bundle)
+            if allow_other_build:
+                admitted = None
+            else:
+                admission = True
+                admitted = admit_bundle(bundle)
+                admission = False
     except (
         KeyboardInterrupt,
         OSError,
@@ -479,7 +547,7 @@ def console_bundle(  # noqa: PLR0913 -- archive selectors and remote actions are
         SystemExit,
         subprocess.TimeoutExpired,
     ) as error:
-        status, code = report_runtime_error(error, log)
+        status, code = report_runtime_error(error, log, private_detail=admission)
         if log is not None:
             log.close(status)
         return code

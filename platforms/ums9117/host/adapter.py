@@ -24,6 +24,10 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterator, Mapping
     from typing import TextIO
 
+    from fplinux_cli.device_data.prepare import DeviceDataSpec, DeviceDataTools
+    from fplinux_cli.runtime.events import RunLog
+    from fplinux_cli.runtime.nand_backup import NandSource
+
 BACKLIGHT_CHANNELS = "rgbw"
 SESSION_ID = re.compile(r"[0-9a-f]{64}\Z")
 DISPLAY_KEYS = frozenset({"spi_mode", "lcd_id", "backlight_channels", "backlight_level"})
@@ -71,12 +75,33 @@ def validate_runtime_reader(runtime: dict[str, Any]) -> None:
             fail(str(error))
 
 
+def phone_data_source(  # noqa: PLR0913 -- selected source, runtime and lifetime inputs.
+    spec: DeviceDataSpec,
+    tools: DeviceDataTools,
+    store: Path,
+    *,
+    data: Path | None,
+    runtime: dict[str, Any],
+    log: RunLog | None,
+) -> NandSource:
+    """Select this platform's physical NAND source."""
+    from fplinux_cli.runtime.nand_backup import NandSource  # noqa: PLC0415
+
+    return NandSource(spec, tools, store, data=data, runtime=runtime, log=log)
+
+
 def validate_nand_ecc(nand: Mapping[str, Any], *, name: str) -> None:
     """Admit only the BCH page layouts supported by this platform's decoder."""
     if "ecc_format" not in nand:
         return
+    if nand["ecc_format"] != "ums9117-bch12":
+        raise ValueError(
+            f"{name} ECC requires ums9117-bch12 with 1088- or 2176-byte UMS9117 pages"
+        )
+    if nand.get("interface", "spi") == "spi":
+        return
     main_bytes = {1088: 1024, 2176: 2048}.get(nand["raw_page_bytes"])
-    if nand["ecc_format"] != "ums9117-bch12" or main_bytes is None:
+    if main_bytes is None:
         raise ValueError(
             f"{name} ECC requires ums9117-bch12 with 1088- or 2176-byte UMS9117 pages"
         )
@@ -309,10 +334,13 @@ def fpdoom_options(config: dict[str, Any]) -> list[str]:
 
 def loader_payload_sources(bundle: Path, *, device_data: Path | None = None) -> dict[str, Path]:
     """Select the admitted supplemental firmware served to the RAM bootstrap."""
-    capsule = device_data if device_data is not None else bundle / "device-data.cpio"
-    if device_data is not None and not capsule.is_file():
+    del bundle
+    if device_data is None:
+        return {}
+    capsule = device_data
+    if not capsule.is_file():
         fail(f"prepared device data is missing: {capsule}")
-    return {"device-data.cpio": capsule} if capsule.is_file() else {}
+    return {"device-data.cpio": capsule}
 
 
 @contextmanager
@@ -390,13 +418,15 @@ def wait_for_bootrom_disconnect(device: Path, wait_seconds: int) -> None:
         time.sleep(0.1)
 
 
-def complete_linux_handoff(
+def complete_linux_handoff(  # noqa: PLR0913 -- USB and SSH handoff inputs remain explicit.
     session: dict[str, Any],
     linux_usb: dict[str, int],
     *,
     expected_device_identity: str,
     events: Callable[[str], None] | None = None,
     usb_port: Path | None = None,
+    expected_features: int | None = None,
+    expected_boot_purpose: int | None = None,
 ) -> dict[str, Any]:
     """Return the verified USB-NCM SSH session after the bridge acknowledgement."""
     linux_id = f"{linux_usb['vendor_id']:04x}:{linux_usb['product_id']:04x}"
@@ -417,6 +447,8 @@ def complete_linux_handoff(
         session,
         expected_device_identity=expected_device_identity,
         on_linux_usb=linux_usb_observed,
+        expected_features=expected_features,
+        expected_boot_purpose=expected_boot_purpose,
     )
     if events is not None:
         events("ssh-ready")
@@ -436,6 +468,8 @@ def run(  # noqa: PLR0913 -- runtime, session, handoff, user data and output are
     loader_trace: bool = False,
     on_wait: Callable[[], None] | None = None,
     bootrom_port: Path | None = None,
+    features: int = 0,
+    boot_purpose: int = 0,
 ) -> dict[str, Any]:
     """Load the selected UMS9117 payload and authenticate its SSH session."""
     display_name = runtime_target_display_name(runtime)
@@ -638,4 +672,6 @@ def run(  # noqa: PLR0913 -- runtime, session, handoff, user data and output are
         expected_device_identity=expected_device_identity,
         events=events,
         usb_port=bootrom_port,
+        expected_features=None if boots_system_card(runtime) else features,
+        expected_boot_purpose=None if boots_system_card(runtime) else boot_purpose,
     )

@@ -426,35 +426,11 @@ class GlobalProfileTests:
     ) -> None:
         """Boot policy resolves the platform reader only for boards declaring NAND."""
         path = profile_context.root / "targets/first/target.toml"
-        path.write_text(path.read_text() + "\n[nand]\nid = 0xb1a1\nraw_page_bytes = 2176\n")
+        path.write_text(path.read_text() + "\n[nand]\n")
         assert (targets.load_target("first", profile)["nand"]) == (
-            {"raw_device": "/dev/first-nand-raw", "id": 0xB1A1, "raw_page_bytes": 2176}
+            {"raw_device": "/dev/first-nand-raw"}
         )
         assert ("nand") not in (targets.load_target("second", profile))
-
-    @pytest.mark.parametrize(
-        ("table", "expected"),
-        [
-            pytest.param(
-                "",
-                {"raw_device": "/dev/first-nand-raw"},
-                id="reader-only",
-            ),
-            pytest.param(
-                "id = 0xc1c8\nraw_page_bytes = 2176\n",
-                {"raw_device": "/dev/first-nand-raw", "id": 0xC1C8, "raw_page_bytes": 2176},
-                id="unlisted-chip",
-            ),
-        ],
-    )
-    def test_nand_chip_declaration_is_optional_and_not_limited_to_known_chips(
-        self, profile_context: ProfileContext, table: str, expected: dict[str, str | int]
-    ) -> None:
-        """A board can leave its chip unspecified or expect an unlisted chip."""
-        path = profile_context.root / "targets/first/target.toml"
-        base = path.read_text()
-        path.write_text(base + "\n[nand]\n" + table)
-        assert (targets.load_target("first")["nand"]) == (expected)
 
     @pytest.mark.parametrize(
         "declaration",
@@ -463,15 +439,15 @@ class GlobalProfileTests:
             pytest.param("raw_page_bytes = 2176\n", id="missing-chip-id"),
         ],
     )
-    def test_nand_chip_declaration_requires_both_id_and_page_size(
+    def test_spi_nand_rejects_fixed_id_or_page_size(
         self, profile_context: ProfileContext, declaration: str
     ) -> None:
-        """Half a chip declaration cannot silently disable the device comparison."""
+        """The SPI reader's table, not the board manifest, determines the fitted chip."""
         path = profile_context.root / "targets/first/target.toml"
         base = path.read_text()
         path.write_text(base + "\n[nand]\n" + declaration)
         with (
-            pytest.raises(SystemExit, match="requires both id and raw_page_bytes"),
+            pytest.raises(SystemExit, match="SPI geometry is selected by the reader"),
         ):
             targets.load_target("first")
 

@@ -16,6 +16,7 @@ depend() {
 }
 
 start_post() {
+	/usr/libexec/fplinux/guest-feature wifi || return 0
 	# Record ownership only after the supervisor has started.
 	if [ "${FPLINUX_RADIO_SERVICE:-}" = fplinux-wifi ]; then
 		: >/run/fplinux-radio-services/fplinux-wifi
@@ -24,12 +25,18 @@ start_post() {
 	fi
 }
 
+guest_features=wifi
+# shellcheck source=/dev/null
+. /usr/libexec/fplinux/guest-service.sh
+
 stop_pre() {
+	/usr/libexec/fplinux/guest-feature wifi || return 0
 	[ "${FPLINUX_RADIO_SERVICE:-}" != fplinux-wifi ] ||
 		[ -f /run/fplinux-radio-services/fplinux-wifi ]
 }
 
 stop_post() {
+	/usr/libexec/fplinux/guest-feature wifi || return 0
 	# A later manual start must not inherit Session's ownership.
 	rm -f /run/fplinux-radio-services/fplinux-wifi
 }

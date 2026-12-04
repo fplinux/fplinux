@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import signal
@@ -10,19 +11,25 @@ import subprocess
 import sys
 import tempfile
 import traceback
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from fplinux_cli.common import replace_file_atomically
+from fplinux_cli.common import replace_file_atomically, sha256_file
 
 from . import boot
 from . import phone_data as phone_data_runtime
 from .bundle import admit_bundle, boots_system_card, fail, host_preflight
-from .connection import ConnectionLostError
-from .events import RunLog, record_events
-from .operations import CardRequest, NandRequest, PrepareRequest, RunRequest
+from .connection import ConnectionLostError, ReconnectFailure, ReconnectObservation
+from .events import Progress, RunLog
+from .operations import (
+    CardRequest,
+    NandRequest,
+    PrepareRequest,
+    RunRequest,
+    session_selection_error,
+)
 from .state import exclusive_lock, private_directory
 
 if TYPE_CHECKING:
@@ -35,8 +42,9 @@ if TYPE_CHECKING:
 
     CardInspector = Callable[[tuple[Any, dict[str, Any]], RunLog], None]
     CardInstaller = Callable[
-        [tuple[Any, dict[str, Any]], dict[str, tuple[FirmwareInput, ...]], RunLog], None
+        [tuple[Any, dict[str, Any]], dict[str, tuple[FirmwareInput, ...]], RunLog], bool | None
     ]
+    CardWriterFactory = Callable[[ValidatedBundle], CardInstaller]
 
 
 class RemoteExit(SystemExit):
@@ -63,7 +71,9 @@ def cancellation_signals() -> Iterator[None]:
             signal.signal(signum, handler)
 
 
-def report_runtime_error(error: BaseException, log: RunLog | None) -> tuple[str, int]:
+def report_runtime_error(
+    error: BaseException, log: RunLog | None, *, private_detail: bool = False
+) -> tuple[str, int]:
     """Report one runtime failure and return its journal status and exit code."""
     if isinstance(error, KeyboardInterrupt) or (
         isinstance(error, SystemExit)
@@ -76,18 +86,49 @@ def report_runtime_error(error: BaseException, log: RunLog | None) -> tuple[str,
         return "interrupted", code
     if log is not None:
         traceback.print_exception(error, file=log.stream)
-    detail = (
-        f"Computer connection setup timed out after {error.timeout:g} seconds."
-        if isinstance(error, subprocess.TimeoutExpired)
-        else str(error)
-    )
+    if isinstance(error, ReconnectFailure):
+        if log is not None and error.diagnostic:
+            log.record(f"SSH reconnect probe stderr:\n{error.diagnostic}")
+        messages = {
+            ReconnectObservation.UNKNOWN: "The last connection state is unknown.",
+            ReconnectObservation.USB_ABSENT: "At the last check, USB was absent.",
+            ReconnectObservation.NETWORK_NOT_READY: (
+                "USB was present, but the phone network was not ready."
+            ),
+            ReconnectObservation.SSH_NOT_AUTHENTICATED: (
+                "The phone network was ready, but SSH was not authenticated."
+            ),
+        }
+        message = (
+            f"{messages[error.observation]} Keep USB and power connected; "
+            "check the connection and retry."
+        )
+        if log is not None:
+            log.message(message)
+        else:
+            print(message, file=sys.stderr, flush=True)
+    if isinstance(error, subprocess.TimeoutExpired):
+        detail = f"Computer connection setup timed out after {error.timeout:g} seconds."
+    elif private_detail and log is not None:
+        detail = (
+            "Could not prepare or verify the selected runtime. See the private log for details."
+        )
+    elif isinstance(error, OSError) and error.filename is not None:
+        detail = error.strerror or "A computer or connection operation failed."
+    else:
+        detail = str(error)
     for prefix in ("FPLinux: ", "fplinux: ", "fplinux run: ", "fplinux ssh: "):
         detail = detail.removeprefix(prefix)
     print(f"FPLinux: {detail}", file=sys.stderr, flush=True)
-    if log is not None:
-        print(f"See {log.path} for details.", file=sys.stderr, flush=True)
     code = error.code if isinstance(error, SystemExit) and isinstance(error.code, int) else 1
     return "failed", code
+
+
+def announce_log(log: RunLog) -> None:
+    """Show one copyable journal path without mixing it into command output."""
+    message = f"Log: {log.path}"
+    print(message, file=sys.stderr, flush=True)
+    log.record(message)
 
 
 def interactive_shell(
@@ -103,6 +144,7 @@ def interactive_shell(
         try:
             status = transport.run_shell(session)
         except ConnectionLostError:
+            log.message("SSH was connected before the connection was lost.")
             log.event("connection-lost", invitation="")
             with log.capture():
                 connection = reconnect(connection)
@@ -123,9 +165,8 @@ def _run_phone(  # noqa: PLR0913 -- progress and card operations have independen
     *,
     inspect_card: CardInspector | None = None,
     install_card: CardInstaller | None = None,
-) -> None:
+) -> Literal["completed", "repeat-required", "awaiting-first-boot"]:
     bundle, runtime = admitted.root, admitted.runtime
-    log.message(f"FPLinux — {runtime['identity']['target']['display_name']}")
     system_card = boots_system_card(runtime)
     spec = phone_data_runtime.device_data_spec(bundle, runtime)
     selected = None
@@ -140,12 +181,10 @@ def _run_phone(  # noqa: PLR0913 -- progress and card operations have independen
         and runtime.get("profile") is None
         and "warm-fdl1" in runtime.get("assets", {})
     )
-    if warm_restart and (not restart_supported or request.from_dump is not None):
+    if warm_restart and not restart_supported:
         fail("--warm-restart requires a supported RAM build on a Linux or Windows host")
-    if restart_card_cid is not None and (
-        not restart_supported or spec is None or spec.nand is None
-    ):
-        fail("Warm system-card restart requires a supported NAND RAM reader build")
+    if restart_card_cid is not None and not restart_supported:
+        fail("Warm system-card restart requires a supported RAM reader build")
     auto_restart_reader = (
         restart_supported
         and spec is not None
@@ -158,90 +197,154 @@ def _run_phone(  # noqa: PLR0913 -- progress and card operations have independen
             emit("reader-ready" if stage == "ssh-ready" else stage)
 
     firmware = {}
-    if spec is not None:
+    card_needs_data = isinstance(request, CardRequest) and request.action in {"install", "update"}
+    needs_data = not system_card and (not card_action or card_needs_data)
+    if spec is not None and needs_data:
         from fplinux_cli.device_data.store import locked_phone_store  # noqa: PLC0415
 
         with locked_phone_store(runtime["target"], root=request.phone_data) as store:
-            if not warm_restart and (
-                spec.required_declarations
-                or prepare_only
-                or request.from_dump is not None
-                or card_action
-            ):
+            prepare = not warm_restart
+            if prepare:
                 reader_restart = None
                 if restart_card_cid is not None:
                     from .live import system_card_restart  # noqa: PLC0415 -- card action only.
 
                     with log.capture():
                         reader_restart = system_card_restart(admitted, restart_card_cid)
-                reader_used = phone_data_runtime.prepare_phone_data(
+                result = phone_data_runtime.prepare_phone_data(
                     admitted,
                     data,
                     log,
                     reader_progress if auto_restart_reader else emit,
                     store=store,
-                    from_dump=request.from_dump,
                     replace=isinstance(request, PrepareRequest) and request.replace,
                     loader_trace=request.loader_trace,
                     retain_reader=card_action,
                     defer_reader_finish=auto_restart_reader,
                     restart_from=reader_restart,
+                    operation=(
+                        f"card {request.action}"
+                        if isinstance(request, CardRequest) and card_needs_data
+                        else "ram"
+                        if isinstance(request, RunRequest)
+                        else None
+                    ),
                 )
-                if not card_action and (prepare_only or (reader_used and not auto_restart_reader)):
-                    return
-            if not card_action:
-                selected = phone_data_runtime.selected_phone_data(spec, store / "phone")
-            elif install_card is not None:
-                from fplinux_cli.device_data.inputs import (  # noqa: PLC0415 -- card only.
-                    capture_phone_data,
-                )
-
-                firmware = capture_phone_data(spec.groups, store / "phone", require_all=False)
-    elif prepare_only or request.from_dump is not None or card_action:
+                if (
+                    result.fresh_read
+                    and result.reader_used
+                    and (card_action or auto_restart_reader)
+                ):
+                    with log.capture():
+                        reader_connection = boot.reconnect_live_bundle(
+                            admitted,
+                            session_root=data / "reader/session",
+                            prepared_data_sha256=None,
+                            required=True,
+                            features=0,
+                            boot_purpose=1,
+                        )
+                    if reader_connection is None:
+                        fail("The phone left its RAM preparation session")
+                    phone_data_runtime.finish_reader(reader_connection, data, log, progress=None)
+                if prepare_only:
+                    return "completed"
+                if result.fresh_read:
+                    return "repeat-required"
+                if result.unsupported:
+                    prepared = {}
+                elif result.selected is None:
+                    fail("The prepared phone data did not satisfy its receipt")
+                else:
+                    prepared = result.selected
+            else:
+                prepared = phone_data_runtime.selected_phone_data(admitted, spec, store, log=log)
+            if card_action:
+                firmware = prepared
+            else:
+                selected = prepared
+    elif prepare_only:
         fail("This bundle boots directly and does not require phone-data preparation")
-    if card_action:
+    if not system_card and (not card_action or card_needs_data):
+        mask = phone_data_runtime.feature_mask(
+            runtime, firmware if card_action else selected or {}
+        )
+        log.message(phone_data_runtime.describe_features(mask))
+    if isinstance(request, CardRequest):
+        if not card_needs_data or spec is None:
+            restart_from = None
+            if restart_card_cid is not None:
+                from .live import system_card_restart  # noqa: PLC0415
+
+                with log.capture():
+                    restart_from = system_card_restart(admitted, restart_card_cid)
+            phone_data_runtime._reader_connection(  # noqa: SLF001 -- shared reader boot boundary.
+                admitted,
+                data,
+                log,
+                emit,
+                loader_trace=request.loader_trace,
+                restart_from=restart_from,
+                inspection=request.action == "inspect",
+            )
         with log.capture():
             reader_connection = boot.reconnect_live_bundle(
                 admitted,
                 session_root=data / "reader/session",
-                prepared_data_sha256=phone_data_runtime.content_identity(
-                    phone_data_runtime.capsule_bytes({}, preparation=True)
-                ),
+                prepared_data_sha256=None,
                 required=True,
+                features=0,
+                boot_purpose=1,
             )
         if reader_connection is None:
             fail("The phone left its RAM preparation session")
         if inspect_card is not None:
             inspect_card(reader_connection, log)
         elif install_card is not None:
-            install_card(reader_connection, firmware, log)
+            card_result = install_card(reader_connection, firmware, log)
+            awaiting_first_boot = request.action == "update" and card_result is True
             phone_data_runtime.finish_reader(
-                reader_connection, data, log, progress=None, restart=False
+                reader_connection,
+                data,
+                log,
+                progress=None,
+                restart=False,
+                card_pending=awaiting_first_boot,
             )
+            if awaiting_first_boot:
+                log.message("The selected system awaits its first confirmed boot.")
+                return "awaiting-first-boot"
+            if request.action == "update":
+                return "completed"
             log.message("System card verified. Power off the phone before starting from the card.")
-        return
+        return "completed"
     restart_from = None
     if not warm_restart and not system_card and (data / "reader").exists():
         with log.capture():
             reader_connection = boot.reconnect_live_bundle(
                 admitted,
                 session_root=data / "reader/session",
-                prepared_data_sha256=phone_data_runtime.content_identity(
-                    phone_data_runtime.capsule_bytes({}, preparation=True)
-                ),
+                prepared_data_sha256=None,
+                features=0,
+                boot_purpose=1,
             )
         if reader_connection is not None:
             with phone_data_runtime.preparation_progress(reader_connection, log) as progress:
                 if not auto_restart_reader:
                     phone_data_runtime.finish_reader(
-                        reader_connection, data, log, progress=progress
+                        reader_connection, data, log, progress=progress, repeat_action=False
                     )
-                    return
-                phone_data_runtime.require_reader_storage_released(reader_connection, data, log)
-            restart_from = boot.RestartSource(reader_connection, mode="reader")
-        else:
-            shutil.rmtree(data / "reader")
-    contents = None if system_card else phone_data_runtime.selected_capsule(selected)
+                else:
+                    phone_data_runtime.require_reader_storage_released(
+                        reader_connection, data, log
+                    )
+            if auto_restart_reader:
+                restart_from = boot.RestartSource(reader_connection, mode="reader")
+    if system_card:
+        contents = None
+        mask = 0
+    else:
+        contents = phone_data_runtime.selected_capsule(selected)
     identity = phone_data_runtime.content_identity(contents)
     connection = None
     if restart_from is None:
@@ -252,6 +355,8 @@ def _run_phone(  # noqa: PLR0913 -- progress and card operations have independen
                 session_root=data / "session",
                 prepared_data_sha256=identity,
                 required=warm_restart,
+                features=mask,
+                boot_purpose=0,
             )
         if warm_restart and connection is not None:
             restart_from = boot.RestartSource(connection)
@@ -284,6 +389,8 @@ def _run_phone(  # noqa: PLR0913 -- progress and card operations have independen
                 prepared_data_sha256=identity,
                 loader_trace=request.loader_trace,
                 restart_from=restart_from,
+                features=mask,
+                boot_purpose=0,
             )
         if from_reader:
             shutil.rmtree(data / "reader")
@@ -296,9 +403,52 @@ def _run_phone(  # noqa: PLR0913 -- progress and card operations have independen
             connection,
             log,
             reconnect=partial(
-                boot.reconnect_saved_connection, admitted, prepared_data_sha256=identity
+                boot.reconnect_saved_connection,
+                admitted,
+                prepared_data_sha256=identity,
+                features=mask,
+                boot_purpose=0,
             ),
         )
+    return "completed"
+
+
+def _operation_name(
+    request: RunRequest | PrepareRequest | NandRequest | CardRequest, runtime: dict[str, Any]
+) -> str:
+    if isinstance(request, CardRequest):
+        return f"card-{request.action}"
+    if isinstance(request, NandRequest):
+        return f"nand-{request.action}"
+    if isinstance(request, PrepareRequest):
+        return "prepare"
+    return "card-boot" if boots_system_card(runtime) else "ram"
+
+
+def record_optional_apks(admitted: ValidatedBundle, log: RunLog) -> None:
+    """Record the admitted profile's optional APK directory only when its files match."""
+    manifest_path = admitted.root / "build-manifest.json"
+    if not manifest_path.is_file():
+        return
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    files = manifest.get("files", {})
+    packages = {
+        name: record
+        for name, record in files.items()
+        if name.startswith("apks/") and name.endswith(".apk") and name.count("/") == 1
+    }
+    if not packages:
+        return
+    for name, record in packages.items():
+        path = admitted.root / name
+        if (
+            path.is_symlink()
+            or not path.is_file()
+            or path.stat().st_size != record.get("size")
+            or sha256_file(path) != record.get("sha256")
+        ):
+            return
+    log.record(f"Optional APKs: {(admitted.root / 'apks').resolve()}")
 
 
 def run_phone(  # noqa: PLR0913 -- card operations are separate from bundle and log paths.
@@ -309,76 +459,89 @@ def run_phone(  # noqa: PLR0913 -- card operations are separate from bundle and 
     *,
     inspect_card: CardInspector | None = None,
     install_card: CardInstaller | None = None,
+    prepare_card: CardWriterFactory | None = None,
+    log: RunLog | None = None,
 ) -> int:
     """Run the shared workflow with diagnostics and one state lock through SSH exit."""
-    log = None
     status = "failed"
+    admission = False
     try:
+        if isinstance(request, RunRequest) and (error := session_selection_error(request)):
+            fail(error)
         data = private_directory(data_root)
-        remote_action = isinstance(request, NandRequest)
-        lock = (
-            nullcontext()
-            if remote_action
-            else exclusive_lock(
-                data / ".launcher.lock",
-                message="Another launcher is already open. Close it before starting this one.",
-            )
+        lock = exclusive_lock(
+            data / ".launcher.lock",
+            message="Another launcher is already open. Close it before starting this one.",
         )
         with lock, cancellation_signals():
             private_directory(log_root)
-            log = RunLog(
-                log_root,
-                protect=private_directory,
-                visible=sys.stderr if remote_action else sys.stdout,
-            )
-            log.message(f"Log: {log.path}")
+            if log is None:
+                log = RunLog(
+                    log_root,
+                    protect=private_directory,
+                    visible=sys.stderr,
+                )
+                announce_log(log)
             host_preflight()
+            admission = True
             admitted = admit_bundle(bundle)
+            admission = False
+            record_optional_apks(admitted, log)
             runtime = admitted.runtime
+            operation = _operation_name(request, runtime)
+            log.operation = operation
+            log.message(
+                f"FPLinux — {runtime['identity']['target']['display_name']} — "
+                f"{operation} — build {runtime['release_id']}"
+            )
+            log.progress(Progress(operation, "action", "started", scope="action"))
+            if prepare_card is not None:
+                admission = True
+                install_card = prepare_card(admitted)
+                admission = False
             current_log = log
-            with record_events(
-                None if isinstance(request, NandRequest) else request.events,
-                target=runtime["target"],
-                profile=runtime["profile"],
-                build_type=runtime["build_type"],
-            ) as loader_events:
 
-                def emit(stage: str) -> None:
-                    invitation = (
-                        "Waiting for the running phone to restart into BootROM..."
-                        if (
-                            (isinstance(request, RunRequest) and request.warm_restart)
-                            or (
-                                isinstance(request, CardRequest)
-                                and request.warm_restart
-                                and request.card_cid is not None
-                            )
+            def emit(stage: str) -> None:
+                invitation = (
+                    "Waiting for the running phone to restart into BootROM..."
+                    if (
+                        (isinstance(request, RunRequest) and request.warm_restart)
+                        or (
+                            isinstance(request, CardRequest)
+                            and request.warm_restart
+                            and request.card_cid is not None
                         )
-                        else runtime["adapter"]["boot_instructions"]
                     )
-                    current_log.event(stage, invitation=invitation)
-                    loader_events.emit(stage)
+                    else runtime["adapter"]["boot_instructions"]
+                )
+                current_log.event(stage, invitation=invitation)
 
-                if isinstance(request, NandRequest):
-                    phone_data_runtime.run_nand(
-                        admitted,
-                        data,
-                        log,
-                        action=request.action,
-                        output=request.output,
-                        phone_data=request.phone_data,
-                    )
-                else:
-                    _run_phone(
-                        request,
-                        admitted,
-                        data,
-                        log,
-                        emit,
-                        inspect_card=inspect_card,
-                        install_card=install_card,
-                    )
-            status = "success"
+            if isinstance(request, NandRequest):
+                phone_data_runtime.run_nand(
+                    admitted,
+                    data,
+                    log,
+                    emit,
+                    action=request.action,
+                    output=request.output,
+                    phone_data=request.phone_data,
+                )
+                outcome = "completed"
+            else:
+                outcome = _run_phone(
+                    request,
+                    admitted,
+                    data,
+                    log,
+                    emit,
+                    inspect_card=inspect_card,
+                    install_card=install_card,
+                )
+            if outcome == "completed":
+                log.progress(Progress(operation, "action", "completed", scope="action"))
+            else:
+                log.progress(Progress(operation, outcome, "running", scope="action"))
+            status = "success" if outcome == "completed" else "pending"
             return 0
     except (
         KeyboardInterrupt,
@@ -387,7 +550,7 @@ def run_phone(  # noqa: PLR0913 -- card operations are separate from bundle and 
         SystemExit,
         subprocess.TimeoutExpired,
     ) as error:
-        status, code = report_runtime_error(error, log)
+        status, code = report_runtime_error(error, log, private_detail=admission)
         return code
     finally:
         if log is not None:

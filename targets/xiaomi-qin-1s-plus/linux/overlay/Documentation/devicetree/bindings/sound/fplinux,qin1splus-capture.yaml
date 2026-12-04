@@ -35,6 +35,10 @@ properties:
     const: qin1splus-audio-profile.bin
     description: Prepared normal speaker processing and MainMIC gain.
 
+  fplinux,required-features:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: Session features required before this device may probe.
+
   fplinux,speaker-amplifier:
     $ref: /schemas/types.yaml#/definitions/phandle
     description: AW87339 speaker amplifier client owned by its I2C driver.

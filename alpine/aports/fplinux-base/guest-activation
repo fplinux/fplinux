@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+feature=$1
+shift
+/usr/libexec/fplinux/guest-feature "$feature" || exit 1
+exec "$@"

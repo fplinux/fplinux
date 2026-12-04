@@ -59,6 +59,16 @@ def main() -> int:  # noqa: PLR0911 -- each branch supplies a distinct external 
         print(os.environ["FPLINUX_TEST_KERNEL"])
         print(os.environ.get("FPLINUX_TEST_BOOT_RECIPE", "12" * 32))
         return 0
+    if command == (
+        "set -e\n"
+        "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,features\n"
+        "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,boot-purpose"
+    ):
+        features = int(os.environ.get("FPLINUX_TEST_BOOT_FEATURES", "0"))
+        purpose = int(os.environ.get("FPLINUX_TEST_BOOT_PURPOSE", "0"))
+        for value in (features, purpose):
+            print(" ".join(f"{byte:02x}" for byte in value.to_bytes(4, "big")))
+        return 0
     if command == "uname -r; sed -n 's/^BUILD_ID=//p' /etc/os-release":
         if pid_file := os.environ.get("FPLINUX_TEST_BUILD_READER_PID"):
             Path(pid_file).write_text(str(os.getpid()))

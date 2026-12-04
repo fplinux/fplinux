@@ -17,6 +17,11 @@ enum fplinux_preparation_stage {
 	FPLINUX_PREPARATION_CARD_WRITING,
 	FPLINUX_PREPARATION_CARD_VERIFYING,
 	FPLINUX_PREPARATION_CARD_READY,
+	FPLINUX_PREPARATION_IDENTIFYING,
+	FPLINUX_PREPARATION_CARD_CONSENT,
+	FPLINUX_PREPARATION_CARD_SELECTING,
+	FPLINUX_PREPARATION_CARD_SYNCING,
+	FPLINUX_PREPARATION_CARD_PENDING,
 };
 
 struct fplinux_preparation_status {
@@ -39,7 +44,7 @@ bool fplinux_preparation_read(const char *path,
 			      struct fplinux_preparation_status *status);
 bool fplinux_preparation_write(const char *path,
 			       const struct fplinux_preparation_status *status);
-bool fplinux_preparation_is_busy(enum fplinux_preparation_stage stage);
+bool fplinux_preparation_is_busy(const struct fplinux_preparation_status *status);
 bool fplinux_preparation_has_counts(enum fplinux_preparation_stage stage);
 bool fplinux_preparation_render(
 	const struct fplinux_preparation_surface *surface,

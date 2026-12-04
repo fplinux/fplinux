@@ -8,8 +8,6 @@ hardware_codes = []
 compatible = "inoi,240-modern-4g"
 
 [nand]
-id = 0x21e5
-raw_page_bytes = 2112
 
 [display]
 panel = "platforms/ums9117/panels/nv3023-dbi-128x160.toml"
@@ -22,7 +20,6 @@ packages = ["fplinux-font-terminus-6x12"]
 memory = { base = 0x80200000, size = 0x03c00000 }
 dtb = "unisoc/ums9117-inoi-240-modern-4g.dtb"
 debug_dtb = "ums9117-inoi-240-modern-4g.dtb"
-nand_expected_id = "declared"
 overlay = "linux/overlay"
 
 [[linux.appends]]
@@ -56,9 +53,10 @@ firmware = [
 ]
 
 [audio_profile]
+outputs = ["headphones", "speaker"]
 speaker_vibration = true
 firmware = [
-  { source = "inoi240-audio-profile.bin", destination = "fplinux/inoi240-audio-profile.bin", size = 822 },
+  { source = "inoi240-audio-profile.bin", destination = "fplinux/inoi240-audio-profile.bin", size = 823 },
 ]
 
 [fm_radio]

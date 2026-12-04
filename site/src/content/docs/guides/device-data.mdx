@@ -12,9 +12,9 @@ Some features need data from your phone's original system. FPLinux does not down
 | Bluetooth | Bluetooth firmware | Bluetooth is unavailable |
 | External radio | wireless firmware, calibration, addresses and controller settings | external-radio functions are unavailable |
 | FM radio | FM receiver settings | FM radio is unavailable |
-| Audio profile | phone-specific audio gains, equalizer, automatic level control, and speaker-driven vibration where supported | UMS9117 headphones use generic volume levels without speaker output; Qin audio is unavailable |
+| Audio profile | phone-specific audio gains, equalizer, automatic level control, and speaker-driven vibration where supported | phone audio, microphone and speaker-driven vibration are unavailable |
 
-When a target requires NAND-backed data, its RAM launch prepares that data from the saved backup. Targets with only optional groups start directly and use any groups already prepared. Qin requires its audio profile. Optional radio files can be imported separately and are preserved when audio data is refreshed. Check the [support status](/fplinux/phones/#support-status) and phone page for the features available on each device.
+The launcher checks each declared group independently and uses only verified results. If some groups cannot be prepared, it shows which features are unavailable; other verified groups remain usable. It does not substitute stale files for a failed group. Optional Qin radio files can be imported separately and retain their own origin. Check the [support status](/fplinux/phones/#support-status) and phone page for the features available on each device.
 
 Prepare data from the same physical phone you will run. Do not reuse data from another handset, even of the same model.
 
@@ -49,7 +49,9 @@ Private connection keys remain separate in the selected [working data directory]
 
 Build the default RAM image, then follow [Run FPLinux](/fplinux/start/run/#load-the-phone) from a checkout or [First run](/fplinux/guides/standalone-archive/#first-run) from an archive. The launcher first checks your saved phone data. When required inputs are absent or incompatible on a target with a supported storage reader, it reads the complete NAND or the selected sound files.
 
-On Linux and Windows, the UMS9117 launcher in the default RAM profile finishes preparing the data, restarts the phone into BootROM, and loads the normal RAM session in the same invocation. Release the boot key when the first RAM image has loaded and keep the USB cable connected. If the launcher instead prints **`Disconnect USB.`**, follow its instructions and start the same command again with the phone powered off. The next RAM boot uses the prepared data without rebuilding the kernel or root filesystem.
+The launcher uses a separate minimal service RAM system for reading and card maintenance, not the user RAM system. After a full fresh backup, it prepares the data on the PC and safely ends the reader. Follow the instructions and repeat the same action with the phone powered off; it does not automatically restart into the user session or write the card after that read.
+
+If a complete SPI identification reports an unsupported chip, the first attempt stops before reading NAND pages or writing a card. Follow the instructions to save the report and repeat the same action explicitly to continue without NAND-dependent groups. The launcher shows the affected features. A timeout, cancellation, incomplete identification or connection error does not establish an unsupported chip or authorize that continuation. A different action requires its own explicit repeat.
 
 With compatible saved inputs, the launcher reuses current prepared data or prepares it again from those inputs, then continues the normal boot in the same invocation. Changes to preparation, including parsing, ECC correction or audio policy, require preparation again. Changes to acquisition, its selected files or NAND geometry require another read from the phone. A new archive or build alone does not require another read.
 
@@ -67,45 +69,15 @@ This command builds the default RAM bundle when needed and uses the same prepara
 
 RAM boots send prepared data alongside the reusable kernel and root filesystem. The [microSD installer](/fplinux/guides/microsd-system-card/#install-using-the-phone) applies it when writing the card. For a manually written image, run `device-data prepare` from the checkout you will build in, then build the card profile and write its new image. A RAM launch does not update an existing system card. Keep card images containing prepared data private.
 
-## Prepare data from a saved backup
+## Backup layout and receipts
 
-If you already saved a complete backup of this phone's internal storage with [`nand backup`](#save-a-nand-backup), select it for a RAM launch:
+NAND backups store each page's main bytes followed by its OOB bytes. Both SPI and parallel NAND require the matching version 1 receipt, including the target, interface, observed chip and geometry, size, SHA-256 and current acquisition recipe. A raw file without that receipt is not accepted, and a receipt is not synthesized from the target. An old or incompatible pair is not deleted merely because it cannot be reused.
 
-```sh title="PC"
-./fplinux run nokia-ta1618 --from-dump nand.bin
-```
-
-Keep `nand.bin.json` beside the backup. The command uses this receipt to check the backup's layout and SHA-256, and refuses an incomplete backup or incompatible storage chip. It leaves your input files unchanged, but importing them can replace the backup and prepared data in your personal store.
-
-This form uses an existing default RAM bundle. It admits the explicitly selected backup for that bundle, reuses current prepared data or prepares it from the saved backup, then continues the normal boot in the same invocation. Start with the phone disconnected and connect it only when the loader asks. Only a live reader session ends with instructions to disconnect and start the launcher again.
-
-To prepare data without booting or requiring an existing bundle, use the developer command:
-
-```sh title="PC"
-./fplinux device-data prepare nokia-ta1618 --from-dump nand.bin
-```
-
-The developer form prepares any required extraction tools from local inputs in the pinned environment and finishes after preparation. Run `./fplinux setup nokia-ta1618` first if the target's dependencies are missing. It preserves a known acquisition receipt when importing the backup; a raw file without one remains without an acquisition receipt, so a later automatic RAM launch may require a fresh live backup. Saved backups in other directories can be used through `--from-dump`; preparation leaves those directories unchanged.
-
-Run `./fplinux device-data prepare --help` for the remaining options.
-
-For Qin, `--from-dump` accepts a complete eMMC USER-area image with its GPT, rather than physical NAND pages:
-
-```sh title="PC"
-./fplinux device-data prepare xiaomi-qin-1s-plus --from-dump qin-user-area.bin
-```
-
-This command builds the selected reader bundle when needed, then extracts only the required files on your PC. It leaves the image unchanged and does not copy the whole image into your personal store. Both GPT copies must agree, and all required sound files must be present. You can also pass this image to `run --from-dump` or an archive launcher.
-
-### Backup layout and receipts
-
-SPI NAND preparation accepts 2048 main bytes per page, 64 pages per block and 65536 pages in total. Konrow Senior 280 Plus uses parallel NAND with 1024 main bytes and 64 OOB bytes per page, 64 pages per block and 2048 blocks. Both formats store each page's main bytes followed by its OOB bytes. Preparation checks the saved geometry against the target's declaration when both are available.
-
-Parallel NAND preparation requires a receipt from the same target. SPI NAND preparation accepts an explicitly selected raw backup without a receipt when the target declares its NAND chip. In that case, there is no saved digest to check the complete backup against. The developer preparation command keeps such an import without an acquisition receipt. A later automatic RAM launch may need a new live backup. Keep the receipt from `nand backup` whenever it is available.
+Prepared data has a separate version 1 record identifying the input, preparation recipe and results for each group. A changed parser or preparation recipe triggers preparation again from the saved valid backup; it does not by itself require another phone read. A changed acquisition contract requires a fresh read.
 
 ## Prepare data from original files
 
-For a target that accepts named original files, use the complete file set listed on its phone page. This command reads those local files; it does not build an image, connect to the phone or read its storage:
+For development on a target whose phone page lists a named-original procedure, use its complete file set. This is not the ordinary first-run workflow. The command reads local files; it does not build an image, connect to the phone or read its storage:
 
 ```sh title="PC"
 ./fplinux device-data prepare xiaomi-qin-1s-plus --from-originals originals.json
@@ -122,7 +94,7 @@ The UTF-8 JSON manifest has these fields:
 | `files[].size` | Its positive size in bytes |
 | `files[].sha256` | Its SHA-256 digest as 64 hexadecimal characters |
 
-The manifest records the originals you selected. The command checks every size and digest before preparing data, but these checks do not authenticate a handset or establish where a file came from. Do not combine files from different phones. Linked source files or directories are rejected. `--from-originals`, `--from-dump` and `--events` are mutually exclusive.
+The manifest records the originals you selected. The command checks every size and digest before preparing data, but these checks do not authenticate a handset or establish where a file came from. Do not combine files from different phones. Linked source files or directories are rejected.
 
 Preparation leaves the supplied files and manifest unchanged, replaces the selected prepared group and preserves other complete groups already in the store. Start a fresh RAM session to use optional imported radio data; rebuild a microSD system card before using the data there. Importing data alone does not enable a radio feature that the phone page lists as unsupported.
 
@@ -163,12 +135,14 @@ The identify command records the reader's audit before and after its single iden
 
 Both commands need a phone that is running a build of `<target>`. They open the phone's read-only NAND reader, which identifies the fitted chip. Select the profile and build type of the running session; `TYPE` is `release` or `debug`. Saving to the same path replaces the previous backup.
 
-`nand identify` prints the reader's report unchanged, one `key=value` line each for `id_bytes`, `chip`, `page_main_bytes`, `oob_bytes`, `pages_per_block`, `block_count`, `raw_bytes` and `geometry_source`. The SPI reader reports `dt` or `table` as its geometry source and includes `feature_a0`, `feature_b0` and `feature_c0`. The parallel reader reports `parallel` and omits the SPI feature fields. For an unidentified chip, the report includes the chip ID, `chip=unknown`, zero geometry values and `geometry_source=unknown`.
+`nand identify` prints the reader's report as `key=value` lines including the chip ID, geometry and geometry source. SPI identification also reports available feature registers. An unsupported chip cannot be backed up; identification does not establish that a newly recognised chip has a verified raw read path.
 
-`nand backup` stops before reading any page when the running kernel cannot identify the chip or the report disagrees with the target's interface, declared chip or declared layout. The expected image size comes from the reported geometry. The command checks that the complete stream has that size, computes its SHA-256 digest and only then puts the file in place, with mode `0600`. It then writes the geometry receipt `PATH.json` beside it, also with mode `0600`. Once the complete stream is checked, it removes any old receipt before replacing the backup. If writing the new receipt fails, the complete new backup remains without a receipt. The [backup layout rules](#backup-layout-and-receipts) govern whether that backup can be used for preparation. The receipt records the following fields.
+`nand backup` stops before reading pages if the chip or interface is not supported. The expected image size comes from the reported geometry. The command checks the complete stream's size and computes its SHA-256 digest. Keep the backup and version 1 receipt `PATH.json` together and private. The [backup layout rules](#backup-layout-and-receipts) govern reuse. The receipt records the following fields.
 
 | Field | Value |
 | --- | --- |
+| `format_version` | receipt format version, currently `1` |
+| `interface` | NAND reader interface |
 | `id_bytes` | chip ID bytes as hexadecimal, manufacturer byte first |
 | `chip` | chip name reported by the reader |
 | `page_main_bytes`, `oob_bytes` | main and OOB bytes per page |
@@ -178,4 +152,4 @@ Both commands need a phone that is running a build of `<target>`. They open the 
 | `target` | target used for the backup |
 | `acquisition_recipe` | identity of the reader and acquisition inputs, used to decide whether this backup can be reused |
 
-The digest identifies the saved bytes; the command does not compare them with a second read from the phone. The receipt contains no NAND contents and can be attached to an issue. An incomplete transfer leaves an existing backup and receipt unchanged. Restoring the NAND is not supported.
+The digest identifies the saved bytes; the command does not compare them with a second read from the phone. An incomplete transfer leaves an existing backup and receipt unchanged. Restoring the NAND is not supported. For a public unsupported-chip report, use the generated report rather than sharing the backup or full private log.

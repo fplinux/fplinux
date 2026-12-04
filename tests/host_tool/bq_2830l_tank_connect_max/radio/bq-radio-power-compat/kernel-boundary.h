@@ -68,6 +68,29 @@ typedef pthread_mutex_t spinlock_t;
 struct device_node {
 	const char *compatible;
 };
+extern u32 bq_radio_session_features;
+
+static inline struct device_node *of_find_node_by_path(const char *path)
+{
+	static struct device_node session;
+
+	assert(!strcmp(path, "/fplinux-session"));
+	return &session;
+}
+
+static inline int of_property_read_u32(const struct device_node *node,
+				       const char *name, u32 *value)
+{
+	assert(node);
+	assert(!strcmp(name, "fplinux,features"));
+	*value = bq_radio_session_features;
+	return 0;
+}
+
+static inline void of_node_put(struct device_node *node)
+{
+	assert(node);
+}
 struct device {
 	struct device *parent;
 	struct device_node *of_node;

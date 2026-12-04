@@ -17,6 +17,8 @@
 / {
 	fplinux-session {
 		compatible = "fplinux,ram-session";
+		fplinux,boot-purpose = <0>;
+		fplinux,features = <0>;
 		fplinux,session-id = [
 			c3 c3 c3 c3 c3 c3 c3 c3 c3 c3 c3 c3 c3 c3 c3 c3
 			c3 c3 c3 c3 c3 c3 c3 c3 c3 c3 c3 c3 c3 c3 c3 c3

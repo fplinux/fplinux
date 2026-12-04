@@ -7,12 +7,13 @@ from __future__ import annotations
 import struct
 from typing import TYPE_CHECKING
 
-from fplinux_cli.device_data.audio_profile import AUDIO_RECORD_SIZES, prepare_headphone_profile
+from fplinux_cli.device_data.audio_profile import AUDIO_RECORD_SIZES, prepare_playback_profile
 from fplinux_cli.device_data.formats import (
     DeviceDataPreparation,
     PreparedGroup,
     RequiredPartition,
     fixed_nv_records,
+    prepare_group,
 )
 from fplinux_cli.device_data.nv_volume import read_nv_volume_records
 from fplinux_cli.device_data.partitions import discover_partitions
@@ -95,23 +96,33 @@ def prepare_device_data(
     nand: PhysicalNand, *, audio: AudioProfileContext
 ) -> DeviceDataPreparation:
     """Extract BCH-corrected playback calibration from both fixed NV copies."""
+    result = DeviceDataPreparation({})
+    prepare_group(result, "audio-profile", lambda: _prepare_audio(nand, audio))
+    return result
+
+
+def _prepare_audio(nand: PhysicalNand, audio: AudioProfileContext) -> PreparedGroup:
     table = discover_partitions(nand, _FIXED_NV_PARTITIONS)
     if table.vbm_copy_offsets is None:
         message = "Konrow NAND requires redundant VBM partition tables"
         raise ValueError(message)
     _require_direct_extents(nand, table.vbm_copy_offsets, table.extents)
     downloaded, protected = (
-        prepare_headphone_profile(
+        prepare_playback_profile(
             fixed_nv_records(nand.partition_bytes(table.extents[identifier]), AUDIO_RECORD_SIZES),
             prefix="konrow280plus",
             machine_compatible=audio.machine_compatible,
+            outputs=audio.outputs,
+            speaker_vibration=audio.speaker_vibration,
+            speaker_from_headphones=audio.speaker_from_headphones,
+            headfree_headphones_only=audio.headfree_headphones_only,
         )
         for identifier in _FIXED_NV_PARTITIONS
     )
     if downloaded.prepared != protected.prepared:
         message = "Konrow fixed NV copies disagree on headphone calibration"
         raise ValueError(message)
-    return DeviceDataPreparation(groups={"audio-profile": downloaded})
+    return downloaded
 
 
 def prepare_from_originals(
@@ -123,10 +134,14 @@ def prepare_from_originals(
         raise ValueError(message)
     volume = next(iter(originals.values()))
     records = read_nv_volume_records(volume, AUDIO_RECORD_SIZES)
-    profile = prepare_headphone_profile(
+    profile = prepare_playback_profile(
         records,
         prefix="konrow280plus",
         machine_compatible=audio.machine_compatible,
+        outputs=audio.outputs,
+        speaker_vibration=audio.speaker_vibration,
+        speaker_from_headphones=audio.speaker_from_headphones,
+        headfree_headphones_only=audio.headfree_headphones_only,
     )
     return DeviceDataPreparation(
         groups={

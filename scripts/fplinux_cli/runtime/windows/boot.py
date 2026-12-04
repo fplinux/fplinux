@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from fplinux_cli.runtime.boot import verify_restarted_session
 from fplinux_cli.runtime.bundle import boots_system_card
+from fplinux_cli.runtime.ssh.material import session_flags
 
 from .host import (
     BootromDriverRequiredError,
@@ -130,12 +131,17 @@ def boot_archive(  # noqa: PLR0913 -- native loading inputs have separate owners
     on_wait: Callable[[], None] | None = None,
     bootrom_location: str | None = None,
     previous_boot_id: str | None = None,
+    features: int = 0,
+    boot_purpose: int = 0,
 ) -> tuple[WindowsTransport, dict[str, Any]]:
     """Boot the selected image with the native tools and return authenticated SSH."""
     if events is not None:
         events("host-preparation")
     root = bundle.root
     system_card = boots_system_card(bundle.runtime)
+    flags = session_flags(features=features, boot_purpose=boot_purpose)
+    if system_card and flags:
+        fail("The system microSD requires a neutral session record")
     bridge_tool = bundle.tools.get("bridge")
     if bootrom_location is not None and (
         system_card
@@ -148,7 +154,12 @@ def boot_archive(  # noqa: PLR0913 -- native loading inputs have separate owners
     if system_card:
         if device_data is not None:
             fail("The system microSD must use the phone data already on the card")
-    elif device_data is None or device_data.is_symlink() or not device_data.is_file():
+    elif boot_purpose == 1:
+        if device_data is not None or prepared_data_sha256 is not None:
+            fail("The service reader cannot receive prepared device data")
+    elif device_data is None and prepared_data_sha256 is not None:
+        fail("Prepared device data cannot be verified without a capsule")
+    elif device_data is not None and (device_data.is_symlink() or not device_data.is_file()):
         fail("The prepared device data capsule is missing")
     host = WindowsHost()
     usb = bundle.runtime["usb"]["bootrom"]
@@ -166,6 +177,8 @@ def boot_archive(  # noqa: PLR0913 -- native loading inputs have separate owners
         events=events,
         session_root=session_root,
         prepared_data_sha256=prepared_data_sha256,
+        features=features,
+        boot_purpose=boot_purpose,
     )
     directory = Path(session["directory"])
     image = Path(session["image"])
@@ -179,7 +192,12 @@ def boot_archive(  # noqa: PLR0913 -- native loading inputs have separate owners
             loader_directory.mkdir()
             host.secure_new(loader_directory, directory=True)
             uploads = adapter.prepare_uploads(
-                root, bundle.runtime, session, loader_directory, device_data=device_data
+                root,
+                bundle.runtime,
+                session,
+                loader_directory,
+                device_data=device_data,
+                expected_flags=flags,
             )
             loader_arguments = adapter.loader_arguments(
                 bundle.tools["loader"],
@@ -324,6 +342,8 @@ def boot_archive(  # noqa: PLR0913 -- native loading inputs have separate owners
             timeout=wait_seconds,
             events=events,
             usb_location=bootrom_location,
+            expected_features=None if system_card else features,
+            expected_boot_purpose=None if system_card else boot_purpose,
         )
         if previous_boot_id is not None:
             verify_restarted_session((transport, session), previous_boot_id)

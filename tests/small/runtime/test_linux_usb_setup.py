@@ -41,9 +41,12 @@ def test_new_rules_are_installed_before_udev_reload(
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
     effects: list[str] = []
 
-    def host_command(argv: list[str], *, check: bool) -> subprocess.CompletedProcess[bytes]:
+    def host_command(
+        argv: list[str], *, check: bool, stdout: int
+    ) -> subprocess.CompletedProcess[bytes]:
         """Replace sudo and udev, leaving the installed file observable."""
         assert not check
+        assert stdout == 2
         if argv[1] == "install":
             assert argv[2:4] == ["-m", "0644"]
             shutil.copyfile(argv[-2], argv[-1])
@@ -70,8 +73,11 @@ def test_declined_privileged_install_does_not_reload_udev(
     monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
     attempted: list[list[str]] = []
 
-    def refused(argv: list[str], *, check: bool) -> subprocess.CompletedProcess[bytes]:
+    def refused(
+        argv: list[str], *, check: bool, stdout: int
+    ) -> subprocess.CompletedProcess[bytes]:
         assert not check
+        assert stdout == 2
         attempted.append(argv)
         return subprocess.CompletedProcess(argv, 1)
 

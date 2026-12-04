@@ -156,7 +156,7 @@ static bool write_audio(struct signal_output *output, uint64_t *frame)
 	return false;
 }
 
-static int run_signal(void)
+static int run_signal(bool audio_enabled)
 {
 	struct signal_output output = { 0 };
 	uint64_t frame = 0;
@@ -205,7 +205,7 @@ static int run_signal(void)
 				strerror(errno));
 			ok = false;
 		}
-		if (!output.stream && now_ms >= retry_ms) {
+		if (audio_enabled && !output.stream && now_ms >= retry_ms) {
 			if (open_audio(&output))
 				had_output = true;
 			retry_ms = now_ms + SIGNAL_AUDIO_RETRY_MS;
@@ -247,14 +247,19 @@ static int run_signal(void)
 
 int main(int argc, char **argv)
 {
+	struct fplinux_cli_option options[] = {
+		{ .name = "no-audio", .help = "Use vibration only." },
+	};
 	struct fplinux_cli cli = {
 		.program = "clock-signal",
 		.description =
 			"Sound a bounded clock alert with optional vibration; SIGTERM stops it.",
+		.options = options,
+		.option_count = sizeof(options) / sizeof(options[0]),
 	};
 	enum fplinux_cli_result parsed = fplinux_cli_parse(&cli, argc, argv);
 
 	if (parsed != FPLINUX_CLI_READY)
 		return parsed;
-	return run_signal();
+	return run_signal(!options[0].count);
 }

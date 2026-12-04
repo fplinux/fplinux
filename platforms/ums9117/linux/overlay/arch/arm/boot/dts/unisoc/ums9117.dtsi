@@ -408,6 +408,7 @@
 			clocks = <&sc2720_xtal>;
 			reg-names = "aud", "vbc", "clk1", "iis-matrix";
 			fplinux,aon-apb = <&aon_apb>;
+			fplinux,required-features = <1>;
 			sprd,pmic = <&sc2720_pmic>;
 
 			status = "disabled";

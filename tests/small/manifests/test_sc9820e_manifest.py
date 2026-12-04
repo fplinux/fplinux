@@ -373,6 +373,7 @@ def test_sc_linux_discovery_keeps_native_identity_and_default_audio_policy(
     )
     assert targets[0].config["audio_policy"] == {
         "headfree_headphones_only": False,
+        "outputs": [],
         "speaker_from_headphones": False,
         "speaker_vibration": False,
     }
@@ -410,7 +411,8 @@ def test_ums_audio_policy_still_generates_the_declared_speaker_topology() -> Non
     generated = generated_linux_files("inoi-240-modern-4g", config, platform)
     expected = (
         # REUSE-IgnoreStart
-        b"// SPDX-License-Identifier: GPL-2.0-only\n&audio {\n\tfplinux,speaker-vibration;\n};\n"
+        b"// SPDX-License-Identifier: GPL-2.0-only\n&audio {\n"
+        b"\tfplinux,audio-outputs = <3>;\n\tfplinux,speaker-vibration;\n};\n"
         # REUSE-IgnoreEnd
     )
 
@@ -418,6 +420,14 @@ def test_ums_audio_policy_still_generates_the_declared_speaker_topology() -> Non
         generated["arch/arm/boot/dts/unisoc/fplinux-inoi-240-modern-4g-audio-policy.dtsi"]
         == expected
     )
+
+
+def test_konrow_audio_policy_generates_headphone_output_only() -> None:
+    config = load_target("konrow-senior-280-plus")
+    generated = generated_linux_files("konrow-senior-280-plus", config, load_platform("ums9117"))
+    policy = generated["arch/arm/boot/dts/unisoc/fplinux-konrow-senior-280-plus-audio-policy.dtsi"]
+    assert b"fplinux,audio-outputs = <1>;" in policy
+    assert b"fplinux,speaker-vibration" not in policy
 
 
 @pytest.mark.parametrize("profile", ["default", "microsd-uboot"])

@@ -8,8 +8,6 @@ hardware_codes = []
 compatible = "nokia,110-4g"
 
 [nand]
-id = 0x61cd
-raw_page_bytes = 2112
 
 [display]
 panel = "platforms/ums9117/panels/id7735-spi-128x160.toml"
@@ -59,8 +57,9 @@ firmware = [
 ]
 
 [audio_profile]
+outputs = ["headphones", "speaker"]
 firmware = [
-  { source = "nokia110-audio-profile.bin", destination = "fplinux/nokia110-audio-profile.bin", size = 788 },
+  { source = "nokia110-audio-profile.bin", destination = "fplinux/nokia110-audio-profile.bin", size = 789 },
 ]
 
 [fm_radio]

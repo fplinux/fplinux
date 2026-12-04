@@ -4,6 +4,8 @@
 #include "fplinux-cli.h"
 
 #include <fplinux/fplinux-ui-session.h>
+#include <fplinux/fplinux-ui-system.h>
+#include <fplinux/fplinux-ui-vibration.h>
 #include <fplinux/fplinux-utf8.h>
 
 #include <errno.h>
@@ -271,14 +273,28 @@ static void add_help(struct fplinux_ui_screen *screen)
 	fplinux_ui_screen_add_command(screen, &help);
 }
 
+static bool group_available(struct apidemo *app,
+			    const struct apidemo_category *group)
+{
+	if (fplinux_ui_audio_available(app->ui))
+		return true;
+	if (group == &apidemo_sound)
+		return false;
+	return group != &apidemo_vibration ||
+	       fplinux_ui_vibration_supported(app->ui);
+}
+
 static const struct apidemo_entry *
-section_entry(const struct catalogue_section *section, size_t row)
+section_entry(struct apidemo *app, const struct catalogue_section *section,
+	      size_t row)
 {
 	for (size_t i = 0; i < APIDEMO_COUNT(section->groups); i++) {
 		const struct apidemo_category *group = section->groups[i];
 
 		if (!group)
 			break;
+		if (!group_available(app, group))
+			continue;
 		if (row < group->count)
 			return &group->entries[row];
 		row -= group->count;
@@ -292,8 +308,8 @@ static void category_command(struct fplinux_ui *ui,
 {
 	const struct catalogue_section *section =
 		fplinux_ui_screen_get_data(list);
-	const struct apidemo_entry *entry =
-		section_entry(section, fplinux_ui_list_get_focused(list));
+	const struct apidemo_entry *entry = section_entry(
+		context, section, fplinux_ui_list_get_focused(list));
 
 	if (command_id == APIDEMO_COMMAND_BACK)
 		fplinux_ui_go_back(ui);
@@ -314,7 +330,8 @@ static void open_category(struct apidemo *app,
 		return;
 	}
 	for (size_t row = 0;; row++) {
-		const struct apidemo_entry *entry = section_entry(section, row);
+		const struct apidemo_entry *entry =
+			section_entry(app, section, row);
 
 		if (!entry)
 			break;
@@ -331,6 +348,18 @@ static void open_category(struct apidemo *app,
 
 static void open_search(struct apidemo_main *main_app);
 
+static const struct catalogue_section *catalogue_section_at(struct apidemo *app,
+							    size_t row)
+{
+	for (size_t i = 0; i < APIDEMO_COUNT(sections); ++i) {
+		if (!section_entry(app, &sections[i], 0))
+			continue;
+		if (row-- == 0)
+			return &sections[i];
+	}
+	return NULL;
+}
+
 static void catalogue_command(struct fplinux_ui *ui,
 			      struct fplinux_ui_screen *list, int command_id,
 			      void *context)
@@ -342,9 +371,37 @@ static void catalogue_command(struct fplinux_ui *ui,
 		fplinux_ui_go_back(ui);
 	else if (command_id == COMMAND_SEARCH)
 		open_search(main_app);
-	else if (command_id == FPLINUX_UI_SELECT_COMMAND &&
-		 row < APIDEMO_COUNT(sections))
-		open_category(&main_app->demo, &sections[row]);
+	else if (command_id == FPLINUX_UI_SELECT_COMMAND) {
+		const struct catalogue_section *section =
+			catalogue_section_at(&main_app->demo, row);
+
+		if (section)
+			open_category(&main_app->demo, section);
+	}
+}
+
+static void refresh_catalogue(struct apidemo *app)
+{
+	char icon[256];
+
+	if (!app->catalogue)
+		return;
+	fplinux_ui_list_delete_all(app->catalogue);
+	for (size_t i = 0; i < APIDEMO_COUNT(sections); i++) {
+		size_t row;
+
+		if (!section_entry(app, &sections[i], 0))
+			continue;
+		row = fplinux_ui_list_append(app->catalogue,
+					     _(sections[i].title),
+					     _(sections[i].description));
+		snprintf(icon, sizeof(icon),
+			 APIDEMO_IMAGE_DIR "%s-symbolic.png", sections[i].icon);
+		if (row != SIZE_MAX &&
+		    !fplinux_ui_list_set_icon(app->catalogue, row, icon,
+					      FPLINUX_UI_LIST_ICON_IMAGE))
+			perror(icon);
+	}
 }
 
 static struct fplinux_ui_screen *new_catalogue(struct apidemo_main *main_app)
@@ -359,21 +416,8 @@ static struct fplinux_ui_screen *new_catalogue(struct apidemo_main *main_app)
 		.direct = true,
 		.icon = apidemo_glyph(app, "search"),
 	};
-	char icon[256];
-
 	if (!list)
 		return NULL;
-	for (size_t i = 0; i < APIDEMO_COUNT(sections); i++) {
-		size_t row = fplinux_ui_list_append(list, _(sections[i].title),
-						    _(sections[i].description));
-
-		snprintf(icon, sizeof(icon),
-			 APIDEMO_IMAGE_DIR "%s-symbolic.png", sections[i].icon);
-		if (row != SIZE_MAX &&
-		    !fplinux_ui_list_set_icon(list, row, icon,
-					      FPLINUX_UI_LIST_ICON_IMAGE))
-			perror(icon);
-	}
 	fplinux_ui_list_set_select_label(list, _("Open"));
 	fplinux_ui_screen_add_command(list, &search);
 	apidemo_add_back(list);
@@ -413,6 +457,8 @@ static struct fplinux_ui_screen *new_results(struct apidemo_main *main_app,
 
 	main_app->found_count = 0;
 	for (size_t i = 0; i < APIDEMO_COUNT(categories); i++) {
+		if (!group_available(app, categories[i]))
+			continue;
 		for (size_t j = 0; j < categories[i]->count; j++) {
 			const struct apidemo_entry *entry =
 				&categories[i]->entries[j];
@@ -603,6 +649,7 @@ int main(int argc, char **argv)
 	app->theme = fplinux_ui_theme(app->ui);
 	app->visible = fplinux_ui_is_visible(app->ui);
 	app->catalogue = new_catalogue(&main_app);
+	refresh_catalogue(app);
 	if (!apidemo_push(app, app->catalogue, "fplinux_ui_list_new")) {
 		fplinux_ui_close(app->ui);
 		fplinux_ui_prefs_close(app->prefs);

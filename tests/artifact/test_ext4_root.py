@@ -19,6 +19,8 @@ from fplinux_cli.build.storage import ext4 as ext4_root
 from fplinux_cli.common import sha256_file
 from fplinux_cli.manifests.targets import load_target
 
+from tests.artifact.test_system_card import _factory_media
+
 if TYPE_CHECKING:
     from pathlib import Path
 
@@ -131,11 +133,18 @@ class Ext4RootTests:
         recipe = "a" * 64
         write_receipt(rootfs.parent, recipe)
         monkeypatch.setenv("FPLINUX_ENVIRONMENT_ARTIFACT_RECIPE", "b" * 64)
-        fit = ext4_inputs.root / "FPLINUX.ITB"
-        fit.write_bytes(b"verified FIT fixture\n")
+        fit, manifest = _factory_media(ext4_inputs.root / "factory-media", b"qin kernel")
 
         image = card.build_partition(
-            target, profile["image"], rootfs, recipe, ext4_inputs.output, fit=fit
+            target,
+            profile["image"],
+            rootfs,
+            recipe,
+            ext4_inputs.output,
+            fit=fit,
+            personal_manifest=manifest,
+            firmware={},
+            feature_mask=0,
         )
 
         assert ext4_inputs.dump_os_release(image, member="/system/a/root/etc/os-release") == (

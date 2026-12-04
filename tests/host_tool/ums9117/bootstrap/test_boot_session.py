@@ -183,6 +183,39 @@ class BootSessionHostTests:
         assert tree[384:452] == client_key
         assert session_id == SESSION_ID
 
+    def test_feature_flag_keeps_other_session_fields_unchanged(self, executable: Path) -> None:
+        """Setting a feature flag preserves the personalized session data."""
+        record = bytearray(_record())
+        record[8] = 1
+        status, tree, session_id = self.copy_session(executable, _seal_record(record), _tree())
+        assert status == 0
+        assert tree[256:320] == SEED
+        assert tree[384:452] == CLIENT_KEY
+        assert tree[512:544] == SESSION_ID
+        assert tree[640:896] == USB_CONFIG
+        assert session_id == SESSION_ID
+
+    @pytest.mark.parametrize("marker", [b"\xe5" * 4, b"\xf6" * 4])
+    def test_initrd_markers_are_selected_before_personalized_seed(
+        self, executable: Path, marker: bytes
+    ) -> None:
+        """Initrd markers are resolved before a seed containing the same bytes is copied."""
+        tree = bytearray(_tree())
+        tree[1500:1519] = b"linux,initrd-start\0"
+        tree[1540:1557] = b"linux,initrd-end\0"
+        tree[1600:1604] = b"\xe5" * 4
+        tree[1610:1614] = b"\xf6" * 4
+        record = bytearray(_record())
+        record[48:52] = marker
+        status, actual, session_id = self.copy_session(
+            executable, _seal_record(record), bytes(tree), mode="initrd-first"
+        )
+        assert status == 0
+        assert actual[1600:1604] == b"\x81\x00\x00\x00"
+        assert actual[1610:1614] == b"\x81\x00\x10\x00"
+        assert actual[256:260] == marker
+        assert session_id == SESSION_ID
+
     @pytest.mark.parametrize(
         ("mode", "record_bytes", "tree_bytes", "status"),
         [
@@ -216,7 +249,8 @@ class BootSessionHostTests:
         [
             pytest.param(0, b"X", 2, id="bad-magic"),
             pytest.param(12, b"\xff\x01\x00\x00", 3, id="bad-size"),
-            pytest.param(8, b"\x01", 5, id="header-reserved"),
+            pytest.param(8, b"\x20", 5, id="unknown-header-flag"),
+            pytest.param(8, b"\x11", 5, id="reader-with-features"),
             pytest.param(507, b"\x01", 5, id="tail-reserved"),
             pytest.param(16, b"\0" * 32, 6, id="empty-session"),
             pytest.param(48, b"\0" * 64, 7, id="empty-seed"),

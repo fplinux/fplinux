@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import subprocess
 import sys
@@ -37,26 +36,36 @@ def _bundle_recipe(
             **release_fields(),
             "target": target,
             "device_data": {} if prepare_device_data else None,
+            "adapter": {"boot_instructions": f"Connect {target} now"},
         }
     )
     digest = hashlib.sha256(runtime).hexdigest()
+    service = f"service image for {target}".encode()
+    service_digest = hashlib.sha256(service).hexdigest()
     manifest = json_bytes(
         {
             **release_fields(),
             "target": target,
             "files": {
-                "runtime-manifest.json": {"mode": 0o644, "size": len(runtime), "sha256": digest}
+                "runtime-manifest.json": {"mode": 0o644, "size": len(runtime), "sha256": digest},
+                "service/ramboot.bin": {
+                    "mode": 0o644,
+                    "size": len(service),
+                    "sha256": service_digest,
+                },
             },
         }
     )
     sums = (
         f"{hashlib.sha256(manifest).hexdigest()}  build-manifest.json\n"
         f"{digest}  runtime-manifest.json\n"
+        f"{service_digest}  service/ramboot.bin\n"
     ).encode()
     references = {}
     for name, contents in (
         ("build-manifest.json", manifest),
         ("runtime-manifest.json", runtime),
+        ("service/ramboot.bin", service),
         ("SHA256SUMS", sums),
     ):
         member = f"objects/{hashlib.sha256(contents).hexdigest()}"
@@ -118,9 +127,12 @@ def test_native_smoke_extracts_under_prepared_permissions_and_cleans_up(
     original_files = set(distribution.iterdir())
     launched_roots: list[Path] = []
 
-    def launch(root: Path, host: str, scope: Path, target: str, *, attempt: int) -> None:
+    def launch(  # noqa: PLR0913 -- matches the native smoke launch boundary.
+        root: Path, host: str, scope: Path, target: str, *, attempt: int, invitation: str
+    ) -> None:
         assert host == "windows"
         assert attempt in (1, 2)
+        assert invitation == f"Connect {target} now"
         assert (root / "README.txt").read_bytes() == b"native smoke archive\n"
         assert scope == archive_runtime_root(root / ".data", root) / "targets" / target
         for relative in (".", "logs", "session", "temp"):
@@ -175,12 +187,21 @@ def test_smoke_selects_card_profile_only_for_archives_with_a_card_kit(
         _target: str,
         *,
         attempt: int,
+        invitation: str,
         action: tuple[str, ...] = ("run",),
     ) -> None:
+        assert invitation == "Connect phone now"
         assert attempt == len(actions) + 1
         actions.append(action)
 
-    monkeypatch.setattr(smoke, "read_target_manifest", lambda *_args: {"device_data": None})
+    monkeypatch.setattr(
+        smoke,
+        "read_target_manifest",
+        lambda *_args, **_kwargs: {
+            "device_data": None,
+            "adapter": {"boot_instructions": "Connect phone now"},
+        },
+    )
     monkeypatch.setattr(smoke, "_launch_to_invitation", launch)
     monkeypatch.setattr(smoke, "_native_python", lambda *_args: ["python"])
     monkeypatch.setattr(
@@ -191,6 +212,31 @@ def test_smoke_selects_card_profile_only_for_archives_with_a_card_kit(
     assert actions == [("run",), ("run",)] + (
         [("card", "inspect"), ("run", "--profile", "microsd-uboot")] if card_available else []
     )
+
+
+@pytest.mark.skipif(os.name != "posix", reason="the launcher peer uses POSIX shell")
+@pytest.mark.parametrize(
+    "output",
+    [
+        "Connect phone now",
+        "prefix Connect phone now\\n",
+        "Traceback: Connect phone now\\n",
+    ],
+    ids=["unfinished-line", "prefixed-line", "traceback-line"],
+)
+def test_native_smoke_rejects_non_invitation_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    launcher = tmp_path / "launcher.sh"
+    launcher.write_text(f"#!/bin/sh\nprintf '{output}'\n")
+    scope = tmp_path / "scope"
+    (scope / "logs").mkdir(parents=True)
+    monkeypatch.setattr(smoke, "_native_launcher", lambda _host: ["sh", str(launcher)])
+
+    with pytest.raises(SystemExit, match="native launcher exited before its invitation"):
+        smoke._launch_to_invitation(  # noqa: SLF001 -- process behavior at the smoke boundary.
+            tmp_path, "linux", scope, "phone", attempt=1, invitation="Connect phone now"
+        )
 
 
 @pytest.mark.skipif(os.name != "posix", reason="the launcher peer uses POSIX shell")
@@ -252,8 +298,8 @@ def test_native_smoke_reaches_two_invitations_with_personal_phone_store_locked(
             ][:attempt]
         )
         for index in range(1, attempt + 1):
-            event = json.loads((scope / f"smoke-events-{index}.jsonl").read_bytes())
-            assert event == {"event": "waiting-for-device", "target": target}
+            output = (scope / f"smoke-output-{index}.txt").read_text()
+            assert f"Connect {target} now" in output
             log_directory = scope / f"logs/smoke-events-{index}"
             assert (log_directory / "runtime.log").read_bytes() == b"launcher initialized\n"
             assert (log_directory / "stopped").read_bytes() == b"stopped\n"

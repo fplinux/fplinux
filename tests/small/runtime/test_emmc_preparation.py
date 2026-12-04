@@ -9,18 +9,16 @@ import shutil
 import subprocess
 from typing import TYPE_CHECKING, Any
 
+import pytest
 from fplinux_cli.runtime import boot, emmc_files, phone_data
 from fplinux_cli.runtime.bundle import ValidatedBundle
 from fplinux_cli.runtime.events import RunLog
 
 from tests import ROOT
-from tests.fixtures.portable_archive import capsule_files
 
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
-
-    import pytest
 
 
 def test_first_emmc_preparation_reads_once_and_next_launch_reuses_originals(
@@ -60,12 +58,13 @@ def test_first_emmc_preparation_reads_once_and_next_launch_reuses_originals(
                 "speaker_vibration": False,
                 "speaker_from_headphones": False,
                 "headfree_headphones_only": False,
+                "outputs": [],
             },
         },
     }
     admitted = ValidatedBundle(tmp_path, runtime, "a" * 64, "b" * 64, None)
     reads: list[str] = []
-    boots: list[dict[str, bytes]] = []
+    boots: list[Path | None] = []
 
     class Phone:
         """Only model clock, progress and the mount table of a RAM reader session."""
@@ -90,10 +89,10 @@ def test_first_emmc_preparation_reads_once_and_next_launch_reuses_originals(
         _admitted: ValidatedBundle,
         _emit: Callable[[str], None],
         *,
-        device_data: Path,
+        device_data: Path | None,
         **_kwargs: object,
     ) -> tuple[Phone, dict[str, Any]]:
-        boots.append(capsule_files(device_data.read_bytes()))
+        boots.append(device_data)
         return phone, {}
 
     def read(
@@ -105,6 +104,16 @@ def test_first_emmc_preparation_reads_once_and_next_launch_reuses_originals(
     monkeypatch.setattr(boot, "run_bundle", start)
     monkeypatch.setattr(boot, "reconnect_live_bundle", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(emmc_files, "read_originals", read)
+    monkeypatch.setattr(
+        phone_data,
+        "_phone_source",
+        lambda admitted, spec, store, _data, log: emmc_files.EmmcSource(
+            spec,
+            phone_data._phone_data_tools(admitted),  # noqa: SLF001 -- use actual tool policy.
+            store,
+            log,
+        ),
+    )
     logs = tmp_path / "logs"
     logs.mkdir()
     log = RunLog(logs, protect=lambda _path: None)
@@ -115,13 +124,12 @@ def test_first_emmc_preparation_reads_once_and_next_launch_reuses_originals(
             log,
             lambda _stage: None,
             store=store,
-            from_dump=None,
             replace=False,
             loader_trace=False,
         )
-        assert used_reader
+        assert used_reader.reader_used
         assert reads == ["/dev/mmcblk1"]
-        assert boots[0]["etc/fplinux/preparation"] == b"1\n"
+        assert boots == [None]
         assert (
             store / "phone/groups/audio-profile/audio.bin"
         ).read_bytes() == b"encoded:source settings"
@@ -137,10 +145,9 @@ def test_first_emmc_preparation_reads_once_and_next_launch_reuses_originals(
             log,
             lambda _stage: None,
             store=store,
-            from_dump=None,
             replace=False,
             loader_trace=False,
-        )
+        ).reader_used
         assert destination.stat().st_ino == initial_inode
         assert receipt.read_bytes() == initial_receipt
         assert (destination / "groups/audio-profile/audio.bin").read_bytes() == (
@@ -159,10 +166,9 @@ def test_first_emmc_preparation_reads_once_and_next_launch_reuses_originals(
             log,
             lambda _stage: None,
             store=store,
-            from_dump=None,
             replace=False,
             loader_trace=False,
-        )
+        ).reader_used
         assert (destination / "groups/audio-profile/audio.bin").read_bytes() == (
             b"refreshed:source settings"
         )
@@ -184,3 +190,120 @@ def test_first_emmc_preparation_reads_once_and_next_launch_reuses_originals(
         assert not (data / "reader").exists()
     finally:
         log.close("success")
+
+
+@pytest.mark.parametrize(
+    ("failure", "advice"),
+    [
+        (
+            (
+                "fplinux: SSH remote command failed with exit status 1: "
+                "eMMC file collection: source is not a block device"
+            ),
+            False,
+        ),
+        (
+            (
+                "fplinux: SSH remote command failed with exit status 1: "
+                "eMMC file collection: source is not an MMC card"
+            ),
+            False,
+        ),
+        ("fplinux: SSH remote command failed with exit status 255: connection lost", False),
+        (
+            (
+                "fplinux: SSH remote command failed with exit status 1: "
+                "eMMC file collection: required original is missing: audio.conf"
+            ),
+            False,
+        ),
+        (130, False),
+    ],
+)
+def test_unavailable_emmc_retains_failure_without_offering_nand_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str | int,
+    *,
+    advice: bool,
+) -> None:
+    data = tmp_path / "runtime"
+    store = tmp_path / "store"
+    reader = data / "reader"
+    reader.mkdir(parents=True)
+    store.mkdir()
+    runtime: dict[str, Any] = {
+        "target": "qin",
+        "identity": {"target": {"compatible": "test,phone"}},
+        "host_tools": {},
+        "adapter_dependencies": [],
+        "nand": None,
+        "emmc": {
+            "raw_device": "/dev/mmcblk1",
+            "files": [
+                {
+                    "name": "audio.conf",
+                    "locations": [["system", "/etc/audio.conf"]],
+                    "max_bytes": 64,
+                }
+            ],
+            "acquisition_recipe": "a" * 64,
+        },
+        "device_data": {
+            "parser": None,
+            "originals_parser": "parser.py",
+            "ecc_module": None,
+            "groups": {"audio-profile": [{"source": "audio.bin", "destination": "audio.bin"}]},
+            "required_groups": ["audio-profile"],
+            "preparation_recipe": "b" * 64,
+            "audio_policy": {
+                "speaker_vibration": False,
+                "speaker_from_headphones": False,
+                "headfree_headphones_only": False,
+                "outputs": [],
+            },
+        },
+    }
+    admitted = ValidatedBundle(tmp_path, runtime, "a" * 64, "b" * 64, None)
+
+    class Phone:
+        def run_remote(
+            self, _session: dict[str, Any], command: str, **_kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+        def stream_remote(self, *_args: object, **_kwargs: object) -> None:
+            raise SystemExit(failure)
+
+    monkeypatch.setattr(phone_data, "_reader_connection", lambda *_args, **_kwargs: (Phone(), {}))
+    monkeypatch.setattr(
+        phone_data,
+        "_phone_source",
+        lambda admitted, spec, store, _data, log: emmc_files.EmmcSource(
+            spec,
+            phone_data._phone_data_tools(admitted),  # noqa: SLF001 -- use actual tool policy.
+            store,
+            log,
+        ),
+    )
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    log = RunLog(logs, protect=lambda _path: None)
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            phone_data.prepare_phone_data(
+                admitted,
+                data,
+                log,
+                lambda _stage: None,
+                store=store,
+                replace=False,
+                loader_trace=False,
+            )
+    finally:
+        log.close("failed")
+
+    assert str(stopped.value).startswith(str(failure))
+    assert ("run qin --without-phone-data" in str(stopped.value)) is advice
+    assert reader.is_dir()
+    assert list(store.iterdir()) == []

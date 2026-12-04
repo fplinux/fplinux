@@ -123,6 +123,41 @@ def refresh_archive(root: Path, runtime: dict[str, Any] | None = None) -> None:
     build_path.write_text(json.dumps(build), encoding="utf-8")
 
 
+def write_dump_receipt(dump: Path) -> None:
+    """Describe the fixture's physical pages and bind the receipt to its exact bytes."""
+    with dump.open("rb") as stream:
+        dump_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    dump.with_name(f"{dump.name}.json").write_text(
+        json.dumps(
+            {
+                "format_version": 1,
+                "interface": "spi",
+                "id_bytes": "e521",
+                "chip": "controlled-chip",
+                "page_main_bytes": 2048,
+                "oob_bytes": 64,
+                "pages_per_block": 64,
+                "block_count": 1024,
+                "raw_bytes": 138412032,
+                "sha256": dump_digest,
+                "target": "nokia-ta1618",
+                "acquisition_recipe": "a" * 64,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def selected_fixture_backup(store: Path) -> Path:
+    """Read the selected pair using the test-owned on-disk format."""
+    pairs = store / ".nand.bin.pairs"
+    generation = (pairs / "current").read_text(encoding="ascii")
+    assert len(generation) == 11
+    assert generation.startswith("g-")
+    assert generation.endswith("\n")
+    return pairs / generation.rstrip("\n") / "nand.bin"
+
+
 @pytest.fixture
 def portable_archive(tmp_path: Path) -> Iterator[PortableArchive]:
     """Ship the actual runtime closure and a parser with literal firmware outputs."""
@@ -141,10 +176,12 @@ def portable_archive(tmp_path: Path) -> Iterator[PortableArchive]:
             "required_groups": ["bluetooth", "audio-profile", "fm-radio"],
             "preparation_recipe": "b" * 64,
             "fitted": False,
+            "marlin2_features": None,
             "audio_policy": {
                 "speaker_vibration": False,
                 "speaker_from_headphones": False,
                 "headfree_headphones_only": False,
+                "outputs": ["headphones", "speaker"],
             },
             "groups": {
                 "bluetooth": [{"source": "radio.bin", "destination": "chip/radio.bin", "size": 5}],
@@ -156,8 +193,6 @@ def portable_archive(tmp_path: Path) -> Iterator[PortableArchive]:
             "ecc_module": None,
         }
         nand = {
-            "id": 0x21E5,
-            "raw_page_bytes": 2112,
             "raw_device": "/dev/raw-nand",
             "acquisition_recipe": "a" * 64,
         }
@@ -199,27 +234,7 @@ def portable_archive(tmp_path: Path) -> Iterator[PortableArchive]:
         with dump.open("wb") as stream:
             stream.truncate(138412032)
             stream.write(b"radio")
-        with dump.open("rb") as stream:
-            dump_digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        dump.with_name(f"{dump.name}.json").write_text(
-            json.dumps(
-                {
-                    "id_bytes": "e521",
-                    "chip": "controlled chip",
-                    "page_main_bytes": 2048,
-                    "oob_bytes": 64,
-                    "pages_per_block": 64,
-                    "block_count": 1024,
-                    "raw_bytes": 138412032,
-                    "sha256": dump_digest,
-                    "target": "nokia-ta1618",
-                    "acquisition_recipe": (
-                        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                    ),
-                }
-            ),
-            encoding="utf-8",
-        )
+        write_dump_receipt(dump)
         data_home = workspace / "user-data"
         for directory in (data_home, workspace / "home", workspace / "local-app-data"):
             directory.mkdir()

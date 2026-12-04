@@ -94,9 +94,9 @@ def usb_config(
     host_mac: str,
     device_mac: str,
     *,
-    transport: Literal["ncm", "rndis"] | None = None,
+    transport: Literal["ncm", "rndis"],
 ) -> bytes:
-    if transport not in (None, "ncm", "rndis"):
+    if transport not in ("ncm", "rndis"):
         fail(f"unsupported USB session transport: {transport}")
     hosts = list(network.hosts())
     host_address, phone_address = hosts[0], hosts[1]
@@ -109,7 +109,7 @@ def usb_config(
             f"broadcast={network.broadcast_address}\n",
             f"device_mac={device_mac}\n",
             f"host_mac={host_mac}\n",
-            f"transport={transport}\n" if transport is not None else "",
+            f"transport={transport}\n",
         )
     ).encode("ascii")
     if len(text) >= 256:
@@ -117,11 +117,25 @@ def usb_config(
     return text.ljust(256, b"\0")
 
 
-def session_block(
+def session_flags(*, features: int, boot_purpose: int) -> int:
+    """Encode the RAM feature mask and boot purpose into the session wire word."""
+    if type(features) is not int or not 0 <= features <= 0x0F:
+        fail("session features must be a four-bit mask")
+    if type(boot_purpose) is not int or boot_purpose not in (0, 1):
+        fail("session boot purpose must be 0 or 1")
+    if boot_purpose == 1 and features:
+        fail("reader session cannot enable user features")
+    return features | (boot_purpose << 4)
+
+
+def session_block(  # noqa: PLR0913 -- fixed ABI fields and boot policy remain explicit.
     session_id: bytes,
     rng_seed: bytes,
     public_key: bytes,
     usb_config: bytes,
+    *,
+    features: int = 0,
+    boot_purpose: int = 0,
 ) -> bytes:
     if (
         len(session_id) != 32
@@ -130,8 +144,10 @@ def session_block(
         or len(usb_config) != 256
     ):
         fail("session material does not match the fixed ABI")
+    flags = session_flags(features=features, boot_purpose=boot_purpose)
     record = bytearray(SESSION_BYTES)
     record[:8] = SESSION_MAGIC
+    struct.pack_into("<I", record, 8, flags)
     struct.pack_into("<I", record, 12, SESSION_BYTES)
     record[16:48] = session_id
     record[48:112] = rng_seed

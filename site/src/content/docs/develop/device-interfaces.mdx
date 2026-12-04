@@ -25,16 +25,16 @@ On UMS9117 targets with audio, ALSA card `0` has the card and PCM name `UMS9117 
 
 Capture can run alongside playback at 48 kHz; 24 kHz playback is available only without capture. FM radio cannot run alongside either direction.
 
-Several controls exist only when the image contains the phone's [device data](/fplinux/guides/device-data/); they are marked below. All settings return to their defaults at boot.
+Audio requires the phone's fitted profile from [device data](/fplinux/guides/device-data/). Speaker controls are available only on phones with speaker output. All settings return to their defaults at boot.
 
 | Control | Values | Default | Notes |
 | --- | --- | --- | --- |
-| `Headphone Playback Volume` | Left, right: `0`–`9` | `1`, `1` | `0`–`6` without device data. `0` mutes a channel. With both outputs on, only `0` versus nonzero matters. |
-| `Speaker Playback Volume` | `0`–`9` | `1` | Device data only. `0` mutes the speaker. With both outputs on, sets the level of both. |
+| `Headphone Playback Volume` | Left, right: `0`–`9` | `1`, `1` | `0` mutes a channel. With both outputs on, only `0` versus nonzero matters. |
+| `Speaker Playback Volume` | `0`–`9` | `1` | `0` mutes the speaker. With both outputs on, sets the level of both. |
 | `Headphone Playback Switch` | `on`, `off` | `on` | Then set by jack detection. |
-| `Speaker Playback Switch` | `on`, `off` | `off` | Device data only. Then set by jack detection. |
-| `EQ Playback Switch` | `on`, `off` | `on` | Device data only. The phone's stock equalizer. |
-| `ALC Playback Switch` | `on`, `off` | `on` | Device data only. Automatic level control acting as a peak limiter. |
+| `Speaker Playback Switch` | `on`, `off` | `off` | Then set by jack detection. |
+| `EQ Playback Switch` | `on`, `off` | `on` | The phone's stock equalizer. |
+| `ALC Playback Switch` | `on`, `off` | `on` | Automatic level control acting as a peak limiter. |
 | `Idle Silence Playback Switch` | `on`, `off` | `on` | Keeps enabled outputs playing silence between streams. |
 | `Capture Source` | `Internal`, `Headset` | `Internal` | Cannot change while a capture stream is open. |
 | `FM Playback Switch` | `on`, `off` |  | Routes FM radio to the outputs; set by `fplinux-fm`. |

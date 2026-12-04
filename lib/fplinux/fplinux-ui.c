@@ -288,6 +288,7 @@ struct fplinux_ui {
 	bool background_audio;
 	bool vibration;
 	bool standby;
+	bool audio_available;
 	unsigned int light_effects;
 	uint32_t light_effect_serial;
 	struct fplinux_audio_client *audio_client;
@@ -1907,6 +1908,7 @@ static int wait_config(struct fplinux_ui *ui)
 			ui->background_audio = config.background_audio;
 			ui->vibration = config.vibration;
 			ui->standby = config.standby;
+			ui->audio_available = config.audio_available;
 			ui->light_effects = config.light_effects;
 			ui->requested_mode = config.mode;
 			ui->fullscreen = config.mode ==
@@ -2796,6 +2798,11 @@ const void *fplinux_ui_glyph(struct fplinux_ui *ui, const char *name,
 	glyph->next = ui->glyphs;
 	ui->glyphs = glyph;
 	return glyph->image;
+}
+
+bool fplinux_ui_audio_available(const struct fplinux_ui *ui)
+{
+	return ui && ui->audio_available;
 }
 
 bool fplinux_ui_standby_available(const struct fplinux_ui *ui)

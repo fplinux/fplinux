@@ -459,6 +459,8 @@ static void start(struct capture *capture, char **arguments)
 				 FPLINUX_UI_SESSION_THEME_DARK,
 		.screen_width = width ? (unsigned int)atoi(width) : 240,
 		.screen_height = height ? (unsigned int)atoi(height) : 320,
+		.audio_available = !arguments[6] ||
+				   strcmp(arguments[6], "limited") != 0,
 	};
 	const struct fplinux_ui_profile_spec *profile = fplinux_ui_profile_spec(
 		fplinux_ui_profile_for_screen(config.screen_width,
@@ -2187,7 +2189,8 @@ int main(int argc, char **argv)
 		 !strcmp(argv[6], "bluetooth-transfers") ||
 		 !strcmp(argv[6], "section-values") ||
 		 !strcmp(argv[6], "sound") || !strcmp(argv[6], "root-sound") ||
-		 !strcmp(argv[6], "about-edges") || !strcmp(argv[6], "wifi"))));
+		 !strcmp(argv[6], "about-edges") || !strcmp(argv[6], "wifi") ||
+		 !strcmp(argv[6], "limited"))));
 	capture.bluetooth = argc == 7 &&
 			    (!strcmp(argv[6], "bluetooth") ||
 			     !strcmp(argv[6], "bluetooth-devices") ||
@@ -2230,7 +2233,13 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (argc == 7) {
-		if (!strcmp(argv[6], "section-values"))
+		if (!strcmp(argv[6], "limited")) {
+			wait_label(&capture, "Display");
+			assert(!has_label(&capture, "Sound"));
+			press(&capture, KEY_DOWN);
+			press(&capture, KEY_OK);
+			wait_label(&capture, "Time & language");
+		} else if (!strcmp(argv[6], "section-values"))
 			section_value_frames(&capture);
 		else if (!strcmp(argv[6], "about-edges"))
 			about_reading_edges(&capture);

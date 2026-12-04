@@ -1380,6 +1380,47 @@ def test_actual_quick_settings_follow_session_with_whole_rows(  # noqa: PLR0913,
     assert no_address == connected == disconnected
 
 
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("quick-limited", "launcher-quick-limited: brightness remains without Volume"),
+        ("quick-transient-edit", "launcher-quick-transient: Save remains a volume action"),
+    ],
+)
+# Pytest supplies separate resources and scenario parameters.
+def test_quick_settings_keep_mode_and_transient_audio_separate(  # noqa: PLR0913, PLR0917
+    launcher_native: Path,
+    launcher_catalogue: tuple[Path, Path],
+    ui_icon_resources: Path,
+    tmp_path: Path,
+    scenario: str,
+    expected: str,
+) -> None:
+    applications, icons = launcher_catalogue
+    result = run_process(
+        [
+            str(launcher_native / "launcher-screens"),
+            "240",
+            "320",
+            str(launcher_native / "launcher"),
+            str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
+            str(tmp_path / "session.sock"),
+            str(tmp_path),
+            str(applications),
+            str(icons),
+            "light",
+            "1",
+            scenario,
+            "en",
+        ],
+        name=f"Quick settings {scenario}",
+        env={"FPLINUX_NATIVE_GLYPHS": str(ui_icon_resources / "usr/share/fplinux/glyphs")},
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert expected in result.stdout
+
+
 def test_quick_settings_sleep_uses_session_grant_and_reports_refusals(
     launcher_native: Path,
     launcher_catalogue: tuple[Path, Path],

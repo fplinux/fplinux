@@ -65,8 +65,9 @@ parser = "device-data/konrow280plus_device_data.py"
 originals_parser = "device-data/konrow280plus_device_data.py"
 
 [audio_profile]
+outputs = ["headphones"]
 firmware = [
-  { source = "konrow280plus-audio-profile.bin", destination = "fplinux/konrow280plus-audio-profile.bin", size = 283 },
+  { source = "konrow280plus-audio-profile.bin", destination = "fplinux/konrow280plus-audio-profile.bin", size = 284 },
 ]
 
 [microsd.bootstrap]

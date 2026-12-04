@@ -97,6 +97,14 @@ def test_release_launcher_and_reconstructed_runtime_work_without_the_checkout(
     ):
         admitted = bundle_runtime.admit_bundle(bundle)
     assert admitted.runtime["target"] == archive_inputs.target
+    service = admitted.runtime["service"]
+    assert service is not None
+    assert (bundle / service["image"]).read_bytes() == (
+        archive_inputs.bundle / "service/ramboot.bin"
+    ).read_bytes()
+    assert (bundle / service["image"]).read_bytes() != (
+        bundle / admitted.runtime["image"]
+    ).read_bytes()
     assert admitted.runtime["host_tools"] == (
         {"loader": "tools/spd_dump.exe", "bridge": "tools/libc_server.exe"}
         if host == "windows"
@@ -125,10 +133,28 @@ def test_release_launcher_and_reconstructed_runtime_work_without_the_checkout(
     assert help_result.returncode == 0, help_result.stderr
     assert "TARGET" in help_result.stdout
     assert "--target" not in help_result.stdout
-    assert "--from-dump" in help_result.stdout
+    assert "--from-dump" not in help_result.stdout
     assert "--loader-trace" in help_result.stdout
     assert "--loader-inputs" not in help_result.stdout
     assert "--ssh" not in help_result.stdout
+    rejected = run_process(
+        [
+            sys.executable,
+            "-B",
+            "-I",
+            str(root / "fplinux.py"),
+            "run",
+            archive_inputs.target,
+            "--from-dump",
+            "nand.bin",
+        ],
+        name="reject removed backup import",
+        cwd=root,
+        env={},
+        timeout=10,
+    )
+    assert rejected.returncode != 0
+    assert "unrecognized arguments: --from-dump" in rejected.stderr
     card_help = run_process(
         [sys.executable, "-B", "-I", str(root / "fplinux.py"), "verify", "--help"],
         name="release enrolled card help",
@@ -149,7 +175,6 @@ def test_release_launcher_and_reconstructed_runtime_work_without_the_checkout(
     assert console_help.returncode == 0, console_help.stderr
     assert "--screenshot FILE" in console_help.stdout
 
-    events = root.parent / "events.jsonl"
     result = run_process(
         [
             sys.executable,
@@ -157,7 +182,6 @@ def test_release_launcher_and_reconstructed_runtime_work_without_the_checkout(
             "-I",
             str(_PEERS / "autonomous_runtime_imports.py"),
             str(bundle),
-            str(events),
         ],
         name="selected release runtime imports",
         cwd=root.parent,
@@ -166,14 +190,6 @@ def test_release_launcher_and_reconstructed_runtime_work_without_the_checkout(
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(result.stdout) == {"target": archive_inputs.target, "ecc": False}
-    event = json.loads(events.read_bytes())
-    event.pop("time")
-    assert event == {
-        "event": "waiting-for-device",
-        "target": archive_inputs.target,
-        "profile": None,
-        "build_type": "release",
-    }
 
 
 @pytest.mark.parametrize("archive_inputs", ["xiaomi-qin-1s-plus"], indirect=True)
@@ -199,8 +215,8 @@ def test_qin_runtime_admits_the_selected_emmc_reader_and_native_tools(
     )
     assert (bundle / "targets/xiaomi-qin-1s-plus/device-data/rf-fields.tsv").is_file()
     for name in ("ext4", "cachetools", "crcmod"):
-        assert f"scripts/{name}/__init__.py" in runtime["sha256"]
-        assert (bundle / f"licenses/phone-data/{name}-LICENSE.txt").is_file()
+        assert not (bundle / "scripts" / name).exists()
+    assert (bundle / "scripts/fplinux_cli/runtime/emmc-files/collect.sh").is_file()
     if host == "windows":
         assert runtime["host_tools"] == {"loader": "tools/spd_dump.exe"}
         windows = json.loads((bundle / "windows-host.json").read_bytes())
@@ -262,7 +278,6 @@ def test_release_delivers_a_loadable_nand_corrector_with_license_and_source(
             "-I",
             str(_PEERS / "autonomous_runtime_imports.py"),
             str(bundle),
-            str(root.parent / "events.jsonl"),
         ],
         name="selected NAND corrector imports",
         cwd=root.parent,
@@ -341,4 +356,4 @@ def test_headless_archive_creates_a_transport_capsule_without_prepared_data(
         path.relative_to(destination).as_posix(): path.read_bytes()
         for path in destination.rglob("*")
         if path.is_file()
-    } == {"etc/fplinux/usb-transport": b"rndis\n"}
+    } == {}

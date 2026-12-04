@@ -19,3 +19,7 @@ start() {
 	eend "$result" "cannot start fitted Bluetooth firmware"
 	return "$result"
 }
+
+guest_features=bluetooth
+# shellcheck source=/dev/null
+. /usr/libexec/fplinux/guest-service.sh

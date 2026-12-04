@@ -22,8 +22,6 @@ from fplinux_cli.device_data.prepare import (
     DeviceDataSpec,
     DeviceDataTools,
     _require_directory,
-    import_phone_backup,
-    prepare_from_nand,
     prepare_from_originals,
 )
 from fplinux_cli.device_data.store import locked_phone_store, phone_store_directory
@@ -58,7 +56,10 @@ def _target_spec(target: str, config: Mapping[str, Any]) -> DeviceDataSpec:
         groups=declaration["groups"],
         audio=AudioProfileContext(
             machine_compatible=config["identity"]["compatible"].encode("ascii"),
-            **config["audio_policy"],
+            **{
+                **config["audio_policy"],
+                "outputs": tuple(config["audio_policy"]["outputs"]),
+            },
         ),
         preparation_recipe=(
             preparation_recipe(target, dict(config), source_root=ROOT)
@@ -109,20 +110,14 @@ def _saved_source_tools(
         )
 
 
-def prepare_device_data(  # noqa: PLR0913 -- explicit source, build and loader controls.
+def prepare_device_data(
     target: str,
     *,
-    from_dump: Path | None,
     jobs: int,
     from_originals: Path | None = None,
-    events: Path | None = None,
     phone_data: Path | None = None,
 ) -> None:
     """Use the shared extractor and replace phone data under the command's locks."""
-    if from_dump is not None and from_originals is not None:
-        fail("--from-dump and --from-originals are mutually exclusive")
-    if events is not None and (from_dump is not None or from_originals is not None):
-        fail("--events requires a live device-data load and cannot be used with a saved source")
     config = load_target(target)
     declaration = config["device_data"]
     if not declaration["groups"]:
@@ -136,7 +131,7 @@ def prepare_device_data(  # noqa: PLR0913 -- explicit source, build and loader c
     reporter = RunReporter.create(
         "device-data", target=target, verbose=False, selected_data_root=cache
     )
-    runtime_preparation = from_originals is None and (from_dump is None or "emmc" in config)
+    runtime_preparation = from_originals is None
     if runtime_preparation:
         with reporter.stage("build", show_tail=False):
             build(target, jobs, reporter=reporter, phone_data=phone_data)
@@ -145,9 +140,7 @@ def prepare_device_data(  # noqa: PLR0913 -- explicit source, build and loader c
                 target,
                 profile=None,
                 replace=True,
-                events=events,
                 phone_data=phone_data,
-                from_dump=from_dump,
             )
         reporter.finish()
         _show_prepared_data(
@@ -169,18 +162,6 @@ def prepare_device_data(  # noqa: PLR0913 -- explicit source, build and loader c
             prepare_from_originals(
                 spec, from_originals, destination, DeviceDataTools(), replace=True
             )
-    elif from_dump is not None:
-        with (
-            _saved_source_tools(
-                spec, str(config["platform"]), reporter=reporter, cache=cache
-            ) as tools,
-            locked_phone_store(target, root=phone_data) as store,
-            reporter.stage("prepare"),
-        ):
-            backup = import_phone_backup(
-                spec, tools, from_dump, store / "nand.bin", acquisition_recipe=None
-            )
-            prepare_from_nand(spec, backup, destination, tools, replace=True)
     reporter.finish()
     _show_prepared_data(target, destination, phone_data=phone_data)
 

@@ -106,6 +106,12 @@ printf '%s ssh-ed25519 %s fplinux-%s\n' \
 chmod 0600 "$authorized_keys_tmp"
 mv -f -- "$authorized_keys_tmp" "$authorized_keys"
 
+# Trial mounts are replaced only after durable confirmation. Starting Dropbear
+# earlier could leave a shell or SFTP process holding the temporary mounts.
+while [ -d /run/fplinux-card-trial ] && [ ! -f /run/fplinux-card-trial/released ]; do
+	/bin/busybox sleep 1
+done
+
 cleanup_temporary_files
 trap - EXIT
-exec /usr/sbin/dropbear -F -E -r "$host_key" -D "$state_dir" -l usb0 -p "$phone_address:22" -s -j -k
+exec /usr/sbin/dropbear -F -E -r "$host_key" -D "$state_dir" -l usb0 -p "$phone_address:22" -s -j -k -m

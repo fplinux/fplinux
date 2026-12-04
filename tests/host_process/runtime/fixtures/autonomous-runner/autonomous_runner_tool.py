@@ -14,6 +14,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,29 @@ def _ssh_session() -> dict[str, Any]:
     return session
 
 
+def _boot_features(boundary: Path, session: dict[str, Any]) -> tuple[int, int]:
+    image = (boundary / "loaded-image.bin").read_bytes()
+    identity = bytes.fromhex(session["session_id"])
+    position = image.find(identity)
+    start = position - 16
+    record = image[start : start + 512] if start >= 0 else b""
+    if (
+        position < 16
+        or image.find(identity, position + 1) != -1
+        or len(record) != 512
+        or record[:8] != b"FPLSESS\0"
+        or int.from_bytes(record[12:16], "little") != 512
+        or int.from_bytes(record[508:512], "little") != zlib.crc32(record[:508])
+    ):
+        message = "controlled boot session record is invalid"
+        raise SystemExit(message)
+    flags = int.from_bytes(record[8:12], "little")
+    if flags & ~0x1F or (flags & 0x10 and flags & 0x0F):
+        message = "controlled boot session features are invalid"
+        raise SystemExit(message)
+    return flags & 0x0F, int(bool(flags & 0x10))
+
+
 def _ssh(boundary: Path) -> None:
     """Return remote identity and clock responses, or record the interactive shell."""
     session = _ssh_session()
@@ -42,6 +66,13 @@ def _ssh(boundary: Path) -> None:
         suffix = "34" * 8 if mode == "kernel-identity" else "12" * 8
         print(f"6.18.42-fplinux-{suffix}")
         print("12" * 32)
+    elif command == (
+        "set -e\n"
+        "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,features\n"
+        "od -An -tx1 /proc/device-tree/fplinux-session/fplinux,boot-purpose"
+    ):
+        for value in _boot_features(boundary, session):
+            print(" ".join(f"{byte:02x}" for byte in value.to_bytes(4, "big")))
     elif command == "uname -r; sed -n 's/^BUILD_ID=//p' /etc/os-release":
         print("6.18.42-fplinux-" + "12" * 8)
         print("e268349a31ad")

@@ -12,6 +12,7 @@ from fplinux_cli.common import fail
 from fplinux_cli.manifests import targets
 from fplinux_cli.manifests.paths import normalize_profile
 from fplinux_cli.runtime import bundle_session
+from fplinux_cli.runtime.operations import RunRequest, session_selection_error
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -41,46 +42,35 @@ def _runnable_target_bundle(
     return bundle, selected_profile
 
 
-def run_target(  # noqa: PLR0913 -- build selectors and runtime inputs are independent.
-    target: str,
-    *,
-    profile: str | None = None,
-    build_type: str = "release",
-    from_dump: Path | None = None,
-    events: Path | None = None,
-    loader_trace: bool = False,
-    phone_data: Path | None = None,
-    warm_restart: bool = False,
-) -> None:
+def run_target(request: RunRequest, *, build_type: str = "release") -> None:
     """Replace the selector with the selected generation's isolated runtime."""
+    if error := session_selection_error(request):
+        fail(error)
+    target = request.target
+    if target is None:
+        fail("Select a phone target")
     bundle, selected_profile = _runnable_target_bundle(
-        target, profile=profile, build_type=build_type
+        target, profile=request.profile, build_type=build_type
     )
     arguments = bundle_session.bundle_runtime_command(
         bundle, "run", target=target, profile=selected_profile
     )
-    if phone_data is not None:
-        arguments.extend(["--phone-data", str(phone_data.resolve())])
-    if from_dump is not None:
-        arguments.extend(["--from-dump", str(from_dump.resolve())])
-    if events is not None:
-        arguments.extend(["--events", str(events.resolve())])
-    if loader_trace:
+    if request.phone_data is not None:
+        arguments.extend(["--phone-data", str(request.phone_data.resolve())])
+    if request.loader_trace:
         arguments.append("--loader-trace")
-    if warm_restart:
+    if request.warm_restart:
         arguments.append("--warm-restart")
     os.execv(sys.executable, arguments)
 
 
-def prepare_target(  # noqa: PLR0913 -- bundle selection and phone preparation policies are distinct.
+def prepare_target(
     target: str,
     *,
     profile: str | None = None,
     build_type: str = "release",
     replace: bool = False,
-    events: Path | None = None,
     phone_data: Path | None = None,
-    from_dump: Path | None = None,
 ) -> None:
     """Run the selected bundle's complete reader and preparation workflow."""
     bundle, selected_profile = _runnable_target_bundle(
@@ -93,10 +83,6 @@ def prepare_target(  # noqa: PLR0913 -- bundle selection and phone preparation p
         arguments.extend(["--phone-data", str(phone_data.resolve())])
     if replace:
         arguments.append("--replace")
-    if from_dump is not None:
-        arguments.extend(["--from-dump", str(from_dump.resolve())])
-    if events is not None:
-        arguments.extend(["--events", str(events.resolve())])
     result = subprocess.run(arguments, stdin=subprocess.DEVNULL, check=False)
     if result.returncode:
         raise SystemExit(result.returncode)

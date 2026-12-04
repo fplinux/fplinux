@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 from fplinux_cli.build.runtime import device_data_descriptor
 from fplinux_cli.runtime.bundle import validate_device_data
+from fplinux_cli.runtime.phone_data import device_data_spec
 
 if TYPE_CHECKING:
     from typing import Any
@@ -23,8 +26,9 @@ def ram_phone() -> dict[str, Any]:
             "speaker_vibration": False,
             "speaker_from_headphones": True,
             "headfree_headphones_only": False,
+            "outputs": ["headphones", "speaker"],
         },
-        "nand": {"raw_device": "/dev/raw-nand", "id": 0xB1A1, "raw_page_bytes": 2176},
+        "nand": {"raw_device": "/dev/raw-nand"},
         "device_data": {
             "parser": "example_device_data.py",
             "groups": {
@@ -53,6 +57,7 @@ def test_ram_phone_descriptor_records_required_data_and_audio_policy(
             "speaker_vibration": False,
             "speaker_from_headphones": True,
             "headfree_headphones_only": False,
+            "outputs": ["headphones", "speaker"],
         },
         "ecc_module": None,
     }
@@ -67,12 +72,46 @@ def test_descriptor_records_fitted_policy_required_by_runtime(
     descriptor = device_data_descriptor("example-phone", ram_phone)
     assert descriptor is not None
     descriptor["preparation_recipe"] = "a" * 64
+    descriptor["marlin2_features"] = None
 
     validated = validate_device_data(descriptor)
     assert validated is not None
     assert validated["fitted"] is fitted
     del descriptor["fitted"]
     with pytest.raises(SystemExit, match="device data must contain exactly"):
+        validate_device_data(descriptor)
+
+
+def test_audio_outputs_survive_json_and_reach_the_runtime_preparer(
+    ram_phone: dict[str, Any],
+) -> None:
+    descriptor = device_data_descriptor("example-phone", ram_phone)
+    assert descriptor is not None
+    descriptor["preparation_recipe"] = "a" * 64
+    descriptor["marlin2_features"] = None
+    validated = validate_device_data(json.loads(json.dumps(descriptor)))
+    runtime = {
+        "target": "example-phone",
+        "identity": {"target": {"compatible": "example,phone"}},
+        "device_data": validated,
+        "nand": ram_phone["nand"],
+        "emmc": None,
+    }
+
+    spec = device_data_spec(Path("/bundle"), runtime)
+
+    assert spec is not None
+    assert spec.audio.outputs == ("headphones", "speaker")
+    assert isinstance(spec.audio.outputs, tuple)
+
+
+def test_runtime_policy_rejects_missing_outputs(ram_phone: dict[str, Any]) -> None:
+    descriptor = device_data_descriptor("example-phone", ram_phone)
+    assert descriptor is not None
+    descriptor["preparation_recipe"] = "a" * 64
+    descriptor["marlin2_features"] = None
+    del descriptor["audio_policy"]["outputs"]
+    with pytest.raises(ValueError, match="must contain exactly"):
         validate_device_data(descriptor)
 
 

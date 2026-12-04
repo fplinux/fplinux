@@ -10,7 +10,8 @@ import os
 import re
 import stat
 import sys
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -42,6 +43,31 @@ class ValidatedBundle:
     generation: str
     device_identity: str
     windows: WindowsBundle | None
+
+
+def service_bundle(admitted: ValidatedBundle) -> ValidatedBundle:
+    """Select the admitted reader payload without changing the user runtime manifest."""
+    runtime = deepcopy(admitted.runtime)
+    service = runtime["service"]
+    if service is None:
+        fail("This runtime has no service RAM image")
+    adapter = runtime["adapter"]
+    if service["regions"] is not None:
+        adapter["regions"] = service["regions"]
+    elif "regions" in adapter:
+        fail("The service image is missing its upload regions")
+    runtime["image"] = service["image"]
+    runtime["personalization"] = service["personalization"]
+    windows = admitted.windows
+    if windows is not None:
+        windows = replace(windows, runtime=runtime, device_identity=service["device_identity"])
+        validate_windows_runtime = getattr(windows.adapter, "validate_windows_runtime", None)
+        if not callable(validate_windows_runtime):
+            fail("This platform has no Windows RAM loader")
+        validate_windows_runtime(runtime, image=admitted.root / service["image"])
+    return replace(
+        admitted, runtime=runtime, device_identity=service["device_identity"], windows=windows
+    )
 
 
 def fail(message: str) -> NoReturn:
@@ -185,6 +211,60 @@ def validate_path_table(value: object, name: str) -> dict[str, str]:
     return result
 
 
+def validate_personalization(value: object, name: str) -> dict[str, int | str]:
+    """Admit one independently linked payload's fixed-width session slot."""
+    descriptor = require_object(value, {"offset", "bytes", "template_sha256"}, name)
+    offset = require_integer(
+        descriptor, "offset", f"{name} offset", bounds=(512, 0xFFFFFFFF), alignment=64
+    )
+    size = require_integer(descriptor, "bytes", f"{name} bytes", bounds=(512, 512))
+    template_hash = require_recipe(descriptor.get("template_sha256"), f"{name} template_sha256")
+    return {"offset": offset, "bytes": size, "template_sha256": template_hash}
+
+
+def validate_service(value: object) -> dict[str, Any] | None:
+    """Admit the independently built service image and its causal receipts."""
+    if value is None:
+        return None
+    service = require_object(
+        value,
+        {
+            "image",
+            "personalization",
+            "regions",
+            "device_identity",
+            "rootfs_receipt",
+            "kbuild_receipt",
+        },
+        "runtime service",
+    )
+    service["image"] = relative_name(service["image"], "runtime service image")
+    if service["image"] != "service/ramboot.bin":
+        fail("runtime service image must use the service payload path")
+    service["personalization"] = validate_personalization(
+        service["personalization"], "runtime service personalization"
+    )
+    require_recipe(service["device_identity"], "runtime service device identity")
+    for field in ("rootfs_receipt", "kbuild_receipt"):
+        receipt = require_object(service[field], {"recipe", "sha256"}, f"service {field}")
+        require_recipe(receipt["recipe"], f"service {field} recipe")
+        require_recipe(receipt["sha256"], f"service {field} sha256")
+    regions = service["regions"]
+    if regions is not None:
+        if not isinstance(regions, dict) or not regions:
+            fail("runtime service regions must be a non-empty object or null")
+        for name, region in regions.items():
+            if not isinstance(name, str) or not name:
+                fail("runtime service region name must be a non-empty string")
+            entry = require_object(region, {"offset", "size", "load_address"}, f"service {name}")
+            require_integer(entry, "offset", f"service {name} offset", bounds=(0, 0xFFFFFFFF))
+            require_integer(entry, "size", f"service {name} size", bounds=(1, 0xFFFFFFFF))
+            require_integer(
+                entry, "load_address", f"service {name} address", bounds=(1, 0xFFFFFFFF)
+            )
+    return service
+
+
 def load_runtime_manifest(path: Path) -> dict[str, Any]:
     """Load and validate the generic runtime contract."""
     require_file(path)
@@ -201,6 +281,7 @@ def load_runtime_manifest(path: Path) -> dict[str, Any]:
             "identity",
             "transport",
             "image",
+            "service",
             "personalization",
             "addresses",
             "usb",
@@ -230,36 +311,14 @@ def load_runtime_manifest(path: Path) -> dict[str, Any]:
     root["transport"] = require_transport(root.get("transport"))
     root["image"] = relative_name(root.get("image"), "runtime image")
 
-    descriptor = require_object(
-        root.get("personalization"),
-        {"offset", "bytes", "template_sha256"},
-        "runtime personalization",
+    root["personalization"] = validate_personalization(
+        root.get("personalization"), "runtime personalization"
     )
-    offset = require_integer(
-        descriptor,
-        "offset",
-        "runtime personalization offset",
-        bounds=(512, 0xFFFFFFFF),
-        alignment=64,
-    )
-    size = require_integer(
-        descriptor,
-        "bytes",
-        "runtime personalization bytes",
-        bounds=(512, 512),
-    )
-    template_hash = descriptor.get("template_sha256")
-    if (
-        not isinstance(template_hash, str)
-        or len(template_hash) != 64
-        or any(character not in "0123456789abcdef" for character in template_hash)
-    ):
-        fail("runtime personalization template_sha256 must be a lowercase SHA-256 digest")
-    root["personalization"] = {
-        "offset": offset,
-        "bytes": size,
-        "template_sha256": template_hash,
-    }
+    root["service"] = validate_service(root["service"])
+    if boots_system_card(root) != (root["service"] is None):
+        fail("RAM runtimes require a service image and system-card runtimes must not contain one")
+    if root["service"] is not None and root["service"]["image"] == root["image"]:
+        fail("runtime service image must be distinct from the user image")
 
     addresses = require_object(root.get("addresses"), {"fdl1", "payload"}, "addresses")
     root["addresses"] = {
@@ -294,6 +353,13 @@ def load_runtime_manifest(path: Path) -> dict[str, Any]:
         fail("runtime must select one physical phone-data reader")
 
     root["device_data"] = validate_device_data(root["device_data"])
+    if (
+        root["device_data"] is not None
+        and root["identity"]["platform"]["name"] == "ums9117"
+        and "audio-profile" in root["device_data"]["groups"]
+        and not root["device_data"]["audio_policy"]["outputs"]
+    ):
+        fail("runtime UMS9117 audio-profile requires declared outputs")
     if root["device_data"] is not None and root["nand"] is None and root["emmc"] is None:
         fail("runtime preparation requires a declared physical reader")
     if boots_system_card(root) and root["device_data"] is not None:
@@ -307,6 +373,7 @@ def load_runtime_manifest(path: Path) -> dict[str, Any]:
     expected_paths = {
         root["image"],
         "fplinux.py",
+        "scripts/fplinux_cli/fdt.py",
         selected_adapter,
         IDENTITY_PATH,
         *root["assets"].values(),
@@ -322,6 +389,8 @@ def load_runtime_manifest(path: Path) -> dict[str, Any]:
             for name in ("cli", "workflow", "bundle", "boot", "phone_data")
         ),
     }
+    if root["service"] is not None:
+        expected_paths.add(root["service"]["image"])
     dependencies = root["adapter_dependencies"]
     if not isinstance(dependencies, list):
         fail("runtime adapter dependencies must be a list")
@@ -347,10 +416,6 @@ def load_runtime_manifest(path: Path) -> dict[str, Any]:
                 fail("runtime eMMC preparation requires an originals_parser")
             if root["device_data"]["ecc_module"] is not None:
                 fail("runtime eMMC preparation cannot use NAND ECC")
-            expected_paths.add("scripts/fplinux_cli/device_data/emmc-files/read_files.py")
-            for package in ("ext4", "cachetools", "crcmod"):
-                expected_paths.add(f"scripts/{package}/__init__.py")
-                expected_paths.add(f"licenses/phone-data/{package}-LICENSE.txt")
     hashes = root.get("sha256")
     if not isinstance(hashes, dict) or not expected_paths.issubset(hashes):
         fail("runtime hashes do not include the required runtime closure")
@@ -382,6 +447,7 @@ def validate_device_data(value: object) -> dict[str, Any] | None:
             "ecc_module",
             "preparation_recipe",
             "fitted",
+            "marlin2_features",
         },
         "device data",
     )
@@ -396,6 +462,11 @@ def validate_device_data(value: object) -> dict[str, Any] | None:
     descriptor["audio_policy"] = validate_audio_policy(descriptor["audio_policy"])
     if not isinstance(descriptor["groups"], dict) or not descriptor["groups"]:
         fail("device data groups must be a non-empty object")
+    features = descriptor["marlin2_features"]
+    if features is not None and (
+        type(features) is not int or features & ~0xE or "wcn-firmware" not in descriptor["groups"]
+    ):
+        fail("device data marlin2_features requires a valid radio mask and WCN firmware group")
     for group, entries in descriptor["groups"].items():
         if not isinstance(group, str) or not group or not isinstance(entries, list):
             fail("device data groups must contain named file lists")
@@ -495,13 +566,6 @@ def admit_bundle(bundle: Path) -> ValidatedBundle:
             relative = f"scripts/fplinux_cli/runtime/windows/{name}.py"
             if relative not in runtime["sha256"]:
                 fail(f"runtime hashes omit a delivered Windows runtime file: {relative}")
-    if runtime["emmc"] is not None and runtime["device_data"] is not None:
-        for package in ("ext4", "cachetools", "crcmod"):
-            for source in (bundle / "scripts" / package).rglob("*"):
-                if source.is_dir() and not source.is_symlink():
-                    continue
-                if source.relative_to(bundle).as_posix() not in runtime["sha256"]:
-                    fail(f"runtime hashes omit a delivered eMMC reader file: {source.name}")
     for relative, expected in runtime["sha256"].items():
         path = bundle / relative
         require_file(

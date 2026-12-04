@@ -20,6 +20,7 @@ static void check_chip_layouts(void)
 		{ 0x21e5, "DS35M1GA", 0xe5, 0x21, 64, 0xff, 138412032 },
 		{ 0xa5a1, "FM25LS01", 0xa1, 0xa5, 128, 0xf0, 142606336 },
 		{ 0xb1a1, "FM25LG01B", 0xa1, 0xb1, 128, 0xff, 142606336 },
+		{ 0x61cd, "F35UQA001G", 0xcd, 0x61, 64, 0xd7, 138412032 },
 	};
 	size_t i;
 
@@ -47,6 +48,7 @@ static void check_unknown_id(void)
 {
 	assert(ums9117_nandc_find_chip(0) == NULL);
 	assert(ums9117_nandc_find_chip(0xa4a1) == NULL);
+	assert(ums9117_nandc_find_chip(0x15b0) == NULL);
 	assert(ums9117_nandc_find_chip(0xa1a5) == NULL);
 	assert(ums9117_nandc_find_chip(0x0100a5a1) == NULL);
 }
