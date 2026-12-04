@@ -132,7 +132,8 @@ static const char *check_session(bool reader, bool system_card)
 		if (system_card)
 			return "this restart requires the running microSD system card";
 	}
-	file = fopen("/proc/device-tree/fplinux-session/fplinux,boot-purpose", "re");
+	file = fopen("/proc/device-tree/fplinux-session/fplinux,boot-purpose",
+		     "re");
 	if (!file)
 		return "cannot verify the RAM session";
 	length = fread(purpose, 1, sizeof(purpose), file);
@@ -144,7 +145,9 @@ static const char *check_session(bool reader, bool system_card)
 	if (length != sizeof(user_purpose))
 		return "cannot verify the RAM session";
 	if (!memcmp(purpose, reader_purpose, sizeof(reader_purpose)))
-		return reader ? NULL : "restarting into the USB loader is unavailable in the RAM reader";
+		return reader ?
+			       NULL :
+			       "restarting into the USB loader is unavailable in the RAM reader";
 	if (!memcmp(purpose, user_purpose, sizeof(user_purpose)))
 		return reader ? "this restart requires the RAM reader" : NULL;
 	return "cannot verify the RAM session";

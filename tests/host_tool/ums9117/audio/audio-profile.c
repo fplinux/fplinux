@@ -140,8 +140,8 @@ static void check_decoded_tone(const struct ums9117_audio_vibrate_tone *tone)
 static int parse(const u8 *bytes, size_t size, bool vibration,
 		 struct ums9117_audio_profile *profile)
 {
-	return ums9117_audio_profile_parse("fplinux,test-phone", bytes, size,
-					   3, vibration, profile);
+	return ums9117_audio_profile_parse("fplinux,test-phone", bytes, size, 3,
+					   vibration, profile);
 }
 
 static void test_headphone_only_profile(void)
@@ -153,8 +153,8 @@ static void test_headphone_only_profile(void)
 	size_t i;
 
 	make_headphone_profile_bytes(bytes);
-	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284,
-					  1, false, &profile) == 0);
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284, 1,
+					  false, &profile) == 0);
 	CHECK(profile.codec_volume == 1);
 	CHECK(!memcmp(profile.dac_gain, headphone_gains, 9));
 	check_processing(&profile.headphone_processing, false);
@@ -168,22 +168,22 @@ static void test_headphone_only_profile(void)
 		CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes,
 						  invalid_sizes[i], 1, false,
 						  &profile) == -22);
-	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284,
-					  3, false, &profile) == -22);
-	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284,
-					  1, true, &profile) == -22);
-	CHECK(ums9117_audio_profile_parse("fplinux,other-phone", bytes, 284,
-					  1, false, &profile) == -22);
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284, 3,
+					  false, &profile) == -22);
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284, 1,
+					  true, &profile) == -22);
+	CHECK(ums9117_audio_profile_parse("fplinux,other-phone", bytes, 284, 1,
+					  false, &profile) == -22);
 	memcpy(bytes, "FPAUDHP", 8);
-	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284,
-					  1, false, &profile) == -22);
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284, 1,
+					  false, &profile) == -22);
 	make_headphone_profile_bytes(bytes);
 	bytes[45] = 2;
-	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284,
-					  1, false, &profile) == -22);
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 284, 1,
+					  false, &profile) == -22);
 	make_profile_bytes(bytes);
-	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 789,
-					  1, false, &profile) == -22);
+	CHECK(ums9117_audio_profile_parse("fplinux,test-phone", bytes, 789, 1,
+					  false, &profile) == -22);
 }
 
 static void test_speaker_only_profile_and_masks(void)
@@ -357,8 +357,8 @@ static void test_identity_and_length(void)
 		CHECK(parse(bytes, no_tone_sizes[i], false, &profile) == -22);
 	for (i = 0; i < sizeof(tone_sizes) / sizeof(tone_sizes[0]); i++)
 		CHECK(parse(bytes, tone_sizes[i], true, &profile) == -22);
-	CHECK(ums9117_audio_profile_parse("fplinux,other-phone", bytes, 789,
-					  3, false, &profile) == -22);
+	CHECK(ums9117_audio_profile_parse("fplinux,other-phone", bytes, 789, 3,
+					  false, &profile) == -22);
 	CHECK(ums9117_audio_profile_parse("123456789012345678901234", bytes,
 					  789, 3, false, &profile) == -22);
 }
@@ -559,8 +559,7 @@ static void test_loader_missing_profile_and_errors(void)
 		else
 			dev.request_error = -ENOENT;
 		memcpy(&profile, &original, sizeof(profile));
-		CHECK(ums9117_audio_profile_load(&dev, 3, false,
-						 &profile) ==
+		CHECK(ums9117_audio_profile_load(&dev, 3, false, &profile) ==
 		      (scenario ? -ENOENT : -EINVAL));
 		CHECK(!memcmp(&profile, &original, sizeof(profile)));
 		CHECK(dev.requests == scenario);

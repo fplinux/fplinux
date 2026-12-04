@@ -280,8 +280,7 @@ static struct ums9117_sc2720_codec *create_codec(struct device *dev)
 	registers.words[0x0c00 / 4] = 0xa003;
 	registers.words[0x0c04 / 4] = 0x2720;
 	registers.words[0x072c / 4] = 0x1356;
-	codec = ums9117_sc2720_codec_create(
-		dev, dev->headphones_only ? 1 : 3);
+	codec = ums9117_sc2720_codec_create(dev, dev->headphones_only ? 1 : 3);
 	assert(!IS_ERR(codec));
 	return codec;
 }
@@ -344,7 +343,8 @@ static void test_speaker_only_policy_rejects_headphone_routes(void)
 
 static void test_integrated_pa_gain_levels(void)
 {
-	static const unsigned int expected[] = { 0x0000, 0x5000, 0xa000, 0xf000 };
+	static const unsigned int expected[] = { 0x0000, 0x5000, 0xa000,
+						 0xf000 };
 	struct device dev = {};
 	struct ums9117_sc2720_codec *codec = create_codec(&dev);
 	unsigned int level;
@@ -528,7 +528,8 @@ static void test_integrated_external_pa_failure_rollback(unsigned int reg,
 	integrated_external = false;
 }
 
-static void test_external_amplifier_requires_complete_speaker_configuration(void)
+static void
+test_external_amplifier_requires_complete_speaker_configuration(void)
 {
 	const u32 delays[] = { 2 };
 	struct device dev = {

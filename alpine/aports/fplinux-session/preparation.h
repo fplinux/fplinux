@@ -44,7 +44,8 @@ bool fplinux_preparation_read(const char *path,
 			      struct fplinux_preparation_status *status);
 bool fplinux_preparation_write(const char *path,
 			       const struct fplinux_preparation_status *status);
-bool fplinux_preparation_is_busy(const struct fplinux_preparation_status *status);
+bool fplinux_preparation_is_busy(
+	const struct fplinux_preparation_status *status);
 bool fplinux_preparation_has_counts(enum fplinux_preparation_stage stage);
 bool fplinux_preparation_render(
 	const struct fplinux_preparation_surface *surface,

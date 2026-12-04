@@ -58,7 +58,8 @@ int main(int argc, char **argv)
 	file = open("trial/released", O_CREAT | O_WRONLY, 0600);
 	require(file >= 0 && close(file) == 0, "release trial");
 	fplinux_session_ssh_update(&ssh, 1, "wlan0", "192.0.2.1", 1);
-	require(ssh.listener && ssh.ready_fd >= 0, "listener starts after release");
+	require(ssh.listener && ssh.ready_fd >= 0,
+		"listener starts after release");
 	for (unsigned int i = 0; i < 100 && !ssh.state.listening; i++) {
 		usleep(10000);
 		fplinux_session_ssh_update(&ssh, 1, "wlan0", "192.0.2.1", 2);

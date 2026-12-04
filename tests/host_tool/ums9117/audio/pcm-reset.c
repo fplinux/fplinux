@@ -840,8 +840,10 @@ static int control_index(const char *name)
 static void check_output_controls(unsigned int mask)
 {
 	static const char *const names[] = {
-		"Headphone Playback Volume", "Headphone Playback Switch",
-		"Speaker Playback Volume", "Speaker Playback Switch",
+		"Headphone Playback Volume",
+		"Headphone Playback Switch",
+		"Speaker Playback Volume",
+		"Speaker Playback Switch",
 	};
 	struct snd_ctl_elem_value value = {};
 	struct platform_device device = {};
@@ -857,7 +859,8 @@ static void check_output_controls(unsigned int mask)
 		      !!(mask & (i < 2 ? 1 : 2)));
 	index = control_index(mask & 1 ? names[1] : names[3]);
 	assert(index >= 0);
-	CHECK(registered_controls[index]->get(&control_instances[index], &value) == 0);
+	CHECK(registered_controls[index]->get(&control_instances[index],
+					      &value) == 0);
 	CHECK(value.value.integer.value[0] == 1);
 	if (mask == 3) {
 		index = control_index(names[3]);
@@ -918,7 +921,8 @@ static void check_headphone_fed_output_mask(unsigned int mask)
 
 static void check_headfree_switch_sequence(void)
 {
-	struct snd_pcm_substream *playback = &streams[SNDRV_PCM_STREAM_PLAYBACK];
+	struct snd_pcm_substream *playback =
+		&streams[SNDRV_PCM_STREAM_PLAYBACK];
 	struct snd_ctl_elem_value value = {};
 	struct platform_device device = {};
 	int headphone;

@@ -50,7 +50,8 @@ bool fplinux_preparation_is_busy(const struct fplinux_preparation_status *status
 	       stage == FPLINUX_PREPARATION_EXTRACTING ||
 	       ((stage == FPLINUX_PREPARATION_CARD_SENDING ||
 		 stage == FPLINUX_PREPARATION_CARD_WRITING ||
-		 stage == FPLINUX_PREPARATION_CARD_VERIFYING) && !status->total) ||
+		 stage == FPLINUX_PREPARATION_CARD_VERIFYING) &&
+		!status->total) ||
 	       stage == FPLINUX_PREPARATION_IDENTIFYING ||
 	       stage == FPLINUX_PREPARATION_CARD_CONSENT ||
 	       stage == FPLINUX_PREPARATION_CARD_SELECTING ||

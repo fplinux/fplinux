@@ -28,7 +28,8 @@ FILE *__wrap_fopen(const char *path, const char *mode)
 {
 	if (!strcmp(path, "/proc/device-tree/compatible"))
 		return __real_fopen("compatible", mode);
-	if (!strcmp(path, "/proc/device-tree/fplinux-session/fplinux,boot-purpose"))
+	if (!strcmp(path,
+		    "/proc/device-tree/fplinux-session/fplinux,boot-purpose"))
 		return __real_fopen("boot-purpose", mode);
 	if (!strcmp(path, "/proc/self/mountinfo"))
 		return __real_fopen("mountinfo", mode);

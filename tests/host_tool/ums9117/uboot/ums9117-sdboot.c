@@ -149,7 +149,8 @@ static int session_handoff_valid(const void *tree, int autonomous_boot)
 	    memcmp(value, purpose, sizeof(purpose)))
 		return 0;
 	for (i = 0; i < sizeof(credentials) / sizeof(credentials[0]); ++i) {
-		value = fdt_getprop(tree, session, credentials[i].name, &length);
+		value = fdt_getprop(tree, session, credentials[i].name,
+				    &length);
 		if (autonomous_boot) {
 			if (value)
 				return 0;

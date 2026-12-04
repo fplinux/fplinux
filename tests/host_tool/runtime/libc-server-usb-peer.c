@@ -346,10 +346,11 @@ int libusb_bulk_transfer(libusb_device_handle *handle, unsigned char endpoint,
 
 		if (fread_size >= 0) {
 			static const unsigned char open[] = {
-				0x81, 0, 7, 0, 0x9f, 0x8a,
-				'p', 'a', 'y', 'l', 'o', 'a', 'd',
+				0x81, 0,   7,	0,   0x9f, 0x8a, 'p',
+				'a',  'y', 'l', 'o', 'a',  'd',
 			};
-			unsigned int checksum = 0x5a5a + 0x0382 + fread_requested;
+			unsigned int checksum =
+				0x5a5a + 0x0382 + fread_requested;
 
 			memcpy(fread_incoming, incoming, 5);
 			memcpy(fread_incoming + 5, open, sizeof(open));
@@ -383,8 +384,9 @@ int libusb_bulk_transfer(libusb_device_handle *handle, unsigned char endpoint,
 			check_fread_out(data, length);
 		} else {
 			if (length <= 0 ||
-			    incoming_position != sizeof(incoming) +
-						 (fread_size >= 0 ? 19 : 0) ||
+			    incoming_position !=
+				    sizeof(incoming) +
+					    (fread_size >= 0 ? 19 : 0) ||
 			    (size_t)length > sizeof(ack) - ack_position ||
 			    memcmp(data, ack + ack_position, (size_t)length))
 				abort();

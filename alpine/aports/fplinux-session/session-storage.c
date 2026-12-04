@@ -534,11 +534,10 @@ static int inspect_mounts(struct fplinux_session_storage *storage,
 	profile = read_card_profile(storage->os_release);
 	for (size_t i = 0; i < count; ++i) {
 		struct card_mounts *card = &cards[i];
-		bool shared_system_files = root_mounts == 1 &&
-					   card->system_slot &&
-					   card->system_backing &&
-					   system_backing_mounts == 1 &&
-					   profile == SYSTEM_CARD_SLOTTED;
+		bool shared_system_files =
+			root_mounts == 1 && card->system_slot &&
+			card->system_backing && system_backing_mounts == 1 &&
+			profile == SYSTEM_CARD_SLOTTED;
 
 		if (card->backing_id &&
 		    !private_path_valid(storage->shared_card_path))
