@@ -278,6 +278,25 @@ def test_form_item_mutations_have_the_same_pixels_as_the_final_visible_order(
         ).read_bytes(), (changed, direct)
 
 
+def test_form_choice_and_string_omit_empty_captions(
+    form_boundary_frames: tuple[FormGeometry, Path],
+) -> None:
+    geometry, output = form_boundary_frames
+    choice = form_column(output, "choice-empty-caption", geometry)
+    assert choice[geometry.title] == FORM_ACCENT
+    assert (output / "choice-empty-caption.rgb565").read_bytes() == (
+        output / "choice-null-caption.rgb565"
+    ).read_bytes()
+
+    assert (output / "string-empty-caption.rgb565").read_bytes() == (
+        output / "text-only.rgb565"
+    ).read_bytes()
+    plain_top, _, _, _, _ = form_text_geometry(output, "text-only")
+    text_top, _, _, caption_top, caption_bottom = form_text_geometry(output, "string-caption")
+    assert caption_top == plain_top
+    assert text_top == caption_bottom + 1 + geometry.caption_gap
+
+
 @dataclass(frozen=True)
 class FormArea:
     """Inclusive pixel bounds in the captured client surface."""

@@ -798,7 +798,7 @@ static struct form_item *add_item(struct fplinux_ui_screen *form,
 				  fplinux_ui_screen_spec(form)->margin, 0);
 	lv_obj_set_style_pad_right(item->box,
 				   fplinux_ui_screen_spec(form)->margin, 0);
-	if (label)
+	if (label && label[0])
 		item->label = muted_label(form, item->box, label);
 	form->form.items[form->form.item_count++] = item;
 	return item;

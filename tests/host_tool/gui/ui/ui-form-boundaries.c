@@ -254,7 +254,7 @@ static void form_input(struct fplinux_ui *ui, int fd, short events,
 		form = application->form;
 		goto observe;
 	}
-	if (strchr("312HBMIDCTZR", command)) {
+	if (strchr("312HBMIDCTZRAGNP", command)) {
 		form = new_form(ui, application);
 		created = true;
 	}
@@ -291,18 +291,36 @@ static void form_input(struct fplinux_ui *ui, int fd, short events,
 		append_row(form, "Two");
 		append_text(form, "After");
 		break;
-	case 'C': {
+	case 'C':
+	case 'A':
+	case 'G': {
 		const char *choices[] = { "One", "Two" };
+		const char *label = "Caption";
+
+		if (command == 'A')
+			label = NULL;
+		else if (command == 'G')
+			label = "";
 
 		assert(fplinux_ui_form_append_choice(
-			       form, "Caption", FPLINUX_UI_CHOICE_EXCLUSIVE,
+			       form, label, FPLINUX_UI_CHOICE_EXCLUSIVE,
 			       choices, 2) == 0);
 		break;
 	}
 	case 'T':
-		append_text(form, "Before");
+	case 'N':
+	case 'P': {
+		const char *label = NULL;
+
+		if (command == 'N')
+			label = "";
+		else if (command == 'P')
+			label = "Caption";
+		assert(fplinux_ui_form_append_string(form, label, "Before") ==
+		       0);
 		append_text(form, "After");
 		break;
+	}
 	case 'Z':
 		append_row(form, "One");
 		append_text(form, "Before");
@@ -594,7 +612,11 @@ void fplinux_ui_test_form_boundaries_check(struct fplinux_ui_frame_peer *peer,
 	capture_form(&capture, 'Q', "mixed-bottom");
 	capture_form(&capture, 'L', "long-bottom");
 	capture_form(&capture, 'C', "caption");
+	capture_form(&capture, 'A', "choice-null-caption");
+	capture_form(&capture, 'G', "choice-empty-caption");
 	capture_form(&capture, 'T', "text-only");
+	capture_form(&capture, 'N', "string-empty-caption");
+	capture_form(&capture, 'P', "string-caption");
 	capture_form(&capture, 'Z', "reset-text");
 	capture_properties(&capture);
 	assert(fclose(capture.geometry) == 0);
