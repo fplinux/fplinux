@@ -123,7 +123,7 @@ fplinux_card_digest_matches(const struct fplinux_card_fit_reader *reader,
 	return !memcmp(digest, expected, sizeof(digest));
 }
 
-static void
+static bool
 fplinux_card_read_record(const struct fplinux_card_fit_reader *reader,
 			 uint32_t lba, struct fplinux_card_record *record)
 {
@@ -140,8 +140,9 @@ fplinux_card_read_record(const struct fplinux_card_fit_reader *reader,
 	uint32_t generation, fit_bytes;
 	size_t i;
 
-	if (reader->read(reader->context, lba, 1, sector) ||
-	    memcmp(sector, FPLINUX_CARD_RECORD_PREFIX,
+	if (reader->read(reader->context, lba, 1, sector))
+		return false;
+	if (memcmp(sector, FPLINUX_CARD_RECORD_PREFIX,
 		   generation_text - sector) ||
 	    size_text[-1] != ' ' || fit_digest_text[-1] != ' ' ||
 	    record_digest_text[-1] != '\n' ||
@@ -157,15 +158,16 @@ fplinux_card_read_record(const struct fplinux_card_fit_reader *reader,
 	    !fplinux_card_parse_digest(record_digest_text, digest) ||
 	    !fplinux_card_digest_matches(
 		    reader, sector, FPLINUX_CARD_RECORD_BODY_BYTES, digest))
-		return;
+		return true;
 	for (i = FPLINUX_CARD_RECORD_BODY_BYTES + FPLINUX_CARD_DIGEST_DIGITS +
 		 1;
 	     i < FPLINUX_CARD_SECTOR_BYTES; ++i) {
 		if (sector[i])
-			return;
+			return true;
 	}
 	record->generation = generation;
 	record->fit_bytes = fit_bytes;
+	return true;
 }
 
 static bool fplinux_card_read_slot(const struct fplinux_card_fit_reader *reader,
@@ -174,8 +176,9 @@ static bool fplinux_card_read_slot(const struct fplinux_card_fit_reader *reader,
 	struct fplinux_card_record duplicate = { 0 };
 	struct fplinux_card_record *record = &slot->record;
 
-	fplinux_card_read_record(reader, slot->record_lbas[0], record);
-	fplinux_card_read_record(reader, slot->record_lbas[1], &duplicate);
+	if (!fplinux_card_read_record(reader, slot->record_lbas[0], record) ||
+	    !fplinux_card_read_record(reader, slot->record_lbas[1], &duplicate))
+		return false;
 	if (duplicate.generation > record->generation) {
 		*record = duplicate;
 	} else if (duplicate.generation &&
@@ -224,7 +227,7 @@ static int fplinux_card_fit_load(const struct fplinux_card_fit_reader *reader,
 		{ .record_lbas = { 2048, 3072 }, .fit_lba = 8192, .name = 'a' },
 		{ .record_lbas = { 4096, 5120 }, .fit_lba = 32768, .name = 'b' },
 	};
-	unsigned int first, second;
+	unsigned int first;
 	int ret;
 
 	if (!fplinux_card_layout_valid(reader))
@@ -234,13 +237,7 @@ static int fplinux_card_fit_load(const struct fplinux_card_fit_reader *reader,
 	    slots[0].record.generation == slots[1].record.generation)
 		return -EINVAL;
 	first = slots[0].record.generation > slots[1].record.generation ? 0 : 1;
-	second = 1 - first;
 	ret = fplinux_card_load_slot(reader, fit, fit_limit, &slots[first]);
-	if (ret && slots[second].record.generation) {
-		first = second;
-		ret = fplinux_card_load_slot(reader, fit, fit_limit,
-					     &slots[first]);
-	}
 	if (ret)
 		return ret;
 	*fit_bytes = slots[first].record.fit_bytes;

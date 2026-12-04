@@ -152,7 +152,7 @@ class SdbootFitAdmissionTests:
         [
             ("promoted-a", "a", "a"),
             ("promoted-b", "b", "b"),
-            ("torn-promotion", "a", "ba"),
+            ("torn-promotion", "", "b"),
             ("secondary-only", "a", "a"),
             ("identical-copies", "a", "a"),
             ("conflicting-copies", "", ""),
@@ -221,10 +221,10 @@ class SdbootFitAdmissionTests:
         assert outcome.endswith("fit_attempts=a")
 
     @pytest.mark.parametrize("damage", ["fit-digest", "fit-io", "record-io"])
-    def test_unreadable_newer_slot_leaves_older_fit_bootable(
+    def test_unreadable_fit_does_not_launch_older_slot(
         self, executable: Path, tmp_path: Path, damage: str
     ) -> None:
-        """Load the older FIT after digest failure or after recovering the MMC slot."""
+        """Do not launch older state after a selected FIT fails validation."""
         fit, alignment = self.make_fit(tmp_path, self.make_dtb(tmp_path), "padding")
         payload = fit.read_bytes()
         newest = payload[:-1] + bytes((payload[-1] ^ 1,)) if damage == "fit-digest" else payload
@@ -240,10 +240,11 @@ class SdbootFitAdmissionTests:
             executable,
             card,
             alignment,
-            expected_slot="a",
+            expected_slot="",
+            failure=3,
             env={"FPLINUX_TEST_SDBOOT_BAD_LBA": bad_lba} if bad_lba else None,
         )
-        attempts = "a" if damage == "record-io" else "ba"
+        attempts = "" if damage == "record-io" else "b"
         assert outcome.endswith(f"fit_attempts={attempts}")
 
     def test_mmc_retry_rejects_a_replaced_card(self, executable: Path, tmp_path: Path) -> None:
