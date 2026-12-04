@@ -1,0 +1,24 @@
+Leave stop signals to the application.
+
+The VM installed a handler for SIGQUIT, SIGTERM and SIGHUP that only
+returned. It replaced the handler of the program embedding the VM, which
+had registered it to end the MIDlet with destroyApp(), so SIGTERM was
+ignored until the process was killed.
+
+Do not install a handler for these signals.
+
+--- a/cldc/src/vm/os/linux/OS_linux.cpp
++++ b/cldc/src/vm/os/linux/OS_linux.cpp
+@@ -1047,9 +1047,9 @@
+   other_action.sa_flags = sa_flags;
+ 
+   ::jvm_sigaction(SIGABRT, &other_action, NULL);
+-  ::jvm_sigaction(SIGQUIT, &other_action, NULL);
+-  ::jvm_sigaction(SIGTERM, &other_action, NULL);
+-  ::jvm_sigaction(SIGHUP,  &other_action, NULL);
++  // SIGQUIT, SIGTERM and SIGHUP stay with the embedding program. The
++  // handler above only returns for them, which would discard its request
++  // to stop the MIDlet.
+   ::jvm_signal(SIGPIPE, SIG_IGN);
+ }
+ 

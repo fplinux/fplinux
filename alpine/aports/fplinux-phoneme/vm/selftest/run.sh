@@ -291,6 +291,59 @@ grep -qx 'PM-RMS read 1 2 next 3' "${work}/rms-read.txt" &&
 grep -qx 'PM-RMS storage-error' "${work}/rms-error.txt" ||
 	fail "RMS storage error not reported (${work}/rms-error.txt)"
 
+# Check a completed write while the store remains open, across process exit.
+for signal in TERM KILL; do
+	rms_storage=$(mktemp -d "${work}/rms-stop.XXXXXX")
+	output="${work}/rms-stop-${signal}.txt"
+	"${qemu_arm}" -L "${sysroot}" "${headless}" \
+		--storage-dir "${rms_storage}" \
+		"${work}/rms.jar" fplinux.fixtures.rms.RmsStopMIDlet \
+		>"${output}" 2>&1 &
+	rms_pid=$!
+	attempt=0
+	until grep -qx 'PM-RMS-STOP saved' "${output}"; do
+		if ! kill -0 "${rms_pid}" 2>/dev/null || [ "${attempt}" -ge 200 ]; then
+			kill -s KILL "${rms_pid}" 2>/dev/null || true
+			wait "${rms_pid}" || true
+			fail "RMS stop fixture did not save (${output})"
+		fi
+		attempt=$((attempt + 1))
+		sleep 0.1
+	done
+	kill -s "${signal}" "${rms_pid}" ||
+		fail "RMS stop fixture exited before SIG${signal} (${output})"
+	attempt=0
+	while kill -0 "${rms_pid}" 2>/dev/null; do
+		if [ "${attempt}" -ge 200 ]; then
+			kill -s KILL "${rms_pid}" 2>/dev/null || true
+			wait "${rms_pid}" || true
+			fail "RMS stop fixture did not exit after SIG${signal} (${output})"
+		fi
+		attempt=$((attempt + 1))
+		sleep 0.1
+	done
+	if wait "${rms_pid}"; then
+		status=0
+	else
+		status=$?
+	fi
+	if [ "${signal}" = TERM ]; then
+		[ "${status}" -eq 0 ] ||
+			fail "RMS stop fixture failed to exit after SIGTERM (${output})"
+		grep -qx 'PM-RMS-STOP destroyed' "${output}" ||
+			fail "SIGTERM did not destroy the MIDlet (${output})"
+	else
+		[ "${status}" -eq 137 ] ||
+			fail "RMS stop fixture did not exit from SIGKILL (${output})"
+	fi
+	"${qemu_arm}" -L "${sysroot}" "${headless}" \
+		--storage-dir "${rms_storage}" --timeout-ms 30000 \
+		"${work}/rms.jar" fplinux.fixtures.rms.RmsStopMIDlet \
+		>"${output}.read"
+	grep -qx 'PM-RMS-STOP found level-7' "${output}.read" ||
+		fail "RMS record was lost after SIG${signal} (${output}.read)"
+done
+
 # The file protocol walks from "/". Load the ARM libraries explicitly so
 # QEMU does not redirect that open to the read-only library sysroot.
 build_jar files "${here}/files.mf"

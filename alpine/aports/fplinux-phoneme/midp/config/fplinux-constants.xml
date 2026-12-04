@@ -230,8 +230,8 @@
             Comment="Per suite resource limit for storage"/>
   <constant Type="int"
             Name="RMS_CACHE_LIMIT"
-            Value="3072"
-            Comment="Global memory limit (in Bytes) for RMS caching"/>
+            Value="0"
+            Comment="Write RMS changes to the file without buffering in the Java process"/>
  </constant_class>
 </constants>
 </configuration>
