@@ -1594,6 +1594,56 @@ int32_t MRE_ABI host_character_width(uint16_t character)
 	(void)character;
 	return glyph_advance();
 }
+struct sdk_character_info {
+	int32_t dwidth;
+	int32_t width;
+	int32_t height;
+	int32_t ascent;
+	int32_t descent;
+};
+_Static_assert(sizeof(struct sdk_character_info) == 20,
+	       "SDK character info ABI");
+int32_t MRE_ABI host_character_info(uint16_t character,
+				    struct sdk_character_info *out)
+{
+	check_guest_api_stack();
+	(void)character;
+	if (!guest_data(out, sizeof(*out), PF_W) || ((uintptr_t)out & 3))
+		fail("character info output bounds or alignment");
+	out->dwidth = glyph_advance();
+	out->width = glyph_width();
+	out->height = glyph_height();
+	out->ascent = glyph_ascent();
+	out->descent = out->height - out->ascent;
+	return 0;
+}
+uint32_t MRE_ABI host_char_num_in_width(const uint16_t *text, uint32_t width,
+					int32_t checklinebreak, uint32_t gap)
+{
+	check_guest_api_stack();
+	size_t length = wide_length(text);
+	uint32_t count = 0, remaining = width;
+	uint32_t advance = (uint32_t)glyph_advance();
+	for (size_t i = 0; i < length; ++i) {
+		if (checklinebreak && (text[i] == '\r' || text[i] == '\n'))
+			break;
+		if (count) {
+			if (gap > remaining)
+				break;
+			remaining -= gap;
+		}
+		if (advance > remaining)
+			break;
+		remaining -= advance;
+		++count;
+	}
+	return count;
+}
+int32_t MRE_ABI host_is_vector_font(void)
+{
+	check_guest_api_stack();
+	return 0;
+}
 int32_t MRE_ABI host_pen_supported(void)
 {
 	check_guest_api_stack();
@@ -2674,9 +2724,20 @@ static void dispatch_timers(void)
 		app.phase = 0;
 	}
 }
+static void dispatch_service_message(void);
+enum { INTERACTIVE_MODAL = 2 };
 static int receive_interactive_command(struct mre_control_message *message)
 {
 	for (;;) {
+		if (app.exited)
+			return 0;
+		if (app.pending || app.selector_pending)
+			return INTERACTIVE_MODAL;
+		dispatch_service_message();
+		if (app.exited)
+			return 0;
+		if (app.pending || app.selector_pending)
+			return INTERACTIVE_MODAL;
 		if (mre_control_take_input(&app.deferred, message))
 			return 1;
 		if (native_http_response_pending())
@@ -2689,12 +2750,16 @@ static int receive_interactive_command(struct mre_control_message *message)
 		dispatch_timers();
 		if (app.exited)
 			return 0;
+		if (app.pending || app.selector_pending)
+			return INTERACTIVE_MODAL;
 		if (app.visible && app.paint_pending) {
 			app.paint_pending = 0;
 			call_event(app.system_callback, 1, 0,
 				   "requested PAINT");
 			if (app.exited)
 				return 0;
+			if (app.pending || app.selector_pending)
+				return INTERACTIVE_MODAL;
 		}
 		if (!publish_frame())
 			return 0;
@@ -2703,13 +2768,14 @@ static int receive_interactive_command(struct mre_control_message *message)
 		    native_http_response_pending() ||
 		    native_audio_events_pending() || native_socket_pending())
 			continue;
-		int timeout_ms = -1;
+		int timeout_ms = service_messages.count ? 0 : -1;
 		uint64_t now = monotonic_ms();
 		int camera_delay = camera_timeout_ms(now);
 		int media_delay = media_timeout_ms(now);
 		int editor_delay = editor_timeout_ms(now);
 		int http_delay = native_http_timeout_ms(now);
-		if (camera_delay >= 0)
+		if (camera_delay >= 0 &&
+		    (timeout_ms < 0 || camera_delay < timeout_ms))
 			timeout_ms = camera_delay;
 		if (media_delay >= 0 &&
 		    (timeout_ms < 0 || media_delay < timeout_ms))

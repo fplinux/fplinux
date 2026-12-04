@@ -80,6 +80,28 @@ static struct native_vxp_tags native_load_tags(const uint8_t *file, size_t size)
 
 static int native_resources_absolute;
 static size_t native_resource_table_end;
+static uint8_t *native_payload;
+static size_t native_payload_bytes;
+
+static void native_release_payload(void)
+{
+	free(native_payload);
+}
+
+int32_t MRE_ABI host_resource_get_data(uint8_t *data, uint32_t offset,
+				       uint32_t size)
+{
+	check_guest_api_stack();
+	if (!data || !within(offset, size, native_payload_bytes))
+		return -1;
+	if (!guest_data(data, size, PF_W))
+		fail("vm_resource_get_data output exceeds guest memory");
+	memcpy(data, native_payload + offset, size);
+	debug_trace("RESOURCE vm_resource_get_data offset=%u bytes=%u\n",
+		    offset, size);
+	return 0;
+}
+
 static uint32_t native_resource_offset(uint32_t offset)
 {
 	if (native_resources_absolute) {
@@ -675,5 +697,8 @@ static void load_vxp(const char *path)
 	(void)native_prepare_strings(
 		44); /* SDK English, the configured default locale. */
 	memcpy(app.game_language, "en", 3);
-	free(file);
+	native_payload = file;
+	native_payload_bytes = tags.payload_bytes;
+	if (atexit(native_release_payload))
+		fail("registering payload cleanup failed");
 }

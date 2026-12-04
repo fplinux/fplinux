@@ -61,7 +61,9 @@ ADS_API ads_host_cancel_all_http_sessions, host_cancel_all_http_sessions, 0
 ADS_API ads_host_cancel_asyn_http_req, host_cancel_asyn_http_req, 0
 ADS_API ads_host_canvas_buffer, host_canvas_buffer, 0
 ADS_API ads_host_canvas_set_trans_color, host_canvas_set_trans_color, 0
+ADS_API ads_host_char_num_in_width, host_char_num_in_width, 0
 ADS_API ads_host_character_height, host_character_height, 0
+ADS_API ads_host_character_info, host_character_info, 0
 ADS_API ads_host_character_width, host_character_width, 0
 ADS_API ads_host_charset, host_charset, 1
 ADS_API ads_host_clear_layer, host_clear_layer, 0
@@ -121,9 +123,12 @@ ADS_API ads_host_get_asyn_http_req_handle, host_get_asyn_http_req_handle, 0
 .ltorg
 ADS_API ads_host_get_filename, host_get_filename, 0
 ADS_API ads_host_get_http_head, host_get_http_head, 0
+ADS_API ads_host_get_language, host_get_language, 0
 ADS_API ads_host_get_malloc_stat, host_get_malloc_stat, 0
 ADS_API ads_host_get_pixel, host_get_pixel, 0
 ADS_API ads_host_get_time, host_get_time, 0
+ADS_API ads_host_global_get_max_alloc_size, host_global_get_max_alloc_size, 0
+.ltorg
 ADS_API ads_host_gmobi_language, host_gmobi_language, 0
 ADS_API ads_host_handheld_canvas_buffer_size, host_handheld_canvas_buffer_size, 0
 ADS_API ads_host_handheld_create_canvas_cf, host_handheld_create_canvas_cf, 0
@@ -137,6 +142,7 @@ ADS_API ads_host_img_property_ex, host_img_property_ex, 0
 ADS_API ads_host_input_text, host_input_text, 0
 .ltorg
 ADS_API ads_host_is_r2l, host_is_r2l, 0
+ADS_API ads_host_is_vector_font, host_is_vector_font, 0
 ADS_API ads_host_layer_buffer, host_layer_buffer, 0
 ADS_API ads_host_layer_opacity, host_layer_opacity, 0
 ADS_API ads_host_line, host_line, 2
@@ -159,12 +165,14 @@ ADS_API ads_host_mul_lang_get_string, host_mul_lang_get_string, 0
 ADS_API ads_host_mul_lang_init, host_mul_lang_init, 0
 ADS_API ads_host_pen_supported, host_pen_supported, 0
 ADS_API ads_host_polygon, host_polygon, 0
+ADS_API ads_host_post_msg, host_post_msg, 0
 ADS_API ads_host_power, host_power, 0
 ADS_API ads_host_process_state, host_process_state, 0
 ADS_API ads_host_rand, host_rand, 0
 ADS_API ads_host_realloc, host_realloc, 0
 ADS_API ads_host_rect, host_rect, 2
 ADS_API ads_host_rect_ex, host_rect_ex, 1
+ADS_API ads_host_reg_msg_proc, host_reg_msg_proc, 0
 ADS_API ads_host_reg_res_provider, host_reg_res_provider, 0
 ADS_API ads_host_register_key, host_register_key, 0
 ADS_API ads_host_register_pen, host_register_pen, 0
@@ -176,6 +184,7 @@ ADS_API ads_host_res_deinit, host_res_deinit, 0
 ADS_API ads_host_res_init, host_res_init, 0
 ADS_API ads_host_res_init_with_language, host_res_init_with_language, 0
 ADS_API ads_host_res_string, host_res_string, 0
+ADS_API ads_host_resource_get_data, host_resource_get_data, 0
 ADS_API ads_host_resolve, host_resolve, 0
 ADS_API ads_host_rotate, host_rotate, 2
 ADS_API ads_host_roundrect, host_roundrect, 3
@@ -317,7 +326,3 @@ arm_guest_callv:
     pop {r4-r11,pc}
 .size arm_guest_callv, . - arm_guest_callv
 .section .note.GNU-stack,"",%progbits
-
-
-
-

@@ -53,6 +53,59 @@ struct sdk_malloc_stat *MRE_ABI host_get_malloc_stat(void)
 	return &service_malloc_stat;
 }
 
+int32_t MRE_ABI host_global_get_max_alloc_size(void)
+{
+	check_guest_api_stack();
+	/* This is the app-budget upper bound; host allocation can still fail. */
+	service_memory_refresh();
+	return service_malloc_stat.avail_heap_size;
+}
+
+/* One isolated application can post bounded, deferred messages to itself. */
+enum { SERVICE_MESSAGE_CAP = 64 };
+typedef int32_t(MRE_ABI *service_message_fn)(int32_t, uint32_t, int32_t,
+					     int32_t);
+struct service_message {
+	uint32_t id;
+	int32_t wparam, lparam;
+};
+static struct {
+	service_message_fn callback;
+	struct service_message queue[SERVICE_MESSAGE_CAP];
+	size_t head, count;
+} service_messages;
+
+void MRE_ABI host_reg_msg_proc(service_message_fn callback)
+{
+	check_guest_api_stack();
+	if (callback && !guest_code((uintptr_t)callback))
+		fail("vm_reg_msg_proc callback outside guest executable segments");
+	service_messages.callback = callback;
+}
+
+int32_t MRE_ABI host_post_msg(int32_t handle, uint32_t id, int32_t wparam,
+			      int32_t lparam)
+{
+	check_guest_api_stack();
+	if (app.exited || handle != 1 || id <= 1000 ||
+	    !service_messages.callback ||
+	    service_messages.count == SERVICE_MESSAGE_CAP)
+		return 0;
+	size_t tail = (service_messages.head + service_messages.count) %
+		      SERVICE_MESSAGE_CAP;
+	service_messages.queue[tail] =
+		(struct service_message){ id, wparam, lparam };
+	service_messages.count++;
+	return 1;
+}
+
+int32_t MRE_ABI host_get_language(void)
+{
+	check_guest_api_stack();
+	/* vm_language_t ENGLISH; no other game locale is configured today. */
+	return !strcmp(app.game_language, "en") ? 2 : 0;
+}
+
 enum {
 	SDK_STORAGE_PARAMETER = -9,
 	SDK_STORAGE_OPEN_FAILED = -7,

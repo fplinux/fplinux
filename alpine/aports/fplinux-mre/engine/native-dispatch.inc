@@ -18,6 +18,27 @@ static uint32_t invoke_guest(uintptr_t callback, uint32_t first,
 	return result;
 }
 
+static void dispatch_service_message(void)
+{
+	if (app.exited) {
+		service_messages.count = 0;
+		return;
+	}
+	if (!service_messages.count)
+		return;
+	struct service_message message =
+		service_messages.queue[service_messages.head];
+	service_messages.head =
+		(service_messages.head + 1) % SERVICE_MESSAGE_CAP;
+	service_messages.count--;
+	if (service_messages.callback) {
+		debug_trace("DISPATCH MESSAGE id=%u sender=1\n", message.id);
+		(void)invoke_guest((uintptr_t)service_messages.callback, 1,
+				   message.id, (uint32_t)message.wparam,
+				   (uint32_t)message.lparam);
+	}
+}
+
 static int dispatch_editor(void)
 {
 	editor_cancel_input();
@@ -120,7 +141,7 @@ static int dispatch_selector(void)
 static int guest_has_callbacks(void)
 {
 	if (app.system_callback || app.key_callback || app.pen_callback ||
-	    app.pending || app.selector_pending)
+	    app.pending || app.selector_pending || service_messages.count)
 		return 1;
 	for (size_t i = 0; i < ALL_TIMER_CAP; ++i)
 		if (app.timers[i].callback)
@@ -157,8 +178,11 @@ static void dispatch_viewer(void)
 			break;
 		if (app.selector_pending || app.pending)
 			continue;
-		if (!receive_interactive_command(&message))
+		int received = receive_interactive_command(&message);
+		if (!received)
 			break;
+		if (received == INTERACTIVE_MODAL)
+			continue;
 		if (queue_service_message(&message))
 			continue;
 		switch (message.opcode) {

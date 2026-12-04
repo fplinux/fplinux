@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: 0BSD */
 /* One SDK namespace for every guest. Compiler differences select an ABI
  * trampoline only after resolving the same implementation. */
+int32_t MRE_ABI host_resource_get_data(uint8_t *data, uint32_t offset,
+				       uint32_t size);
 #include "native-bridge-map.inc"
 struct sdk_api {
 	const char *name;
@@ -91,12 +93,15 @@ static const struct sdk_api sdk_apis[] = {
 	{ "vm_get_exec_filename", (uintptr_t)host_exec_filename },
 	{ "vm_get_filename", (uintptr_t)host_get_filename },
 	{ "vm_get_gmobi_language", (uintptr_t)host_gmobi_language },
+	{ "vm_get_language", (uintptr_t)host_get_language },
 	{ "vm_get_malloc_stat", (uintptr_t)host_get_malloc_stat },
 	{ "vm_get_path", (uintptr_t)utility_get_path },
 	{ "vm_get_removeable_driver", (uintptr_t)host_removable },
 	{ "vm_get_system_driver", (uintptr_t)host_system_drive },
 	{ "vm_get_tick_count", (uintptr_t)host_tick_count },
 	{ "vm_get_time", (uintptr_t)host_get_time },
+	{ "vm_global_get_max_alloc_size",
+	  (uintptr_t)host_global_get_max_alloc_size },
 	{ "vm_graphic_active_layer", (uintptr_t)host_active_layer },
 	{ "vm_graphic_blt", (uintptr_t)host_blt },
 	{ "vm_graphic_blt_ex", (uintptr_t)host_blt_ex },
@@ -121,7 +126,10 @@ static const struct sdk_api sdk_apis[] = {
 	{ "vm_graphic_flush_layer_ex", (uintptr_t)host_flush_region },
 	{ "vm_graphic_flush_screen", (uintptr_t)host_flush_screen },
 	{ "vm_graphic_get_canvas_buffer", (uintptr_t)host_canvas_buffer },
+	{ "vm_graphic_get_char_num_in_width",
+	  (uintptr_t)host_char_num_in_width },
 	{ "vm_graphic_get_character_height", (uintptr_t)host_character_height },
+	{ "vm_graphic_get_character_info", (uintptr_t)host_character_info },
 	{ "vm_graphic_get_character_width", (uintptr_t)host_character_width },
 	{ "vm_graphic_get_frame_number", (uintptr_t)host_frame_number },
 	{ "vm_graphic_get_img_property", (uintptr_t)host_img_property },
@@ -134,6 +142,7 @@ static const struct sdk_api sdk_apis[] = {
 	{ "vm_graphic_get_string_height", (uintptr_t)host_string_height },
 	{ "vm_graphic_get_string_width", (uintptr_t)host_string_width },
 	{ "vm_graphic_is_r2l_state", (uintptr_t)host_is_r2l },
+	{ "vm_graphic_is_use_vector_font", (uintptr_t)host_is_vector_font },
 	{ "vm_graphic_line", (uintptr_t)host_line },
 	{ "vm_graphic_line_ex", (uintptr_t)host_line_ex },
 	{ "vm_graphic_load_image", (uintptr_t)host_load_image },
@@ -173,14 +182,17 @@ static const struct sdk_api sdk_apis[] = {
 	{ "vm_mul_lang_init", (uintptr_t)host_mul_lang_init },
 	{ "vm_pmng_get_current_handle", (uintptr_t)host_current_handle },
 	{ "vm_pmng_state", (uintptr_t)host_process_state },
+	{ "vm_post_msg", (uintptr_t)host_post_msg },
 	{ "vm_realloc", (uintptr_t)host_realloc },
 	{ "vm_reg_keyboard_callback", (uintptr_t)host_register_key },
+	{ "vm_reg_msg_proc", (uintptr_t)host_reg_msg_proc },
 	{ "vm_reg_pen_callback", (uintptr_t)host_register_pen },
 	{ "vm_reg_res_provider", (uintptr_t)host_reg_res_provider },
 	{ "vm_reg_sysevt_callback", (uintptr_t)host_register_system },
 	{ "vm_res_deinit", (uintptr_t)host_res_deinit },
 	{ "vm_res_get_string", (uintptr_t)host_res_string },
 	{ "vm_res_init", (uintptr_t)host_res_init },
+	{ "vm_resource_get_data", (uintptr_t)host_resource_get_data },
 	{ "vm_selector_run", (uintptr_t)host_selector },
 	{ "vm_safe_wstrcpy", (uintptr_t)host_safe_wstrcpy },
 	{ "vm_set_volume", (uintptr_t)host_volume },

@@ -932,8 +932,19 @@ static int32_t dns_request(const char *host, uint32_t family,
 	request->account = task->account;
 	request->address.family = family;
 	request->argument = task->callback != 0;
+	debug_trace("DNS submit host='%s' account=%" PRIu32 " family=%" PRIu32
+		    " mode=%s\n",
+		    request->host, task->account, family,
+		    task->callback ? "async" : "sync");
 	int32_t result = socket_exchange();
 
+	debug_trace("DNS submit result=%" PRId32 " id=%" PRIu32
+		    " count=%" PRIu32 "\n",
+		    result,
+		    result == MRE_SOCKET_WOULD_BLOCK && slot ?
+			    native_sockets.sequence :
+			    0,
+		    result == 0 ? app.shared->socket_response.length : 0);
 	if (result == MRE_SOCKET_WOULD_BLOCK && slot) {
 		*slot = *task;
 		slot->id = native_sockets.sequence;
@@ -1225,6 +1236,10 @@ static void dns_dispatch(struct native_dns_slot *slot)
 	int32_t result = socket_exchange();
 	void *scratch = app.stack_top - 512;
 
+	debug_trace("DNS dispatch id=%" PRIu32 " account=%" PRIu32
+		    " result=%" PRId32 " count=%" PRIu32 "\n",
+		    task.id, task.account, result,
+		    result == 0 ? app.shared->socket_response.length : 0);
 	if (task.kind == SDK_DNS_ADDRINFO) {
 		struct sdk_dns_indication *indication = scratch;
 		struct sdk_dns_addresses *addresses = (void *)(indication + 1);
