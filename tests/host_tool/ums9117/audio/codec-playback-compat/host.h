@@ -22,6 +22,7 @@ struct device {
 	void *of_node;
 	bool headphones_only;
 	bool headphone_fed_speaker;
+	bool speaker_gpio_present;
 	const u32 *speaker_enable_delays_us;
 	int speaker_enable_edges;
 	u32 speaker_off_delay_us;

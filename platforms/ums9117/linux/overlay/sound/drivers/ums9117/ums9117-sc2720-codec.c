@@ -22,7 +22,7 @@
 /* Bound the wait with interrupts disabled during amplifier mode selection. */
 #define UMS9117_SPEAKER_EDGE_COUNT_MAX 7
 #define UMS9117_SPEAKER_EDGE_DELAY_US_MAX 10U
-#define UMS9117_SPEAKER_OFF_DELAY_US_MAX 1000U
+#define UMS9117_SPEAKER_OFF_DELAY_US_MAX 20000U
 
 #define SC2720_CHIP_ID_LOW 0x0c00U
 #define SC2720_CHIP_ID_HIGH 0x0c04U
@@ -156,7 +156,7 @@
 #define SC2720_HPL_GAIN_SHIFT 4
 #define SC2720_HP_VOLUME_DEFAULT 1U
 #define SC2720_PA_GAIN_MASK GENMASK(15, 12)
-#define SC2720_PA_GAIN_MINIMUM 0U
+#define SC2720_PA_GAIN_STEP 5U
 
 #define SC2720_HEDET_VREF_EN BIT(11)
 #define SC2720_HEDET_V2AD_SCALE BIT(9)
@@ -371,6 +371,7 @@ struct ums9117_sc2720_codec {
 	u32 speaker_enable_delays_us[UMS9117_SPEAKER_EDGE_COUNT_MAX];
 	unsigned int speaker_enable_edges;
 	u32 speaker_off_delay_us;
+	bool headphone_fed_speaker;
 	bool speaker_playback_active;
 	/* Marked before mode selection so a partial enable is closed too. */
 	bool speaker_on;
@@ -393,6 +394,8 @@ struct ums9117_sc2720_codec {
 	/* Marked before opening so that a partial open is closed as well. */
 	bool hp_open;
 	bool pa_open;
+	/* A partial PA transition must be closed before it can be reopened. */
+	bool pa_ready;
 	/* A PA opened since prepare, so its fields must be restored. */
 	bool pa_used;
 	bool dirty;
@@ -603,6 +606,7 @@ static int close_pa(struct ums9117_sc2720_codec *codec)
 	int first_error;
 	int ret;
 
+	codec->pa_ready = false;
 	/* PA_G has no mute code: disconnect its input before removing power. */
 	first_error = regmap_update_bits(codec->regmap, SC2720_ANA_CDC3,
 					 SC2720_DACS_TO_PA, 0);
@@ -665,8 +669,11 @@ static int close_outputs(struct ums9117_sc2720_codec *codec)
 	int first_error = 0;
 	int ret;
 
-	if (codec->speaker_on)
+	if (codec->speaker_on) {
 		first_error = set_external_speaker(codec, false);
+		if (first_error)
+			return first_error;
+	}
 	if (codec->pa_open) {
 		ret = close_pa(codec);
 		first_error = first_error ?: ret;
@@ -693,7 +700,10 @@ static int ums9117_sc2720_codec_restore(struct ums9117_sc2720_codec *codec)
 	if (!codec->dirty)
 		return release_shared(codec);
 	ret = close_outputs(codec);
-	first_error = first_error ?: ret;
+	/* Either kind of external speaker must be off before its source changes. */
+	if (ret && codec->speaker_on)
+		return ret;
+	first_error = ret;
 	ret = ums9117_sc2720_codec_sts2_update(codec, SC2720_CALDC_START, 0);
 	first_error = first_error ?: ret;
 	ret = ums9117_sc2720_codec_sts2_update(codec, SC2720_DEPOP_CHARGE_START,
@@ -1003,7 +1013,11 @@ static int open_pa(struct ums9117_sc2720_codec *codec)
 	if (ret)
 		return ret;
 	ret = regmap_update_bits(codec->regmap, SC2720_ANA_CDC4,
-				 SC2720_PA_GAIN_MASK, SC2720_PA_GAIN_MINIMUM);
+				 SC2720_PA_GAIN_MASK,
+				 FIELD_PREP(SC2720_PA_GAIN_MASK,
+					    FIELD_GET(UMS9117_SC2720_PA_LEVEL_MASK,
+						      pa_word) *
+						    SC2720_PA_GAIN_STEP));
 	if (ret)
 		return ret;
 	ret = regmap_update_bits(codec->regmap, SC2720_ANA_PMU3,
@@ -1071,21 +1085,26 @@ static bool pa_wanted(const struct ums9117_sc2720_codec *codec)
 static int apply_outputs(struct ums9117_sc2720_codec *codec)
 {
 	bool headphone_source =
-		codec->speaker_enable &&
+		codec->headphone_fed_speaker &&
 		(codec->outputs & UMS9117_SC2720_OUTPUT_SPEAKER);
 	bool headphones = headphone_source ||
 			  (codec->outputs & UMS9117_SC2720_OUTPUT_HEADPHONES);
-	bool speaker = headphone_source && !codec->speaker_muted &&
+	bool speaker = codec->speaker_enable &&
+		       (codec->outputs & UMS9117_SC2720_OUTPUT_SPEAKER) &&
+		       !codec->speaker_muted &&
 		       codec->speaker_playback_active;
-	bool pa = !codec->speaker_enable && pa_wanted(codec);
+	bool pa = !codec->headphone_fed_speaker && pa_wanted(codec) &&
+		  (!codec->speaker_enable || codec->speaker_playback_active);
 	int ret;
 
-	if (codec->speaker_on && !speaker) {
+	if (codec->speaker_on &&
+	    (!speaker || (!codec->headphone_fed_speaker && !codec->pa_ready))) {
 		ret = set_external_speaker(codec, false);
 		if (ret)
 			return ret;
 	}
-	if (codec->pa_open && !pa) {
+	if (codec->pa_open &&
+	    (!pa || (codec->speaker_enable && !codec->pa_ready))) {
 		ret = close_pa(codec);
 		if (ret)
 			return ret;
@@ -1108,16 +1127,17 @@ static int apply_outputs(struct ums9117_sc2720_codec *codec)
 		if (ret)
 			return ret;
 	}
-	if (!codec->speaker_on && speaker) {
-		usleep_range(10000, 11000);
-		ret = set_external_speaker(codec, true);
-		if (ret)
-			return ret;
-	}
 	if (!codec->pa_open && pa) {
 		codec->pa_open = true;
 		codec->pa_used = true;
 		ret = open_pa(codec);
+		if (ret)
+			return ret;
+		codec->pa_ready = true;
+	}
+	if (!codec->speaker_on && speaker) {
+		usleep_range(10000, 11000);
+		ret = set_external_speaker(codec, true);
 		if (ret)
 			return ret;
 	}
@@ -1485,6 +1505,11 @@ int ums9117_sc2720_codec_set_outputs(struct ums9117_sc2720_codec *codec,
 	if (outputs & ~codec->allowed_outputs)
 		return -EOPNOTSUPP;
 	if (codec->enabled && codec->pa_open && codec->pa_word != pa_word) {
+		if (codec->speaker_on) {
+			ret = set_external_speaker(codec, false);
+			if (ret)
+				return ret;
+		}
 		ret = close_pa(codec);
 		if (ret)
 			return ret;
@@ -1739,7 +1764,17 @@ struct ums9117_sc2720_codec *ums9117_sc2720_codec_create(struct device *dev,
 		return ERR_PTR(-ENOMEM);
 	codec->dev = dev;
 	codec->allowed_outputs = outputs;
-	if (device_property_read_bool(dev, "fplinux,headphone-fed-speaker")) {
+	codec->headphone_fed_speaker = device_property_read_bool(
+		dev, "fplinux,headphone-fed-speaker");
+	if (codec->headphone_fed_speaker &&
+	    outputs != UMS9117_SC2720_OUTPUT_MASK)
+		return ERR_PTR(-EINVAL);
+	if (codec->headphone_fed_speaker ||
+	    device_property_present(dev, "speaker-enable-gpios") ||
+	    device_property_present(dev, "fplinux,speaker-enable-delays-us") ||
+	    device_property_present(dev, "fplinux,speaker-off-delay-us")) {
+		if (!(outputs & UMS9117_SC2720_OUTPUT_SPEAKER))
+			return ERR_PTR(-EINVAL);
 		ret = get_external_speaker(codec);
 		if (ret)
 			return ERR_PTR(ret);

@@ -38,6 +38,15 @@ allOf:
           const: 3
       required:
         - fplinux,audio-outputs
+  - if:
+      required:
+        - speaker-enable-gpios
+    then:
+      properties:
+        fplinux,audio-outputs:
+          enum: [2, 3]
+      required:
+        - fplinux,audio-outputs
 
 properties:
   compatible:
@@ -140,8 +149,9 @@ properties:
   speaker-enable-gpios:
     maxItems: 1
     description: |
-      Active-high external amplifier control for a headphone-fed loudspeaker.
-      Headphone-only playback keeps this GPIO low.
+      Active-high external amplifier control. The amplifier is fed from the
+      integrated speaker amplifier unless fplinux,headphone-fed-speaker is
+      present. Headphone-only playback keeps this GPIO low.
 
   fplinux,speaker-enable-delays-us:
     minItems: 1
@@ -156,7 +166,7 @@ properties:
 
   fplinux,speaker-off-delay-us:
     minimum: 1
-    maximum: 1000
+    maximum: 20000
     description: Delay in microseconds with the amplifier control held low.
 
   hp-det-gpios:
@@ -185,9 +195,15 @@ dependencies:
     - speaker-enable-gpios
     - fplinux,speaker-enable-delays-us
     - fplinux,speaker-off-delay-us
-  speaker-enable-gpios: ["fplinux,headphone-fed-speaker"]
-  fplinux,speaker-enable-delays-us: ["fplinux,headphone-fed-speaker"]
-  fplinux,speaker-off-delay-us: ["fplinux,headphone-fed-speaker"]
+  speaker-enable-gpios:
+    - fplinux,speaker-enable-delays-us
+    - fplinux,speaker-off-delay-us
+  fplinux,speaker-enable-delays-us:
+    - speaker-enable-gpios
+    - fplinux,speaker-off-delay-us
+  fplinux,speaker-off-delay-us:
+    - speaker-enable-gpios
+    - fplinux,speaker-enable-delays-us
 
 additionalProperties: false
 

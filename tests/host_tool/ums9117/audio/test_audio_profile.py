@@ -36,6 +36,7 @@ class AudioProfileHostComponentTests:
                     "-Wextra",
                     "-Werror",
                     f"-I{COMPAT}",
+                    f"-I{ROOT / 'tests/host_tool/ums9117/audio/native-operation-compat/codec'}",
                     f"-I{UNALIGNED}",
                     f"-I{AUDIO}",
                     f"-I{SHARED_INCLUDE}",

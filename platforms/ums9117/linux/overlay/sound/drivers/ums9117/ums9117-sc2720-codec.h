@@ -12,6 +12,9 @@ struct device;
 struct ums9117_sc2720_codec;
 
 #define UMS9117_SC2720_HEADPHONE_VOLUME_MAX 6U
+/* Packed profile PA word: config in bits 7:0, raw gain in bits 9:8. */
+#define UMS9117_SC2720_PA_LEVEL_MASK GENMASK(9, 8)
+#define UMS9117_SC2720_PA_WORD_MASK GENMASK(9, 0)
 
 enum ums9117_sc2720_capture_source {
 	UMS9117_SC2720_CAPTURE_INTERNAL,
@@ -45,7 +48,7 @@ int ums9117_sc2720_codec_prepare(struct ums9117_sc2720_codec *codec,
  */
 int ums9117_sc2720_codec_set_outputs(struct ums9117_sc2720_codec *codec,
 				     unsigned int outputs, u16 pa_word);
-/* Only PCM or a supported FM source may enable a headphone-fed amplifier. */
+/* Only PCM or a supported FM source may enable an external amplifier. */
 int ums9117_sc2720_codec_set_playback_active(struct ums9117_sc2720_codec *codec,
 					     bool active);
 /* A muted speaker has its PA disabled; transitions may sleep for 30 ms. */

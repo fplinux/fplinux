@@ -371,7 +371,7 @@ static void test_gain_and_processing_safety(void)
 		{ 34, 128, 0, false }, { 45, 128, 0, false },
 		{ 57, 128, 0, false }, { 42, 255, 0, false },
 		{ 53, 255, 0, false }, { 65, 255, 0, false },
-		{ 43, 0, 1, true },    { 54, 0, 1, true },
+		{ 43, 0, 4, true },    { 54, 0, 4, true },
 	};
 	static const struct invalid_field processing_fields[] = {
 		{ 66, 0, 0, true },    { 307, 0, 128, true },
@@ -405,6 +405,24 @@ static void test_gain_and_processing_safety(void)
 	CHECK(last->minus_a1 == 8192);
 	CHECK(last->b2 == 456);
 	CHECK(last->minus_a2 == -4096);
+}
+
+static void test_packed_pa_levels(void)
+{
+	struct ums9117_audio_profile profile = {};
+	u8 bytes[823];
+	unsigned int level;
+
+	for (level = 0; level <= 3; level++) {
+		make_profile_bytes(bytes);
+		bytes[43] = 0x0a;
+		bytes[44] = level;
+		bytes[54] = 0x1a;
+		bytes[55] = level;
+		CHECK(parse(bytes, 789, false, &profile) == 0);
+		CHECK(profile.speaker_pa_word == (level << 8 | 0x0a));
+		CHECK(profile.combined_pa_word == (level << 8 | 0x1a));
+	}
 }
 
 static void test_tone_capability(void)
@@ -613,6 +631,7 @@ int main(void)
 	test_nonmonotonic_gains_preserve_level_order();
 	test_identity_and_length();
 	test_gain_and_processing_safety();
+	test_packed_pa_levels();
 	test_tone_capability();
 	test_loader_missing_profile_and_errors();
 	test_loader_copies_decoded_values();

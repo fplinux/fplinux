@@ -27,6 +27,9 @@ _MODE_LEVEL_COUNT_OFFSET = 62
 _MODE_LEVELS_OFFSET = 68
 _MODE_VIBRATE_TONE_OFFSET = 188
 _MODE_PA_WORD_OFFSET = 466
+_PA_CONFIG_MAX = 0xFF
+_PA_LEVEL_MAX = 3
+_PA_LEVEL_SHIFT = 8
 _PLAY_ROUTE_MASK = 0x30
 _PLAY_HEADPHONES_ONLY = 0x10
 _PLAY_SPEAKER_ONLY = 0x20
@@ -104,11 +107,15 @@ def _handsfree_speaker_fields(mode: bytes) -> bytes:
         raise ValueError(message)
     digital_gain, analog_levels = _app0_volume_levels(mode, "Handsfree")
     _validate_digital_gains(digital_gain, "Handsfree")
-    if any(analog_levels):
-        message = "audio-profile Handsfree PA gain is not the supported zero setting"
+    if len(set(analog_levels)) != 1 or analog_levels[0] > _PA_LEVEL_MAX:
+        message = "audio-profile Handsfree PA gain must be uniform and in range 0..3"
         raise ValueError(message)
 
     pa_word = struct.unpack_from("<H", mode, _MODE_PA_WORD_OFFSET)[0]
+    if pa_word > _PA_CONFIG_MAX:
+        message = "audio-profile Handsfree PA config exceeds 8 bits"
+        raise ValueError(message)
+    pa_word |= analog_levels[0] << _PA_LEVEL_SHIFT
     return struct.pack("<H9B", pa_word, *digital_gain)
 
 
@@ -135,8 +142,9 @@ def _headfree_playback_fields(mode: bytes, *, headphones_only: bool) -> bytes:
     if not headphones_only and analog_level >> 8:
         message = "audio-profile Headfree analog level sets bits above the headphone PGA"
         raise ValueError(message)
-    if not headphones_only and analog_level & 0x0F:
-        message = "audio-profile Headfree PA gain is not the supported zero setting"
+    pa_level = 0 if headphones_only else analog_level & 0x0F
+    if pa_level > _PA_LEVEL_MAX:
+        message = "audio-profile Headfree PA gain is outside supported range 0..3"
         raise ValueError(message)
     headphone_pga = analog_level if headphones_only else analog_level >> 4
     if not 2 <= headphone_pga <= 7:
@@ -144,6 +152,10 @@ def _headfree_playback_fields(mode: bytes, *, headphones_only: bool) -> bytes:
         raise ValueError(message)
 
     pa_word = struct.unpack_from("<H", mode, _MODE_PA_WORD_OFFSET)[0]
+    if pa_word > _PA_CONFIG_MAX:
+        message = "audio-profile Headfree PA config exceeds 8 bits"
+        raise ValueError(message)
+    pa_word |= pa_level << _PA_LEVEL_SHIFT
     return struct.pack("<HB9B", pa_word, headphone_pga, *digital_gain)
 
 

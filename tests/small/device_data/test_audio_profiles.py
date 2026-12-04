@@ -28,6 +28,49 @@ def _every_headfree_level(analog: bytes) -> dict[int, bytes]:
     return {1072 + 68 + 4 * level: analog for level in range(9)}
 
 
+@pytest.mark.parametrize("level", [0, 1, 2, 3])
+def test_integrated_pa_levels_are_packed_per_route(level: int) -> None:
+    downloaded, protected = nokia_audio_records()
+    for records in (downloaded, protected):
+        arm = bytearray(records[426])
+        struct.pack_into("<H", arm, 3 * 1072 + 20, 0x22)
+        struct.pack_into("<H", arm, 3 * 1072 + 466, 0x0A)
+        struct.pack_into("<H", arm, 1072 + 20, 0x32)
+        struct.pack_into("<H", arm, 1072 + 466, 0x1A)
+        for index in range(9):
+            struct.pack_into("<H", arm, 3 * 1072 + 68 + 4 * index, level)
+            struct.pack_into("<H", arm, 1072 + 68 + 4 * index, 0x70 | level)
+        records[426] = bytes(arm)
+    result = audio_profile.prepare_fixed_playback_profile(
+        downloaded,
+        protected,
+        prefix="example",
+        machine_compatible=b"example,phone",
+        outputs=("headphones", "speaker"),
+    )
+    payload = result.prepared["example-audio-profile.bin"]
+    assert payload[43:45] == bytes((0x0A, level))
+    assert payload[54:57] == bytes((0x1A, level, 7))
+
+
+@pytest.mark.parametrize(("mode", "analog"), [(3, 4), (1, 0x74)])
+def test_integrated_pa_rejects_out_of_range_uniform_level(mode: int, analog: int) -> None:
+    downloaded, protected = nokia_audio_records()
+    for records in (downloaded, protected):
+        arm = bytearray(records[426])
+        for index in range(9):
+            struct.pack_into("<H", arm, mode * 1072 + 68 + 4 * index, analog)
+        records[426] = bytes(arm)
+    with pytest.raises(ValueError, match="PA gain"):
+        audio_profile.prepare_fixed_playback_profile(
+            downloaded,
+            protected,
+            prefix="example",
+            machine_compatible=b"example,phone",
+            outputs=("headphones", "speaker"),
+        )
+
+
 class HeadsetGainProfileTests:
     """Protect the compact kernel input and admitted fitted playback gains."""
 
@@ -444,7 +487,7 @@ class HeadsetGainProfileTests:
                 id="one-analog-level-differs",
             ),
             pytest.param(
-                _every_headfree_level(b"\x71\x00"), True, "Headfree PA gain", id="nonzero-pa-gain"
+                _every_headfree_level(b"\x74\x00"), True, "Headfree PA gain", id="invalid-pa-gain"
             ),
             pytest.param(
                 _every_headfree_level(b"\x10\x00"),

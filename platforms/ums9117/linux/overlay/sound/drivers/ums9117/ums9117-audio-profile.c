@@ -11,6 +11,7 @@
 #include <linux/unaligned.h>
 
 #include "ums9117-audio-profile.h"
+#include "ums9117-sc2720-codec.h"
 
 #define UMS9117_AUDIO_PROFILE_MAGIC_SIZE 8U
 #define UMS9117_AUDIO_PROFILE_COMPATIBLE_SIZE 24U
@@ -43,7 +44,6 @@
 #define UMS9117_AUDIO_PROFILE_VIBRATE_NORM_TOLERANCE BIT_ULL(40)
 #define UMS9117_AUDIO_PROFILE_HEADPHONE_PGA_MIN 2U
 #define UMS9117_AUDIO_PROFILE_HEADPHONE_PGA_MAX 7U
-#define UMS9117_AUDIO_PROFILE_PA_WORD_MAX 0xffU
 #define UMS9117_AUDIO_PROFILE_DAC_GAIN_MAX 127U
 
 static const u8 ums9117_audio_profile_magic[UMS9117_AUDIO_PROFILE_MAGIC_SIZE] = {
@@ -200,7 +200,7 @@ int ums9117_audio_profile_parse(const char *machine_compatible, const u8 *bytes,
 	}
 	if (outputs & UMS9117_SC2720_OUTPUT_SPEAKER) {
 		profile->speaker_pa_word = get_unaligned_le16(next);
-		if (profile->speaker_pa_word > UMS9117_AUDIO_PROFILE_PA_WORD_MAX)
+		if (profile->speaker_pa_word & ~UMS9117_SC2720_PA_WORD_MASK)
 			return -EINVAL;
 		next += sizeof(u16);
 		ret = parse_dac_gains(next, profile->speaker_dac_gain);
@@ -210,7 +210,7 @@ int ums9117_audio_profile_parse(const char *machine_compatible, const u8 *bytes,
 	}
 	if (outputs == UMS9117_SC2720_OUTPUT_MASK) {
 		profile->combined_pa_word = get_unaligned_le16(next);
-		if (profile->combined_pa_word > UMS9117_AUDIO_PROFILE_PA_WORD_MAX)
+		if (profile->combined_pa_word & ~UMS9117_SC2720_PA_WORD_MASK)
 			return -EINVAL;
 		next += sizeof(u16);
 		combined_pga = *next++;
