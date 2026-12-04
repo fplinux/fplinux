@@ -110,7 +110,7 @@ final class OtaTone {
             if (length != 0) {
                 starts[id] = bit;
                 lengths[id] = length;
-                readPattern(length);
+                readPattern(length, i == patterns - 1 && repeats == 0);
                 next = bit;
             } else if (lengths[id] == 0) {
                 throw new IllegalArgumentException("undefined OTA pattern");
@@ -126,7 +126,7 @@ final class OtaTone {
             }
             for (int repeat = 0; repeat < repeats; repeat++) {
                 bit = starts[id];
-                readPattern(lengths[id]);
+                readPattern(lengths[id], false);
             }
             bit = next;
         }
@@ -142,7 +142,7 @@ final class OtaTone {
         command(ToneControl.RESOLUTION, 120);
     }
 
-    private void readPattern(int instructions) {
+    private void readPattern(int instructions, boolean canEndSong) {
         for (int i = 0; i < instructions; i++) {
             switch (read(3)) {
                 case 1:
@@ -152,9 +152,9 @@ final class OtaTone {
                     octave = read(2);
                     break;
                 case 3:
-                    style = read(2);
-                    if (style == 3) {
-                        throw new IllegalArgumentException("OTA tone style");
+                    int nextStyle = read(2);
+                    if (nextStyle != 3) {
+                        style = nextStyle;
                     }
                     break;
                 case 4:
@@ -163,6 +163,14 @@ final class OtaTone {
                 case 5:
                     command(ToneControl.SET_VOLUME, (read(4) * 100 + 7) / 15);
                     break;
+                case 6:
+                case 7:
+                    // Reserved instructions have no defined payload length.
+                    // Keep the decoded notes if nothing needs to read past this point.
+                    if (canEndSong && hasNotes) {
+                        return;
+                    }
+                    throw new IllegalArgumentException("OTA tone instruction");
                 default:
                     throw new IllegalArgumentException("OTA tone instruction");
             }

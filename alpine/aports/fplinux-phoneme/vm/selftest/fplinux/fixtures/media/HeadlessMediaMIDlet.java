@@ -34,6 +34,7 @@ public final class HeadlessMediaMIDlet extends MIDlet implements PlayerListener 
             } catch (MediaException expected) {
             }
             nokiaSound();
+            nokiaOtaCompatibility();
             timeBase();
             closeBeforePreparation();
             System.out.println("PM-MEDIA headless failure honest");
@@ -110,9 +111,34 @@ public final class HeadlessMediaMIDlet extends MIDlet implements PlayerListener 
         AudioMIDlet.require(sound.getGain() == 0, "Nokia gain floor");
         sound.setGain(256);
         AudioMIDlet.require(sound.getGain() == 255, "Nokia gain ceiling");
+        rejectOtaTone(sound, new byte[] { 2, 74, 58 }, "Incomplete OTA header accepted");
+    }
+
+    private static void nokiaOtaCompatibility() {
+        // Staccato, reserved style, quarter-note A-sharp, reserved instruction.
+        byte[] playable = { 2, 74, 58, -128, 64, 0, -114, 121, -76, 112 };
+        Sound sound = new Sound(playable, Sound.FORMAT_TONE);
+        AudioMIDlet.require(sound.getState() == Sound.SOUND_STOPPED,
+                            "OTA note before a reserved instruction was lost");
+
+        // A complete note followed by a second note with an incomplete payload.
+        rejectOtaTone(sound, new byte[] { 2, 74, 58, -128, 64, 0, 70, -48, 64 },
+                      "Truncated OTA note accepted");
+        // A pattern with only a reserved instruction.
+        rejectOtaTone(sound, new byte[] { 2, 74, 58, -128, 64, 0, 60 },
+                      "Reserved OTA instruction accepted without a note");
+        // The first of two patterns contains a note then a reserved instruction.
+        rejectOtaTone(sound, new byte[] { 2, 74, 58, -128, -128, 0, 70, -47, -62, 0, 38, -48 },
+                      "Reserved OTA instruction accepted before a later pattern");
+        // A repeating pattern contains a note then a reserved instruction.
+        rejectOtaTone(sound, new byte[] { 2, 74, 58, -128, 64, 32, 70, -47, -64 },
+                      "Reserved OTA instruction accepted in a repeating pattern");
+    }
+
+    private static void rejectOtaTone(Sound sound, byte[] data, String failure) {
         try {
-            sound.init(new byte[] { 2, 74, 58 }, Sound.FORMAT_TONE);
-            throw new RuntimeException("Incomplete OTA tone accepted");
+            sound.init(data, Sound.FORMAT_TONE);
+            throw new RuntimeException(failure);
         } catch (IllegalArgumentException expected) {
             AudioMIDlet.require(sound.getState() == Sound.SOUND_UNINITIALIZED,
                                 "Failed Nokia sound init kept old sound");
