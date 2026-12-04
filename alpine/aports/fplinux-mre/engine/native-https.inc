@@ -222,19 +222,17 @@ uint8_t MRE_ABI host_https_unset_channel(uint8_t channel)
 		return WPS_NOT_REGISTERED;
 	if (!channel || channel != https.channel)
 		return WPS_INVALID_CHANNEL;
-	if (https.queued > 6)
+	if (https.queued == 8)
 		return WPS_PENDING;
-	bool released = false;
 	for (size_t i = 0; i < MRE_HTTP_TRANSFERS; ++i) {
 		struct native_http_slot *slot = &http_slots[i];
-		if (slot->handle && slot->kind == HTTP_CHANNEL) {
-			http_cancel(slot);
-			released = true;
+		if (slot->handle && !slot->cancelled &&
+		    slot->kind == HTTP_CHANNEL) {
+			https_queue(https.unset, channel, WPS_PENDING, 0);
+			return WPS_OK;
 		}
 	}
 	https.channel = 0;
-	if (released)
-		https_queue(https.release, WPS_OK, 0, 0);
 	https_queue(https.unset, channel, WPS_OK, 0);
 	return WPS_OK;
 }
