@@ -319,19 +319,21 @@ class AlpineCacheTests:
             for filename in list_packages(command, cwd, environment).splitlines():
                 (repository / filename).write_bytes(library_source.read_bytes())
 
-        def install_apks(command: list[str]) -> None:
-            """Replace APK installation with file markers; signature checks remain untested."""
-            assert (command[0]) == ("apk")
-            assert ("--no-network") in (command)
-            assert ("--no-scripts") in (command)
-            assert ("--allow-untrusted") not in (command)
-            keys = Path(command[command.index("--keys-dir") + 1])
+        def install_apks(
+            _lock: dict[str, object],
+            roots: list[Path],
+            sysroot: Path,
+            keys: Path,
+            *,
+            available: dict[str, Path],
+            repository: Path,
+        ) -> None:
+            """Stand in for the solver, including the dev APK's main-library dependency."""
             assert ((keys / public_key.name).read_bytes()) == (public_key.read_bytes())
-            sysroot = Path(command[command.index("--root") + 1])
-            for filename in command[command.index("add") + 1 :]:
-                apk = Path(filename)
-                name = apk.name.removesuffix("-1.0-r0.apk")
-                (sysroot / name).write_bytes(apk.read_bytes())
+            assert repository.name == "Packages.adb"
+            assert [apk.name for apk in roots] == [f"{library}-dev-1.0-r0.apk"]
+            for name in (library, f"{library}-dev"):
+                (sysroot / name).write_bytes(available[name].read_bytes())
 
         invocation = 0
 
@@ -366,7 +368,8 @@ class AlpineCacheTests:
             mock.patch.object(alpine_aports, "_chown_tree"),
             mock.patch.object(alpine_aports, "_builder_output", side_effect=list_packages),
             mock.patch.object(alpine_aports, "_run_as_builder", side_effect=run_as_builder),
-            mock.patch.object(alpine_packages, "run", side_effect=install_apks),
+            mock.patch.object(alpine_aports, "write_apk_index"),
+            mock.patch.object(alpine_aports, "_prepare_alpine_sysroot", side_effect=install_apks),
             mock.patch.object(
                 alpine_packages,
                 "_apk_package_name",

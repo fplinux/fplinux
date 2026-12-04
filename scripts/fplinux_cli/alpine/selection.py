@@ -257,8 +257,12 @@ def _aport_dependency_graph(packages: Sequence[str]) -> dict[str, tuple[str, ...
         dependencies = tuple(
             sorted(
                 {
-                    registration.aport_producer(name)
-                    for name in registration.LOCAL_BUILD_DEPENDENCIES.get(producer, ())
+                    registration.aport_producer(
+                        dependency.package
+                        if isinstance(dependency, registration.AvailableAport)
+                        else dependency
+                    )
+                    for dependency in registration.LOCAL_BUILD_DEPENDENCIES.get(producer, ())
                 }
             )
         )
@@ -280,11 +284,27 @@ def selected_aport_graph(packages: Sequence[str]) -> dict[str, dict[str, list[st
 
 
 def local_build_dependencies(packages: Sequence[str]) -> tuple[str, ...]:
-    """Select every local library needed in the consumers' build sysroot."""
+    """Select exact local APK names directly requested in the build sysroot."""
     graph = _aport_dependency_graph(packages)
-    return tuple(sorted({library for dependencies in graph.values() for library in dependencies}))
+    return tuple(
+        sorted(
+            {
+                dependency
+                for producer in graph
+                for dependency in registration.LOCAL_BUILD_DEPENDENCIES.get(producer, ())
+                if isinstance(dependency, str)
+            }
+        )
+    )
 
 
 def aport_build_order(packages: Sequence[str]) -> tuple[str, ...]:
     """Build each producer once, after all of its declared local dependencies."""
     return tuple(TopologicalSorter(_aport_dependency_graph(packages)).static_order())
+            "requested_apks": sorted(
+                {
+                    dependency
+                    for dependency in registration.LOCAL_BUILD_DEPENDENCIES.get(producer, ())
+                    if isinstance(dependency, str)
+                }
+            ),

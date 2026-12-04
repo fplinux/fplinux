@@ -362,16 +362,13 @@ class AlpineRegistrationTests:
         assert after["packages"][unrelated]["cache_hit"]
         assert (before["rootfs"]) != (after["rootfs"])
 
-    def test_equivalent_producer_aliases_and_dependency_order_preserve_receipts(
+    def test_dependency_order_and_duplicates_preserve_receipts(
         self, registered_sources: RegistrationContext
     ) -> None:
-        """Equivalent declarations of the same producer graph do not rebuild its outputs."""
-        registered_sources.declare_registration(
-            'SUBPACKAGE_APORTS["fplinux-library-c-extra"] = "fplinux-library-c"'
-        )
+        """Equivalent direct APK requests do not rebuild outputs when reordered."""
         registered_sources.declare_registration(
             'LOCAL_BUILD_DEPENDENCIES["fplinux-package-a"] = '
-            '("fplinux-library-c", "fplinux-library-c-extra", "fplinux-library-d")'
+            '("fplinux-library-c", "fplinux-library-c", "fplinux-library-d")'
         )
         before = registered_sources.seed_receipts()
 
@@ -380,6 +377,29 @@ class AlpineRegistrationTests:
             '("fplinux-library-d", "fplinux-library-c")'
         )
         assert (before) == (registered_sources.state())
+
+    def test_changed_subpackage_request_invalidates_only_affected_receipts(
+        self, registered_sources: RegistrationContext
+    ) -> None:
+        """A different APK from the same producer changes its consumer's sysroot."""
+        registered_sources.declare_registration(
+            'SUBPACKAGE_APORTS["fplinux-library-c-dev"] = "fplinux-library-c"\n'
+            'SUBPACKAGE_APORTS["fplinux-library-c-headers"] = "fplinux-library-c"\n'
+            'LOCAL_BUILD_DEPENDENCIES["fplinux-package-a"] = ("fplinux-library-c-dev",)'
+        )
+        before = registered_sources.seed_receipts()
+        registered_sources.declare_registration(
+            'LOCAL_BUILD_DEPENDENCIES["fplinux-package-a"] = ("fplinux-library-c-headers",)'
+        )
+        after = registered_sources.state()
+
+        consumer = registered_sources.names[0]
+        assert before["packages"][consumer]["recipe"] != after["packages"][consumer]["recipe"]
+        assert not after["packages"][consumer]["cache_hit"]
+        for name in registered_sources.names[1:]:
+            assert before["packages"][name] == after["packages"][name]
+            assert after["packages"][name]["cache_hit"]
+        assert before["rootfs"] != after["rootfs"]
 
     def test_shared_source_owner_changes_revoke_affected_receipts(
         self, registered_sources: RegistrationContext

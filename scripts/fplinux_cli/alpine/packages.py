@@ -249,13 +249,19 @@ def _cached_aport_packages(
     return result
 
 
-def alpine_sysroot_command(
-    lock: dict[str, Any], packages: list[Path], sysroot: Path, keys: Path
+def alpine_sysroot_command(  # noqa: PLR0913 -- repository and roots are independent inputs.
+    lock: dict[str, Any],
+    packages: list[Path],
+    sysroot: Path,
+    keys: Path,
+    *,
+    available: Mapping[str, Path] | None = None,
+    repository: Path | None = None,
 ) -> list[str]:
     """Install exact APK files without networking or target scripts."""
-    # A local APK replaces a locked development package deliberately. Update
-    # that world name in the same transaction, releasing its old file digest
-    # while the new signed APK retains an exact file constraint of its own.
+    # Local replacements can be transitive dependencies of the requested APK.
+    # Release only their named world pins, not those of unrelated catalog entries.
+    # The requested files themselves retain exact digest constraints.
     try:
         world = (sysroot / "etc/apk/world").read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -269,12 +275,22 @@ def alpine_sysroot_command(
     }
     replaced_names: set[str] = set()
     if installed_names:
-        for package in packages:
+        pending = list(packages)
+        visited: set[Path] = set()
+        while pending:
+            package = pending.pop()
+            if package in visited:
+                continue
+            visited.add(package)
             for line in _apk_metadata_lines(package):
                 if line.startswith("replaces = "):
                     match = PACKAGE_ID.match(line.removeprefix("replaces = "))
                     if match is not None and match.group(0) in installed_names:
                         replaced_names.add(match.group(0))
+                elif available is not None and line.startswith("depend = "):
+                    match = PACKAGE_ID.match(line.removeprefix("depend = "))
+                    if match is not None and match.group(0) in available:
+                        pending.append(available[match.group(0)])
     return [
         "apk",
         "--root",
@@ -287,13 +303,28 @@ def alpine_sysroot_command(
         "--no-logfile",
         "--keys-dir",
         str(keys),
+        *(
+            ["--repositories-file", "/dev/null", "--repository", str(repository)]
+            if repository is not None
+            else []
+        ),
         "add",
         *sorted(replaced_names),
         *(str(package) for package in packages),
     ]
 
 
-def _prepare_alpine_sysroot(
-    lock: dict[str, Any], packages: list[Path], sysroot: Path, keys: Path
+def _prepare_alpine_sysroot(  # noqa: PLR0913 -- repository and roots are independent inputs.
+    lock: dict[str, Any],
+    packages: list[Path],
+    sysroot: Path,
+    keys: Path,
+    *,
+    available: Mapping[str, Path] | None = None,
+    repository: Path | None = None,
 ) -> None:
-    run(alpine_sysroot_command(lock, packages, sysroot, keys))
+    run(
+        alpine_sysroot_command(
+            lock, packages, sysroot, keys, available=available, repository=repository
+        )
+    )

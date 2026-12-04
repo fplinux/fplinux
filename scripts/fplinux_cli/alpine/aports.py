@@ -24,6 +24,7 @@ from .packages import (
     _cached_package_files,
     _prepare_alpine_sysroot,
     _write_package_receipt,
+    write_apk_index,
 )
 from .recipes import alpine_package_recipe
 from .registration import aport_producer
@@ -151,7 +152,7 @@ def _build_fplinux_apks(  # noqa: PLR0913 -- package, signing and build inputs s
 ) -> tuple[dict[str, Path], Path, Path]:
     if os.geteuid() != 0:
         fail("Alpine package builds require sandbox root; rebuild the current build environment")
-    libraries = local_build_dependencies(build_packages)
+    sysroot_packages = local_build_dependencies(build_packages)
     build_packages = aport_build_order(build_packages)
     aports = work / "aports"
     home = work / "home"
@@ -195,6 +196,8 @@ def _build_fplinux_apks(  # noqa: PLR0913 -- package, signing and build inputs s
     }
     expected_filenames: set[str] = set()
     package_outputs: dict[str, Path] = {}
+    sysroot_repository = work / "sysroot-repository"
+    sysroot_repository.mkdir()
     environment_recipe = os.environ.get("FPLINUX_ENVIRONMENT_ARTIFACT_RECIPE", "")
     signing_key_identity = sha256_file(public_key)
     with ExitStack() as build_state:
@@ -261,8 +264,26 @@ def _build_fplinux_apks(  # noqa: PLR0913 -- package, signing and build inputs s
             if overlap:
                 fail(f"abuild package identities are duplicated: {', '.join(sorted(overlap))}")
             package_outputs.update(outputs)
-            if name in libraries:
-                _prepare_alpine_sysroot(lock, sorted(outputs.values()), sysroot, key_directory)
+            for package, path in outputs.items():
+                shutil.copyfile(path, sysroot_repository / f"{package}.apk")
+            roots = [package for package in sysroot_packages if aport_producer(package) == name]
+            if roots:
+                missing = set(roots) - outputs.keys()
+                if missing:
+                    names = ", ".join(sorted(missing))
+                    fail(f"aport {name} did not produce build dependencies: {names}")
+                index = sysroot_repository / "Packages.adb"
+                write_apk_index(
+                    package_outputs, index, keys=key_directory, signing_key=local_private_key
+                )
+                _prepare_alpine_sysroot(
+                    lock,
+                    [outputs[package] for package in roots],
+                    sysroot,
+                    key_directory,
+                    available=package_outputs,
+                    repository=index,
+                )
 
     return package_outputs, local_private_key, local_public_key
 

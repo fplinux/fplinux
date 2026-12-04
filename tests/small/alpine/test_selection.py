@@ -191,6 +191,43 @@ class AlpineSelectionTests:
         assert (order.index("fplinux-a-library")) < (order.index("fplinux-app"))
         assert (set(libraries)) == ({"fplinux-a-library", "fplinux-z-library"})
 
+    def test_build_requests_subpackages_and_only_orders_availability_dependencies(self) -> None:
+        """Build the shared producer once without directly installing its runtime data."""
+        dependencies = {
+            "fplinux-app": ("fplinux-library-dev", "fplinux-library-headers"),
+            "fplinux-library": (alpine_registration.AvailableAport("fplinux-data"),),
+        }
+        producers = {
+            "fplinux-library-dev": "fplinux-library",
+            "fplinux-library-headers": "fplinux-library",
+        }
+        with (
+            mock.patch.object(alpine_registration, "LOCAL_BUILD_DEPENDENCIES", dependencies),
+            mock.patch.object(alpine_registration, "SUBPACKAGE_APORTS", producers),
+        ):
+            order = alpine_selection.aport_build_order(("fplinux-app",))
+            requested = alpine_selection.local_build_dependencies(("fplinux-app",))
+
+        assert requested == ("fplinux-library-dev", "fplinux-library-headers")
+        assert set(order) == {"fplinux-app", "fplinux-library", "fplinux-data"}
+        assert order.count("fplinux-library") == 1
+        assert (
+            order.index("fplinux-data")
+            < order.index("fplinux-library")
+            < order.index("fplinux-app")
+        )
+
+    def test_bluealsa_build_requests_bluez_library_not_daemon(self) -> None:
+        """The Bluetooth library headers do not request the BlueZ daemon for the sysroot."""
+        requested = alpine_selection.local_build_dependencies(("fplinux-bluealsa",))
+        order = alpine_selection.aport_build_order(("fplinux-bluealsa",))
+
+        assert "fplinux-bluez-dev" in requested
+        assert "fplinux-bluez" not in requested
+        assert "fplinux-readline-dev" in requested
+        assert order.count("fplinux-bluez") == 1
+        assert order.index("fplinux-bluez") < order.index("fplinux-bluealsa")
+
     def test_selection_composes_target_base_with_profile_delta(
         self, alpine_source: AlpineSourceContext
     ) -> None:
