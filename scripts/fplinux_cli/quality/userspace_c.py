@@ -106,7 +106,7 @@ def userspace_c_include_flags(source: str) -> list[str]:
     aport = path.parts[2] if path.parts[:2] == APORT_ROOT and len(path.parts) >= 3 else None
     uses_ui = aport is not None and (
         aport == "fplinux-ui"
-        or "fplinux-ui" in registration.LOCAL_BUILD_DEPENDENCIES.get(aport, ())
+        or "fplinux-ui-dev" in registration.LOCAL_BUILD_DEPENDENCIES.get(aport, ())
     )
     if (
         uses_ui

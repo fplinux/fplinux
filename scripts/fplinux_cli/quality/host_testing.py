@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 import re
-import sys
+import sysconfig
 import tarfile
 import tempfile
 import venv
@@ -52,8 +52,6 @@ def host_pytest_environment(
     workspace: Path, reporter: RunReporter, *, cache: Path | None = None
 ) -> Iterator[tuple[Path, dict[str, str]]]:
     """Install declared pure Python inputs without pip or system-site packages."""
-    if sys.version_info[:2] != (3, 14):
-        fail("host namespace tests require Python 3.14")
     cache = data_root(ROOT) if cache is None else cache
     with reporter.stage("host-namespace") as stage:
         stage.run(["unshare", "--map-auto", "--map-root-user", "--", "true"], timeout=30)
@@ -64,7 +62,7 @@ def host_pytest_environment(
         root = Path(temporary)
         with reporter.stage("host-python"):
             venv.EnvBuilder(with_pip=False, symlinks=True).create(root)
-            library = root / "lib/python3.14/site-packages"
+            library = Path(sysconfig.get_path("purelib", scheme="venv", vars={"base": str(root)}))
             library.mkdir(parents=True, exist_ok=True)
             selected = [
                 item

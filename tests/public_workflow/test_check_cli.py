@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -57,8 +59,8 @@ class CheckCommandTests:
         assert ("_commit-msg") not in (result.stdout)
         assert ("_pre-push") not in (result.stdout)
 
-    def test_launcher_rejects_a_host_without_python314(self, tmp_path: Path) -> None:
-        """Fail clearly before importing the CLI when its only Python is absent."""
+    def test_launcher_rejects_a_host_without_supported_python(self, tmp_path: Path) -> None:
+        """Fail clearly before importing the CLI when both supported Pythons are absent."""
         bash = shutil.which("bash")
         if bash is None:
             pytest.fail("bash is missing from the pinned quality image")
@@ -77,7 +79,43 @@ class CheckCommandTests:
 
         assert (result.returncode) == (1)
         assert (result.stdout) == ("")
-        assert (result.stderr) == ("FPLinux requires Python 3.14.\n")
+        assert (result.stderr) == ("FPLinux requires Python 3.14 or Python 3.15.\n")
+
+    @pytest.mark.parametrize("has_python314", [False, True], ids=["315-only", "both"])
+    def test_launcher_selects_supported_python(
+        self, tmp_path: Path, *, has_python314: bool
+    ) -> None:
+        """Use 3.15 when alone and prefer 3.14 when both commands are available."""
+        bash = shutil.which("bash")
+        dirname = shutil.which("dirname")
+        if bash is None or dirname is None:
+            pytest.fail("bash or dirname is missing from the pinned quality image")
+        (tmp_path / "dirname").symlink_to(dirname)
+        versions = ["3.15"]
+        if has_python314:
+            versions.append("3.14")
+        for version in versions:
+            shim = tmp_path / f"python{version}"
+            shim.write_text(
+                f"#!/bin/sh\nprintf 'selected {version}\\n'\n"
+                f'exec {shlex.quote(sys.executable)} "$@"\n',
+                encoding="utf-8",
+            )
+            shim.chmod(0o755)
+
+        result = run_process(
+            [bash, str(ROOT / "fplinux"), "--help"],
+            name="public fplinux Python selection",
+            timeout=10,
+            cwd=ROOT,
+            env={**os.environ, "PATH": str(tmp_path)},
+        )
+
+        selected = "3.14" if has_python314 else "3.15"
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.startswith(f"selected {selected}\n")
+        assert "usage:" in result.stdout
+        assert result.stderr == ""
 
     def test_list_prints_every_scope_on_its_own_line(self) -> None:
         """Keep the machine-readable listing and include the separate test workload."""
