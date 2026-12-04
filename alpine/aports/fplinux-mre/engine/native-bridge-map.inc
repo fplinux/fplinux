@@ -212,6 +212,7 @@ static const struct sdk_bridge sdk_bridges[] = {
 	{ (uintptr_t)host_power, (uintptr_t)ads_host_power },
 	{ (uintptr_t)host_process_state, (uintptr_t)ads_host_process_state },
 	{ (uintptr_t)host_rand, (uintptr_t)ads_host_rand },
+	{ (uintptr_t)host_srand, (uintptr_t)ads_host_srand },
 	{ (uintptr_t)host_realloc, (uintptr_t)ads_host_realloc },
 	{ (uintptr_t)host_rect, (uintptr_t)ads_host_rect },
 	{ (uintptr_t)host_rect_ex, (uintptr_t)ads_host_rect_ex },

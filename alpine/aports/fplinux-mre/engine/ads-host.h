@@ -151,6 +151,7 @@ extern void ads_host_post_msg(void);
 extern void ads_host_power(void);
 extern void ads_host_process_state(void);
 extern void ads_host_rand(void);
+extern void ads_host_srand(void);
 extern void ads_host_realloc(void);
 extern void ads_host_rect(void);
 extern void ads_host_rect_ex(void);

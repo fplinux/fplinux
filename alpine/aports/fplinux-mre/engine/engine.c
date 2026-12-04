@@ -1654,6 +1654,11 @@ int32_t MRE_ABI host_rand(void)
 	check_guest_api_stack();
 	return rand();
 }
+void MRE_ABI host_srand(unsigned int seed)
+{
+	check_guest_api_stack();
+	srand(seed);
+}
 int32_t MRE_ABI host_font_style(int32_t bold, int32_t italic, int32_t underline)
 {
 	check_guest_api_stack();

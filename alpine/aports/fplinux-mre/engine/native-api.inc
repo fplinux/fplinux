@@ -43,6 +43,7 @@ static const struct sdk_api sdk_apis[] = {
 	{ "vm_https_send_unset_channel_req",
 	  (uintptr_t)host_https_unset_channel },
 	{ "rand", (uintptr_t)host_rand },
+	{ "srand", (uintptr_t)host_srand },
 	{ "strtoi", (uintptr_t)utility_strtoi },
 	{ "vm_app_log", (uintptr_t)host_app_log },
 	{ "vm_ascii_to_ucs2", (uintptr_t)host_ascii_to_wide },

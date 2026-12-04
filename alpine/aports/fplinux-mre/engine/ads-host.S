@@ -169,6 +169,7 @@ ADS_API ads_host_post_msg, host_post_msg, 0
 ADS_API ads_host_power, host_power, 0
 ADS_API ads_host_process_state, host_process_state, 0
 ADS_API ads_host_rand, host_rand, 0
+ADS_API ads_host_srand, host_srand, 0
 ADS_API ads_host_realloc, host_realloc, 0
 ADS_API ads_host_rect, host_rect, 2
 ADS_API ads_host_rect_ex, host_rect_ex, 1
