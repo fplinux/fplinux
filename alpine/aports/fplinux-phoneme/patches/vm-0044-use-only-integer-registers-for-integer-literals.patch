@@ -1,0 +1,27 @@
+Use only integer registers for integer literals.
+
+The compiler remembers which registers hold which constants, VFP registers
+included. When code asked for a register holding an integer constant, the
+search could return a VFP register that held the same bits as a float.
+Callers encode the result as an ARM register operand, which requires a
+general-purpose register.
+
+Skip VFP registers in that search, as the literal accessor already does.
+
+--- a/cldc/src/vm/share/compiler/VirtualStackFrame.cpp
++++ b/cldc/src/vm/share/compiler/VirtualStackFrame.cpp
+@@ -2231,7 +2231,13 @@
+   LiteralElementStream les(this);
+   for ( ; !les.eos() ; les.next()) {
+     if (les.value() == imm32) {
+-        return les.reg();
++#if ENABLE_ARM_VFP
++      // Callers encode the result as an integer operand.
++      if (les.reg() > Assembler::r15) {
++        continue;
++      }
++#endif
++      return les.reg();
+     }
+   }
+   Assembler::Register reg = RegisterAllocator::allocate();

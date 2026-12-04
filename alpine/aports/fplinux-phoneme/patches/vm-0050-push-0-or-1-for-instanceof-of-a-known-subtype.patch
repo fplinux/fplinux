@@ -1,0 +1,33 @@
+Push 0 or 1 for instanceof of a known subtype.
+
+The bytecode produces an integer boolean. A nullable reference cannot
+stand in for that boolean even when its next consumer tests only for
+zero: the expression cache can reuse the result for another consumer.
+Use the regular check for a nullable object and keep the constant result
+for an object known to be a non-null subtype.
+
+--- a/cldc/src/vm/share/compiler/BytecodeCompileClosure.cpp
++++ b/cldc/src/vm/share/compiler/BytecodeCompileClosure.cpp
+@@ -731,19 +731,16 @@
+     const jushort class_id = object.class_id();
+     JavaClass::Raw object_class = Universe::class_from_id(class_id);
+     GUARANTEE(object_class.not_null(), "Sanity");
+-    if (!object_class().is_subtype_of(&klass)) {
++    if (!object_class().is_subtype_of(&klass) || !object.must_be_nonnull()) {
+ #endif
+       // Do the checking.
+       Value klass_value(T_OBJECT);
+       klass_value.set_obj(&klass);
+-      __ instance_of(result, object, klass_value,
++      __ instance_of(result, object, klass_value,
+                      klass().class_id() JVM_CHECK);
+ #if ENABLE_COMPILER_TYPE_INFO
+-    } else if (object.must_be_nonnull()) {
+-      result.set_int(1);
+     } else {
+-      result.assign_register();
+-      __ move(result.lo_register(), object.lo_register());
++      result.set_int(1);
+     }
+ #endif
+   }

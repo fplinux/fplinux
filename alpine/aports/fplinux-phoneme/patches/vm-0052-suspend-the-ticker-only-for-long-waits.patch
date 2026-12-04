@@ -1,0 +1,46 @@
+Suspend the ticker only for long waits.
+
+JVM_TimeSlice() stops the timer thread when the host is going to wait for a
+long time. Its condition read 0 < timeout instead of timeout < 0, so the
+ticker stopped after every slice with a pending timer, and each stop slept
+for a millisecond: every Thread.sleep() of a MIDlet took about one
+millisecond longer. When all threads waited for an event, the ticker kept
+waking up a hundred times a second. Use the condition of the master mode
+wait, timeout < 0 or above 500 milliseconds.
+
+Restarting the ticker also posted its semaphore when it had not been
+suspended, and each such post later let a suspended ticker run once more.
+Post only when it was suspended.
+
+--- a/cldc/src/vm/os/linux/OS_linux.cpp
++++ b/cldc/src/vm/os/linux/OS_linux.cpp
+@@ -261,10 +261,15 @@
+     return true;
+   }
+ 
++  const bool was_running = ticker_running;
+   ticker_running = true;
+   ticker_stopping = false;
+   if (ticker_created) {
+-    ::sem_post(&ticker_semaphore);
++    // Wake a suspended ticker. A post while it runs would let a later
++    // suspension end at once, once for every such post.
++    if (!was_running) {
++      ::sem_post(&ticker_semaphore);
++    }
+   } else {
+     ticker_created = true;
+     if (::sem_init(&ticker_semaphore, 0, 0) != 0) {
+--- a/cldc/src/vm/share/runtime/JVM.cpp
++++ b/cldc/src/vm/share/runtime/JVM.cpp
+@@ -959,7 +959,9 @@
+   }
+   Os::resume_ticks();
+   jlong timeout = Scheduler::time_slice(JVM_SINGLE_ARG_NO_CHECK);
+-  if (0 < timeout || timeout > 500) {
++  // Stop the ticker only for a long or unbounded wait, as in
++  // Scheduler::master_mode_wait_for_event_or_timer().
++  if (timeout < 0 || timeout > 500) {
+     Os::suspend_ticks();
+   }
+   return timeout;

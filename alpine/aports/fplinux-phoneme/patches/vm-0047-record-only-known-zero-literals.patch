@@ -1,0 +1,50 @@
+Record only known zero literals.
+
+A zero in the compiler's constant map counts as a constant only when its
+mask bit is set. The search for a register pair holding a double constant
+compared the values alone, so a pair whose low word was merely unknown
+could stand for a double such as 2.0 and give it a garbage low word. A
+conditional move of zero into a temporary was also recorded as if it always
+ran, so b ? 0.0 : 1.5 could later reuse a register that held something else.
+
+Require the mask bit for zero words, and record the temporary only for an
+unconditional move, as the other moves of constants already do.
+
+--- a/cldc/src/vm/cpu/arm/CodeGenerator_arm.cpp
++++ b/cldc/src/vm/cpu/arm/CodeGenerator_arm.cpp
+@@ -672,7 +672,9 @@
+           TempRegister tmp;
+           mov_imm(tmp, 0, cond);
+           fmsr(dst, tmp, cond);
+-          set_has_literal_value(tmp, 0);
++          if (cond == al) {
++            set_has_literal_value(tmp, 0);
++          }
+         } else {
+           fmsr(dst, reg, cond);
+           fsubs(dst, dst, dst, cond);
+@@ -724,7 +726,9 @@
+     TempRegister tmp;
+     mov_imm(tmp, 0, cond);
+     fmsrr(dst_lo, tmp, tmp, cond);
+-    set_has_literal_value(tmp, 0);
++    if (cond == al) {
++      set_has_literal_value(tmp, 0);
++    }
+     return;
+   }
+   {
+--- a/cldc/src/vm/share/compiler/VirtualStackFrame.cpp
++++ b/cldc/src/vm/share/compiler/VirtualStackFrame.cpp
+@@ -2336,7 +2336,10 @@
+   const jint* literals_map_base = literals_map();
+   int reg = Assembler::s0;
+   do {
+-    if (literals_map_base[reg] == lo && literals_map_base[reg + 1] == hi) {
++    // A zero entry is a literal only when its mask bit is set.
++    if (literals_map_base[reg] == lo && literals_map_base[reg + 1] == hi &&
++        (lo != 0 || has_literal(Assembler::Register(reg))) &&
++        (hi != 0 || has_literal(Assembler::Register(reg + 1)))) {
+       return Assembler::Register(reg);
+     }
+     reg += 2;

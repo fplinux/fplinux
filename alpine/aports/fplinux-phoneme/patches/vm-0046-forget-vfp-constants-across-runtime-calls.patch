@@ -1,0 +1,23 @@
+Forget VFP constants across runtime calls.
+
+Compiled code calls C routines such as the float remainder. The frame
+writes its float locals to memory first, but still believed that VFP
+registers held the constants loaded before the call, which the routine had
+overwritten. In a * 2.5f + (y % z) * 2.5f, the second 2.5f was read from
+a clobbered register on every compiled call.
+
+Forget the constants of all VFP registers at such a call.
+
+--- a/cldc/src/vm/cpu/arm/CodeGenerator_arm.cpp
++++ b/cldc/src/vm/cpu/arm/CodeGenerator_arm.cpp
+@@ -2234,6 +2234,10 @@
+   // Some C runtime routine such as d2i may touch the FP registers. Let's
+   // make sure all FP registers are flushed to the stack.
+   frame()->flush_fpu();
++  // The routine may also overwrite registers that only cache constants.
++  for (int vfp = s0; vfp <= s31; vfp++) {
++    frame()->clear_literal(Register(vfp));
++  }
+ #endif
+   GUARANTEE(runtime_func != 0, "sanity check");
+   GUARANTEE(!omit_stack_frame(),

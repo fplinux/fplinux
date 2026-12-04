@@ -102,7 +102,7 @@ awk '
 	fail "JIT did not compile all arithmetic methods"
 }
 
-for kind in LongMath FloatBits; do
+for kind in LongMath FloatBits Regression; do
 	case ${kind} in
 	LongMath)
 		expected='PM-JIT-LONG hash=5564715207957261824'
@@ -111,6 +111,11 @@ for kind in LongMath FloatBits; do
 	FloatBits)
 		expected='PM-JIT-FLOATBITS hash=-976795926404499192'
 		methods='floatFlows doubleFlows'
+		;;
+	Regression)
+		expected='PM-JIT-REGRESSION bad=0'
+		# magnitude and zeroOrOneAndAHalf are inlined into startApp.
+		methods='startApp step update pick remainder mixed copied isString storeIsString'
 		;;
 	esac
 	fixture="fplinux.fixtures.jit.Jit${kind}MIDlet"
@@ -140,6 +145,14 @@ for kind in LongMath FloatBits; do
 		fail "JIT did not compile all ${kind} methods"
 	}
 done
+
+# Deoptimization at the timer check of a backward conditional branch; only
+# compiled code has that check.
+run_jit_fixture 1 0 "${work}/jit-deopt.txt" fplinux.fixtures.jit.JitDeoptMIDlet
+grep -qx 'PM-JIT-DEOPT override=2 sum ok' "${work}/jit-deopt.txt" || {
+	cat "${work}/jit-deopt.txt" >&2
+	fail "a deoptimized loop ran its branch again"
+}
 
 # Stack maps past the 512 bytes of a method that the verifier keeps in its
 # cache (make-verify-classes.py): one class is accepted; a class with no map
@@ -179,17 +192,27 @@ awk '
 }
 
 # Hot calls from a class initializer must not recompile after each trap.
+init_result="${work}/jit-class-init-result.txt"
+run_jit_fixture 1 0 "${init_result}" fplinux.fixtures.jit.JitClassInitLoopMIDlet
+grep -Fqx 'PM-JIT-CLINIT-LOOP total=123259685' "${init_result}" || {
+	cat "${init_result}" >&2
+	fail "JIT class initialization checksum differs"
+}
+
+# Compiler trace shares the output stream with System.out.
 init_trace="${work}/jit-class-init.txt"
 run_jit_fixture 1 1 "${init_trace}" fplinux.fixtures.jit.JitClassInitLoopMIDlet
-grep -Fq 'PM-JIT-CLINIT-LOOP total=123259685' "${init_trace}" &&
-	awk '
+awk '
 	match($0, /Compiling fplinux\/fixtures\/jit\/ClassInitLoop\$Spin\.[^[:space:]]+/) {
 		method = substr($0, RSTART + 10, RLENGTH - 10)
 		if (++attempts[method] > 500) repeated = 1
 		seen = 1
 	}
 	END { exit !(seen && !repeated) }
-' "${init_trace}" || fail "class initialization produced a wrong result or a recompilation loop"
+' "${init_trace}" || {
+	cat "${init_trace}" >&2
+	fail "JIT class initialization did not compile its hot calls or recompiled repeatedly"
+}
 
 build_jar hello "${here}/hello.mf"
 build_jar vectors "${here}/vectors.mf"

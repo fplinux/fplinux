@@ -1,0 +1,68 @@
+Keep merged floats in VFP registers.
+
+Where branches join, the compiler gives each location its own register. A
+second location mapped to the same VFP register was moved to a register
+from the integer allocator, which can hold only one half of a double, and
+later code read the moved float with VFP instructions that named an ARM
+register.
+
+Write such a second location to memory instead. A float or double result
+held in ARM registers is now moved to s0 with fmsr or fmsrr, and a float
+or double constant for ARM registers takes the integer path.
+
+--- a/cldc/src/vm/cpu/arm/CodeGenerator_arm.cpp
++++ b/cldc/src/vm/cpu/arm/CodeGenerator_arm.cpp
+@@ -792,9 +792,11 @@
+     /* move always 1 word */
+     Register lo = dst.lo_register();
+ #if ENABLE_ARM_VFP
+-    if (dst.type() == T_FLOAT) {
++    // A float or double may also live in ARM registers; those take the
++    // integer path below.
++    if (dst.type() == T_FLOAT && is_vfp_register(lo)) {
+       move_float_immediate(lo, src.lo_bits(), cond);
+-    } else if (dst.type() == T_DOUBLE) {
++    } else if (dst.type() == T_DOUBLE && is_vfp_register(lo)) {
+       move_double_immediate(lo, src.lo_bits(), src.hi_bits(), cond);
+     }
+     else
+@@ -3803,7 +3805,9 @@
+       }
+       if (result.in_register()) {
+         const Register reg = result.lo_register();
+-        if (reg != Assembler::s0) {
++        if (is_arm_register(reg)) {
++          fmsr(Assembler::s0, reg);
++        } else if (reg != Assembler::s0) {
+           fcpys(Assembler::s0, reg);
+         }
+         return;
+@@ -3819,7 +3823,10 @@
+       }
+       if (result.in_register()) {
+         const Register reg = result.lo_register();
+-        if (reg != Assembler::s0) {
++        const Register hi = result.hi_register();
++        if (is_arm_register(reg) && is_arm_register(hi)) {
++          fmsrr(Assembler::s0, reg, hi);
++        } else if (reg != Assembler::s0) {
+           fcpyd(Assembler::s0, reg);
+         }
+         return;
+--- a/cldc/src/vm/share/compiler/VirtualStackFrame.cpp
++++ b/cldc/src/vm/share/compiler/VirtualStackFrame.cpp
+@@ -579,6 +579,14 @@
+           if (!used) {
+             used = true;
+           } else {
++#if ENABLE_ARM_VFP
++            // allocate() returns an integer register. Moving one half of
++            // a VFP double, or a float that later code reads as a VFP
++            // operand, into it would break those encodings.
++            if (reg > Assembler::r15) {
++              raw_location->flush(index);
++            } else
++#endif
+             if (RegisterAllocator::has_free(1)) {
+               Assembler::Register new_reg = RegisterAllocator::allocate();
+               code_generator()->move(new_reg, reg);

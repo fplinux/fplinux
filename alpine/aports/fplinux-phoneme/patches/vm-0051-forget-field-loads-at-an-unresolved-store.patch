@@ -1,0 +1,23 @@
+Forget field loads at an unresolved store.
+
+The compiler reuses the value of a field load until a store to a field at
+the same offset. Before putfield or putstatic it kills the affected loads,
+but it skipped that step while the constant pool entry was still
+unresolved; compiling the store resolves it and writes the field. A cold
+branch such as int r = x; other.x = r + 1; return x; with other == this
+returned the old x.
+
+Forget all cached field loads in that case.
+
+--- a/cldc/src/vm/share/compiler/VirtualStackFrame.cpp
++++ b/cldc/src/vm/share/compiler/VirtualStackFrame.cpp
+@@ -2763,6 +2763,9 @@
+ 
+ void KillExpressionClosure::put_field(int index JVM_TRAPS) {
+   if (!cp()->tag_at(index).is_resolved_field()) {
++    // The field offset is unknown until compilation resolves the entry and
++    // emits the store, so any cached field load may be stale afterwards.
++    frame()->clear_expressions();
+     return;
+   }
+ 

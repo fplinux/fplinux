@@ -1,0 +1,52 @@
+Write locals to memory before inline arraycopy checks.
+
+An inlined System.arraycopy() checks its arguments and otherwise falls back
+to a call, which is compiled in a copy of the frame taken before the checks.
+A check that needed a register could spill a local and reuse its register
+while the fallback still read the local from that register.
+
+Write every location below the five arguments to memory before the copy
+of the frame, so that the checks have nothing left to spill.
+
+--- a/cldc/src/vm/cpu/arm/CodeGenerator_arm.cpp
++++ b/cldc/src/vm/cpu/arm/CodeGenerator_arm.cpp
+@@ -5345,6 +5345,23 @@
+ }
+ 
+ #if ENABLE_INLINED_ARRAYCOPY
++// The bailout path is compiled in a copy of the frame taken before the
++// inline checks. A check that later needs a register may spill a local and
++// reuse its register, while the copy still reads the local from there.
++// Writing every location below the five arguments to memory first leaves
++// nothing to spill.
++static void flush_below_arraycopy_arguments(VirtualStackFrame* frame) {
++  const int arguments = frame->virtual_stack_pointer() - 4;
++  for (VSFStream s(frame); !s.eos(); s.next()) {
++    if (s.index() < arguments) {
++      Location location(frame, s.index());
++      if (!location.is_flushed()) {
++        location.flush();
++      }
++    }
++  }
++}
++
+ bool CodeGenerator::arraycopy(JVM_SINGLE_ARG_TRAPS) {
+   write_literals_if_desperate();
+ 
+@@ -5530,6 +5547,7 @@
+       }
+     }
+ 
++    flush_below_arraycopy_arguments(frame());
+     bailout_frame = frame()->clone(JVM_SINGLE_ARG_ZCHECK_0(bailout_frame) );
+ 
+     // Do null checks
+@@ -5827,6 +5845,7 @@
+                   "Destination array type inconsistency");
+       }
+ #endif
++      flush_below_arraycopy_arguments(frame());
+       bailout_frame = frame()->clone(JVM_SINGLE_ARG_ZCHECK_0(bailout_frame));
+ 
+       GUARANTEE(src.in_register() && dst.in_register(),

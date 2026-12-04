@@ -1,0 +1,41 @@
+Resume at the branch target after a timer check.
+
+A backward branch in compiled code checks the timer after the branch has
+taken its operands off the stack. The check recorded the bytecode index of
+the branch itself, even though the frame already reflected the taken
+branch. The interpreter requires matching bytecode and frame state when it
+resumes after deoptimization.
+
+Record the branch target, where the interpreter continues the taken
+branch with the stack it expects. This is the same kind of error that the
+monitor stubs had.
+
+--- a/cldc/src/vm/cpu/arm/CodeGenerator_arm.cpp
++++ b/cldc/src/vm/cpu/arm/CodeGenerator_arm.cpp
+@@ -3322,12 +3322,16 @@
+ void CodeGenerator::check_timer_tick(JVM_SINGLE_ARG_TRAPS) {
+   Label timer_tick, done;
+   COMPILER_COMMENT(("timer tick checkpoint"));
++  // The check runs after the branch has consumed its operands. If the
++  // frame is deoptimized here, the interpreter must resume at the branch
++  // destination; resuming at the branch would pop the operands again.
++  const int resume_bci = Compiler::closure()->next_bytecode_index();
+ 
+ #if ENABLE_CODE_PATCHING
+   if (!GenerateROMImage && Compiler::is_in_loop() &&
+       BytecodeCompileClosure::jump_from_bci() != 0) {
+     // can skip timer tick check
+-    TimerTickStub::Raw stub = TimerTickStub::allocate(Compiler::bci(),
++    TimerTickStub::Raw stub = TimerTickStub::allocate(resume_bci,
+                               code_size(), timer_tick, done JVM_NO_CHECK);
+     if (stub.not_null()) {
+       stub().insert();
+@@ -3357,7 +3361,7 @@
+ bind(done);
+ 
+   TimerTickStub* stub =
+-    TimerTickStub::allocate(compiler()->bci(), timer_tick,
++    TimerTickStub::allocate(resume_bci, timer_tick,
+                             done JVM_ZCHECK(stub));
+   stub->insert();
+   frame()->clear_literals();
