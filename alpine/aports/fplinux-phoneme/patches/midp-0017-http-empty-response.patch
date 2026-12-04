@@ -1,0 +1,23 @@
+--- a/midp/src/protocol/http/reference/classes/com/sun/midp/io/j2me/http/Protocol.java
++++ b/midp/src/protocol/http/reference/classes/com/sun/midp/io/j2me/http/Protocol.java
+@@ -2308,16 +2308,12 @@
+ 
+ 
+     	/* Initialize the amount of data expected. */
+-        if (chunkedIn) {
++        if (method.equals(HEAD) || responseCode == 204 || responseCode == 304) {
++            chunksize = 0;
++        } else if (chunkedIn) {
+             chunksize = readChunkSize();
+         } else {
+-            // do not let the read block if there is no data.
+-            if (method.equals(HEAD)) {
+-                chunksize = 0;
+-            } else {
+-                // treat non chunked data of known length as one big chunk
+-                chunksize = contentLength;
+-            }
++            chunksize = contentLength;
+         }
+ 
+     	/* Last chunk or zero length response data. */

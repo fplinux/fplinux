@@ -58,6 +58,9 @@ run_jit_fixture() (
 )
 
 mkdir -p "${work}"
+build_jar httpempty "${here}/httpempty.mf"
+python3 "${here}/run-http-empty.py" "${work}/httpempty.jar"
+
 build_jar jit "${here}/jit.mf"
 # Classes with hand-made stack maps for the verifier check below.
 python3 "${here}/make-verify-classes.py" "${work}/jit/preverified/fplinux/fixtures/jit"

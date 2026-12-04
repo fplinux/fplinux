@@ -1,0 +1,8 @@
+Manifest-Version: 1.0
+MIDlet-Name: Empty HTTP responses
+MIDlet-Version: 1.0
+MIDlet-Vendor: FPLinux
+MIDlet-1: Empty HTTP responses, , fplinux.fixtures.httpempty.EmptyResponseMIDlet
+MicroEdition-Profile: MIDP-2.0
+MicroEdition-Configuration: CLDC-1.1
+
