@@ -17,7 +17,7 @@
 /* A flooding connection yields to the others after this many packets. */
 #define PACKETS_PER_ROUND 16U
 
-/* Media and Alarm share one Q15 curve: -27 dB through unity in 3 dB steps. */
+/* The Q15 reference curve for Alarm and the upper Media levels. */
 static const int32_t volume_gain[FPLINUX_AUDIO_VOLUME_MAX + 1] = {
 	0,
 	1464,
@@ -31,6 +31,9 @@ static const int32_t volume_gain[FPLINUX_AUDIO_VOLUME_MAX + 1] = {
 	23198,
 	FPLINUX_AUDIO_MIXER_UNITY,
 };
+
+/* Level 0 mutes. Media levels 1 to 4 use -45, -36, -28 and -21 dB. */
+static const int32_t low_media_gain[] = { 0, 184, 519, 1305, 2920 };
 
 void fplinux_audio_streams_init(struct fplinux_audio_streams *streams)
 {
@@ -163,8 +166,9 @@ static bool update(struct fplinux_audio_streams *streams,
 	bool paused;
 	uint32_t state = FPLINUX_AUDIO_RING_PLAYING;
 	uint32_t sleeping;
-	unsigned int level = process && process->clock ? streams->alarm_volume :
-							 streams->media_volume;
+	bool alarm = process && process->clock;
+	unsigned int level = alarm ? streams->alarm_volume :
+				     streams->media_volume;
 
 	if (stream->user_paused)
 		reason = FPLINUX_AUDIO_REASON_USER;
@@ -192,7 +196,11 @@ static bool update(struct fplinux_audio_streams *streams,
 		reason = FPLINUX_AUDIO_REASON_DEVICE;
 	}
 	stream->mixer.paused = paused;
-	stream->mixer.gain.target = volume_gain[level];
+	stream->mixer.gain.target =
+		!alarm && level < sizeof(low_media_gain) /
+						sizeof(low_media_gain[0]) ?
+			low_media_gain[level] :
+			volume_gain[level];
 	atomic_store(&stream->ring->reason, reason);
 	if (stream->state != state) {
 		atomic_store(&stream->ring->state, state);

@@ -344,23 +344,23 @@ def test_media_mute_does_not_mute_alarm_and_gain_applies_once(service: Service) 
 
 @pytest.mark.parametrize("kind", ["MEDIA", "ALARM"])
 @pytest.mark.parametrize(
-    ("level", "peak"),
+    ("level", "media_peak", "alarm_peak"),
     [
-        (0, 0),
-        (1, 893),
-        (2, 1262),
-        (3, 1782),
-        (4, 2517),
-        (5, 3556),
-        (6, 5023),
-        (7, 7096),
-        (8, 10023),
-        (9, 14158),
-        (10, 20000),
+        (0, 0, 0),
+        (1, 112, 893),
+        (2, 316, 1262),
+        (3, 796, 1782),
+        (4, 1782, 2517),
+        (5, 3556, 3556),
+        (6, 5023, 5023),
+        (7, 7096, 7096),
+        (8, 10023, 10023),
+        (9, 14158, 14158),
+        (10, 20000, 20000),
     ],
 )
-def test_class_gain_uses_one_three_db_curve(
-    service: Service, kind: str, level: int, peak: int
+def test_low_media_levels_are_quieter_than_alarm(
+    service: Service, kind: str, level: int, media_peak: int, alarm_peak: int
 ) -> None:
     service.volume(kind, level)
     stream = service.stream(background=kind == "MEDIA", clock=kind == "ALARM")
@@ -369,7 +369,7 @@ def test_class_gain_uses_one_three_db_curve(
     assert stream.command("WRITE 2400 20000") == "OK"
     service.wait_read(stream, 2400)
     samples = array.array("h", (service.directory / "samples").read_bytes())
-    assert max(samples) == peak
+    assert max(samples) == (media_peak if kind == "MEDIA" else alarm_peak)
 
 
 def test_manager_disconnect_revokes_old_grant_and_diagnostic_does_not_replace_it(
