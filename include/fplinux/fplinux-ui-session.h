@@ -621,7 +621,11 @@ struct fplinux_ui_session_message {
 	/* Document serials name the request on their respective connection. */
 	char path[FPLINUX_UI_SESSION_PATH_BYTES];
 	enum fplinux_ui_document_status document_status;
-	int document_error;
+	/* These values belong to different message types and share the ABI slot. */
+	union {
+		int document_error;
+		uint32_t document_origin;
+	};
 	unsigned int document_choice_count;
 	struct fplinux_ui_session_document_choice
 		document_choices[FPLINUX_UI_SESSION_DOCUMENT_CHOICE_MAX];

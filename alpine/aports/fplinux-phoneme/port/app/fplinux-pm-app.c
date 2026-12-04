@@ -57,6 +57,12 @@ enum command {
 
 enum picker_action { PICKER_NONE, PICKER_OPEN, PICKER_CONFIGURE };
 
+enum pm_document_origin {
+	PM_DOCUMENT_EXTERNAL,
+	PM_DOCUMENT_HOME,
+	PM_DOCUMENT_RECENT,
+};
+
 enum {
 	SETTING_SIZE = FPLINUX_UI_PROGRAM_SETTINGS_VIEW_COUNT,
 	SETTING_VM_MODE,
@@ -155,6 +161,8 @@ struct pm_app {
 	bool guest_active;
 	bool guest_fullscreen;
 	uint32_t open_request;
+	enum pm_document_origin pending_origin, launch_origin;
+	char pending_path[PATH_MAX];
 	uint32_t storage_request;
 	bool prefs_error, program_prefs_error, profile_error;
 	int prefs_read_error, view_read_error, program_prefs_read_error;
@@ -170,6 +178,7 @@ static const struct fplinux_ui_command back_command = {
 };
 
 static void show_home(struct pm_app *app);
+static void show_recent(struct pm_app *app);
 static void sync_visibility(struct pm_app *app);
 static void show_alert(struct pm_app *app, const char *title, const char *text);
 static void close_settings(struct pm_app *app);
@@ -527,6 +536,34 @@ static void vm_wakeup(void *context)
 		      false);
 }
 
+static void restore_launch_origin(struct pm_app *app)
+{
+	enum pm_document_origin origin = app->launch_origin;
+
+	app->launch_origin = PM_DOCUMENT_EXTERNAL;
+	app->home = NULL;
+	app->recent_screen = NULL;
+	while (fplinux_ui_pop(app->ui))
+		;
+	fplinux_ui_set_fullscreen(app->ui, false);
+	show_home(app);
+	if (!app->home)
+		return;
+	fplinux_ui_list_set_focused(app->home,
+				    origin == PM_DOCUMENT_RECENT ? 1 : 0);
+	if (origin != PM_DOCUMENT_RECENT)
+		return;
+	show_recent(app);
+	if (!app->recent_screen)
+		return;
+	for (size_t i = 0; i < app->recent.count; ++i) {
+		if (!strcmp(app->recent.items[i].path, app->document_path)) {
+			fplinux_ui_list_set_focused(app->recent_screen, i);
+			break;
+		}
+	}
+}
+
 static void vm_finished(struct pm_app *app, bool started)
 {
 	char text[MESSAGE_BYTES];
@@ -543,10 +580,27 @@ static void vm_finished(struct pm_app *app, bool started)
 	fprintf(stderr, "fplinux-phoneme: VM exited with status %d\n", code);
 	if (started && !code) {
 		document_reply(app, FPLINUX_UI_DOCUMENT_ACCEPTED, 0);
-		fplinux_ui_back_after_document(app->ui);
+		if (app->launch_origin == PM_DOCUMENT_EXTERNAL) {
+			fplinux_ui_back_after_document(app->ui);
+		} else {
+			if (app->jar_directory >= 0)
+				close(app->jar_directory);
+			app->jar_directory = -1;
+			restore_launch_origin(app);
+		}
 		return;
 	}
 	document_reply(app, FPLINUX_UI_DOCUMENT_ERROR, EIO);
+	if (app->launch_origin != PM_DOCUMENT_EXTERNAL && !app->loaded) {
+		if (app->jar_directory >= 0)
+			close(app->jar_directory);
+		app->jar_directory = -1;
+		restore_launch_origin(app);
+		show_alert(app,
+			   started ? _("MIDlet stopped") : _("Not started"),
+			   app->midlet->name);
+		return;
+	}
 	if (!started) {
 		snprintf(text, sizeof(text),
 			 _("“%s” could not start. Open phoneME again."),
@@ -830,6 +884,32 @@ static void close_vm(struct pm_app *app)
 			"MIDlet did not finish destroyApp in time; exiting");
 }
 
+static void loading_command(struct fplinux_ui *ui,
+			    struct fplinux_ui_screen *screen, int command_id,
+			    void *context)
+{
+	struct pm_app *app = context;
+
+	if (app->launch_origin == PM_DOCUMENT_EXTERNAL ||
+	    (app->lifecycle.phase != FPLINUX_PM_PHASE_LOADING &&
+	     app->lifecycle.phase != FPLINUX_PM_PHASE_STARTING)) {
+		leave_command(ui, screen, command_id, context);
+		return;
+	}
+	set_busy(app, NULL);
+	document_reply(app, FPLINUX_UI_DOCUMENT_CANCELLED, 0);
+	if (app->tick)
+		lv_timer_delete(app->tick);
+	app->tick = NULL;
+	fplinux_pm_lifecycle_init(&app->lifecycle, false);
+	app->midlet = NULL;
+	fplinux_pm_suite_cleanup(&app->suite);
+	if (app->jar_directory >= 0)
+		close(app->jar_directory);
+	app->jar_directory = -1;
+	restore_launch_origin(app);
+}
+
 /*
  * The suite screen replaces the chooser and stays at the
  * bottom of the stack while the MIDlet runs: the loading alert and then the
@@ -896,7 +976,7 @@ static int start_midlet(struct pm_app *app,
 	if (loading) {
 		/* The manager owns the delayed spinner; this is its underlying screen. */
 		fplinux_ui_screen_add_command(loading, &cancel);
-		fplinux_ui_screen_set_listener(loading, leave_command, NULL,
+		fplinux_ui_screen_set_listener(loading, loading_command, NULL,
 					       app);
 		fplinux_ui_push(app->ui, loading);
 	}
@@ -1026,12 +1106,15 @@ static void chooser_command(struct fplinux_ui *ui,
 		}
 	} else if (command_id == COMMAND_BACK) {
 		/* The runtime deletes the chooser; its rows are copies. */
-		fplinux_ui_go_back(ui);
+		if (app->launch_origin == PM_DOCUMENT_EXTERNAL)
+			fplinux_ui_go_back(ui);
 		document_reply(app, FPLINUX_UI_DOCUMENT_CANCELLED, 0);
 		fplinux_pm_suite_cleanup(&app->suite);
 		if (app->jar_directory >= 0)
 			close(app->jar_directory);
 		app->jar_directory = -1;
+		if (app->launch_origin != PM_DOCUMENT_EXTERNAL)
+			restore_launch_origin(app);
 	}
 }
 
@@ -1145,6 +1228,15 @@ open_document(struct fplinux_ui *ui,
 	int descriptor;
 	int error;
 
+	if (app->lifecycle.phase == FPLINUX_PM_PHASE_PICKING) {
+		app->launch_origin = PM_DOCUMENT_EXTERNAL;
+		if (request->origin == PM_DOCUMENT_HOME ||
+		    request->origin == PM_DOCUMENT_RECENT)
+			app->launch_origin = request->origin;
+		else if (request->path && app->open_request &&
+			 !strcmp(app->pending_path, request->path))
+			app->launch_origin = app->pending_origin;
+	}
 	if (!request->path || request->path[0] != '/')
 		return result;
 	length = strlen(request->path);
@@ -1152,9 +1244,20 @@ open_document(struct fplinux_ui *ui,
 		result.error = ENAMETOOLONG;
 		return result;
 	}
+	if (app->lifecycle.phase == FPLINUX_PM_PHASE_PICKING)
+		memcpy(app->document_path, request->path, length + 1);
 	status = fplinux_pm_suite_open(request->path, &suite, &descriptor);
 	if (status != FPLINUX_PM_JAR_OK) {
 		result.error = jar_error(status);
+		if (request->origin &&
+		    app->launch_origin != PM_DOCUMENT_EXTERNAL) {
+			restore_launch_origin(app);
+			show_alert(
+				app, _("Open"),
+				result.error == EBADMSG ?
+					_("The JAD is invalid or does not match a local JAR.") :
+					strerror(result.error));
+		}
 		return result;
 	}
 	if (app->lifecycle.phase != FPLINUX_PM_PHASE_PICKING) {
@@ -1197,6 +1300,14 @@ open_document(struct fplinux_ui *ui,
 		error = show_chooser(app) ? 0 : ENOMEM;
 	if (error) {
 		set_busy(app, NULL);
+		if (app->launch_origin != PM_DOCUMENT_EXTERNAL) {
+			fplinux_pm_suite_cleanup(&app->suite);
+			close(app->jar_directory);
+			app->jar_directory = -1;
+			restore_launch_origin(app);
+			if (request->origin)
+				show_alert(app, _("Open"), strerror(error));
+		}
 		result.error = error;
 		return result;
 	}
@@ -1220,11 +1331,21 @@ static void add_command(struct pm_app *app, struct fplinux_ui_screen *screen,
 	fplinux_ui_screen_add_command(screen, &command);
 }
 
-static void open_path(struct pm_app *app, const char *path)
+static void open_path(struct pm_app *app, const char *path,
+		      enum pm_document_origin origin)
 {
 	if (app->open_request)
 		return;
-	app->open_request = fplinux_ui_open_file(app->ui, path);
+	if (strlen(path) >= sizeof(app->pending_path)) {
+		show_alert(app, _("Open"), strerror(ENAMETOOLONG));
+		return;
+	}
+	app->open_request =
+		fplinux_ui_open_file_with_origin(app->ui, path, origin);
+	if (app->open_request) {
+		strcpy(app->pending_path, path);
+		app->pending_origin = origin;
+	}
 	if (!app->open_request)
 		show_alert(app, _("Open"), strerror(errno));
 }
@@ -1258,7 +1379,7 @@ static void picker_result(struct fplinux_ui_file_picker *picker,
 		else if (action == PICKER_CONFIGURE)
 			open_game_settings(app, selected);
 		else
-			open_path(app, selected);
+			open_path(app, selected, PM_DOCUMENT_HOME);
 	} else if (status == FPLINUX_UI_FILE_PICKER_ERROR) {
 		show_alert(app, title, strerror(error));
 	}
@@ -2033,10 +2154,8 @@ static void home_command(struct fplinux_ui *ui,
 		if (row < app->recent.count) {
 			char *path = strdup(app->recent.items[row].path);
 
-			app->recent_screen = NULL;
-			fplinux_ui_pop(ui);
 			if (path) {
-				open_path(app, path);
+				open_path(app, path, PM_DOCUMENT_RECENT);
 				free(path);
 			}
 		}
@@ -2111,9 +2230,12 @@ static void show_home(struct pm_app *app)
 	fplinux_pm_keys_cancel();
 	app->guest_active = false;
 	sync_visibility(app);
-	if (guest)
+	if (guest) {
 		fplinux_ui_set_fullscreen(app->ui, false);
-	fplinux_ui_push(app->ui, screen);
+		fplinux_ui_push(app->ui, screen);
+	} else {
+		fplinux_ui_replace(app->ui, screen);
+	}
 	if (!app->storage_request && !app->picker)
 		app->storage_request = fplinux_ui_storage_request(
 			app->ui, FPLINUX_VOLUME_REFRESH, 0);
@@ -2169,9 +2291,18 @@ static void handle_event(struct fplinux_ui *ui,
 			show_home(app);
 		break;
 	case FPLINUX_UI_EVENT_DOCUMENT_RESULT:
+		if (event->document_result.request_id == app->document_id &&
+		    event->document_result.status ==
+			    FPLINUX_UI_DOCUMENT_CANCELLED &&
+		    app->launch_origin != PM_DOCUMENT_EXTERNAL &&
+		    (app->lifecycle.phase == FPLINUX_PM_PHASE_LOADING ||
+		     app->lifecycle.phase == FPLINUX_PM_PHASE_STARTING))
+			loading_command(ui, NULL, COMMAND_CANCEL, app);
 		if (event->document_result.request_id == app->open_request &&
 		    event->document_result.status != FPLINUX_UI_DOCUMENT_WAIT) {
 			app->open_request = 0;
+			app->pending_origin = PM_DOCUMENT_EXTERNAL;
+			app->pending_path[0] = '\0';
 			if (event->document_result.status ==
 			    FPLINUX_UI_DOCUMENT_ERROR)
 				show_alert(

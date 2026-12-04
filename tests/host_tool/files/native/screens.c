@@ -30,6 +30,8 @@ struct capture {
 	unsigned int close_cancels;
 	unsigned int close_ready;
 	uint32_t activation_ack;
+	uint32_t document_serial;
+	char document_path[FPLINUX_UI_SESSION_PATH_BYTES];
 	unsigned int exits;
 	char left[128];
 	char centre[128];
@@ -224,6 +226,10 @@ static void pump(struct capture *capture)
 					reply_storage(capture, message.serial);
 				}
 			}
+		} else if (message.type == FPLINUX_UI_SESSION_OPEN_FILE) {
+			capture->document_serial = message.serial;
+			assert(message.document_origin == 0);
+			strcpy(capture->document_path, message.path);
 		} else if (message.type == FPLINUX_UI_SESSION_EXIT) {
 			capture->exits++;
 		} else if (message.type == FPLINUX_UI_SESSION_SOFTKEYS) {
@@ -897,6 +903,40 @@ static void keep_positions(struct capture *capture)
 	wait_conflict_list(capture, "z-14-long-visible-name.txtz", 23, 17);
 	close_and_reap(capture);
 	puts("files-positions: Refresh, Delete and Rename keep the focused name or its row and the first visible row; a change from search results keeps the query");
+}
+
+static void document_return(struct capture *capture)
+{
+	struct fplinux_ui_session_message message = {
+		.type = FPLINUX_UI_SESSION_LIFECYCLE,
+		.lifecycle = FPLINUX_UI_SESSION_BACKGROUND,
+	};
+	uint64_t deadline;
+	size_t selected;
+
+	press(capture, KEY_OK);
+	wait_conflict_list(capture, "My files", 24, 0);
+	move_to(capture, 3);
+	selected = capture->observed.focused;
+	assert(has_label(capture, "unknown.zzz"));
+	press(capture, KEY_OK);
+	deadline = fplinux_ui_frame_now_ms() + 3000;
+	while (!capture->document_serial &&
+	       fplinux_ui_frame_now_ms() < deadline)
+		pump(capture);
+	assert(capture->document_serial);
+	assert(strstr(capture->document_path, "/Files/unknown.zzz"));
+	assert(fplinux_ui_session_send(capture->session, &message));
+	message = (struct fplinux_ui_session_message){
+		.type = FPLINUX_UI_SESSION_DOCUMENT_RESULT,
+		.serial = capture->document_serial,
+		.document_status = FPLINUX_UI_DOCUMENT_ACCEPTED,
+	};
+	assert(fplinux_ui_session_send(capture->session, &message));
+	activate(capture, false, 119);
+	wait_conflict_list(capture, "unknown.zzz", 24, selected);
+	close_and_reap(capture);
+	puts("files-document-return: resume preserves the selected file");
 }
 
 static void cancel_copy(struct capture *capture)
@@ -1918,6 +1958,8 @@ int main(int argc, char **argv)
 		folder_transitions(&capture);
 	} else if (!strcmp(scenario, "positions")) {
 		keep_positions(&capture);
+	} else if (!strcmp(scenario, "document-return")) {
+		document_return(&capture);
 	} else if (!strcmp(scenario, "cancel-copy")) {
 		cancel_copy(&capture);
 	} else if (!strcmp(scenario, "question")) {

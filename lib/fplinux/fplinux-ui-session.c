@@ -328,6 +328,7 @@ static const char *const field_names[] = {
 	"storage_error",
 	"activation",
 	"path",
+	"document_origin",
 	"document_status",
 	"document_error",
 	"document_choices",
@@ -2459,7 +2460,9 @@ static bool document_fields_valid(const struct fplinux_ui_session_message *m)
 	    m->document_choice_count > FPLINUX_UI_SESSION_DOCUMENT_CHOICE_MAX)
 		return false;
 	if (m->type != FPLINUX_UI_SESSION_DOCUMENT_RESULT &&
-	    (m->document_status || m->document_error))
+	    (m->document_status ||
+	     (m->type != FPLINUX_UI_SESSION_OPEN_FILE &&
+	      m->type != FPLINUX_UI_SESSION_DOCUMENT && m->document_error)))
 		return false;
 	if (m->type != FPLINUX_UI_SESSION_DOCUMENT_CHOICES &&
 	    m->document_choice_count)
@@ -2515,13 +2518,18 @@ static bool get_document_fields(struct json_object *object, unsigned int type,
 
 	if (!is_document_type(type))
 		return !json_object_object_get_ex(object, "path", &field) &&
+		       !json_object_object_get_ex(object, "document_origin",
+						  &field) &&
 		       !json_object_object_get_ex(object, "document_status",
 						  &field) &&
 		       !json_object_object_get_ex(object, "document_error",
 						  &field) &&
 		       !json_object_object_get_ex(object, "document_choices",
 						  &field);
-	if ((json_object_object_get_ex(object, "path", &field) &&
+	if ((json_object_object_get_ex(object, "document_origin", &field) &&
+	     (type != FPLINUX_UI_SESSION_OPEN_FILE &&
+	      type != FPLINUX_UI_SESSION_DOCUMENT)) ||
+	    (json_object_object_get_ex(object, "path", &field) &&
 	     !document_has_path(type)) ||
 	    ((json_object_object_get_ex(object, "document_status", &field) ||
 	      json_object_object_get_ex(object, "document_error", &field)) &&
@@ -2530,6 +2538,8 @@ static bool get_document_fields(struct json_object *object, unsigned int type,
 	     !json_object_object_get_ex(object, "document_status", &field)))
 		return false;
 	if (!get_document_path(object, m->path, sizeof(m->path)) ||
+	    (json_object_object_get_ex(object, "document_origin", &field) &&
+	     !get_volume_id(object, "document_origin", &m->document_origin)) ||
 	    !get_int(object, "document_error", &m->document_error) ||
 	    !get_choice(object, "document_status", document_status_names,
 			ARRAY_SIZE(document_status_names), 0, &status))
@@ -2917,6 +2927,13 @@ bool fplinux_ui_session_send(int fd,
 	}
 	if (is_document_type(message->type)) {
 		add_string(object, "path", message->path);
+		if ((message->type == FPLINUX_UI_SESSION_OPEN_FILE ||
+		     message->type == FPLINUX_UI_SESSION_DOCUMENT) &&
+		    message->document_origin)
+			json_object_object_add(
+				object, "document_origin",
+				json_object_new_int64(
+					message->document_origin));
 		json_object_object_add(object, "serial",
 				       json_object_new_int64(message->serial));
 		if (message->type == FPLINUX_UI_SESSION_DOCUMENT_RESULT) {

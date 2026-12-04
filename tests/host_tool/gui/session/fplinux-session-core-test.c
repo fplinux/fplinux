@@ -8061,17 +8061,25 @@ static void register_document_handler(struct fixture *fixture, const char *id,
 	CHECK(fclose(file) == 0);
 }
 
-static void request_document(struct fixture *fixture, struct peer *origin,
-			     uint32_t serial)
+static void request_document_with_origin(struct fixture *fixture,
+					 struct peer *origin, uint32_t serial,
+					 uint32_t document_origin)
 {
 	struct fplinux_ui_session_message request = {
 		.type = FPLINUX_UI_SESSION_OPEN_FILE,
 		.serial = serial,
+		.document_origin = document_origin,
 	};
 
 	path_join(request.path, fixture->home, "Игра one 'quoted'.JaR");
 	write_file(request.path, "document bytes\n");
 	issue(fixture, origin, &request);
+}
+
+static void request_document(struct fixture *fixture, struct peer *origin,
+			     uint32_t serial)
+{
+	request_document_with_origin(fixture, origin, serial, 0);
 }
 
 static void expect_document_busy(struct fixture *fixture, struct peer *origin,
@@ -8255,7 +8263,7 @@ open_cold_document(struct fixture *fixture, struct peer *launcher,
 	register_document_handler(fixture, "org.example.handler",
 				  "NoDisplay=true\n");
 	clear_messages(fixture, launcher);
-	request_document(fixture, origin, 71);
+	request_document_with_origin(fixture, origin, 71, 42);
 	active = active_for(fixture, launcher, "");
 	acknowledge(fixture, launcher, &active);
 	handler = wait_peer(fixture, "org.example.handler");
@@ -8263,6 +8271,7 @@ open_cold_document(struct fixture *fixture, struct peer *launcher,
 	*document = wait_message(fixture, handler, FPLINUX_UI_SESSION_DOCUMENT,
 				 NULL);
 	CHECK(strstr(document->path, "Игра one 'quoted'.JaR"));
+	CHECK(document->document_origin == 0);
 	CHECK(!take_message(handler, FPLINUX_UI_SESSION_ACTIVATION, NULL,
 			    &ignored));
 	commit_app(fixture, handler, &config);
@@ -8545,17 +8554,30 @@ test_document_nested_return_keeps_each_caller_scene(struct fixture *fixture)
 	CHECK(fplinux_session_focused_pid(fixture->session) == origin->pid);
 }
 
-static void test_task_close_document_stays_tasks(struct fixture *fixture)
+static void test_task_close_document_stays_tasks(struct fixture *fixture,
+						 bool waiting)
 {
 	struct peer *launcher = start_launcher(fixture);
 	struct peer *origin = show_app(fixture, launcher, TEST_APP);
-	struct fplinux_ui_session_message document, active, ignored;
+	struct fplinux_ui_session_message document, active, result;
 	struct peer *handler =
 		open_cold_document(fixture, launcher, origin, &document);
+	enum fplinux_ui_document_status status =
+		waiting ? FPLINUX_UI_DOCUMENT_WAIT :
+			  FPLINUX_UI_DOCUMENT_ACCEPTED;
 
-	answer_document(fixture, handler, document.serial,
-			FPLINUX_UI_DOCUMENT_ACCEPTED, 0);
-	wait_message(fixture, origin, FPLINUX_UI_SESSION_DOCUMENT_RESULT, NULL);
+	answer_document(fixture, handler, document.serial, status, 0);
+	result = wait_message(fixture, origin,
+			      FPLINUX_UI_SESSION_DOCUMENT_RESULT, NULL);
+	CHECK(result.serial == 71 && result.document_status == status);
+	if (waiting) {
+		struct fplinux_ui_session_message ack = {
+			.type = FPLINUX_UI_SESSION_ACTIVATION_ACK,
+			.serial = document.serial,
+		};
+
+		issue(fixture, handler, &ack);
+	}
 	active = active_for(fixture, launcher, "org.example.handler");
 	acknowledge(fixture, launcher, &active);
 	return_home(fixture, launcher);
@@ -8573,6 +8595,9 @@ static void test_task_close_document_stays_tasks(struct fixture *fixture)
 	active = active_for(fixture, launcher, "org.example.handler");
 	acknowledge(fixture, launcher, &active);
 	acknowledge_close(fixture, handler, prepare.serial);
+	CHECK(fplinux_session_focused_pid(fixture->session) == handler->pid);
+	CHECK(!take_message(origin, FPLINUX_UI_SESSION_DOCUMENT_RESULT, NULL,
+			    &result));
 	clear_messages(fixture, origin);
 	answer_close(fixture, handler, prepare.serial,
 		     FPLINUX_UI_SESSION_CLOSE_READY);
@@ -8580,12 +8605,19 @@ static void test_task_close_document_stays_tasks(struct fixture *fixture)
 	CHECK(active.tasks_view);
 	acknowledge(fixture, launcher, &active);
 	wait_reaped(fixture, handler->pid);
+	if (waiting) {
+		result = wait_message(fixture, origin,
+				      FPLINUX_UI_SESSION_DOCUMENT_RESULT, NULL);
+		CHECK(result.serial == 71 &&
+		      result.document_status == FPLINUX_UI_DOCUMENT_CANCELLED &&
+		      result.document_error == 0);
+	}
 	snapshot = query_tasks(fixture, launcher);
 	CHECK(snapshot.task_count == 1);
 	CHECK(task_record(&snapshot, TEST_APP)->lifecycle ==
 	      FPLINUX_UI_SESSION_BACKGROUND);
 	CHECK(!take_message(origin, FPLINUX_UI_SESSION_ACTIVATION, NULL,
-			    &ignored));
+			    &result));
 	CHECK(fplinux_session_focused_pid(fixture->session) == launcher->pid);
 }
 
@@ -8594,8 +8626,81 @@ enum self_open_result {
 	SELF_CANCEL,
 	SELF_ERROR,
 	SELF_RESTART,
+	SELF_RESTART_ERROR,
 	SELF_RESTART_CANCEL,
 };
+
+static void test_document_self_loading_cancel(struct fixture *fixture,
+					      bool restart, bool timeout)
+{
+	struct peer *launcher = start_launcher(fixture);
+	struct peer *handler;
+	struct fplinux_ui_session_message document, result, active;
+	struct fplinux_ui_session_message busy = {
+		.type = FPLINUX_UI_SESSION_BUSY,
+		.enabled = true,
+	};
+	pid_t old_pid;
+
+	register_document_handler(fixture, "org.example.handler", "");
+	handler = show_app(fixture, launcher, "org.example.handler");
+	old_pid = handler->pid;
+	clear_messages(fixture, handler);
+	request_document_with_origin(fixture, handler, 72, 42);
+	active = active_for(fixture, launcher, "");
+	acknowledge(fixture, launcher, &active);
+	document = wait_message(fixture, handler, FPLINUX_UI_SESSION_DOCUMENT,
+				NULL);
+	if (restart) {
+		set_close_decision(fixture, handler,
+				   FPLINUX_UI_SESSION_CLOSE_WAIT);
+		answer_document(fixture, handler, document.serial,
+				FPLINUX_UI_DOCUMENT_RESTART_REQUIRED, 0);
+		result = wait_message(fixture, handler,
+				      FPLINUX_UI_SESSION_PREPARE_CLOSE, NULL);
+		answer_close(fixture, handler, result.serial,
+			     FPLINUX_UI_SESSION_CLOSE_READY);
+		wait_reaped(fixture, old_pid);
+		handler = wait_peer(fixture, "org.example.handler");
+		struct fplinux_ui_session_message config =
+			authenticate(fixture, handler, NULL);
+
+		document = wait_message(fixture, handler,
+					FPLINUX_UI_SESSION_DOCUMENT, NULL);
+		CHECK(document.document_origin == 42);
+		commit_app(fixture, handler, &config);
+	}
+	answer_document(fixture, handler, document.serial,
+			FPLINUX_UI_DOCUMENT_WAIT, 0);
+	if (!restart)
+		wait_message(fixture, handler,
+			     FPLINUX_UI_SESSION_DOCUMENT_RESULT, NULL);
+	issue(fixture, handler, &busy);
+	CHECK(!phone_gesture(fixture, FPLINUX_KEY_SOFT_RIGHT));
+	result = wait_message(fixture, handler,
+			      FPLINUX_UI_SESSION_DOCUMENT_RESULT, NULL);
+	CHECK(result.serial == document.serial &&
+	      result.document_status == FPLINUX_UI_DOCUMENT_CANCELLED);
+	if (timeout) {
+		fixture->now_ms += 1001;
+		pump(fixture, 20);
+		const struct fplinux_session_process *process =
+			fplinux_session_find_process(fixture->session,
+						     handler->pid);
+
+		CHECK(!process || process->closing);
+		return;
+	}
+	busy.enabled = false;
+	issue(fixture, handler, &busy);
+	answer_document(fixture, handler, document.serial,
+			FPLINUX_UI_DOCUMENT_CANCELLED, 0);
+	pump(fixture, 20);
+	const struct fplinux_session_process *process =
+		fplinux_session_find_process(fixture->session, handler->pid);
+
+	CHECK(process && !process->closing);
+}
 
 static void test_document_self_return(struct fixture *fixture,
 				      enum self_open_result outcome,
@@ -8625,12 +8730,14 @@ static void test_document_self_return(struct fixture *fixture,
 	handler_pid = handler->pid;
 	clear_messages(fixture, handler);
 	clear_messages(fixture, launcher);
-	request_document(fixture, handler, 72);
+	request_document_with_origin(fixture, handler, 72, 42);
 	active = active_for(fixture, launcher, "");
 	acknowledge(fixture, launcher, &active);
 	document = wait_message(fixture, handler, FPLINUX_UI_SESSION_DOCUMENT,
 				NULL);
-	if (outcome == SELF_RESTART || outcome == SELF_RESTART_CANCEL) {
+	CHECK(document.document_origin == 0);
+	if (outcome == SELF_RESTART || outcome == SELF_RESTART_ERROR ||
+	    outcome == SELF_RESTART_CANCEL) {
 		set_close_decision(fixture, handler,
 				   FPLINUX_UI_SESSION_CLOSE_WAIT);
 		answer_document(fixture, handler, document.serial,
@@ -8640,9 +8747,9 @@ static void test_document_self_return(struct fixture *fixture,
 		if (outcome == SELF_RESTART_CANCEL)
 			cancelled_close_serial = result.serial;
 		answer_close(fixture, handler, result.serial,
-			     outcome == SELF_RESTART ?
-				     FPLINUX_UI_SESSION_CLOSE_READY :
-				     FPLINUX_UI_SESSION_CLOSE_CANCEL);
+			     outcome == SELF_RESTART_CANCEL ?
+				     FPLINUX_UI_SESSION_CLOSE_CANCEL :
+				     FPLINUX_UI_SESSION_CLOSE_READY);
 		if (outcome == SELF_RESTART_CANCEL) {
 			result = wait_message(
 				fixture, handler,
@@ -8659,9 +8766,13 @@ static void test_document_self_return(struct fixture *fixture,
 			authenticate(fixture, handler, NULL);
 		document = wait_message(fixture, handler,
 					FPLINUX_UI_SESSION_DOCUMENT, NULL);
+		CHECK(document.document_origin == 42);
 		commit_app(fixture, handler, &config);
 		answer_document(fixture, handler, document.serial,
-				FPLINUX_UI_DOCUMENT_ACCEPTED, 0);
+				outcome == SELF_RESTART_ERROR ?
+					FPLINUX_UI_DOCUMENT_ERROR :
+					FPLINUX_UI_DOCUMENT_ACCEPTED,
+				outcome == SELF_RESTART_ERROR ? EIO : 0);
 	} else {
 		enum fplinux_ui_document_status status =
 			outcome == SELF_ACCEPT ? FPLINUX_UI_DOCUMENT_ACCEPTED :
@@ -8765,6 +8876,7 @@ static void test_document_wait_restart(struct fixture *fixture, bool restart)
 		authenticate(fixture, handler, NULL);
 	document = wait_message(fixture, handler, FPLINUX_UI_SESSION_DOCUMENT,
 				NULL);
+	CHECK(document.document_origin == 0);
 	commit_app(fixture, handler, &config);
 	answer_document(fixture, handler, document.serial,
 			FPLINUX_UI_DOCUMENT_RESTART_REQUIRED, 0);
@@ -8773,6 +8885,54 @@ static void test_document_wait_restart(struct fixture *fixture, bool restart)
 	CHECK(result.serial == 71 &&
 	      result.document_status == FPLINUX_UI_DOCUMENT_ERROR &&
 	      result.document_error == ENOTSUP);
+}
+
+static void
+test_external_document_restart_returns_to_origin(struct fixture *fixture)
+{
+	struct peer *launcher = start_launcher(fixture);
+	struct peer *origin = show_app(fixture, launcher, TEST_APP);
+	struct fplinux_ui_session_message document, active, result;
+	struct peer *handler =
+		open_cold_document(fixture, launcher, origin, &document);
+	pid_t old_pid = handler->pid;
+
+	set_close_decision(fixture, handler, FPLINUX_UI_SESSION_CLOSE_WAIT);
+	answer_document(fixture, handler, document.serial,
+			FPLINUX_UI_DOCUMENT_RESTART_REQUIRED, 0);
+	result = wait_message(fixture, handler,
+			      FPLINUX_UI_SESSION_PREPARE_CLOSE, NULL);
+	answer_close(fixture, handler, result.serial,
+		     FPLINUX_UI_SESSION_CLOSE_READY);
+	wait_reaped(fixture, old_pid);
+	handler = wait_peer(fixture, "org.example.handler");
+	CHECK(handler->pid != old_pid);
+	struct fplinux_ui_session_message config =
+		authenticate(fixture, handler, NULL);
+	document = wait_message(fixture, handler, FPLINUX_UI_SESSION_DOCUMENT,
+				NULL);
+	CHECK(document.document_origin == 0);
+	CHECK(strstr(document.path, "Игра one 'quoted'.JaR"));
+	commit_app(fixture, handler, &config);
+	answer_document(fixture, handler, document.serial,
+			FPLINUX_UI_DOCUMENT_ACCEPTED, 0);
+	result = wait_message(fixture, origin,
+			      FPLINUX_UI_SESSION_DOCUMENT_RESULT, NULL);
+	CHECK(result.serial == 71 &&
+	      result.document_status == FPLINUX_UI_DOCUMENT_ACCEPTED);
+	active = active_for(fixture, launcher, "org.example.handler");
+	acknowledge(fixture, launcher, &active);
+	clear_messages(fixture, origin);
+	send_type(fixture, handler, FPLINUX_UI_SESSION_EXIT);
+	active = active_for(fixture, launcher, "");
+	acknowledge(fixture, launcher, &active);
+	wait_reaped(fixture, handler->pid);
+	result = wait_message(fixture, origin, FPLINUX_UI_SESSION_ACTIVATION,
+			      NULL);
+	CHECK(result.activation == FPLINUX_UI_SESSION_ACTIVATION_RESUME);
+	active = active_for(fixture, launcher, TEST_APP);
+	acknowledge(fixture, launcher, &active);
+	CHECK(fplinux_session_focused_pid(fixture->session) == origin->pid);
 }
 
 static void test_document_warm_cancel(struct fixture *fixture)
@@ -9342,7 +9502,9 @@ int main(int argc, char **argv)
 	else if (!strcmp(argv[1], "task-close-fullscreen"))
 		test_task_close_fullscreen_restores_tasks(fixture);
 	else if (!strcmp(argv[1], "task-close-document"))
-		test_task_close_document_stays_tasks(fixture);
+		test_task_close_document_stays_tasks(fixture, false);
+	else if (!strcmp(argv[1], "task-close-waiting-document"))
+		test_task_close_document_stays_tasks(fixture, true);
 	else if (!strcmp(argv[1], "task-close-new-activation"))
 		test_task_close_new_activation_supersedes_return(fixture);
 	else if (!strcmp(argv[1], "settings-retry-latest"))
@@ -9397,14 +9559,26 @@ int main(int argc, char **argv)
 		test_document_self_return(fixture, SELF_ERROR, false);
 	else if (!strcmp(argv[1], "document-self-restart"))
 		test_document_self_return(fixture, SELF_RESTART, false);
+	else if (!strcmp(argv[1], "document-self-restart-error"))
+		test_document_self_return(fixture, SELF_RESTART_ERROR, false);
 	else if (!strcmp(argv[1], "document-self-restart-cancel"))
 		test_document_self_return(fixture, SELF_RESTART_CANCEL, false);
+	else if (!strcmp(argv[1], "document-self-loading-cancel"))
+		test_document_self_loading_cancel(fixture, false, false);
+	else if (!strcmp(argv[1], "document-self-restart-loading-cancel"))
+		test_document_self_loading_cancel(fixture, true, false);
+	else if (!strcmp(argv[1], "document-self-loading-timeout"))
+		test_document_self_loading_cancel(fixture, true, true);
+	else if (!strcmp(argv[1], "document-self-retained-loading-timeout"))
+		test_document_self_loading_cancel(fixture, false, true);
 	else if (!strcmp(argv[1], "document-self-launcher"))
 		test_document_self_return(fixture, SELF_ACCEPT, true);
 	else if (!strcmp(argv[1], "document-wait-error"))
 		test_document_wait_restart(fixture, false);
 	else if (!strcmp(argv[1], "document-restart-bounded"))
 		test_document_wait_restart(fixture, true);
+	else if (!strcmp(argv[1], "document-restart-external-return"))
+		test_external_document_restart_returns_to_origin(fixture);
 	else if (!strcmp(argv[1], "document-warm-cancel"))
 		test_document_warm_cancel(fixture);
 	else if (!strcmp(argv[1], "document-wait-home-resume"))

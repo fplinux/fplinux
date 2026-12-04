@@ -211,6 +211,21 @@ static void navigation_event(struct fplinux_ui *ui,
 	}
 }
 
+static struct fplinux_ui_document_result
+navigation_document(struct fplinux_ui *ui,
+		    const struct fplinux_ui_document_request *request,
+		    void *context)
+{
+	struct navigation_application *application = context;
+
+	(void)ui;
+	assert(request->origin == 42);
+	application->state.request = request->request_id;
+	return (struct fplinux_ui_document_result){
+		.status = FPLINUX_UI_DOCUMENT_WAIT,
+	};
+}
+
 static void navigation_input(struct fplinux_ui *ui, int fd, short events,
 			     void *context)
 {
@@ -235,8 +250,12 @@ static void navigation_input(struct fplinux_ui *ui, int fd, short events,
 	} else if (command == 'B') {
 		assert(fplinux_ui_pop_to(ui, application->base));
 		application->form = NULL;
-	} else if (command == 'O') {
-		uint32_t request = fplinux_ui_open_file(ui, application->path);
+	} else if (command == 'O' || command == 'P') {
+		uint32_t request =
+			command == 'P' ?
+				fplinux_ui_open_file_with_origin(
+					ui, application->path, 42) :
+				fplinux_ui_open_file(ui, application->path);
 
 		if (request)
 			state->request = request;
@@ -290,6 +309,7 @@ int fplinux_ui_test_navigation_client(int control, const char *scenario)
 	int file, result;
 
 	assert(ui);
+	fplinux_ui_set_document_handler(ui, navigation_document, &application);
 	file = mkstemp(application.path);
 	assert(file >= 0 && close(file) == 0);
 	lv_obj_set_style_bg_color(fplinux_ui_screen(ui), lv_color_hex(0xff0000),
@@ -368,15 +388,18 @@ static void check_document_choices(struct fplinux_ui_frame_peer *peer,
 		.document_status = FPLINUX_UI_DOCUMENT_CANCELLED,
 	};
 	uint32_t previous = 0;
+	char path[FPLINUX_UI_SESSION_PATH_BYTES] = { 0 };
 
 	for (unsigned int attempt = 0; attempt < 3; ++attempt) {
-		struct navigation_state state =
-			navigation_command(peer, control, 'O');
+		struct navigation_state state = navigation_command(
+			peer, control, attempt == 2 ? 'P' : 'O');
 		struct fplinux_ui_session_message message = navigation_message(
 			peer, session, FPLINUX_UI_SESSION_OPEN_FILE);
 
 		assert(state.request && state.request != previous);
 		assert(message.serial == state.request);
+		assert(message.document_origin == (attempt == 2 ? 42 : 0));
+		strcpy(path, message.path);
 		choices.serial = state.request;
 		assert(fplinux_ui_session_send(session, &choices));
 		state = wait_navigation(peer, control, false, true, 0, attempt);
@@ -406,6 +429,23 @@ static void check_document_choices(struct fplinux_ui_frame_peer *peer,
 		wait_navigation(peer, control, false, false, 0, attempt + 1);
 		previous = choices.serial;
 	}
+	struct fplinux_ui_session_message document = {
+		.type = FPLINUX_UI_SESSION_DOCUMENT,
+		.serial = previous + 100,
+		.document_origin = 42,
+	};
+
+	strcpy(document.path, path);
+	assert(fplinux_ui_session_send(session, &document));
+	struct fplinux_ui_session_message waiting = navigation_message(
+		peer, session, FPLINUX_UI_SESSION_DOCUMENT_RESULT);
+
+	assert(waiting.serial == document.serial &&
+	       waiting.document_status == FPLINUX_UI_DOCUMENT_WAIT);
+	result.serial = document.serial;
+	result.document_status = FPLINUX_UI_DOCUMENT_CANCELLED;
+	assert(fplinux_ui_session_send(session, &result));
+	wait_navigation(peer, control, false, false, 0, 4);
 }
 
 void fplinux_ui_test_navigation_check(struct fplinux_ui_frame_peer *peer,

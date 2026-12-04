@@ -84,6 +84,7 @@ static const char *scenario;
 static fplinux_ui_file_picker_cb picker_callback;
 static void *picker_context;
 static char requested_path[4096];
+static uint32_t requested_origin;
 static fplinux_ui_storage_cb storage_callback;
 static void *storage_context;
 static const int system_glyph;
@@ -224,6 +225,13 @@ uint32_t fplinux_ui_open_file(struct fplinux_ui *ui, const char *path)
 	(void)ui;
 	snprintf(requested_path, sizeof(requested_path), "%s", path);
 	return 77;
+}
+
+uint32_t fplinux_ui_open_file_with_origin(struct fplinux_ui *ui,
+					  const char *path, uint32_t origin)
+{
+	requested_origin = origin;
+	return fplinux_ui_open_file(ui, path);
 }
 
 void fplinux_pm_canvas_view_changed(void)
@@ -879,11 +887,21 @@ static void send_event(enum fplinux_ui_event_type type)
 	runtime.event(&runtime, &event, runtime.context);
 }
 
-static struct fplinux_ui_document_result document(uint32_t id, const char *path)
+static struct fplinux_ui_document_result
+document_with_origin(uint32_t id, const char *path, uint32_t origin)
 {
-	struct fplinux_ui_document_request request = { id, path };
+	struct fplinux_ui_document_request request = {
+		.request_id = id,
+		.path = path,
+		.origin = origin,
+	};
 
 	return runtime.document(&runtime, &request, runtime.document_context);
+}
+
+static struct fplinux_ui_document_result document(uint32_t id, const char *path)
+{
+	return document_with_origin(id, path, 0);
 }
 
 static void command(enum fplinux_ui_command_type type)
@@ -1459,7 +1477,41 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		assert(fplinux_ui_current(ui) == screen && !starts);
 		command(FPLINUX_UI_COMMAND_BACK);
 	}
-	result = document(17, jar);
+	if (!strcmp(scenario, "origin-home")) {
+		select_row(named_row("Open"));
+		assert(picker_callback);
+		picker_callback((struct fplinux_ui_file_picker *)&runtime,
+				FPLINUX_UI_FILE_PICKER_SELECTED, jar, 0,
+				picker_context);
+		assert(requested_origin == 1 && !strcmp(requested_path, jar));
+	} else if (!strcmp(scenario, "origin-recent") ||
+		   !strcmp(scenario, "origin-recent-cancel") ||
+		   !strcmp(scenario, "origin-recent-loading-cancel") ||
+		   !strcmp(scenario, "origin-recent-loading-ipc") ||
+		   !strcmp(scenario, "origin-recent-invalid")) {
+		select_row(named_row("Recent"));
+		select_row(named_row("Example suite"));
+		assert(requested_origin == 2 && !strcmp(requested_path, jar));
+	}
+	result = document_with_origin(
+		17, jar,
+		!strncmp(scenario, "restart-home", 12)	 ? 1 :
+		!strncmp(scenario, "restart-recent", 14) ? 2 :
+							   0);
+	if (!strcmp(scenario, "restart-recent-jad-error") ||
+	    !strcmp(scenario, "restart-recent-rms-error")) {
+		assert(result.status == FPLINUX_UI_DOCUMENT_ERROR &&
+		       result.error);
+		screen = fplinux_ui_current(ui);
+		assert(screen->alert && !strcmp(screen->title, "Open"));
+		assert(fplinux_ui_pop(ui));
+		screen = fplinux_ui_current(ui);
+		assert(!strcmp(screen->title, "Recent"));
+		assert(!strcmp(screen->rows[screen->focused], "Example suite"));
+		assert(!starts && !back_requests);
+		puts("restart failure reports error and restores Recent");
+		return 0;
+	}
 	if (!strcmp(scenario, "invalid")) {
 		assert(result.status == FPLINUX_UI_DOCUMENT_ERROR &&
 		       result.error);
@@ -1467,8 +1519,61 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		printf("document error %d; no VM started\n", result.error);
 		return 0;
 	}
+	if (!strcmp(scenario, "origin-recent-invalid")) {
+		assert(result.status == FPLINUX_UI_DOCUMENT_ERROR &&
+		       result.error == ENOEXEC);
+		screen = fplinux_ui_current(ui);
+		assert(!strcmp(screen->title, "Recent"));
+		assert(!strcmp(screen->rows[screen->focused], "Example suite"));
+		assert(!starts && !back_requests);
+		puts("invalid suite restores the selected Recent entry");
+		return 0;
+	}
 	assert(result.status == FPLINUX_UI_DOCUMENT_WAIT && !result.error);
 	assert(!starts && !replies);
+	if (!strcmp(scenario, "origin-recent-cancel")) {
+		command(FPLINUX_UI_COMMAND_BACK);
+		assert(reply.request_id == 17 &&
+		       reply.status == FPLINUX_UI_DOCUMENT_CANCELLED);
+		screen = fplinux_ui_current(ui);
+		assert(!strcmp(screen->title, "Recent"));
+		assert(!strcmp(screen->rows[screen->focused], "Example suite"));
+		assert(!starts && !back_requests);
+		puts("chooser cancel restores the selected Recent entry");
+		return 0;
+	}
+	if (!strcmp(scenario, "origin-recent-loading-cancel")) {
+		command(FPLINUX_UI_COMMAND_CANCEL);
+		assert(reply.request_id == 17 &&
+		       reply.status == FPLINUX_UI_DOCUMENT_CANCELLED);
+		screen = fplinux_ui_current(ui);
+		assert(!strcmp(screen->title, "Recent"));
+		assert(!strcmp(screen->rows[screen->focused], "Example suite"));
+		assert(!tick && !starts && !back_requests);
+		puts("loading cancel restores the selected Recent entry");
+		return 0;
+	}
+	if (!strcmp(scenario, "origin-recent-loading-ipc") ||
+	    !strcmp(scenario, "restart-recent-loading-ipc")) {
+		struct fplinux_ui_event cancel = {
+			.type = FPLINUX_UI_EVENT_DOCUMENT_RESULT,
+			.document_result = {
+				.request_id = 17,
+				.status = FPLINUX_UI_DOCUMENT_CANCELLED,
+			},
+		};
+
+		advance();
+		runtime.event(ui, &cancel, runtime.context);
+		assert(reply.request_id == 17 &&
+		       reply.status == FPLINUX_UI_DOCUMENT_CANCELLED);
+		screen = fplinux_ui_current(ui);
+		assert(!strcmp(screen->title, "Recent"));
+		assert(!strcmp(screen->rows[screen->focused], "Example suite"));
+		assert(!tick && !starts && !back_requests);
+		puts("session cancellation stops loading and restores Recent");
+		return 0;
+	}
 	if (!strncmp(scenario, "chooser", 7)) {
 		screen = fplinux_ui_current(ui);
 		assert(screen->row_count == 2);
@@ -1555,6 +1660,45 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 	fplinux_pm_app_loaded();
 	assert(replies == 1 && reply.request_id == 17 &&
 	       reply.status == FPLINUX_UI_DOCUMENT_ACCEPTED);
+	if (!strcmp(scenario, "origin-home") ||
+	    !strcmp(scenario, "origin-recent") ||
+	    !strcmp(scenario, "restart-home") ||
+	    !strcmp(scenario, "restart-recent")) {
+		bool recent = strstr(scenario, "recent") != NULL;
+		const char *second = getenv("FPLINUX_PM_TEST_SECOND_JAR");
+		struct fplinux_ui_event result_event = {
+			.type = FPLINUX_UI_EVENT_DOCUMENT_RESULT,
+			.document_result = { .request_id = 77,
+					     .status =
+						     FPLINUX_UI_DOCUMENT_ACCEPTED },
+		};
+
+		runtime.event(ui, &result_event, runtime.context);
+		vm_exits = true;
+		advance();
+		assert(!tick && !back_requests);
+		screen = fplinux_ui_current(ui);
+		if (recent) {
+			assert(!strcmp(screen->title, "Recent"));
+			assert(!strcmp(screen->rows[screen->focused],
+				       "Example suite"));
+			command(FPLINUX_UI_COMMAND_BACK);
+			screen = fplinux_ui_current(ui);
+		}
+		assert(!strcmp(screen->title, "phoneME"));
+		assert(!strcmp(screen->rows[screen->focused],
+			       recent ? "Recent" : "Open"));
+		select_row(named_row("Open"));
+		assert(picker_callback && second);
+		picker_callback((struct fplinux_ui_file_picker *)&runtime,
+				FPLINUX_UI_FILE_PICKER_SELECTED, second, 0,
+				picker_context);
+		assert(!strcmp(requested_path, second));
+		result = document(18, second);
+		assert(result.status == FPLINUX_UI_DOCUMENT_RESTART_REQUIRED);
+		puts("MIDlet returns to its origin and can open another suite");
+		return 0;
+	}
 	if (fail_file_sync || fail_directory_sync) {
 		screen = fplinux_ui_current(ui);
 		assert(screen->alert);
@@ -1802,6 +1946,37 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		puts(!strcmp(scenario, "tile-picker-cancel") ?
 			     "picker cancellation preserves VM; Continue resumes it" :
 			     "tile opens home; Continue resumes same VM");
+	} else if (!strncmp(scenario, "self-replace-", 13)) {
+		struct fplinux_ui_event activation = {
+			.type = FPLINUX_UI_EVENT_ACTIVATION,
+			.activation = FPLINUX_UI_ACTIVATION_OPEN,
+		};
+		const char *second = getenv("FPLINUX_PM_TEST_SECOND_JAR");
+		bool cancel = !strcmp(scenario, "self-replace-cancel");
+
+		runtime.event(ui, &activation, runtime.context);
+		select_row(named_row("Recent"));
+		select_row(named_row("Other suite"));
+		assert(requested_origin == 2 &&
+		       !strcmp(requested_path, second));
+		result = document(18, second);
+		assert(result.status == FPLINUX_UI_DOCUMENT_WAIT);
+		command(cancel ? FPLINUX_UI_COMMAND_CANCEL :
+				 FPLINUX_UI_COMMAND_OK);
+		assert(reply.request_id == 18 &&
+		       reply.status ==
+			       (cancel ? FPLINUX_UI_DOCUMENT_CANCELLED :
+					 FPLINUX_UI_DOCUMENT_RESTART_REQUIRED));
+		assert(starts == 1 && !destroys);
+		if (cancel) {
+			screen = fplinux_ui_current(ui);
+			assert(!strcmp(screen->title, "Recent"));
+			assert(!strcmp(screen->rows[screen->focused],
+				       "Other suite"));
+		}
+		puts(cancel ? "replacement cancel keeps Recent selection" :
+			      "self replacement retains Recent origin");
+		return 0;
 	} else if (!strncmp(scenario, "restart-", 8)) {
 		result = document(18, getenv("FPLINUX_PM_TEST_SECOND_JAR"));
 		if (!strncmp(scenario, "restart-missing-class", 21)) {

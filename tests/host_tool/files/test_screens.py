@@ -108,6 +108,18 @@ def run_scenario(  # noqa: PLR0913 -- process selection, display settings and di
     return result.stdout
 
 
+def test_files_resume_after_document_keeps_folder_selection(
+    files_native: Path, listed_home: Path
+) -> None:
+    report = run_scenario(
+        files_native,
+        listed_home,
+        "document-return",
+        name="Files returns to selected document",
+    )
+    assert "files-document-return: resume preserves the selected file" in report
+
+
 @pytest.mark.parametrize(
     ("screen", "theme", "locale"),
     [

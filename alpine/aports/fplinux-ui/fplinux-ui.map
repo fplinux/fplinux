@@ -50,6 +50,7 @@ global:
 	fplinux_ui_program_settings_save;
 	fplinux_ui_program_prefs_open;
 	fplinux_ui_open_file;
+	fplinux_ui_open_file_with_origin;
 	fplinux_ui_send_file_bluetooth;
 	fplinux_ui_file_job_active;
 	fplinux_ui_set_storage_handler;

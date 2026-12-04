@@ -1412,10 +1412,15 @@ static void check_documents(int sender, int receiver)
 		"{\"type\":\"DOCUMENT_RESULT\",\"serial\":1,\"document_status\":\"accepted\",\"document_error\":5}",
 		"{\"type\":\"HOME\",\"path\":\"/tmp/game.jar\"}",
 		"{\"type\":\"DOCUMENT_CHOICES\",\"serial\":1,\"document_choices\":[]}",
+		"{\"type\":\"OPEN_FILE\",\"serial\":1,\"path\":\"/tmp/game.jar\",\"document_origin\":-1}",
+		"{\"type\":\"OPEN_FILE\",\"serial\":1,\"path\":\"/tmp/game.jar\",\"document_origin\":4294967296}",
+		"{\"type\":\"DOCUMENT_RESULT\",\"serial\":1,\"document_status\":\"accepted\",\"document_origin\":1}",
+		"{\"type\":\"HOME\",\"document_origin\":1}",
 	};
 	struct fplinux_ui_session_message message = {
 		.type = FPLINUX_UI_SESSION_OPEN_FILE,
 		.serial = 17,
+		.document_origin = 42,
 	};
 	struct fplinux_ui_session_message received;
 	char directory[] = "/tmp/fplinux-document-XXXXXX";
@@ -1426,7 +1431,7 @@ static void check_documents(int sender, int receiver)
 	check(fplinux_ui_session_send(sender, &message) &&
 		      fplinux_ui_session_receive(receiver, &received) == 1 &&
 		      received.type == FPLINUX_UI_SESSION_OPEN_FILE &&
-		      received.serial == 17 &&
+		      received.serial == 17 && received.document_origin == 42 &&
 		      !strcmp(received.path, message.path),
 	      "document path retains spaces, Unicode and quotes as data");
 	strcpy(message.path, "/tmp/name\nwith\ttabs.jar");

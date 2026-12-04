@@ -760,6 +760,156 @@ def run_game_profile(executable: Path, root: Path, scenario: str, path: Path) ->
     return result.stdout.splitlines()
 
 
+@pytest.mark.parametrize(
+    "scenario", ["origin-home", "origin-recent", "restart-home", "restart-recent"]
+)
+def test_internal_launch_returns_to_origin_and_can_open_another_suite(
+    phoneme_app: Path, tmp_path: Path, scenario: str
+) -> None:
+    jar = tmp_path / "game.jar"
+    other = tmp_path / "other.jar"
+    write_suite(jar)
+    write_suite(other, suite_name="Other suite")
+    recent = [
+        {"path": str(other), "title": "Other suite"},
+        {"path": str(jar), "title": "Example suite"},
+    ]
+    (tmp_path / "preferences").write_text(
+        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
+    )
+    result = run_process(
+        [str(phoneme_app)],
+        name=f"phoneME restores {scenario}",
+        env=os.environ
+        | {
+            "FPLINUX_PM_TEST_SCENARIO": scenario,
+            "FPLINUX_PM_TEST_JAR": str(jar),
+            "FPLINUX_PM_TEST_SECOND_JAR": str(other),
+            "FPLINUX_PM_TEST_ROOT": str(tmp_path),
+        },
+        timeout=10,
+        check=True,
+    )
+    assert "MIDlet returns to its origin and can open another suite" in result.stdout
+
+
+def test_cancelling_suite_chooser_returns_to_selected_recent_entry(
+    phoneme_app: Path, tmp_path: Path
+) -> None:
+    jar = tmp_path / "game.jar"
+    other = tmp_path / "other.jar"
+    write_suite(jar, multiple=True)
+    write_suite(other, suite_name="Other suite")
+    recent = [
+        {"path": str(other), "title": "Other suite"},
+        {"path": str(jar), "title": "Example suite"},
+    ]
+    (tmp_path / "preferences").write_text(
+        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
+    )
+    assert "chooser cancel restores the selected Recent entry" in run_game_profile(
+        phoneme_app, tmp_path, "origin-recent-cancel", jar
+    )
+
+
+def test_failed_suite_open_returns_to_selected_recent_entry(
+    phoneme_app: Path, tmp_path: Path
+) -> None:
+    jar = tmp_path / "game.jar"
+    write_suite(jar, missing_class=True)
+    recent = [{"path": str(jar), "title": "Example suite"}]
+    (tmp_path / "preferences").write_text(
+        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
+    )
+    assert "invalid suite restores the selected Recent entry" in run_game_profile(
+        phoneme_app, tmp_path, "origin-recent-invalid", jar
+    )
+
+
+def test_cancelling_loading_returns_to_selected_recent_entry(
+    phoneme_app: Path, tmp_path: Path
+) -> None:
+    jar = tmp_path / "game.jar"
+    write_suite(jar)
+    recent = [{"path": str(jar), "title": "Example suite"}]
+    (tmp_path / "preferences").write_text(
+        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
+    )
+    assert "loading cancel restores the selected Recent entry" in run_game_profile(
+        phoneme_app, tmp_path, "origin-recent-loading-cancel", jar
+    )
+
+
+@pytest.mark.parametrize("scenario", ["origin-recent-loading-ipc", "restart-recent-loading-ipc"])
+def test_session_cancels_loading_before_vm_starts(
+    phoneme_app: Path, tmp_path: Path, scenario: str
+) -> None:
+    jar = tmp_path / "game.jar"
+    write_suite(jar)
+    recent = [{"path": str(jar), "title": "Example suite"}]
+    (tmp_path / "preferences").write_text(
+        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
+    )
+    assert "session cancellation stops loading and restores Recent" in run_game_profile(
+        phoneme_app, tmp_path, scenario, jar
+    )
+
+
+@pytest.mark.parametrize("failure", ["jad", "rms"])
+def test_self_restart_reports_open_failure_and_returns_to_recent(
+    phoneme_app: Path, tmp_path: Path, failure: str
+) -> None:
+    jar = tmp_path / "game.jar"
+    write_suite(jar)
+    path = jar
+    if failure == "jad":
+        path = tmp_path / "game.jad"
+        path.write_text("not a valid JAD\n", encoding="utf-8")
+    else:
+        (tmp_path / "rms").write_text("not a directory", encoding="utf-8")
+    recent = [{"path": str(path), "title": "Example suite"}]
+    (tmp_path / "preferences").write_text(
+        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
+    )
+    assert "restart failure reports error and restores Recent" in run_game_profile(
+        phoneme_app, tmp_path, f"restart-recent-{failure}-error", path
+    )
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_recent_self_replacement_keeps_origin_and_cancel_keeps_selection(
+    phoneme_app: Path, tmp_path: Path, *, cancel: bool
+) -> None:
+    jar = tmp_path / "game.jar"
+    other = tmp_path / "other.jar"
+    write_suite(jar)
+    write_suite(other, suite_name="Other suite")
+    recent = [{"path": str(other), "title": "Other suite"}]
+    (tmp_path / "preferences").write_text(
+        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
+    )
+    result = run_process(
+        [str(phoneme_app)],
+        name="phoneME replacement from Recent",
+        env=os.environ
+        | {
+            "FPLINUX_PM_TEST_SCENARIO": (
+                "self-replace-cancel" if cancel else "self-replace-confirm"
+            ),
+            "FPLINUX_PM_TEST_JAR": str(jar),
+            "FPLINUX_PM_TEST_SECOND_JAR": str(other),
+            "FPLINUX_PM_TEST_ROOT": str(tmp_path),
+        },
+        timeout=10,
+        check=True,
+    )
+    assert (
+        "replacement cancel keeps Recent selection"
+        if cancel
+        else "self replacement retains Recent origin"
+    ) in result.stdout
+
+
 def test_auto_canvas_size_uses_manifest_and_allows_per_game_override(
     phoneme_app: Path, tmp_path: Path
 ) -> None:

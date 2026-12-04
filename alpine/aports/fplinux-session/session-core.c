@@ -63,6 +63,7 @@
 #define FPLINUX_SESSION_CLOSE_TERM_MS 500U
 #define FPLINUX_SESSION_CLOSE_KILL_MS 1000U
 #define FPLINUX_SESSION_PREPARE_CLOSE_MS 3000U
+#define FPLINUX_SESSION_DOCUMENT_CANCEL_MS 1000U
 #define FPLINUX_SESSION_SETTINGS_RETRY_MS 2000U
 #define FPLINUX_SESSION_SETTINGS_RETRY_MAX_MS 30000U
 #define FPLINUX_SESSION_WIFI_NOTICE_MS 3000U
@@ -276,8 +277,9 @@ static void dispatch_storage(struct fplinux_session *session)
 	session->storage_origin_fd = -1;
 }
 
-static void document_result(struct fplinux_session *session,
-			    enum fplinux_ui_document_status status, int error)
+static void report_document_result(struct fplinux_session *session,
+				   enum fplinux_ui_document_status status,
+				   int error, bool restore_origin)
 {
 	struct document_request *request = &session->document;
 	struct process *origin = task_for_token(session, request->origin_token);
@@ -299,16 +301,24 @@ static void document_result(struct fplinux_session *session,
 		fplinux_ui_session_send(origin->control_fd, &message);
 	if (status == FPLINUX_UI_DOCUMENT_WAIT)
 		return;
-	if (status != FPLINUX_UI_DOCUMENT_ACCEPTED && origin &&
+	if (restore_origin && status != FPLINUX_UI_DOCUMENT_ACCEPTED &&
+	    origin &&
 	    ((session->app == handler && origin != session->app) ||
 	     (session->launch_starting && request->serial &&
 	      request->serial == session->launch_generation)))
 		session->return_token = origin->policy.token;
-	else if (status != FPLINUX_UI_DOCUMENT_ACCEPTED && !origin &&
-		 request->self_target && request->self_return_origin &&
-		 !request->detached)
+	else if (restore_origin && status != FPLINUX_UI_DOCUMENT_ACCEPTED &&
+		 !origin && request->self_target &&
+		 request->self_return_origin && !request->detached &&
+		 !(request->document_origin && handler == session->app))
 		session->return_token = request->self_return_origin;
 	memset(request, 0, sizeof(*request));
+}
+
+static void document_result(struct fplinux_session *session,
+			    enum fplinux_ui_document_status status, int error)
+{
+	report_document_result(session, status, error, true);
 }
 
 static void document_launch_result(struct fplinux_session *session,
@@ -1155,6 +1165,12 @@ static void send_activation(struct fplinux_session *session,
 		message.serial = session->document.serial;
 		fplinux_session_copy_value(message.path, sizeof(message.path),
 					   session->document.path);
+		if (session->document.self_target &&
+		    session->document.restarted &&
+		    !session->document.origin_token &&
+		    !session->document.detached)
+			message.document_origin =
+				session->document.document_origin;
 		session->document.handler_token = process->policy.token;
 	}
 	if (process == session->app && session->launch_starting &&
@@ -1292,6 +1308,30 @@ void fplinux_session_cancel_launch(struct fplinux_session *session)
 	changed(session);
 	/* Shell cancellation also wakes the manager's close/restart timers. */
 	timerfd_settime(session->timer_fd, 0, &soon, NULL);
+}
+
+static bool cancel_self_document(struct fplinux_session *session)
+{
+	struct document_request *request = &session->document;
+	struct fplinux_ui_session_message message = {
+		.type = FPLINUX_UI_SESSION_DOCUMENT_RESULT,
+		.document_status = FPLINUX_UI_DOCUMENT_CANCELLED,
+	};
+	struct process *handler = session->app;
+
+	if (!request->self_target || !request->document_origin ||
+	    request->restarting || !request->serial ||
+	    request->handler_token != handler->policy.token ||
+	    handler->control_fd < 0)
+		return false;
+	if (request->cancel_requested)
+		return true;
+	message.serial = request->serial;
+	if (!fplinux_ui_session_send(handler->control_fd, &message))
+		return false;
+	request->cancel_requested = true;
+	request->cancel_requested_ms = fplinux_session_now_ms(session);
+	return true;
 }
 
 static void set_busy(struct fplinux_session *session,
@@ -1545,6 +1585,8 @@ static void open_document(struct fplinux_session *session,
 	}
 	session->document.request_id = message->serial;
 	session->document.origin_token = origin->policy.token;
+	if (message->type == FPLINUX_UI_SESSION_OPEN_FILE)
+		session->document.document_origin = message->document_origin;
 	fplinux_session_copy_value(session->document.path,
 				   sizeof(session->document.path),
 				   message->path);
@@ -1929,8 +1971,14 @@ static void back_keep_running(struct fplinux_session *session,
 static void finish_user_close(struct fplinux_session *session,
 			      struct process *process)
 {
+	struct document_request *request = &session->document;
 	bool return_tasks = process->close_return_tasks;
 
+	/* Replies to a document are ignored after the final CLOSE. */
+	if (request->request_id && request->waiting && !request->restarting &&
+	    request->handler_token == process->policy.token)
+		report_document_result(session, FPLINUX_UI_DOCUMENT_CANCELLED,
+				       0, !return_tasks);
 	process->close_serial = 0;
 	process->close_waiting = false;
 	process->close_activate = false;
@@ -2098,8 +2146,12 @@ handler_document_result(struct fplinux_session *session,
 			session->activation_ready = true;
 			finish_activation(session);
 		}
-	} else if (owns_launch) {
-		finish_launch(session);
+	} else {
+		if (request->self_target && request->document_origin &&
+		    !task_for_token(session, request->origin_token))
+			set_document_return_origin(process, request);
+		if (owns_launch)
+			finish_launch(session);
 	}
 	document_result(session, message->document_status,
 			message->document_error);
@@ -5266,6 +5318,15 @@ static void manage_processes(struct fplinux_session *session, uint64_t time,
 		if (process->pid_fd < 0)
 			*needs_tick = true;
 	}
+	if (session->document.cancel_requested) {
+		*needs_tick = true;
+		if (time - session->document.cancel_requested_ms >=
+		    FPLINUX_SESSION_DOCUMENT_CANCEL_MS) {
+			/* An unresponsive handler must not resume the cancelled VM. */
+			session->launch_retained = false;
+			fplinux_session_cancel_launch(session);
+		}
+	}
 	if (session->launch_starting && !session->document.waiting) {
 		*needs_tick = true;
 		if (time - session->launch_ms >= FPLINUX_SESSION_STARTUP_MS) {
@@ -6874,7 +6935,8 @@ bool fplinux_session_key(struct fplinux_session *session, unsigned int code,
 			   launch_in_progress(session) &&
 			   !launcher_on_top(session)) {
 			session->launch_right_held = true;
-			fplinux_session_cancel_launch(session);
+			if (!cancel_self_document(session))
+				fplinux_session_cancel_launch(session);
 			deliver = false;
 		}
 	}

@@ -213,6 +213,10 @@ bool fplinux_ui_close_reply(struct fplinux_ui *ui,
  * event, not a successful send. The callback may return WAIT and reply later.
  */
 uint32_t fplinux_ui_open_file(struct fplinux_ui *ui, const char *absolute_path);
+/* origin is returned with a self-open after Session restarts this app. */
+uint32_t fplinux_ui_open_file_with_origin(struct fplinux_ui *ui,
+					  const char *absolute_path,
+					  uint32_t origin);
 /* Hand a file to Bluetooth Settings and report the handoff as a document result. */
 uint32_t fplinux_ui_send_file_bluetooth(struct fplinux_ui *ui,
 					const char *absolute_path);

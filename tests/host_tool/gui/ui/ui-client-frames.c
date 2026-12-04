@@ -885,6 +885,7 @@ application_document(struct fplinux_ui *ui,
 
 	assert(application->initialized && request->request_id == 73);
 	assert(!strcmp(request->path, "/tmp/Игра one 'quoted'.jar"));
+	assert(request->origin == 42);
 	struct fplinux_ui_session_message bypass = {
 		.type = FPLINUX_UI_SESSION_DOCUMENT_RESULT,
 		.serial = request->request_id,
@@ -3753,6 +3754,7 @@ static void check_ack(struct fplinux_ui_frame_peer *compositor, int session,
 	} else if (!strcmp(scenario, "document-accepted") || document_wait) {
 		update.type = FPLINUX_UI_SESSION_DOCUMENT;
 		strcpy(update.path, "/tmp/Игра one 'quoted'.jar");
+		update.document_origin = 42;
 		expected = document_wait ? FPLINUX_UI_SESSION_ACTIVATION_ACK :
 					   FPLINUX_UI_SESSION_DOCUMENT_RESULT;
 		if (expected == FPLINUX_UI_SESSION_ACTIVATION_ACK)

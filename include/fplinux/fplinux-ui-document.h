@@ -16,6 +16,8 @@ struct fplinux_ui_document_request {
 	uint32_t request_id;
 	/* Borrowed during the callback; copy it before returning WAIT. */
 	const char *path;
+	/* App-owned value, returned only when its self-open restarts the app. */
+	uint32_t origin;
 };
 
 struct fplinux_ui_document_result {

@@ -122,6 +122,8 @@ struct document_request {
 	uint32_t handler_token;
 	/* A self-open inherits the caller's previous return target. */
 	uint32_t self_return_origin;
+	uint32_t document_origin;
+	uint64_t cancel_requested_ms;
 	char handler_id[FPLINUX_UI_SESSION_ID_BYTES];
 	char path[FPLINUX_UI_SESSION_PATH_BYTES];
 	bool waiting;
@@ -130,6 +132,7 @@ struct document_request {
 	bool detached;
 	bool self_target;
 	bool system_handler;
+	bool cancel_requested;
 };
 
 struct setting_request {

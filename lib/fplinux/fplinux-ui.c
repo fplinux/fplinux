@@ -937,6 +937,7 @@ static bool receive_session(struct fplinux_ui *ui)
 			struct fplinux_ui_document_request request = {
 				.request_id = message.serial,
 				.path = message.path,
+				.origin = message.document_origin,
 			};
 			struct fplinux_ui_document_result result = {
 				.status = FPLINUX_UI_DOCUMENT_ERROR,
@@ -980,10 +981,14 @@ static bool receive_session(struct fplinux_ui *ui)
 							     message.document_error },
 			};
 
-			if (message.serial != ui->open_file_request)
+			if (message.serial != ui->open_file_request &&
+			    !(message.serial == ui->document_serial &&
+			      message.document_status ==
+				      FPLINUX_UI_DOCUMENT_CANCELLED))
 				continue;
 			if (message.document_status !=
-			    FPLINUX_UI_DOCUMENT_WAIT) {
+				    FPLINUX_UI_DOCUMENT_WAIT &&
+			    message.serial == ui->open_file_request) {
 				ui->open_file_request = 0;
 				ui->document_choice_count = 0;
 				if (ui->document_choice_screen)
@@ -2472,10 +2477,12 @@ bool fplinux_ui_close_reply(struct fplinux_ui *ui,
 
 static uint32_t open_file_request(struct fplinux_ui *ui,
 				  const char *absolute_path,
-				  enum fplinux_ui_session_message_type type)
+				  enum fplinux_ui_session_message_type type,
+				  uint32_t origin)
 {
 	struct fplinux_ui_session_message message = {
 		.type = type,
+		.document_origin = origin,
 	};
 	int error;
 
@@ -2507,14 +2514,22 @@ static uint32_t open_file_request(struct fplinux_ui *ui,
 uint32_t fplinux_ui_open_file(struct fplinux_ui *ui, const char *absolute_path)
 {
 	return open_file_request(ui, absolute_path,
-				 FPLINUX_UI_SESSION_OPEN_FILE);
+				 FPLINUX_UI_SESSION_OPEN_FILE, 0);
+}
+
+uint32_t fplinux_ui_open_file_with_origin(struct fplinux_ui *ui,
+					  const char *absolute_path,
+					  uint32_t origin)
+{
+	return open_file_request(ui, absolute_path,
+				 FPLINUX_UI_SESSION_OPEN_FILE, origin);
 }
 
 uint32_t fplinux_ui_send_file_bluetooth(struct fplinux_ui *ui,
 					const char *absolute_path)
 {
 	return open_file_request(ui, absolute_path,
-				 FPLINUX_UI_SESSION_BLUETOOTH_SEND);
+				 FPLINUX_UI_SESSION_BLUETOOTH_SEND, 0);
 }
 
 void fplinux_ui_set_storage_handler(struct fplinux_ui *ui,
