@@ -55,6 +55,8 @@ Use [`prune`](#free-disk-space) to remove disposable files. Removing the entire 
 
    `setup nokia-ta1618` downloads the pinned inputs for this target and prepares the shared build environment. The first setup builds the native LLVM toolchain from source. Later setups reuse its locally built package while its inputs match. If the environment's inputs change, setup prepares and validates a complete replacement before switching to it and removing the previous environment. Changes to phone sources reuse the existing environment. `doctor` reports anything on the host that prevents a build.
 
+   Setup automatically selects LLVM toolchain compilation jobs and a memory budget based on available CPU and RAM. To override either limit, use a positive value appropriate for your PC, for example `./fplinux setup nokia-ta1618 --toolchain-jobs 6 --toolchain-memory-mib 16384`. These options affect only the LLVM toolchain stage and cannot be combined with `--site`; they do not change the limits for `build`.
+
 3. Build the image for your phone:
 
    ```sh title="PC"

@@ -351,6 +351,18 @@ def create_parser(
     )
     _add_input_selection(setup_parser, targets)
     setup_parser.add_argument(
+        "--toolchain-jobs",
+        type=_positive_integer,
+        metavar="N",
+        help="limit LLVM toolchain compilation jobs (default: automatic)",
+    )
+    setup_parser.add_argument(
+        "--toolchain-memory-mib",
+        type=_positive_integer,
+        metavar="N",
+        help="set the LLVM toolchain memory budget in MiB (default: automatic)",
+    )
+    setup_parser.add_argument(
         "--offline",
         action="store_true",
         help="prepare the selected consumers using only exact local inputs",

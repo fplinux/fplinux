@@ -51,11 +51,11 @@ def test_dependency_update_requires_alpine_selector(arguments: list[str]) -> Non
 @pytest.fixture
 def cli_environment() -> Iterator[None]:
     """Restore the environment selected by the in-process command entrypoint."""
-
     with mock.patch.dict(os.environ):
         yield
 
 @pytest.fixture
+
 def dispatch_root(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """Provide a disposable source root for each dispatch test."""
     with tempfile.TemporaryDirectory() as temporary:
@@ -66,10 +66,22 @@ def dispatch_root(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
 
 
 def run_dispatch(
+@pytest.fixture
+def toolchain_selector() -> Iterator[mock.Mock]:
+    """Replace host resource detection with deterministic values."""
+    selector = mock.Mock()
+    backend = types.ModuleType("fplinux_cli.environment.toolchain_resources")
+    backend.toolchain_resources = selector  # type: ignore[attr-defined]
+    with mock.patch.dict(sys.modules, {"fplinux_cli.environment.toolchain_resources": backend}):
+        yield selector
+
+
     dispatch_root: Path,
     arguments: list[str],
     callback_name: str,
 ) -> tuple[list[object], mock.Mock]:
+    *,
+    toolchain_selector: mock.Mock | None = None,
     """Run one command with a fake cache lock that records when it is held and released."""
     events: list[object] = []
 
@@ -91,6 +103,13 @@ def run_dispatch(
 
     callback = mock.Mock(side_effect=lambda *_args, **_kwargs: events.append("command"))
     with (
+    if toolchain_selector is not None:
+
+        def select_resources(*, jobs: int | None, memory_mib: int | None) -> tuple[int, int]:
+            events.append("select resources")
+            return jobs if jobs is not None else 4, memory_mib if memory_mib is not None else 8192
+
+        toolchain_selector.side_effect = select_resources
         mock.patch.object(sys, "argv", ["fplinux", *arguments]),
         mock.patch.object(lifecycle, "ROOT", dispatch_root),
         mock.patch(
@@ -278,21 +297,104 @@ class CliCacheLockTests:
         force: bool,
         offline: bool,
     ) -> None:
+        toolchain_selector: mock.Mock,
+        capsys: pytest.CaptureFixture[str],
         """The selector and default host reach preparation without creating an export path."""
         events, callback = run_dispatch(
-            dispatch_root, arguments, "fplinux_cli.environment.setup.prepare_setup"
+            dispatch_root,
+            arguments,
+            "fplinux_cli.environment.setup.prepare_setup",
+            toolchain_selector=toolchain_selector,
         )
 
         assert events == [
             ("lock", dispatch_root / ".data", True, "setup", target, None),
             "command",
+            *([] if site else ["select resources"]),
             "unlock",
         ]
         assert callback.call_args == mock.call(
-            target, host=host, site=site, all_inputs=all_inputs, force=force, offline=offline
+        if site:
+            toolchain_selector.assert_not_called()
+        else:
+            toolchain_selector.assert_called_once_with(jobs=None, memory_mib=None)
+            assert "LLVM toolchain limits: 4 jobs, 8192 MiB" in capsys.readouterr().err
+            target,
+            host=host,
+            site=site,
+            all_inputs=all_inputs,
+            force=force,
+            offline=offline,
+            **({} if site else {"toolchain_jobs": 4, "toolchain_memory_mib": 8192}),
         )
 
     @pytest.mark.parametrize(
+    @pytest.mark.parametrize(
+        ("options", "jobs", "memory_mib", "expected_jobs", "expected_memory_mib"),
+        [
+            (["--toolchain-jobs", "6"], 6, None, 6, 8192),
+            (["--toolchain-memory-mib", "16384"], None, 16384, 4, 16384),
+            (
+                ["--toolchain-jobs", "6", "--toolchain-memory-mib", "16384"],
+                6,
+                16384,
+                6,
+                16384,
+            ),
+        ],
+    )
+    def test_setup_forwards_explicit_toolchain_limits(  # noqa: PLR0913 -- independent input and output limits.
+        self,
+        dispatch_root: Path,
+        options: list[str],
+        jobs: int | None,
+        memory_mib: int | None,
+        *,
+        expected_jobs: int,
+        expected_memory_mib: int,
+        toolchain_selector: mock.Mock,
+    ) -> None:
+        """Each explicit limit is independent of the automatically selected other limit."""
+        _events, callback = run_dispatch(
+            dispatch_root,
+            ["setup", "target", *options],
+            "fplinux_cli.environment.setup.prepare_setup",
+            toolchain_selector=toolchain_selector,
+        )
+        toolchain_selector.assert_called_once_with(jobs=jobs, memory_mib=memory_mib)
+        callback.assert_called_once_with(
+            "target",
+            host="linux",
+            site=False,
+            all_inputs=False,
+            force=False,
+            offline=False,
+            toolchain_jobs=expected_jobs,
+            toolchain_memory_mib=expected_memory_mib,
+        )
+
+    @pytest.mark.parametrize("option", ["--toolchain-jobs", "--toolchain-memory-mib"])
+    @pytest.mark.parametrize("value", ["0", "-1", "invalid"])
+    def test_setup_rejects_invalid_toolchain_limits_before_locking(
+        self,
+        option: str,
+        value: str,
+        capsys: pytest.CaptureFixture[str],
+        toolchain_selector: mock.Mock,
+    ) -> None:
+        """Reject invalid limits before the setup cache lock is acquired."""
+        with (
+            mock.patch.object(sys, "argv", ["fplinux", "setup", option, value]),
+            mock.patch("fplinux_cli.manifests.paths.discover_targets", return_value=("target",)),
+            mock.patch.object(lifecycle, "cache_lock") as lock,
+            pytest.raises(SystemExit) as stopped,
+        ):
+            cli.main()
+        assert stopped.value.code == 2
+        assert f"{option}: must be a positive integer" in capsys.readouterr().err
+        lock.assert_not_called()
+        toolchain_selector.assert_not_called()
+
         ("arguments", "message"),
         [
             (["setup", "target", "--site"], "not allowed with argument"),

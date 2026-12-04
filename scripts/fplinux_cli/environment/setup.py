@@ -81,6 +81,7 @@ if TYPE_CHECKING:
 
 _ENVIRONMENT_SETUP_TIMEOUT = 2 * 60 * 60
 _TOOLCHAIN_SETUP_TIMEOUT = 12 * 60 * 60
+_TOOLCHAIN_JOBS = 2
 _TOOLCHAIN_MEMORY_MIB = 10 * 1024
 _TOOLCHAIN_SOURCES = (
     "source:llvm_project",
@@ -91,7 +92,6 @@ _TOOLCHAIN_SOURCES = (
     "source:phoneme_host_libstdcpp",
 )
 _TOOLCHAIN_OUTPUTS = ("toolchain.apk", "fplinux-toolchain.rsa.pub")
-
 _ALPINE_PACKAGE_URL = re.compile(
     r"https://dl-cdn\.alpinelinux\.org/alpine/v[0-9]+\.[0-9]+/"
     r"(?:main|community)/(?P<arch>[a-zA-Z0-9_]+)/[^/?#]+\.apk"
@@ -126,6 +126,7 @@ def _setup_download_hint(item: DependencyInput, error: OSError) -> str | None:
                 "or update the pin manually"
             )
     return None
+
 
 def target_setup_inputs(target: str, *, host: str = "linux") -> list[DependencyInput]:
     """Select every supported build variant and the chosen archive host's originals."""
@@ -175,6 +176,8 @@ def prepare_setup(  # noqa: PLR0913 -- public preparation selectors and environm
     all_inputs: bool = False,
     force: bool = False,
     offline: bool = False,
+    toolchain_jobs: int = _TOOLCHAIN_JOBS,
+    toolchain_memory_mib: int = _TOOLCHAIN_MEMORY_MIB,
 ) -> None:
     """Prepare selected originals and their current local consumers without an export."""
     cache = data_root(ROOT)
@@ -213,7 +216,14 @@ def prepare_setup(  # noqa: PLR0913 -- public preparation selectors and environm
                 inputs, cache, offline=offline, setup_command=setup_command
             )
     if not site:
-        setup(force=force, offline=offline, reporter=reporter, cache=cache)
+        setup(
+            force=force,
+            offline=offline,
+            reporter=reporter,
+            cache=cache,
+            toolchain_jobs=toolchain_jobs,
+            toolchain_memory_mib=toolchain_memory_mib,
+        )
     if site_consumer is not None:
         from fplinux_cli.dependencies.site_install import (  # noqa: PLC0415 -- documentation consumer only.
             install_site,
@@ -342,8 +352,15 @@ def _toolchain_output_hashes(directory: Path) -> dict[str, str] | None:
     return {path.name: sha256_file(path) for path in keys}
 
 
-def _prepare_toolchain(
-    kern: str, *, context: Path, lock: dict[str, Any], reporter: RunReporter, cache: Path
+def _prepare_toolchain(  # noqa: PLR0913 -- execution policy and captured inputs are distinct.
+    kern: str,
+    *,
+    context: Path,
+    lock: dict[str, Any],
+    reporter: RunReporter,
+    cache: Path,
+    toolchain_jobs: int = _TOOLCHAIN_JOBS,
+    toolchain_memory_mib: int = _TOOLCHAIN_MEMORY_MIB,
 ) -> Path:
     base = next(record for record in lock["input"] if record["purpose"] == "environment-base")
     records = {record["key"]: record for record in lock["input"]}
@@ -382,10 +399,12 @@ def _prepare_toolchain(
                         "environment-toolchain",
                         rootfs=bootstrap,
                         context=context,
-                        memory_mib=_TOOLCHAIN_MEMORY_MIB,
+                        memory_mib=toolchain_memory_mib,
                     ),
                     "--env",
                     f"SOURCE_DATE_EPOCH={SOURCE_DATE_EPOCH}",
+                    "--env",
+                    f"FPLINUX_TOOLCHAIN_JOBS={toolchain_jobs}",
                     "--volume",
                     f"{workspace}:/work",
                     "--",
@@ -398,7 +417,7 @@ def _prepare_toolchain(
                 timeout=_TOOLCHAIN_SETUP_TIMEOUT,
             )
         except BaseException:
-            report_kern_memory_failure(stage, memory_mib=_TOOLCHAIN_MEMORY_MIB, advice="")
+            report_kern_memory_failure(stage, memory_mib=toolchain_memory_mib, advice="")
             raise
         finally:
             remove_environment_rootfs(bootstrap, cache=cache)
@@ -464,12 +483,14 @@ def _prepare_rootfs(  # noqa: PLR0913 -- captured inputs, receipt markers and re
         )
 
 
-def setup(
+def setup(  # noqa: PLR0913 -- setup policy and reporting inputs stay explicit.
     *,
     force: bool = False,
     offline: bool = False,
     reporter: RunReporter,
     cache: Path | None = None,
+    toolchain_jobs: int = _TOOLCHAIN_JOBS,
+    toolchain_memory_mib: int = _TOOLCHAIN_MEMORY_MIB,
 ) -> EnvironmentState:
     """Reuse an exact environment or prepare a replacement while retaining the old tree."""
     lock = load_environment_lock()
@@ -500,7 +521,13 @@ def setup(
                 if read_json_object(context / "environment-inputs.json") != lock:
                     fail("environment lock changed while staging its installation inputs")
             toolchain = _prepare_toolchain(
-                kern, context=context, lock=lock, reporter=reporter, cache=selected_root
+                kern,
+                context=context,
+                lock=lock,
+                reporter=reporter,
+                cache=selected_root,
+                toolchain_jobs=toolchain_jobs,
+                toolchain_memory_mib=toolchain_memory_mib,
             )
             _prepare_rootfs(
                 kern,

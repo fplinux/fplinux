@@ -37,7 +37,7 @@ cmake -S "$llvm_source/runtimes" -B "$runtime_build" -G Ninja \
 	-DLIBUNWIND_ENABLE_SHARED=OFF \
 	-DLIBUNWIND_HAS_NODEFAULTLIBS_FLAG=OFF
 
-cmake --build "$runtime_build" --parallel 2 --target \
+cmake --build "$runtime_build" --parallel "${FPLINUX_TOOLCHAIN_JOBS:-2}" --target \
 	clang_rt.builtins-i386 clang_rt.crtbegin-i386 clang_rt.crtend-i386 unwind_static
 for component in clang_rt.builtins-i386 clang_rt.crtbegin-i386 clang_rt.crtend-i386 unwind; do
 	DESTDIR="$runtime_install" cmake --install "$runtime_build" --component "$component"

@@ -20,7 +20,7 @@ cmake -S "$tools_source" -B "$build/tools" -G Ninja \
 	-DPython3_EXECUTABLE=/usr/bin/python3.14 \
 	-DSPIRV-Headers_SOURCE_DIR="$headers_source" -DSPIRV_SKIP_TESTS=ON \
 	-DSPIRV_WERROR=OFF
-cmake --build "$build/tools" --parallel 2
+cmake --build "$build/tools" --parallel "${FPLINUX_TOOLCHAIN_JOBS:-2}"
 DESTDIR="$stage" cmake --install "$build/tools" --strip
 
 # Select the staged Khronos package and the complete LLVM build-tree exports.
@@ -34,5 +34,5 @@ PKG_CONFIG_PATH='' PKG_CONFIG_LIBDIR="$stage/usr/lib/pkgconfig:$stage/usr/share/
 	-DCCACHE_ALLOWED=OFF -DLLVM_DIR="$llvm_build/lib/cmake/llvm" \
 	-DLLVM_EXTERNAL_SPIRV_HEADERS_SOURCE_DIR="$headers_source" \
 	-DLLVM_SPIRV_INCLUDE_TESTS=OFF -DBUILD_SHARED_LIBS=ON
-cmake --build "$build/translator" --parallel 2
+cmake --build "$build/translator" --parallel "${FPLINUX_TOOLCHAIN_JOBS:-2}"
 DESTDIR="$stage" cmake --install "$build/translator" --strip

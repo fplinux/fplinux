@@ -19,4 +19,4 @@ cmake -S "$llvm_source/runtimes" -B "$scudo_build" -G Ninja \
 	-DCOMPILER_RT_HAS_SCUDO_STANDALONE=ON \
 	-DCOMPILER_RT_SANITIZERS_TO_BUILD=scudo_standalone \
 	-DCOMPILER_RT_BUILD_GWP_ASAN=OFF
-cmake --build "$scudo_build" --parallel 2 --target scudo_standalone
+cmake --build "$scudo_build" --parallel "${FPLINUX_TOOLCHAIN_JOBS:-2}" --target scudo_standalone

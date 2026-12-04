@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from fplinux_cli.environment import kern
 from fplinux_cli.environment import setup as env_setup
 from fplinux_cli.environment.definition import TOOLCHAIN_RECIPE_INPUTS, load_environment_lock
@@ -34,6 +35,18 @@ def test_ready_setup_finishes_its_reporter(tmp_path: Path) -> None:
     paths = list((tmp_path / ".data/logs/setup").glob("*/run.json"))
     assert len(paths) == 1
     assert json.loads(paths[0].read_text())["status"] == "success"
+
+
+def test_setup_forwards_toolchain_resources(tmp_path: Path) -> None:
+    """The selected setup resources reach environment preparation."""
+    with (
+        mock.patch.object(env_setup, "data_root", return_value=tmp_path),
+        mock.patch.object(env_setup, "RunReporter"),
+        mock.patch.object(env_setup, "setup") as setup,
+    ):
+        env_setup.prepare_setup(toolchain_jobs=6, toolchain_memory_mib=16384)
+    assert setup.call_args.kwargs["toolchain_jobs"] == 6
+    assert setup.call_args.kwargs["toolchain_memory_mib"] == 16384
 
 
 def test_tool_installation_reserves_eight_gib_in_the_kern_command(tmp_path: Path) -> None:
@@ -110,14 +123,25 @@ def test_setup_reuses_signed_toolchain_until_a_toolchain_input_changes(tmp_path:
         mock.patch.object(env_setup, "remove_environment_rootfs"),
     ):
 
-        def package_for(name: str) -> str:
+        def package_for(name: str, *, jobs: int = 2, memory: int = 10240) -> str:
             result = env_setup._prepare_toolchain(  # noqa: SLF001 -- exercise the toolchain boundary.
-                "kern", context=contexts[name], lock=lock, reporter=reporter, cache=cache
+                "kern",
+                context=contexts[name],
+                lock=lock,
+                reporter=reporter,
+                cache=cache,
+                toolchain_jobs=jobs,
+                toolchain_memory_mib=memory,
             )
             return (result / "toolchain.apk").read_text()
 
         inputs = {record["key"]: record for record in lock["input"]}
-        assert package_for("first") == "first"
+        assert package_for("first", jobs=6, memory=16384) == "first"
+        command = next(
+            call.args[0] for call in stage.run.call_args_list if call.args[0][0] == "kern"
+        )
+        assert command[command.index("--memory") + 1] == "16384m"
+        assert "FPLINUX_TOOLCHAIN_JOBS=6" in command
         inputs["environment:node"]["sha256"] = "a" * 64
         assert package_for("quality-update") == "first"
 
@@ -128,6 +152,9 @@ def test_setup_reuses_signed_toolchain_until_a_toolchain_input_changes(tmp_path:
         cmake = next(record for key, record in inputs.items() if ":x86_64:cmake-" in key)
         cmake["sha256"] = "c" * 64
         assert package_for("bootstrap-apk") == "bootstrap-apk"
+        command = stage.run.call_args.args[0]
+        assert command[command.index("--memory") + 1] == "10240m"
+        assert "FPLINUX_TOOLCHAIN_JOBS=2" in command
 
         relative = "scripts/fplinux_cli/environment/install/toolchain/configure-host.sh"
         script = contexts["script"] / relative
@@ -137,3 +164,31 @@ def test_setup_reuses_signed_toolchain_until_a_toolchain_input_changes(tmp_path:
 
         inputs["source:llvm_project"]["sha256"] = "d" * 64
         assert package_for("original") == "original"
+
+
+def test_toolchain_failure_reports_selected_memory(tmp_path: Path) -> None:
+    """A failed toolchain box reports its configured budget, not the default."""
+    context = tmp_path / "recipe"
+    for recipe in TOOLCHAIN_RECIPE_INPUTS:
+        destination = context / recipe
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / recipe, destination)
+    reporter = mock.MagicMock()
+    stage = reporter.stage.return_value.__enter__.return_value
+    stage.run.side_effect = RuntimeError("box failed")
+    with (
+        mock.patch.object(env_setup, "kern_environment", return_value={}),
+        mock.patch.object(env_setup, "_extract_environment_rootfs"),
+        mock.patch.object(env_setup, "remove_environment_rootfs"),
+        mock.patch.object(env_setup, "report_kern_memory_failure") as report_failure,
+        pytest.raises(RuntimeError, match="box failed"),
+    ):
+        env_setup._prepare_toolchain(  # noqa: SLF001 -- exercise the toolchain failure boundary.
+            "kern",
+            context=context,
+            lock=load_environment_lock(),
+            reporter=reporter,
+            cache=tmp_path / "data",
+            toolchain_memory_mib=16384,
+        )
+    report_failure.assert_called_once_with(stage, memory_mib=16384, advice="")

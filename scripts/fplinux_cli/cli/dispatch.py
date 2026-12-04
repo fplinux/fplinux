@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
@@ -44,6 +45,23 @@ def _nand_backup_action(
 
 def command_action(
     args: argparse.Namespace,
+def _setup_with_toolchain_resources(
+    action: Callable[..., object], *, jobs: int | None, memory_mib: int | None
+) -> object:
+    """Select limits when the setup action runs under its cache lock."""
+    from fplinux_cli.environment.toolchain_resources import (  # noqa: PLC0415 -- setup-only backend.
+        toolchain_resources,
+    )
+
+    selected_jobs, selected_memory_mib = toolchain_resources(jobs=jobs, memory_mib=memory_mib)
+    print(
+        f"LLVM toolchain limits: {selected_jobs} jobs, {selected_memory_mib} MiB",
+        file=sys.stderr,
+        flush=True,
+    )
+    return action(toolchain_jobs=selected_jobs, toolchain_memory_mib=selected_memory_mib)
+
+
     check_parser: argparse.ArgumentParser,
 ) -> Callable[[], object]:
     """Bind parsed command arguments to one deferred command invocation."""
@@ -164,6 +182,10 @@ def command_action(
             fail("setup --force cannot be combined with --site")
         from fplinux_cli.environment.setup import (  # noqa: PLC0415 -- selected backend.
             prepare_setup,
+        toolchain_jobs = getattr(args, "toolchain_jobs", None)
+        toolchain_memory_mib = getattr(args, "toolchain_memory_mib", None)
+        if args.site and (toolchain_jobs is not None or toolchain_memory_mib is not None):
+            fail("setup toolchain options cannot be combined with --site")
         )
 
         action = partial(
@@ -177,6 +199,13 @@ def command_action(
         )
     elif args.command == "dependencies":
         if args.dependencies_command == "create":
+        if not args.site:
+            action = partial(
+                _setup_with_toolchain_resources,
+                action,
+                jobs=toolchain_jobs,
+                memory_mib=toolchain_memory_mib,
+            )
             from fplinux_cli.dependencies.workflow import (  # noqa: PLC0415 -- selected backend.
                 create_dependencies,
             )
