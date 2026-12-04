@@ -14,14 +14,14 @@ from contextlib import nullcontext
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import pytest
 from fplinux_cli.cli import card as checkout_card
 from fplinux_cli.cli.dispatch import command_action
 from fplinux_cli.cli.parser import create_parser
 from fplinux_cli.device_data import inputs, store
-from fplinux_cli.runtime import boot, card, card_access, live, phone_data, workflow
+from fplinux_cli.runtime import boot, card, card_access, card_update, live, phone_data, workflow
 from fplinux_cli.runtime.bundle import ValidatedBundle
 from fplinux_cli.runtime.card_update import refusal_reason
 from fplinux_cli.runtime.events import RunLog
@@ -481,6 +481,8 @@ def test_card_actions_report_capacity_and_only_install_calls_writer(
     def remote(_session: object, command: str, **_kwargs: object) -> SimpleNamespace:
         if command.startswith("/usr/libexec/fplinux/preparation "):
             progress_commands.append(command)
+        if command == "cat /sys/block/mmcblk0/ro":
+            return SimpleNamespace(returncode=0, stdout="0\n")
         return listing
 
     inspect_calls: list[str] = []
@@ -675,6 +677,8 @@ def test_card_install_rejects_before_sending_or_writing_to_the_card(
         remote_commands.append(command)
         if command.startswith("/usr/libexec/fplinux/preparation "):
             return SimpleNamespace(returncode=0)
+        if command == "cat /sys/block/mmcblk0/ro":
+            return SimpleNamespace(returncode=0, stdout="0\n")
         assert "/sys/block/mmcblk" in command
         return SimpleNamespace(returncode=0, stdout=listing)
 
@@ -701,7 +705,91 @@ def test_card_install_rejects_before_sending_or_writing_to_the_card(
     assert confirmations == (
         ["/dev/mmcblk0"] if expected_error == "Card installation cancelled" else []
     )
-    assert sum("/sys/block/mmcblk" in command for command in remote_commands) == 1
+    assert sum(command == "cat /sys/block/mmcblk0/ro" for command in remote_commands) == (
+        1 if expected_error == "Card installation cancelled" else 0
+    )
+
+
+def test_read_only_card_is_refused_before_install_consent_or_transfer(
+    bundle: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session = {"session": "authenticated reader"}
+    events: list[str] = []
+    log = SimpleNamespace(message=lambda _message: None, capture=nullcontext)
+
+    def remote(actual: object, command: str, **_options: object) -> SimpleNamespace:
+        assert actual is session
+        if command == "cat /sys/block/mmcblk0/ro":
+            events.append("probe")
+            return SimpleNamespace(returncode=0, stdout="1\n")
+        if command.startswith("/usr/libexec/fplinux/preparation "):
+            return SimpleNamespace(returncode=0)
+        assert "/sys/block/mmcblk" in command
+        return SimpleNamespace(returncode=0, stdout="/dev/mmcblk0 7864320\n")
+
+    def confirm(_selected: card.SdCard, _mask: int | None) -> bool:
+        events.append("consent")
+        return True
+
+    def write(*_args: object, **_options: object) -> None:
+        events.append("transfer")
+        message = "The selected SD card is read-only"
+        raise SystemExit(message)
+
+    def start_reader(*_args: Any, **options: Any) -> int:  # noqa: ANN401 -- workflow peer.
+        options["prepare_card"](_card_admitted(bundle))(
+            (SimpleNamespace(run_remote=remote), session), {}, log
+        )
+        return 0
+
+    monkeypatch.setattr(card, "run_phone", start_reader)
+    monkeypatch.setattr(card, "_write_card", write)
+    with pytest.raises(SystemExit, match="The selected SD card is read-only") as error:
+        card.run_card(CardRequest(), bundle, bundle / "data", bundle / "logs", confirm=confirm)
+
+    assert events == ["probe"]
+    assert workflow.report_runtime_error(error.value, None) == ("failed", 1)
+    stderr = capsys.readouterr().err
+    assert "The selected SD card is read-only" in stderr
+    assert "\nLinux on the phone reported write protection." in stderr
+    assert "Card faults or wear" in stderr
+    assert "phone's card reader or driver can incorrectly detect write protection" in stderr
+    assert "\nCheck the card in another reader" in stderr
+    assert "known-writable microSD card in the phone" in stderr
+
+
+@pytest.mark.parametrize(
+    ("status", "output"),
+    [(1, ""), (0, ""), (0, "unknown\n"), (0, "0\n1\n")],
+    ids=["failed", "missing", "malformed", "multiple-values"],
+)
+def test_card_install_refuses_unknown_read_only_state_before_consent(
+    bundle: Path, monkeypatch: pytest.MonkeyPatch, status: int, output: str
+) -> None:
+    log = SimpleNamespace(message=lambda _message: None, capture=nullcontext)
+
+    def remote(_session: object, command: str, **_options: object) -> SimpleNamespace:
+        if command == "cat /sys/block/mmcblk0/ro":
+            return SimpleNamespace(returncode=status, stdout=output)
+        assert "/sys/block/mmcblk" in command
+        return SimpleNamespace(returncode=0, stdout="/dev/mmcblk0 8192\n")
+
+    def start_reader(*_args: Any, **options: Any) -> int:  # noqa: ANN401 -- workflow peer.
+        options["prepare_card"](_card_admitted(bundle))(
+            (SimpleNamespace(run_remote=remote), {}), {}, log
+        )
+        return 0
+
+    monkeypatch.setattr(card, "run_phone", start_reader)
+    monkeypatch.setattr(card, "_write_card", lambda *_a, **_kw: pytest.fail("started writer"))
+    with pytest.raises(SystemExit, match="Cannot determine whether the selected SD card"):
+        card.run_card(
+            CardRequest(),
+            bundle,
+            bundle / "data",
+            bundle / "logs",
+            confirm=lambda _card, _mask: pytest.fail("asked for consent"),
+        )
 
 
 def test_install_consent_receives_actual_features_before_any_writer(
@@ -714,6 +802,8 @@ def test_install_consent_receives_actual_features_before_any_writer(
 
     def remote(_session: object, command: str, **_kwargs: object) -> SimpleNamespace:
         commands.append(command)
+        if command == "cat /sys/block/mmcblk0/ro":
+            return SimpleNamespace(returncode=0, stdout="0\n")
         if "/sys/block/mmcblk" in command:
             return SimpleNamespace(returncode=0, stdout="/dev/mmcblk0 8192\n")
         return SimpleNamespace(returncode=0, stdout="")
@@ -758,6 +848,44 @@ def test_refusal_requires_the_complete_post_cleanup_receipt(
     """KEEP: transport loss or malformed output cannot prove a known refusal."""
     result = subprocess.CompletedProcess(["reader"], status, output, "")
     assert refusal_reason(result) == expected
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        (
+            "The selected SD card is read-only",
+            (
+                "The selected SD card is read-only\n"
+                "Linux on the phone reported write protection. Card faults or wear can lock "
+                "writes, "
+                "or the phone's card reader or driver can incorrectly detect write protection.\n"
+                "Check the card in another reader or try "
+                "a known-writable microSD card in the phone."
+            ),
+        ),
+        ("APK rejected", "APK rejected"),
+    ],
+)
+def test_reader_refusal_displays_specific_guidance_only_for_read_only(
+    reason: str, expected: str
+) -> None:
+    receipt = b64encode(reason.encode()).decode()
+
+    def remote(
+        _session: object, command: str, **_options: object
+    ) -> subprocess.CompletedProcess[str]:
+        if command.startswith("mktemp "):
+            return subprocess.CompletedProcess([], 0, f"{_INSPECT_WORK}\n", "")
+        return subprocess.CompletedProcess([], 42, f"refused {receipt}\n", "")
+
+    transport = SimpleNamespace(run_remote=remote, upload=lambda *_args, **_kwargs: None)
+    log = SimpleNamespace(message=lambda _message: None, record=lambda _message: None)
+    with pytest.raises(SystemExit) as error:
+        card_update._run_reader(  # noqa: SLF001 -- reader refusal boundary.
+            (transport, {}), ["rollback"], cast("RunLog", log), files=()
+        )
+    assert str(error.value) == f"fplinux: System card operation refused: {expected}"
 
 
 def test_card_inspection_reports_reader_facts_without_starting_a_writer(
@@ -912,7 +1040,8 @@ def test_card_writer_streams_the_repository_and_preserves_the_bound_ssh_keys(
             remote_cleaned = True
             return SimpleNamespace(returncode=0)
         if command.startswith("cat /sys/block/"):
-            return SimpleNamespace(returncode=0, stdout=f"{CID}\n")
+            value = "0" if command == "cat /sys/block/mmcblk0/ro" else CID
+            return SimpleNamespace(returncode=0, stdout=f"{value}\n")
         if "mmcblk" in command:
             return SimpleNamespace(returncode=0, stdout="/dev/mmcblk0 8192\n")
         pytest.fail(f"unexpected remote action: {command}")

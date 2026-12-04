@@ -56,6 +56,7 @@ _UNCERTAIN = (
     "The reader may still be working on the SD card. Keep the phone powered and "
     "check the card after reconnecting."
 )
+READ_ONLY_REASON = "The selected SD card is read-only"
 
 
 class _ReaderOutcome(StrEnum):
@@ -199,6 +200,19 @@ def refusal_reason(result: subprocess.CompletedProcess[str]) -> str | None:
     return reason
 
 
+def format_refusal_reason(reason: str) -> str:
+    """Add user guidance without changing the reader's refusal protocol."""
+    if reason == READ_ONLY_REASON:
+        return (
+            f"{reason}\n"
+            "Linux on the phone reported write protection. Card faults or wear can lock writes, "
+            "or the phone's card reader or driver can incorrectly detect write protection.\n"
+            "Check the card in another reader or try a "
+            "known-writable microSD card in the phone."
+        )
+    return reason
+
+
 def _reader_arguments(action: str, card: SdCard, layout: CardLayout, build_id: str) -> list[str]:
     if _BUILD_ID.fullmatch(build_id) is None:
         fail("The system card action needs a 12-digit lowercase Build ID")
@@ -272,7 +286,7 @@ def _run_reader(
     if result.returncode:
         reason = refusal_reason(result)
         if reason is not None:
-            fail(f"System card operation refused: {reason}")
+            fail(f"System card operation refused: {format_refusal_reason(reason)}")
         if arguments[0] != "preview":
             log.message(_UNCERTAIN)
             fail(

@@ -265,13 +265,16 @@ def _write_card(  # noqa: PLR0913 -- admitted inputs and selected transport stay
                 writer_pending = result.returncode != 0
                 log.record(result.stderr.strip())
                 if result.returncode:
-                    from .card_update import refusal_reason  # noqa: PLC0415 -- writer result only.
+                    from .card_update import (  # noqa: PLC0415 -- writer result only.
+                        format_refusal_reason,
+                        refusal_reason,
+                    )
 
                     reason = refusal_reason(result)
                     if reason is not None:
                         writer_pending = False
                         access.write_started = False
-                        fail(f"System card operation refused: {reason}")
+                        fail(f"System card operation refused: {format_refusal_reason(reason)}")
                     fail("SD installation did not confirm a safe unmount; its outcome is unknown")
                 log.progress(
                     Progress("card-install", "card-ready", "completed"),
@@ -308,6 +311,28 @@ def _list_cards(connection: tuple[Any, dict[str, Any]], log: RunLog) -> list[SdC
         detail = listing.stderr.strip().splitlines()
         fail("Cannot inspect the SD card" + (f": {detail[-1]}" if detail else ""))
     return _read_cards(listing.stdout, log)
+
+
+def _require_writable_card(connection: tuple[Any, dict[str, Any]], card: SdCard) -> None:
+    if _CARD_DEVICE.fullmatch(card.device) is None:
+        fail("The phone returned invalid SD card details")
+    transport, session = connection
+    path = f"/sys/block/{card.device.removeprefix('/dev/')}/ro"
+    try:
+        result = transport.run_remote(
+            session, shlex.join(["cat", path]), capture_output=True, shared=True
+        )
+    except OSError, subprocess.TimeoutExpired:
+        fail("Cannot determine whether the selected SD card is read-only")
+    if result.returncode or result.stdout.strip() not in {"0", "1"}:
+        fail("Cannot determine whether the selected SD card is read-only")
+    if result.stdout.strip() == "1":
+        from .card_update import (  # noqa: PLC0415 -- failure detail only.
+            READ_ONLY_REASON,
+            format_refusal_reason,
+        )
+
+        fail(format_refusal_reason(READ_ONLY_REASON))
 
 
 def _inspect_card(connection: tuple[Any, dict[str, Any]], log: RunLog) -> None:
@@ -373,6 +398,7 @@ def _install_card(  # noqa: PLR0913 -- the kit and consent inputs stay explicit.
     card = _select_card(cards)
     if card.bytes < layout.capacity_bytes:
         fail("The selected SD card is too small")
+    _require_writable_card(connection, card)
     log.message(f"Shared files (FAT32 partition): {layout.boot_size // _MIB} MiB")
     log.message(
         f"FPLinux (ext4 partition): {layout.root_size // _MIB} MiB initially, "
