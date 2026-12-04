@@ -368,7 +368,38 @@
  #else
  	io = usbio_init(serial, 0);
  #endif
-@@ -812,6 +1016,17 @@
+@@ -642,11 +846,28 @@
+ 				{
+ 					uint8_t buf[4];
+ 					WRITE16_LE(buf, ret);
+ 					WRITE16_LE(buf + 2, chk);
+-					usb_send(io, buf, 4);
++#if USE_LIBUSB
++					/*
++					 * Guest reads are capped at 0x3000 bytes and the
++					 * UMS9117 receive buffer holds 12800 bytes. Joining
++					 * the header makes an aligned payload short-ended,
++					 * avoiding usb_send's zero-length packet.
++					 */
++					if (io->endp_out_blk == 512 && ret > 0 &&
++					    ret <= 0x3000 && ret % 512 == 0) {
++						uint8_t response[0x3000 + 4];
++						memcpy(response, buf, 4);
++						memcpy(response + 4, io->buf, ret);
++						usb_send(io, response, ret + 4);
++					} else
++#endif
++					{
++						usb_send(io, buf, 4);
++						if (ret > 0) usb_send(io, NULL, ret);
++					}
+ 				}
+-				if (ret > 0) usb_send(io, NULL, ret);
+ 			}
+ 			break;
+ 
+ 		case CMD_FWRITE:
+@@ -812,6 +1033,17 @@
  			}
  			break;
  

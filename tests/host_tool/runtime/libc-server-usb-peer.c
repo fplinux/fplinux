@@ -14,6 +14,8 @@ static int other_bus_token;
 static int handle_token;
 static int opens, closes, allocated, freed, not_ready, transfers, acknowledged;
 static int opened_address, handle_open, config_live, list_live, lifetime_errors;
+static int fread_size = -1, fread_requested, fread_high_speed, fread_complete;
+static char fread_shape[10];
 static unsigned long long waited_us;
 static const char *scenario;
 
@@ -22,10 +24,10 @@ static void report(void)
 	fprintf(stderr,
 		"peer opens=%d closes=%d allocated=%d freed=%d not_ready=%d "
 		"transfers=%d acknowledged=%d lifetime_errors=%d waited_us=%llu "
-		"opened_address=%d list_live=%d\n",
+		"opened_address=%d list_live=%d fread_complete=%d\n",
 		opens, closes, allocated, freed, not_ready, transfers,
 		acknowledged, lifetime_errors, waited_us, opened_address,
-		list_live);
+		list_live, fread_complete);
 }
 
 int libusb_init(libusb_context **context)
@@ -34,6 +36,19 @@ int libusb_init(libusb_context **context)
 	scenario = getenv("BRIDGE_USB_SCENARIO");
 	if (!scenario)
 		abort();
+	if (!strncmp(scenario, "fread-", 6)) {
+		char speed[3];
+
+		if (sscanf(scenario, "fread-%d-%d-%2[^-]-%9s", &fread_size,
+			   &fread_requested, speed, fread_shape) != 4 ||
+		    fread_size < 0 || fread_size > fread_requested ||
+		    fread_requested > 12800 ||
+		    (strcmp(fread_shape, "combined") &&
+		     strcmp(fread_shape, "split") &&
+		     strcmp(fread_shape, "split-zlp")))
+			abort();
+		fread_high_speed = !strcmp(speed, "hs");
+	}
 	atexit(report);
 	return 0;
 }
@@ -141,7 +156,7 @@ libusb_device *libusb_get_device(libusb_device_handle *handle)
 int libusb_get_config_descriptor(libusb_device *device, uint8_t index,
 				 struct libusb_config_descriptor **output)
 {
-	static const struct libusb_endpoint_descriptor endpoints[] = {
+	static struct libusb_endpoint_descriptor endpoints[] = {
 		{ .bEndpointAddress = 0x81,
 		  .bmAttributes = 2,
 		  .wMaxPacketSize = 64 },
@@ -179,6 +194,8 @@ int libusb_get_config_descriptor(libusb_device *device, uint8_t index,
 		return LIBUSB_ERROR_INVALID_PARAM;
 	if (!strcmp(scenario, "missing-endpoint"))
 		alternate.bNumEndpoints = 1;
+	if (fread_size >= 0 && fread_high_speed)
+		endpoints[1].wMaxPacketSize = 512;
 	if (config_live)
 		lifetime_errors++;
 	config_live = 1;
@@ -246,6 +263,64 @@ int usleep(useconds_t interval)
 	return 0;
 }
 
+static void check_fread_out(const unsigned char *data, int length)
+{
+	static int stage;
+	static const unsigned char prefix[] = { 1, 2, 3, 4 };
+	unsigned int checksum = 0x5a5a + fread_size;
+	int combined = !strcmp(fread_shape, "combined");
+	int split_zlp = !strcmp(fread_shape, "split-zlp");
+	int i, offset;
+
+	if (fread_size >= 4)
+		checksum += 0x0201 + 0x0403;
+	if (stage == 0) {
+		if (length != 1 || data[0] != 3)
+			goto bad;
+		stage++;
+		return;
+	}
+	if (stage == 1) {
+		if (length != (combined ? fread_size + 4 : 4) ||
+		    data[0] != (fread_size & 0xff) ||
+		    data[1] != (fread_size >> 8) ||
+		    data[2] != (checksum & 0xff) || data[3] != (checksum >> 8))
+			goto bad;
+		if (!combined) {
+			stage++;
+			if (!fread_size)
+				fread_complete = 1;
+			return;
+		}
+		offset = 4;
+	} else if (stage == 2 && fread_size) {
+		if (length != fread_size)
+			goto bad;
+		offset = 0;
+	} else if (stage == 3 && split_zlp) {
+		if (length != 0)
+			goto bad;
+		fread_complete = 1;
+		return;
+	} else {
+		goto bad;
+	}
+	for (i = 0; i < fread_size; i++) {
+		unsigned char expected = i < 4 ? prefix[i] : 0;
+
+		if (data[offset + i] != expected)
+			goto bad;
+	}
+	stage = 3;
+	if (!split_zlp)
+		fread_complete = 1;
+	return;
+bad:
+	fprintf(stderr, "unexpected FREAD transfer at stage %d, length %d\n",
+		stage, length);
+	exit(1);
+}
+
 int libusb_bulk_transfer(libusb_device_handle *handle, unsigned char endpoint,
 			 unsigned char *data, int length, int *actual,
 			 unsigned int timeout)
@@ -256,6 +331,7 @@ int libusb_bulk_transfer(libusb_device_handle *handle, unsigned char endpoint,
 		0,    0,    0,	  0,	0,   0,	   0, 0, 0, 0, 0xe4, 0x5a,
 	};
 	static const unsigned char ack[35] = { [33] = 0xe4, [34] = 0x5a };
+	static unsigned char fread_incoming[64];
 	static size_t incoming_position, ack_position;
 	static int hello_received;
 
@@ -264,24 +340,51 @@ int libusb_bulk_transfer(libusb_device_handle *handle, unsigned char endpoint,
 		abort();
 	transfers++;
 	if (endpoint == 0x81 && hello_received && length > 0) {
-		size_t remaining = sizeof(incoming) - incoming_position;
-		size_t count = (size_t)length < remaining ? (size_t)length :
-							    remaining;
+		const unsigned char *input = incoming;
+		size_t input_size = sizeof(incoming);
+		size_t remaining, count;
+
+		if (fread_size >= 0) {
+			static const unsigned char open[] = {
+				0x81, 0, 7, 0, 0x9f, 0x8a,
+				'p', 'a', 'y', 'l', 'o', 'a', 'd',
+			};
+			unsigned int checksum = 0x5a5a + 0x0382 + fread_requested;
+
+			memcpy(fread_incoming, incoming, 5);
+			memcpy(fread_incoming + 5, open, sizeof(open));
+			fread_incoming[18] = 0x82;
+			fread_incoming[19] = 3;
+			fread_incoming[20] = fread_requested & 0xff;
+			fread_incoming[21] = fread_requested >> 8;
+			fread_incoming[22] = checksum & 0xff;
+			fread_incoming[23] = checksum >> 8;
+			memcpy(fread_incoming + 24, incoming + 5,
+			       sizeof(incoming) - 5);
+			input = fread_incoming;
+			input_size = sizeof(incoming) + 19;
+		}
+		remaining = input_size - incoming_position;
+		count = (size_t)length < remaining ? (size_t)length : remaining;
 
 		if (!count)
 			abort();
-		memcpy(data, incoming + incoming_position, count);
+		memcpy(data, input + incoming_position, count);
 		incoming_position += count;
 		*actual = (int)count;
 		return 0;
 	}
-	if (endpoint == 2 && length > 0) {
+	if (endpoint == 2) {
 		if (!hello_received) {
 			if (length != 1 || data[0] != 0)
 				abort();
 			hello_received = 1;
+		} else if (fread_size >= 0 && !fread_complete) {
+			check_fread_out(data, length);
 		} else {
-			if (incoming_position != sizeof(incoming) ||
+			if (length <= 0 ||
+			    incoming_position != sizeof(incoming) +
+						 (fread_size >= 0 ? 19 : 0) ||
 			    (size_t)length > sizeof(ack) - ack_position ||
 			    memcmp(data, ack + ack_position, (size_t)length))
 				abort();

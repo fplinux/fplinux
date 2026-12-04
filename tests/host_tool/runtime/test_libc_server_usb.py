@@ -61,7 +61,12 @@ def bridge_executable(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path
 
 
 def run_bridge(
-    executable: Path, scenario: str, wait: int = 2, *, options: tuple[str, ...] = ()
+    executable: Path,
+    scenario: str,
+    wait: int = 2,
+    *,
+    options: tuple[str, ...] = (),
+    cwd: Path | None = None,
 ) -> CompletedProcess[str]:
     """Run one bridge process against a selected peer response."""
     environment = os.environ.copy()
@@ -70,6 +75,7 @@ def run_bridge(
         [str(executable), "--wait", str(wait), "--fplinux-handoff", "0" * 64, *options],
         name=f"bridge USB scenario {scenario}",
         env=environment,
+        cwd=cwd,
         timeout=10,
     )
 
@@ -81,6 +87,38 @@ def peer_report(result: CompletedProcess[str]) -> dict[str, int]:
     return {
         key: int(value) for key, value in (field.split("=") for field in reports[0].split()[1:])
     }
+
+
+@pytest.mark.parametrize(
+    ("size", "requested", "speed", "shape"),
+    [
+        (0, 512, "hs", "split"),
+        (511, 511, "hs", "split"),
+        (512, 512, "hs", "combined"),
+        (9216, 12288, "hs", "combined"),
+        (12288, 12288, "hs", "combined"),
+        (12800, 12800, "hs", "split-zlp"),
+        (512, 512, "fs", "split"),
+    ],
+)
+def test_fread_usb_transfers_preserve_payload_and_complete_handoff(  # noqa: PLR0913 -- independent transfer dimensions remain explicit.
+    bridge_executable: Path,
+    tmp_path: Path,
+    *,
+    size: int,
+    requested: int,
+    speed: str,
+    shape: str,
+) -> None:
+    (tmp_path / "payload").write_bytes((b"\x01\x02\x03\x04" + bytes(size))[:size])
+    result = run_bridge(
+        bridge_executable, f"fread-{size}-{requested}-{speed}-{shape}", cwd=tmp_path
+    )
+    assert result.returncode == 0, result.stderr
+    assert "!!! x" in result.stdout
+    peer = peer_report(result)
+    assert peer["fread_complete"] == 1
+    assert peer["acknowledged"] == 1
 
 
 @pytest.mark.parametrize(
