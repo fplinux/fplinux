@@ -6,6 +6,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import ssl
+import urllib.error
+from email.message import Message
 from typing import TYPE_CHECKING
 from unittest import mock
 
@@ -20,6 +23,134 @@ from fplinux_cli.environment import setup as env_setup
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+
+@pytest.mark.parametrize(
+    "purpose",
+    ["target-package", "environment-package", "environment-bootstrap-package", "source-original"],
+)
+@pytest.mark.parametrize("status", [404, 410])
+@pytest.mark.parametrize("arch", ["armv7", "x86_64"])
+def test_setup_missing_official_package_suggests_local_update(
+    tmp_path: Path, purpose: str, status: int, arch: str
+) -> None:
+    url = f"https://dl-cdn.alpinelinux.org/alpine/v3.24/main/{arch}/example-1-r0.apk"
+    item = DependencyInput("example:key", url, "0" * 64, None, "example.apk", purpose)
+    error = urllib.error.HTTPError(url, status, "missing", Message(), None)
+    with (
+        mock.patch("urllib.request.urlopen", side_effect=error),
+        pytest.raises(SystemExit) as failure,
+    ):
+        env_setup._acquire_setup_inputs(  # noqa: SLF001 -- exercise setup acquisition boundary.
+            [item], tmp_path, offline=False, setup_command="./fplinux setup"
+        )
+    assert failure.value.__cause__ is error
+    assert url in str(failure.value)
+    assert f"HTTP Error {status}" in str(failure.value)
+    assert "example:key" in str(failure.value)
+    assert "./fplinux dependencies update alpine" in str(failure.value)
+    assert (
+        "--apply writes updated versions locally; these versions are not tested by the project"
+        in str(failure.value)
+    )
+
+
+@pytest.mark.parametrize("status", [404, 410])
+@pytest.mark.parametrize(
+    ("key", "filename"),
+    [
+        ("source:phoneme_host_libstdcpp", "libstdc++-dev-15.2.0-r5.apk"),
+        ("source:phoneme_host_musl", "musl-dev-1.2.6-r3.apk"),
+    ],
+)
+def test_setup_missing_x86_bootstrap_package_reports_manual_recovery(
+    tmp_path: Path, status: int, key: str, filename: str
+) -> None:
+    url = f"https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86/{filename}"
+    item = DependencyInput(key, url, "0" * 64, None, "example.apk", "source-original")
+    error = urllib.error.HTTPError(url, status, "missing", Message(), None)
+    with (
+        mock.patch("urllib.request.urlopen", side_effect=error),
+        pytest.raises(SystemExit) as failure,
+    ):
+        env_setup._acquire_setup_inputs(  # noqa: SLF001 -- exercise setup acquisition boundary.
+            [item], tmp_path, offline=False, setup_command="./fplinux setup"
+        )
+    message = str(failure.value)
+    assert failure.value.__cause__ is error
+    assert url in message
+    assert key in message
+    assert f"HTTP Error {status}" in message
+    assert "x86 packages are not updated by ./fplinux dependencies update alpine" in message
+    assert "restore matching exact inputs or update the pin manually" in message
+    assert "run ./fplinux dependencies update alpine" not in message
+
+
+@pytest.mark.parametrize(
+    ("purpose", "url", "failure"),
+    [
+        ("target-package", "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/x.apk", 403),
+        ("source-original", "https://example.invalid/alpine/v3.24/main/x86_64/x.apk", 404),
+        ("source-original", "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/x.apk", 404),
+        ("source-original", "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86/x.apk", 403),
+        (
+            "source-original",
+            "https://dl-cdn.alpinelinux.org/alpine/v3.24/testing/x86_64/x.apk",
+            404,
+        ),
+        (
+            "source-original",
+            "https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/minirootfs.tar.gz",
+            404,
+        ),
+        ("npm-package", "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/x.apk", 404),
+        ("target-package", "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/x.apk", "tls"),
+        (
+            "target-package",
+            "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/x.apk",
+            "timeout",
+        ),
+    ],
+)
+def test_setup_other_download_failures_do_not_suggest_update(
+    tmp_path: Path, purpose: str, url: str, failure: int | str
+) -> None:
+    item = DependencyInput("example:key", url, "0" * 64, None, "example.apk", purpose)
+    if isinstance(failure, int):
+        error: OSError = urllib.error.HTTPError(url, failure, "missing", Message(), None)
+    elif failure == "timeout":
+        error = TimeoutError("timed out")
+    else:
+        error = urllib.error.URLError(ssl.SSLCertVerificationError("certificate"))
+    with (
+        mock.patch("urllib.request.urlopen", side_effect=error),
+        mock.patch("fplinux_cli.environment.downloads.time.sleep"),
+        pytest.raises(SystemExit) as raised,
+    ):
+        env_setup._acquire_setup_inputs(  # noqa: SLF001 -- exercise setup acquisition boundary.
+            [item], tmp_path, offline=False, setup_command="./fplinux setup"
+        )
+    assert "./fplinux dependencies update alpine" not in str(raised.value)
+    assert "restore matching exact inputs or update the pin manually" not in str(raised.value)
+
+
+@pytest.mark.parametrize("offline", [True, False])
+def test_setup_offline_or_hash_mismatch_does_not_suggest_update(
+    tmp_path: Path,
+    offline: bool,  # noqa: FBT001 -- pytest supplies parametrized cases by name.
+) -> None:
+    url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/example-1-r0.apk"
+    item = DependencyInput("example:key", url, "0" * 64, None, "example.apk", "target-package")
+    with (
+        mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"wrong bytes")) as request,
+        pytest.raises(SystemExit) as raised,
+    ):
+        env_setup._acquire_setup_inputs(  # noqa: SLF001 -- exercise setup acquisition boundary.
+            [item], tmp_path, offline=offline, setup_command="./fplinux setup"
+        )
+    assert "./fplinux dependencies update alpine" not in str(raised.value)
+    if offline:
+        request.assert_not_called()
 
 
 @pytest.fixture

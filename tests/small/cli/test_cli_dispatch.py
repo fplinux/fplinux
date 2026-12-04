@@ -9,6 +9,7 @@ import io
 import os
 import sys
 import tempfile
+import types
 from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -17,17 +18,42 @@ from unittest import mock
 import pytest
 from fplinux_cli import __main__ as cli
 from fplinux_cli.cli import lifecycle
+from fplinux_cli.cli.dispatch import command_action
+from fplinux_cli.cli.parser import create_parser
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
+@pytest.mark.parametrize("apply", [False, True])
+def test_alpine_update_dispatches_selected_apply_policy(apply: bool) -> None:  # noqa: FBT001 -- pytest supplies parametrized cases by name.
+    parser, check_parser = create_parser(("target",))
+    args = parser.parse_args(["dependencies", "update", "alpine", *(["--apply"] if apply else [])])
+    assert lifecycle._cache_lock_exclusive(args) is True  # noqa: SLF001 -- lock selection boundary.
+    callback = mock.Mock()
+    backend = types.ModuleType("fplinux_cli.dependencies.alpine_update")
+    backend.update_alpine = callback  # type: ignore[attr-defined]
+    with mock.patch.dict(sys.modules, {"fplinux_cli.dependencies.alpine_update": backend}):
+        command_action(args, check_parser)()
+    callback.assert_called_once_with(apply=apply)
+
+
+@pytest.mark.parametrize(
+    "arguments", [["dependencies", "update"], ["dependencies", "update", "other"]]
+)
+def test_dependency_update_requires_alpine_selector(arguments: list[str]) -> None:
+    parser, _ = create_parser(("target",))
+    with pytest.raises(SystemExit) as raised:
+        parser.parse_args(arguments)
+    assert raised.value.code == 2
+
+
 @pytest.fixture
 def cli_environment() -> Iterator[None]:
     """Restore the environment selected by the in-process command entrypoint."""
+
     with mock.patch.dict(os.environ):
         yield
-
 
 @pytest.fixture
 def dispatch_root(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:

@@ -11,6 +11,12 @@ Use `./fplinux inspect inputs`, `./fplinux inspect inputs nokia-ta1618 --host wi
 
 Add `--list` to see every selected original's key, verification status and absolute path in the managed data directory.
 
+## Update Alpine dependencies
+
+When a pinned Alpine `armv7` or `x86_64` package is no longer available, run `./fplinux dependencies update alpine` to preview replacements for missing pins and any packages that must change with them. Updates stay on the same Alpine branch. Use `./fplinux dependencies update alpine --apply` to resolve again and write the validated changes locally. A dependency that cannot be updated safely requires a manual change.
+
+Review the resulting diff, retry the original setup command, and test the project before relying on the new versions. The update command does not run setup, replace the active environment or stage changes in Git.
+
 ## Restore a release's inputs
 
 Use the matching source revision and the twelve-character build ID shown in the runtime ZIP filename or the phone's **Settings → About → Build** row. Replace `<release-id>` below with that ID:

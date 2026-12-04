@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import errno
 import io
+import socket
 import ssl
 import urllib.error
 from email.message import Message
-from http.client import IncompleteRead, RemoteDisconnected
+from http.client import HTTPResponse, IncompleteRead, RemoteDisconnected
 from typing import TYPE_CHECKING, cast
 from unittest import mock
 
@@ -42,6 +43,80 @@ class _InterruptedResponse(io.BytesIO):
         if self.tell():
             raise self.failure
         return super().read(size)
+
+
+def _http_response(body: bytes, *, content_length: int | None) -> HTTPResponse:
+    client, server = socket.socketpair()
+    headers = b"HTTP/1.1 200 OK\r\n"
+    if content_length is not None:
+        headers += f"Content-Length: {content_length}\r\n".encode()
+    with server:
+        server.sendall(headers + b"\r\n" + body)
+    response = HTTPResponse(client)
+    response.begin()
+    client.close()
+    return response
+
+
+@pytest.mark.parametrize(
+    ("content_length", "size"), [(3, None), (None, 3), (2, 3)], ids=["header", "pin", "both"]
+)
+def test_silent_short_http_response_retries_and_discards_prefix(
+    tmp_path: Path, content_length: int | None, size: int | None
+) -> None:
+    destination = tmp_path / "locked.bin"
+    responses = [
+        _http_response(b"ab", content_length=content_length),
+        _http_response(b"abc", content_length=3),
+    ]
+    with (
+        mock.patch("urllib.request.urlopen", side_effect=responses) as request,
+        mock.patch("fplinux_cli.environment.downloads.time.sleep"),
+    ):
+        download_locked_file(_URL, _ABC_SHA256, destination, size=size)
+    assert request.call_count == 2
+    assert destination.read_bytes() == b"abc"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+@pytest.mark.parametrize(("content_length", "size"), [(3, None), (None, 3)])
+def test_silent_short_http_response_exhaustion_preserves_destination(
+    tmp_path: Path, content_length: int | None, size: int | None
+) -> None:
+    destination = tmp_path / "locked.bin"
+    destination.write_bytes(b"previous declaration")
+    responses = [_http_response(b"ab", content_length=content_length) for _ in range(3)]
+    with (
+        mock.patch("urllib.request.urlopen", side_effect=responses) as request,
+        mock.patch("fplinux_cli.environment.downloads.time.sleep"),
+        pytest.raises(SystemExit, match="after 3 attempts: received 2 bytes, expected 3"),
+    ):
+        download_locked_file(_URL, _ABC_SHA256, destination, size=size)
+    assert request.call_count == 3
+    assert destination.read_bytes() == b"previous declaration"
+    assert list(tmp_path.iterdir()) == [destination]
+
+
+def test_http_response_without_known_length_is_verified_normally(tmp_path: Path) -> None:
+    destination = tmp_path / "locked.bin"
+    with mock.patch(
+        "urllib.request.urlopen", return_value=_http_response(b"abc", content_length=None)
+    ):
+        download_locked_file(_URL, _ABC_SHA256, destination)
+    assert destination.read_bytes() == b"abc"
+
+
+def test_complete_http_response_with_wrong_checksum_is_not_retried(tmp_path: Path) -> None:
+    destination = tmp_path / "locked.bin"
+    with (
+        mock.patch(
+            "urllib.request.urlopen", return_value=_http_response(b"bad", content_length=3)
+        ) as request,
+        pytest.raises(SystemExit, match="SHA256 mismatch"),
+    ):
+        download_locked_file(_URL, _ABC_SHA256, destination, size=3)
+    request.assert_called_once()
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize(
@@ -348,7 +423,7 @@ def test_locked_size_failure_keeps_previous_bytes_after_checksum_matches(tmp_pat
 def test_locked_checksum_error_precedes_size_error(tmp_path: Path) -> None:
     destination = tmp_path / "locked.bin"
     with (
-        mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"")),
+        mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"wrong")),
         pytest.raises(SystemExit, match="locked download SHA256 mismatch"),
     ):
         download_locked_file(_URL, _ABC_SHA256, destination, size=2)

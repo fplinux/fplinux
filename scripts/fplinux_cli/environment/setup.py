@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shutil
 import sys
 import tempfile
+import urllib.error
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -90,6 +92,40 @@ _TOOLCHAIN_SOURCES = (
 )
 _TOOLCHAIN_OUTPUTS = ("toolchain.apk", "fplinux-toolchain.rsa.pub")
 
+_ALPINE_PACKAGE_URL = re.compile(
+    r"https://dl-cdn\.alpinelinux\.org/alpine/v[0-9]+\.[0-9]+/"
+    r"(?:main|community)/(?P<arch>[a-zA-Z0-9_]+)/[^/?#]+\.apk"
+)
+
+
+def _setup_download_hint(item: DependencyInput, error: OSError) -> str | None:
+    """Explain recovery for missing official binary packages on supported architectures."""
+    match = _ALPINE_PACKAGE_URL.fullmatch(item.url)
+    if (
+        isinstance(error, urllib.error.HTTPError)
+        and error.code in {404, 410}
+        and item.purpose
+        in {
+            "target-package",
+            "environment-package",
+            "environment-bootstrap-package",
+            "source-original",
+        }
+        and match is not None
+    ):
+        if match["arch"] in {"armv7", "x86_64"}:
+            return (
+                f"{item.key}: run ./fplinux dependencies update alpine "
+                "(--apply writes updated versions locally; "
+                "these versions are not tested by the project)"
+            )
+        if match["arch"] == "x86":
+            return (
+                f"{item.key}: x86 packages are not updated by "
+                "./fplinux dependencies update alpine; restore matching exact inputs "
+                "or update the pin manually"
+            )
+    return None
 
 def target_setup_inputs(target: str, *, host: str = "linux") -> list[DependencyInput]:
     """Select every supported build variant and the chosen archive host's originals."""
@@ -114,7 +150,12 @@ def _acquire_setup_inputs(
         report_input_download(input_file, position, total, label="setup")
 
     paths = acquire_inputs(
-        inputs, cache, offline=offline, setup_command=setup_command, on_download=report
+        inputs,
+        cache,
+        offline=offline,
+        setup_command=setup_command,
+        on_download=report,
+        failure_hint=_setup_download_hint,
     )
     summary = (
         f"setup: inputs: {len(inputs) - downloaded} cached, {downloaded} downloaded, 0 missing"

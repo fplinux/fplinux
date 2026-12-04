@@ -219,7 +219,7 @@ def command_action(
             )
 
             action = partial(export_dependencies, args.directory, args.output)
-        else:
+        elif args.dependencies_command == "import":
             from fplinux_cli.dependencies.workflow import (  # noqa: PLC0415 -- selected backend.
                 import_dependencies,
             )
@@ -256,6 +256,14 @@ def command_action(
     elif args.command == "site":
         from fplinux_cli.cli.site import run_site  # noqa: PLC0415 -- selected backend.
 
+        elif args.dependencies_command == "update":
+            from fplinux_cli.dependencies.alpine_update import (  # noqa: PLC0415 -- selected backend.
+                update_alpine,
+            )
+
+            action = partial(update_alpine, apply=args.apply)
+        else:
+            raise AssertionError(f"unhandled dependencies command: {args.dependencies_command}")
         action = partial(run_site, args.site_action)
     elif args.command == "_commit-msg":
         from fplinux_cli.quality.git import (  # noqa: PLC0415 -- selected backend.

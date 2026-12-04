@@ -15,7 +15,7 @@ from http.client import IncompleteRead, RemoteDisconnected
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from fplinux_cli.common import fail, sha256_file
+from fplinux_cli.common import error_message, fail, sha256_file
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -45,6 +45,7 @@ def download_locked_file(  # noqa: PLR0913 -- checksum, size and offline policy 
     size: int | None = None,
     setup_command: str = "./fplinux setup --all",
     on_download: Callable[[], None] | None = None,
+    failure_hint: Callable[[OSError], str | None] | None = None,
 ) -> Path:
     """Fetch one declared checksum match atomically, or require saved bytes offline."""
     if not url.startswith("https://"):
@@ -73,9 +74,15 @@ def download_locked_file(  # noqa: PLR0913 -- checksum, size and offline policy 
             fail(f"locked download size mismatch: {url}: expected {size}")
 
     def report_failure(error: OSError) -> NoReturn:
-        fail(f"locked download failed: {url}: {error}")
+        message = f"locked download failed: {url}: {error}"
+        hint = failure_hint(error) if failure_hint is not None else None
+        if hint is not None:
+            message += f"; {hint}"
+        raise SystemExit(error_message(message)) from error
 
-    return transfer_verified_file(url, destination, verify=verify, on_os_error=report_failure)
+    return transfer_verified_file(
+        url, destination, verify=verify, on_os_error=report_failure, size=size
+    )
 
 
 def transfer_verified_file(
@@ -84,6 +91,7 @@ def transfer_verified_file(
     *,
     verify: Callable[[Path], None],
     on_os_error: Callable[[OSError], NoReturn] | None = None,
+    size: int | None = None,
 ) -> Path:
     """Publish a download only after the caller verifies its closed temporary file."""
     temporary: Path | None = None
@@ -104,13 +112,20 @@ def transfer_verified_file(
                         request,
                         timeout=60,
                     ) as response:
+                        response_length = getattr(response, "length", None)
                         shutil.copyfileobj(response, output)
+                        received = output.tell()
+                        for expected in (response_length, size):
+                            if expected is not None and received < expected:
+                                raise _ShortResponseError(received, expected)
                     break
                 except (IncompleteRead, OSError) as error:
                     if not _retryable_transfer_error(error):
                         raise
                     if attempt == 3:
                         message = "HTTP response interrupted after 3 attempts"
+                        if isinstance(error, _ShortResponseError):
+                            message += f": {error}"
                         raise OSError(message) from error
                     output.seek(0)
                     output.truncate()
@@ -128,6 +143,11 @@ def transfer_verified_file(
     return destination
 
 
+class _ShortResponseError(OSError):
+    def __init__(self, received: int, expected: int) -> None:
+        super().__init__(f"received {received} bytes, expected {expected}")
+
+
 def _retryable_transfer_error(error: Exception) -> bool:
     if isinstance(error, urllib.error.HTTPError):
         return False
@@ -136,7 +156,9 @@ def _retryable_transfer_error(error: Exception) -> bool:
         return isinstance(reason, ssl.SSLEOFError) or (
             isinstance(reason, OSError) and reason.errno == errno.ENETUNREACH
         )
-    return isinstance(error, (IncompleteRead, TimeoutError, RemoteDisconnected))
+    return isinstance(
+        error, (IncompleteRead, TimeoutError, RemoteDisconnected, _ShortResponseError)
+    )
 
 
 def _locked_file_digest(path: Path, *, algorithm: str) -> str:

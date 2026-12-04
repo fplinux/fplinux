@@ -219,12 +219,13 @@ def aport_source_inputs(root: Path, packages: Sequence[str]) -> list[DependencyI
     return [selected[key] for key in sorted(selected)]
 
 
-def acquire_inputs(
+def acquire_inputs(  # noqa: PLR0913 -- acquisition policy and reporting callbacks are distinct.
     inputs: Sequence[DependencyInput],
     cache: Path,
     *,
     offline: bool,
     setup_command: str = "./fplinux setup --all",
+    failure_hint: Callable[[DependencyInput, OSError], str | None] | None = None,
     on_download: Callable[[DependencyInput, int, int], None] | None = None,
 ) -> dict[str, Path]:
     """Acquire selected originals once before their consumers use only local files."""
@@ -241,6 +242,7 @@ def acquire_inputs(
             algorithm=item.algorithm,
             size=item.size,
             setup_command=setup_command,
+            failure_hint=partial(failure_hint, item) if failure_hint else None,
             on_download=partial(on_download, item, position, len(inputs)) if on_download else None,
         )
     return result

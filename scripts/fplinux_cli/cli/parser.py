@@ -364,7 +364,9 @@ def create_parser(
         "dependencies", help="preserve exact external build inputs"
     )
     dependency_commands = dependencies_parser.add_subparsers(
-        dest="dependencies_command", required=True, metavar="{create,verify,restore,export,import}"
+        dest="dependencies_command",
+        required=True,
+        metavar="{create,verify,restore,export,import,update}",
     )
     create_snapshot_parser = dependency_commands.add_parser(
         "create", help="save a dependency snapshot outside the managed data directory"
@@ -423,6 +425,16 @@ def create_parser(
     import_parser.add_argument("output", type=Path, metavar="OUTPUT")
     _add_ci_commands(commands)
     commit_message_parser = commands.add_parser("_commit-msg")
+    update_parser = dependency_commands.add_parser(
+        "update", help="propose updates to locked dependencies"
+    )
+    update_targets = update_parser.add_subparsers(dest="update_target", required=True)
+    alpine_update = update_targets.add_parser("alpine", help="update Alpine package locks")
+    alpine_update.add_argument(
+        "--apply",
+        action="store_true",
+        help="write updated versions locally; these versions are not tested by the project",
+    )
     commit_message_parser.add_argument("message_file")
     commands.add_parser("_pre-push")
     build_parser = commands.add_parser(
