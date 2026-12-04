@@ -173,6 +173,9 @@ msgstr "নিজের পছন্দ"
 msgid "D-pad and OK as digits"
 msgstr "দিক ও OK বোতাম দিয়ে অঙ্ক"
 
+msgid "Soft keys"
+msgstr "সফট কী"
+
 msgid "Canvas tempo"
 msgstr "ক্যানভাসের গতি"
 

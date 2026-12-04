@@ -203,6 +203,12 @@ static void press(const struct fplinux_ui_screen *screen,
 	if (fplinux_pm_app_numeric_keys() && midp <= FPLINUX_PM_KEY_UP &&
 	    midp >= FPLINUX_PM_KEY_SELECT)
 		midp = numeric[-midp - 1];
+	if (fplinux_pm_app_motorola_soft_keys()) {
+		if (midp == FPLINUX_PM_KEY_SOFT1)
+			midp = FPLINUX_PM_KEY_MOTOROLA_SOFT1;
+		else if (midp == FPLINUX_PM_KEY_SOFT2)
+			midp = FPLINUX_PM_KEY_MOTOROLA_SOFT2;
+	}
 	for (size_t i = 0; !held && i < HELD_MAX; ++i)
 		if (!keys.held[i].midp)
 			held = &keys.held[i];

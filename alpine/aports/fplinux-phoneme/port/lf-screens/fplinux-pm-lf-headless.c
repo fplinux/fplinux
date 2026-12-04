@@ -34,6 +34,11 @@ __attribute__((weak)) bool fplinux_pm_app_numeric_keys(void)
 	return false;
 }
 
+__attribute__((weak)) bool fplinux_pm_app_motorola_soft_keys(void)
+{
+	return false;
+}
+
 __attribute__((weak)) struct fplinux_ui_view_settings
 fplinux_pm_app_view_settings(void)
 {

@@ -11,6 +11,7 @@
 #include <keymap_input.h>
 
 #include "../../port/app/fplinux-pm-app.h"
+#include "../../port/canvas/fplinux-pm-canvas-core.h"
 
 /* Canvas game actions (javax.microedition.lcdui.Canvas). */
 enum {
@@ -29,6 +30,8 @@ static const KeymapKey keys[] = {
 	{ KEYMAP_KEY_POWER, "POWER" },
 	{ KEYMAP_KEY_SOFT1, "SOFT1" },
 	{ KEYMAP_KEY_SOFT2, "SOFT2" },
+	{ FPLINUX_PM_KEY_MOTOROLA_SOFT1, "SOFT1" },
+	{ FPLINUX_PM_KEY_MOTOROLA_SOFT2, "SOFT2" },
 	{ KEYMAP_KEY_UP, "Up" },
 	{ KEYMAP_KEY_DOWN, "Down" },
 	{ KEYMAP_KEY_LEFT, "Left" },

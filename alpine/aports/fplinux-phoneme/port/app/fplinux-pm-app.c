@@ -62,6 +62,7 @@ enum {
 	SETTING_VM_MODE,
 	SETTING_HEAP_SIZE,
 	SETTING_NUMERIC_KEYS,
+	SETTING_SOFT_KEYS,
 	SETTING_CANVAS_TEMPO,
 };
 
@@ -95,6 +96,7 @@ static const struct {
 	const char *label;
 } tempo_choices[] = {
 	{ 0, N_("Off") },
+	{ 15, "15" },
 	{ 30, "30" },
 	{ 60, "60" },
 };
@@ -109,7 +111,7 @@ struct pm_launch_settings {
 	struct pm_canvas_size size;
 	unsigned int heap_kib;
 	unsigned int fps;
-	bool jit, numeric_keys;
+	bool jit, numeric_keys, motorola_soft_keys;
 };
 
 struct pm_vm_edit {
@@ -140,6 +142,7 @@ struct pm_app {
 	enum picker_action picker_action;
 	struct fplinux_ui_screen *home, *recent_screen, *size_form;
 	struct fplinux_ui_program_settings *editor;
+	struct fplinux_pm_display_size settings_display_size;
 	bool size_form_program;
 	size_t width_item, height_item;
 	struct fplinux_ui_prefs *prefs, *program_prefs;
@@ -350,6 +353,11 @@ bool fplinux_pm_app_fixed_canvas_size(int *width, int *height)
 bool fplinux_pm_app_numeric_keys(void)
 {
 	return app.launch.numeric_keys;
+}
+
+bool fplinux_pm_app_motorola_soft_keys(void)
+{
+	return app.launch.motorola_soft_keys;
 }
 
 struct fplinux_ui_view_settings fplinux_pm_app_view_settings(void)
@@ -618,9 +626,9 @@ static size_t tempo_setting(const struct fplinux_ui_prefs *prefs)
 	return TEMPO_CHOICE_COUNT;
 }
 
-static int numeric_setting(const struct fplinux_ui_prefs *prefs)
+static int bool_setting(const struct fplinux_ui_prefs *prefs, const char *key)
 {
-	return fplinux_ui_prefs_get_int_range(prefs, "numeric-keys", -1, 0, 1);
+	return fplinux_ui_prefs_get_int_range(prefs, key, -1, 0, 1);
 }
 
 static void load_display_preferences(struct pm_app *app)
@@ -665,22 +673,40 @@ effective_canvas_size(const struct pm_app *app,
 	return canvas_setting(program, defaults);
 }
 
+static struct pm_canvas_size
+resolve_auto_size(struct pm_canvas_size size,
+		  struct fplinux_pm_display_size original)
+{
+	if (size.preset == 0 && fplinux_pm_canvas_custom_size_valid(
+					original.width, original.height))
+		return (struct pm_canvas_size){ SIZE_CHOICE_COUNT,
+						original.width,
+						original.height };
+	return size;
+}
+
 static struct pm_launch_settings launch_settings(const struct pm_app *app)
 {
 	size_t tempo = tempo_setting(app->program_prefs);
-	int numeric = numeric_setting(app->program_prefs);
+	int numeric = bool_setting(app->program_prefs, "numeric-keys");
+	int motorola = bool_setting(app->program_prefs, "motorola-soft-keys");
 
 	if (tempo == TEMPO_CHOICE_COUNT)
 		tempo = tempo_setting(app->prefs);
 	if (numeric < 0)
-		numeric = numeric_setting(app->prefs);
+		numeric = bool_setting(app->prefs, "numeric-keys");
+	if (motorola < 0)
+		motorola = bool_setting(app->prefs, "motorola-soft-keys");
 	return (struct pm_launch_settings){
-		.size = effective_canvas_size(app, app->program_prefs),
+		.size = resolve_auto_size(
+			effective_canvas_size(app, app->program_prefs),
+			app->suite.original_display_size),
 		.heap_kib = effective_heap_kib(app, app->program_prefs),
 		.fps = tempo < TEMPO_CHOICE_COUNT ? tempo_choices[tempo].fps :
 						    0,
 		.jit = jit_enabled(app, app->program_prefs),
 		.numeric_keys = numeric == 1,
+		.motorola_soft_keys = motorola == 1,
 	};
 }
 
@@ -1340,6 +1366,11 @@ static const char *numeric_label(size_t choice)
 	return choice ? N_("On") : N_("Off");
 }
 
+static const char *soft_keys_label(size_t choice)
+{
+	return choice ? "Motorola" : "Nokia";
+}
+
 static const char *tempo_label(size_t choice)
 {
 	return tempo_choices[choice].label;
@@ -1368,11 +1399,19 @@ static const struct fplinux_ui_program_settings_field settings_fields[] = {
 	},
 	{
 		.label = N_("D-pad and OK as digits"),
+		.glyph = "keyboard",
 		.count = 2,
 		.choice_label = numeric_label,
 	},
 	{
+		.label = N_("Soft keys"),
+		.glyph = "keyboard",
+		.count = 2,
+		.choice_label = soft_keys_label,
+	},
+	{
 		.label = N_("Canvas tempo"),
+		.glyph = "timer",
 		.count = TEMPO_CHOICE_COUNT,
 		.choice_label = tempo_label,
 	},
@@ -1400,9 +1439,18 @@ static void read_setting(void *context, bool program, size_t field,
 		if (value->inherited)
 			size = effective_canvas_size(app, NULL);
 		value->choice = size.preset;
-		if (size.preset == SIZE_CHOICE_COUNT)
-			snprintf(value->text, sizeof(value->text), "%dx%d",
-				 size.width, size.height);
+		if (program)
+			size = resolve_auto_size(size,
+						 app->settings_display_size);
+		if (size.preset == SIZE_CHOICE_COUNT) {
+			if (value->choice == 0)
+				snprintf(value->text, sizeof(value->text),
+					 "%s (%dx%d)", _(size_label(0)),
+					 size.width, size.height);
+			else
+				snprintf(value->text, sizeof(value->text),
+					 "%dx%d", size.width, size.height);
+		}
 		break;
 	}
 	case SETTING_VM_MODE:
@@ -1425,13 +1473,17 @@ static void read_setting(void *context, bool program, size_t field,
 					 _(heap_label(effective)));
 		}
 		break;
-	case SETTING_NUMERIC_KEYS: {
-		int numeric = numeric_setting(prefs);
+	case SETTING_NUMERIC_KEYS:
+	case SETTING_SOFT_KEYS: {
+		const char *key = field == SETTING_SOFT_KEYS ?
+					  "motorola-soft-keys" :
+					  "numeric-keys";
+		int enabled = bool_setting(prefs, key);
 
-		value->inherited = numeric < 0;
+		value->inherited = enabled < 0;
 		if (program && value->inherited)
-			numeric = numeric_setting(app->prefs);
-		value->choice = numeric == 1;
+			enabled = bool_setting(app->prefs, key);
+		value->choice = enabled == 1;
 		break;
 	}
 	case SETTING_CANVAS_TEMPO:
@@ -1616,6 +1668,7 @@ store_setting(struct fplinux_ui_prefs *prefs,
 		[SETTING_VM_MODE] = "jit",
 		[SETTING_HEAP_SIZE] = "heap",
 		[SETTING_NUMERIC_KEYS] = "numeric-keys",
+		[SETTING_SOFT_KEYS] = "motorola-soft-keys",
 		[SETTING_CANVAS_TEMPO] = "canvas-tempo",
 	};
 	const char *key;
@@ -1641,6 +1694,7 @@ store_setting(struct fplinux_ui_prefs *prefs,
 		return fplinux_ui_prefs_set_int(
 			prefs, key, heap_choices[change->choice].mib);
 	case SETTING_NUMERIC_KEYS:
+	case SETTING_SOFT_KEYS:
 		return fplinux_ui_prefs_set_bool(prefs, key, change->choice);
 	case SETTING_CANVAS_TEMPO:
 		return fplinux_ui_prefs_set_int(
@@ -1700,6 +1754,9 @@ static void report_launch_change(struct pm_app *app,
 	    ((after.numeric_keys != before->numeric_keys ||
 	      retry_field == SETTING_NUMERIC_KEYS) &&
 	     after.numeric_keys != run->numeric_keys) ||
+	    ((after.motorola_soft_keys != before->motorola_soft_keys ||
+	      retry_field == SETTING_SOFT_KEYS) &&
+	     after.motorola_soft_keys != run->motorola_soft_keys) ||
 	    ((after.fps != before->fps ||
 	      retry_field == SETTING_CANVAS_TEMPO) &&
 	     after.fps != run->fps))
@@ -1760,6 +1817,8 @@ static void open_custom_size(struct pm_app *app, bool program)
 
 	if (!form)
 		return;
+	if (program)
+		size = resolve_auto_size(size, app->settings_display_size);
 	if (size.preset != SIZE_CHOICE_COUNT &&
 	    !fplinux_pm_canvas_preset(size.preset, &size.width, &size.height)) {
 		const struct fplinux_ui_metrics *metrics =
@@ -1841,7 +1900,8 @@ change_setting(void *context,
 
 static void open_settings(struct pm_app *app,
 			  enum fplinux_ui_program_settings_scope scope,
-			  const char *program_title)
+			  const char *program_title,
+			  struct fplinux_pm_display_size original_display_size)
 {
 	static const struct fplinux_ui_program_settings_ops ops = {
 		.fields = settings_fields,
@@ -1854,6 +1914,7 @@ static void open_settings(struct pm_app *app,
 		.closed = settings_closed,
 	};
 
+	app->settings_display_size = original_display_size;
 	app->editor = fplinux_ui_program_settings_open(app->ui, &ops, app,
 						       scope, program_title);
 	if (!app->editor)
@@ -1863,6 +1924,7 @@ static void open_settings(struct pm_app *app,
 static void open_game_settings(struct pm_app *app, const char *path)
 {
 	struct fplinux_pm_suite suite = { 0 };
+	struct fplinux_pm_display_size original_display_size;
 	char key[FPLINUX_PM_STORE_KEY_SIZE];
 	enum fplinux_pm_jar_status status;
 	int fd, error;
@@ -1873,6 +1935,7 @@ static void open_game_settings(struct pm_app *app, const char *path)
 		return;
 	}
 	error = check_suite_classes(&suite);
+	original_display_size = suite.original_display_size;
 	if (!error && !fplinux_pm_store_key(&suite, suite.jar_path, key))
 		error = errno;
 	fplinux_pm_suite_cleanup(&suite);
@@ -1891,8 +1954,8 @@ static void open_game_settings(struct pm_app *app, const char *path)
 		show_alert(app, _("Game settings"), strerror(error));
 		return;
 	}
-	open_settings(app, FPLINUX_UI_PROGRAM_SETTINGS_THIS,
-		      _("Game settings"));
+	open_settings(app, FPLINUX_UI_PROGRAM_SETTINGS_THIS, _("Game settings"),
+		      original_display_size);
 }
 
 static void leave_home(struct pm_app *app)
@@ -1942,7 +2005,7 @@ static void home_command(struct fplinux_ui *ui,
 					app,
 					guest ? FPLINUX_UI_PROGRAM_SETTINGS_CHOOSE_SCOPE :
 						FPLINUX_UI_PROGRAM_SETTINGS_ALL,
-					NULL);
+					NULL, app->suite.original_display_size);
 			else if (row == 3)
 				open_picker(app, PICKER_CONFIGURE);
 		} else if (command_id == COMMAND_BACK) {

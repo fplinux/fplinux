@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def test_canvas_key_release_preserves_held_aliases_and_resets_on_focus_loss(
+def test_canvas_key_events_keep_selected_codes_through_repeat_and_release(
     tmp_path: Path,
 ) -> None:
     port = ROOT / "alpine/aports/fplinux-phoneme"
@@ -38,8 +38,8 @@ def test_canvas_key_release_preserves_held_aliases_and_resets_on_focus_loss(
         name="compile phoneME Canvas key producer with controlled queue and clock",
     )
     result = run_process(
-        [str(executable)], name="phoneME keypad cancellation and aliases", timeout=10
+        [str(executable)], name="phoneME keypad profiles, cancellation and aliases", timeout=10
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout == "keys: seat cancellation, rotated digit aliases and focus reset\n"
+    assert result.stdout == "keys: soft-key codes, cancellation, digit aliases and focus reset\n"
     assert result.stderr == ""

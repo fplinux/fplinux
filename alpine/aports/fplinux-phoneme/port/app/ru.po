@@ -172,6 +172,9 @@ msgstr "Свой"
 msgid "D-pad and OK as digits"
 msgstr "Крестовина и OK как цифры"
 
+msgid "Soft keys"
+msgstr "Софт-клавиши"
+
 msgid "Canvas tempo"
 msgstr "Темп Canvas"
 

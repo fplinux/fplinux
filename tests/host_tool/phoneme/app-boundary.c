@@ -753,11 +753,16 @@ bool fplinux_pm_vm_start(const struct fplinux_pm_vm_config *config)
 		printf("VM mode %s\n",
 		       config->enable_jit ? "JIT" : "Interpreter");
 	if (!strcmp(scenario, "game-profile-launch")) {
+		bool motorola = fplinux_pm_app_motorola_soft_keys();
 		int width, height;
 
-		assert(fplinux_pm_app_fixed_canvas_size(&width, &height));
-		printf("Canvas %dx%d, %u, numeric=%d\n", width, height,
-		       config->canvas_fps, fplinux_pm_app_numeric_keys());
+		if (fplinux_pm_app_fixed_canvas_size(&width, &height))
+			printf("Canvas %dx%d", width, height);
+		else
+			printf("Canvas Auto");
+		printf(", %u, numeric=%d\n", config->canvas_fps,
+		       fplinux_pm_app_numeric_keys());
+		printf("Soft keys %s\n", motorola ? "Motorola" : "Nokia");
 	}
 	if (!strcmp(scenario, "jad-local")) {
 		assert(config->descriptor && config->descriptor_size);
@@ -1004,6 +1009,16 @@ static void configure_game(const char *path, bool cancelled)
 	assert(starts == starts_before && !requested_path[0]);
 }
 
+static void choose_soft_keys(const char *current, const char *mapping)
+{
+	const struct fplinux_ui_screen *screen;
+
+	select_row(named_row("Soft keys"));
+	screen = fplinux_ui_current(&runtime);
+	assert(screen->selected[named_row(current)]);
+	choose_value(named_row(mapping));
+}
+
 static void exercise_game_profile(const char *path)
 {
 	configure_game(path, true);
@@ -1044,6 +1059,7 @@ static void exercise_game_profile(const char *path)
 		       "640x360"));
 	select_row(named_row("D-pad and OK as digits"));
 	choose_value(named_row("On"));
+	choose_soft_keys("Use default", "Motorola");
 	select_row(named_row("Canvas tempo"));
 	choose_value(named_row("30"));
 	command(FPLINUX_UI_COMMAND_BACK);
@@ -1274,6 +1290,24 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		exercise_game_profile(jar);
 		return 0;
 	}
+	if (!strcmp(scenario, "game-profile-hint-override")) {
+		configure_game(jar, false);
+		assert(!strcmp(
+			fplinux_ui_current(ui)->details[named_row("Size")],
+			"Auto (176x208)"));
+		select_row(named_row("Size"));
+		choose_value(named_row("240x320"));
+		return 0;
+	}
+	if (!strcmp(scenario, "game-profile-hint-auto")) {
+		configure_game(jar, false);
+		select_row(named_row("Size"));
+		choose_value(named_row("Auto"));
+		assert(!strcmp(
+			fplinux_ui_current(ui)->details[named_row("Size")],
+			"Auto (176x208)"));
+		return 0;
+	}
 	if (!strcmp(scenario, "game-profile-reset")) {
 		configure_game(jar, false);
 		named_screen_command("Reset");
@@ -1283,6 +1317,9 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		assert(!strcmp(fplinux_ui_current(ui)->details[named_row(
 				       "D-pad and OK as digits")],
 			       "Off"));
+		assert(!strcmp(
+			fplinux_ui_current(ui)->details[named_row("Soft keys")],
+			"Nokia"));
 		assert(!strcmp(fplinux_ui_current(ui)
 				       ->details[named_row("Canvas tempo")],
 			       "Off"));
@@ -1291,6 +1328,7 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 	if (!strcmp(scenario, "game-profile-pacing-defaults")) {
 		select_row(named_row("Settings"));
 		choose_pacing("Off", "On", "Off", "30");
+		choose_soft_keys("Nokia", "Motorola");
 		command(FPLINUX_UI_COMMAND_BACK);
 		assert(!starts);
 		return 0;
@@ -1298,13 +1336,21 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 	if (!strcmp(scenario, "game-profile-pacing-off")) {
 		configure_game(jar, false);
 		choose_pacing("Use default", "Off", "Use default", "Off");
+		choose_soft_keys("Use default", "Nokia");
 		command(FPLINUX_UI_COMMAND_BACK);
 		return 0;
 	}
 	if (!strcmp(scenario, "game-profile-pacing-inherit")) {
 		configure_game(jar, false);
 		choose_pacing("Off", "Use default", "Off", "Use default");
+		choose_soft_keys("Nokia", "Use default");
 		command(FPLINUX_UI_COMMAND_BACK);
+		return 0;
+	}
+	if (!strcmp(scenario, "game-profile-pacing-15")) {
+		configure_game(jar, false);
+		select_row(named_row("Canvas tempo"));
+		choose_value(named_row("15"));
 		return 0;
 	}
 	if (!strcmp(scenario, "storage-picker")) {
@@ -1525,6 +1571,16 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		assert(!strcmp(running_class, "example.Second"));
 	if (!strcmp(scenario, "game-profile-live-view")) {
 		exercise_live_and_external_view(ui);
+		return 0;
+	}
+	if (!strcmp(scenario, "soft-keys-settings-running")) {
+		open_program_settings(ui);
+		choose_soft_keys("Use default", "Motorola");
+		screen = fplinux_ui_current(ui);
+		assert(screen->alert &&
+		       !strcmp(screen->title, "Restart program"));
+		assert(!fplinux_pm_app_motorola_soft_keys());
+		assert(starts == 1 && !destroys);
 		return 0;
 	}
 	if (!strcmp(scenario, "vm-settings-override")) {

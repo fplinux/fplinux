@@ -19,6 +19,7 @@ static MidpEvent events[8];
 static size_t event_count;
 static enum fplinux_rgb565_rotation rotation;
 static bool numeric;
+static bool motorola_soft_keys;
 int gForegroundDisplayId = 1;
 
 struct fplinux_ui_view_settings fplinux_pm_app_view_settings(void)
@@ -30,6 +31,11 @@ struct fplinux_ui_view_settings fplinux_pm_app_view_settings(void)
 bool fplinux_pm_app_numeric_keys(void)
 {
 	return numeric;
+}
+
+bool fplinux_pm_app_motorola_soft_keys(void)
+{
+	return motorola_soft_keys;
 }
 
 struct fplinux_ui *fplinux_pm_canvas_ui(void)
@@ -102,13 +108,12 @@ void lv_timer_delete(lv_timer_t *clock)
 	(void)clock;
 }
 
-int main(void)
+static void test_held_keys(struct fplinux_ui_screen *canvas)
 {
 	struct fplinux_ui_key phone = {
 		.code = KEY_NUMERIC_2,
 		.pressed = true,
 	};
-	struct fplinux_ui_screen *canvas = (struct fplinux_ui_screen *)&timer;
 	static const int actions[] = { 1, 3, 2 };
 
 	fplinux_pm_canvas_key(NULL, canvas, &phone, NULL);
@@ -177,7 +182,40 @@ int main(void)
 	assert(event_count == 6 && events[4].action == 1 &&
 	       events[4].character == '5' && events[5].action == 2 &&
 	       events[5].character == '5');
+}
+
+static void check_soft_key(struct fplinux_ui_screen *canvas, unsigned int code,
+			   int expected)
+{
+	struct fplinux_ui_key key = {
+		.code = code,
+		.pressed = true,
+	};
+
+	event_count = 0;
+	fplinux_pm_canvas_key(NULL, canvas, &key, NULL);
+	assert(!timer.paused);
+	timer.callback(&timer);
+	key.pressed = false;
+	fplinux_pm_canvas_key(NULL, canvas, &key, NULL);
+	assert(timer.paused && event_count == 3);
+	assert(events[0].action == 1 && events[0].character == expected);
+	assert(events[1].action == 3 && events[1].character == expected);
+	assert(events[2].action == 2 && events[2].character == expected);
+}
+
+int main(void)
+{
+	struct fplinux_ui_screen *canvas = (struct fplinux_ui_screen *)&timer;
+
+	check_soft_key(canvas, KEY_F13, -6);
+	check_soft_key(canvas, KEY_F14, -7);
+	motorola_soft_keys = true;
+	check_soft_key(canvas, KEY_F13, 21);
+	check_soft_key(canvas, KEY_F14, 22);
+	event_count = 0;
+	test_held_keys(canvas);
 	fplinux_pm_keys_cleanup();
-	puts("keys: seat cancellation, rotated digit aliases and focus reset");
+	puts("keys: soft-key codes, cancellation, digit aliases and focus reset");
 	return 0;
 }

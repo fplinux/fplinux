@@ -13,7 +13,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* MIDP key codes without a character (Nokia and javacall values). */
+/* MIDP key codes without a character. */
 enum {
 	FPLINUX_PM_KEY_UP = -1,
 	FPLINUX_PM_KEY_DOWN = -2,
@@ -23,6 +23,8 @@ enum {
 	FPLINUX_PM_KEY_SOFT1 = -6,
 	FPLINUX_PM_KEY_SOFT2 = -7,
 	FPLINUX_PM_KEY_SEND = -10,
+	FPLINUX_PM_KEY_MOTOROLA_SOFT1 = 21,
+	FPLINUX_PM_KEY_MOTOROLA_SOFT2 = 22,
 };
 
 /*

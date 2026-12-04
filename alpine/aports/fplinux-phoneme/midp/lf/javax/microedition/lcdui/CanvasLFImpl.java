@@ -9,7 +9,7 @@
  * in the band and its commands on the soft keys, except OK and ITEM
  * commands, which go to the soft keys or Options so that OK is always FIRE.
  * In full screen the app takes the whole display: no band, no commands on
- * the peer, and the soft keys reach keyPressed() as -6 and -7 (Nokia).
+ * the peer, and soft keys reach the Canvas with its configured key codes.
  * Keys, repeats and the drawing area's size come from port/canvas; the
  * size of a mode is known at once, and when the runtime's resize gives
  * another one, Display reads it again (ROTATION_EVENT) and sizeChanged()

@@ -72,13 +72,14 @@ def phoneme_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
         yield executable
 
 
-def write_suite(
+def write_suite(  # noqa: PLR0913 - each option selects a distinct suite fixture.
     path: Path,
     *,
     multiple: bool = False,
     icon: bool = False,
     missing_class: bool = False,
     suite_name: str = "Example suite",
+    manifest_extra: str = "",
 ) -> None:
     """Create a normal ZIP with MIDP manifest fields and literal class entries."""
     icon_name = "icon.png" if icon else ""
@@ -88,6 +89,7 @@ def write_suite(
     )
     if multiple:
         manifest += "MIDlet-2: Second, , example.Second\r\n"
+    manifest += manifest_extra
     with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("META-INF/MANIFEST.MF", manifest)
         if not missing_class or multiple:
@@ -682,6 +684,7 @@ def test_game_profile_applies_before_vm_and_shares_identity_with_jad(
 
     first_launch = run("game-profile-launch", jar)
     assert "Canvas 640x360, 30, numeric=1" in first_launch
+    assert "Soft keys Motorola" in first_launch
     (storage,) = (
         Path(line.removeprefix("storage ")) for line in first_launch if line.startswith("storage ")
     )
@@ -718,20 +721,118 @@ def test_java_launch_inherits_numeric_keys_and_tempo_until_explicitly_disabled(
         return result.stdout.splitlines()
 
     run("game-profile-pacing-defaults")
-    assert "Canvas 176x208, 30, numeric=1" in run("game-profile-launch")
+    inherited = run("game-profile-launch")
+    assert "Canvas 176x208, 30, numeric=1" in inherited
+    assert "Soft keys Motorola" in inherited
 
     run("game-profile-pacing-off")
     (profile,) = tmp_path.glob("programs/*/preferences")
     assert set(profile.read_text(encoding="utf-8").splitlines()) == {
         "numeric-keys=0",
+        "motorola-soft-keys=0",
         "canvas-tempo=0",
     }
-    assert "Canvas 176x208, 0, numeric=0" in run("game-profile-launch")
-    assert "Canvas 176x208, 30, numeric=1" in run("game-profile-launch", other)
+    overridden = run("game-profile-launch")
+    assert "Canvas 176x208, 0, numeric=0" in overridden
+    assert "Soft keys Nokia" in overridden
+    other_game = run("game-profile-launch", other)
+    assert "Canvas 176x208, 30, numeric=1" in other_game
+    assert "Soft keys Motorola" in other_game
 
     run("game-profile-pacing-inherit")
     assert not profile.read_text(encoding="utf-8")
     assert "Canvas 176x208, 30, numeric=1" in run("game-profile-launch")
+
+
+def run_game_profile(executable: Path, root: Path, scenario: str, path: Path) -> list[str]:
+    result = run_process(
+        [str(executable)],
+        name=f"phoneME {scenario}",
+        env=os.environ
+        | {
+            "FPLINUX_PM_TEST_SCENARIO": scenario,
+            "FPLINUX_PM_TEST_JAR": str(path),
+            "FPLINUX_PM_TEST_ROOT": str(root),
+        },
+        timeout=10,
+        check=True,
+    )
+    return result.stdout.splitlines()
+
+
+def test_auto_canvas_size_uses_manifest_and_allows_per_game_override(
+    phoneme_app: Path, tmp_path: Path
+) -> None:
+    jar = tmp_path / "game.jar"
+    write_suite(jar, manifest_extra="Nokia-MIDlet-Original-Display-Size: 176,\r\n 208\r\n")
+    assert "Canvas 176x208, 0, numeric=0" in run_game_profile(
+        phoneme_app, tmp_path, "game-profile-launch", jar
+    )
+    run_game_profile(phoneme_app, tmp_path, "game-profile-hint-override", jar)
+    assert "Canvas 240x320, 0, numeric=0" in run_game_profile(
+        phoneme_app, tmp_path, "game-profile-launch", jar
+    )
+    run_game_profile(phoneme_app, tmp_path, "game-profile-hint-auto", jar)
+    assert "Canvas 176x208, 0, numeric=0" in run_game_profile(
+        phoneme_app, tmp_path, "game-profile-launch", jar
+    )
+
+
+def test_jad_original_size_overrides_manifest(phoneme_app: Path, tmp_path: Path) -> None:
+    jar = tmp_path / "game.jar"
+    descriptor = tmp_path / "game.jad"
+    write_suite(jar, manifest_extra="Nokia-MIDlet-Original-Display-Size: 240,320\r\n")
+    write_descriptor(descriptor, jar, **{"Nokia-MIDlet-Original-Display-Size": "176,208"})
+    for path in (descriptor, jar):
+        assert "Canvas 176x208, 0, numeric=0" in run_game_profile(
+            phoneme_app, tmp_path, "game-profile-launch", path
+        )
+
+
+def test_game_auto_overrides_global_canvas_preset(phoneme_app: Path, tmp_path: Path) -> None:
+    jar = tmp_path / "game.jar"
+    write_suite(jar, manifest_extra="Nokia-MIDlet-Original-Display-Size: 176,208\r\n")
+    (tmp_path / "preferences").write_text("canvas-size=5\n", encoding="utf-8")
+    assert "Canvas 240x320, 0, numeric=0" in run_game_profile(
+        phoneme_app, tmp_path, "game-profile-launch", jar
+    )
+    run_game_profile(phoneme_app, tmp_path, "game-profile-hint-auto", jar)
+    assert "Canvas 176x208, 0, numeric=0" in run_game_profile(
+        phoneme_app, tmp_path, "game-profile-launch", jar
+    )
+
+
+@pytest.mark.parametrize(
+    "hint",
+    ["176,208,1", "2147483648,208", "640,361", "641,64", "128,63"],
+)
+def test_auto_canvas_ignores_unusable_size(phoneme_app: Path, tmp_path: Path, hint: str) -> None:
+    jar = tmp_path / "game.jar"
+    write_suite(jar, manifest_extra=f"Nokia-MIDlet-Original-Display-Size: {hint}\r\n")
+    assert "Canvas Auto, 0, numeric=0" in run_game_profile(
+        phoneme_app, tmp_path, "game-profile-launch", jar
+    )
+
+
+def test_game_canvas_tempo_15_takes_effect_at_launch(phoneme_app: Path, tmp_path: Path) -> None:
+    jar = tmp_path / "game.jar"
+    write_suite(jar)
+    (tmp_path / "preferences").write_text("canvas-tempo=30\n", encoding="utf-8")
+    run_game_profile(phoneme_app, tmp_path, "game-profile-pacing-15", jar)
+    (profile,) = tmp_path.glob("programs/*/preferences")
+    assert profile.read_text(encoding="utf-8") == "canvas-tempo=15\n"
+    assert "Canvas Auto, 15, numeric=0" in run_game_profile(
+        phoneme_app, tmp_path, "game-profile-launch", jar
+    )
+
+
+def test_soft_key_change_takes_effect_at_next_launch(phoneme_app: Path, tmp_path: Path) -> None:
+    jar = tmp_path / "game.jar"
+    write_suite(jar)
+    run_game_profile(phoneme_app, tmp_path, "soft-keys-settings-running", jar)
+    assert "Soft keys Motorola" in run_game_profile(
+        phoneme_app, tmp_path, "game-profile-launch", jar
+    )
 
 
 def test_java_updates_only_effective_active_view_and_keeps_external_profile_separate(

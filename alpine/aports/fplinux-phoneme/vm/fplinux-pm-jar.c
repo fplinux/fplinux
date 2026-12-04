@@ -399,6 +399,7 @@ struct manifest_attributes {
 	struct text vendor;
 	struct text version;
 	struct text icon;
+	struct text original_display_size;
 	struct text midlets[FPLINUX_PM_JAR_MIDLETS_MAX + 1]; /* by <n> */
 };
 
@@ -494,6 +495,9 @@ static void store_attribute(struct manifest_attributes *attributes,
 		attributes->version = value;
 	else if (name_is(line.start, name_length, "MIDlet-Icon"))
 		attributes->icon = value;
+	else if (name_is(line.start, name_length,
+			 "Nokia-MIDlet-Original-Display-Size"))
+		attributes->original_display_size = value;
 	else if ((number = midlet_number(line.start, name_length)))
 		attributes->midlets[number] = value;
 }
@@ -624,17 +628,19 @@ static bool parse_descriptor(struct descriptor *descriptor)
 		}
 		name = (struct text){ line.start,
 				      (size_t)(colon - line.start) };
+		/* Optional display metadata has no effect on JAD validity. */
 		if (text_is(name, "MIDlet-Icon")) {
-			/* This optional field has no effect on JAD validity. */
-			descriptor->attributes.icon =
-				trim(colon + 1, line.length - name.length - 1);
-			continue;
+			field = &descriptor->attributes.icon;
+		} else if (text_is(name,
+				   "Nokia-MIDlet-Original-Display-Size")) {
+			field = &descriptor->attributes.original_display_size;
+		} else {
+			field = descriptor_field(descriptor, name);
+			if (!field)
+				continue;
+			if (field->start)
+				return false;
 		}
-		field = descriptor_field(descriptor, name);
-		if (!field)
-			continue;
-		if (field->start)
-			return false;
 		*field = trim(colon + 1, line.length - name.length - 1);
 	}
 	return true;
@@ -771,6 +777,41 @@ static char *copy_text(struct text text)
 	return strndup(text.start ? text.start : "", text.length);
 }
 
+static int display_dimension(struct text text)
+{
+	int dimension = 0;
+
+	for (size_t i = 0; i < text.length; ++i) {
+		int digit = text.start[i] - '0';
+
+		if (digit < 0 || digit > 9 ||
+		    dimension > (INT_MAX - digit) / 10)
+			return 0;
+		dimension = dimension * 10 + digit;
+	}
+	return dimension;
+}
+
+static struct fplinux_pm_display_size read_display_size(struct text text)
+{
+	struct fplinux_pm_display_size size = { 0 };
+	const char *comma;
+	size_t offset;
+
+	if (!text.length)
+		return size;
+	comma = memchr(text.start, ',', text.length);
+	if (!comma)
+		return size;
+	offset = (size_t)(comma - text.start);
+	size.width = display_dimension(trim(text.start, offset));
+	size.height =
+		display_dimension(trim(comma + 1, text.length - offset - 1));
+	if (!size.width || !size.height)
+		return (struct fplinux_pm_display_size){ 0 };
+	return size;
+}
+
 static enum fplinux_pm_jar_status
 build_suite(const struct manifest_attributes *attributes,
 	    struct fplinux_pm_suite *suite)
@@ -802,6 +843,8 @@ build_suite(const struct manifest_attributes *attributes,
 	suite->vendor = copy_text(attributes->vendor);
 	suite->version = copy_text(attributes->version);
 	suite->icon = copy_text(attributes->icon);
+	suite->original_display_size =
+		read_display_size(attributes->original_display_size);
 	if (suite->name && suite->vendor && suite->version && suite->icon)
 		return FPLINUX_PM_JAR_OK;
 no_memory:
@@ -856,6 +899,9 @@ read_suite_at(int directory, const char *jar_name,
 		}
 		if (jad->icon.start)
 			attributes.icon = jad->icon;
+		if (jad->original_display_size.start)
+			attributes.original_display_size =
+				jad->original_display_size;
 		for (size_t i = 1; i <= FPLINUX_PM_JAR_MIDLETS_MAX; ++i)
 			if (jad->midlets[i].start)
 				attributes.midlets[i] = jad->midlets[i];
