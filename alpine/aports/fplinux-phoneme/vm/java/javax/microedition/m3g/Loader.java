@@ -190,12 +190,19 @@ public final class Loader {
             int id = reader.intValue();
             int[] tracks = reader.indices();
             int parameters = reader.length();
-            for (int i = 0; i < parameters; i++) {
-                reader.skip(4);
-                reader.skip(reader.length());
+            Hashtable userParameters = null;
+            if (parameters != 0) {
+                userParameters = new Hashtable();
+                for (int i = 0; i < parameters; i++) {
+                    Integer key = new Integer(reader.intValue());
+                    if (userParameters.put(key, reader.byteArray()) != null) {
+                        throw new IOException("duplicate M3G user parameter ID");
+                    }
+                }
             }
             result = construct(chunk.type, reader);
             result.setUserID(id);
+            result.setUserObject(userParameters);
             objects[index] = result;
             for (int i = 0; i < tracks.length; i++) {
                 int track = tracks[i];
@@ -203,7 +210,11 @@ public final class Loader {
                     throw new IOException("M3G animation track index");
                 }
                 referenced[track] = true;
-                result.addAnimationTrack((AnimationTrack) object(track));
+                try {
+                    result.addAnimationTrack((AnimationTrack) object(track));
+                } catch (IllegalArgumentException invalid) {
+                    throw new IOException("M3G animation track for object");
+                }
             }
         }
         objects[index] = result;
@@ -237,6 +248,7 @@ public final class Loader {
             case 15:
             case 16: return mesh(reader, type);
             case 17: return texture(reader);
+            case 18: return sprite(reader);
             case 19: return keyframes(reader);
             case 20: return vertexArray(reader);
             case 21: return vertexBuffer(reader);
@@ -284,9 +296,13 @@ public final class Loader {
     private AnimationTrack track(Reader reader) throws IOException {
         KeyframeSequence sequence = (KeyframeSequence) reference(reader);
         AnimationController controller = (AnimationController) reference(reader);
-        AnimationTrack track = new AnimationTrack(sequence, reader.length());
-        track.setController(controller);
-        return track;
+        try {
+            AnimationTrack track = new AnimationTrack(sequence, reader.length());
+            track.setController(controller);
+            return track;
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("M3G animation track components or property");
+        }
     }
 
     private Appearance appearance(Reader reader) throws IOException {
@@ -425,6 +441,25 @@ public final class Loader {
         texture.setWrapping(reader.byteValue(), reader.byteValue());
         texture.setFiltering(reader.byteValue(), reader.byteValue());
         return texture;
+    }
+
+    private Sprite3D sprite(Reader reader) throws IOException {
+        Group transform = new Group();
+        node(transform, reader);
+        Object3D image = reference(reader);
+        Object3D appearance = reference(reader);
+        if (!(image instanceof Image2D) ||
+                (appearance != null && !(appearance instanceof Appearance))) {
+            throw new IOException("M3G sprite reference");
+        }
+        Sprite3D sprite = new Sprite3D(reader.bool(), (Image2D) image, (Appearance) appearance);
+        transform.copyNodeFields(sprite, new Hashtable());
+        try {
+            sprite.setCrop(reader.intValue(), reader.intValue(), reader.intValue(), reader.intValue());
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("M3G sprite crop");
+        }
+        return sprite;
     }
 
     private Image2D image2d(Reader reader) throws IOException {
@@ -729,6 +764,15 @@ public final class Loader {
             if (value < 0) {
                 throw new IOException("M3G length");
             }
+            return value;
+        }
+
+        byte[] byteArray() throws IOException {
+            int count = length();
+            int start = offset;
+            skip(count);
+            byte[] value = new byte[count];
+            System.arraycopy(data, start, value, 0, count);
             return value;
         }
 

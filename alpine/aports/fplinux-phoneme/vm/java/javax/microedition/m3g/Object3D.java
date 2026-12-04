@@ -63,9 +63,20 @@ public abstract class Object3D {
         if (track == null) {
             throw new NullPointerException();
         }
-        if (!tracks.contains(track)) {
-            tracks.addElement(track);
+        if (!animatable(track.property)) {
+            throw new IllegalArgumentException("animation property for object");
         }
+        for (int i = 0; i < tracks.size(); i++) {
+            AnimationTrack existing = (AnimationTrack) tracks.elementAt(i);
+            if (existing == track) {
+                throw new IllegalArgumentException("duplicate animation track");
+            }
+            if (existing.property == track.property &&
+                    existing.sequence.getComponentCount() != track.sequence.getComponentCount()) {
+                throw new IllegalArgumentException("animation track component count");
+            }
+        }
+        tracks.addElement(track);
     }
 
     public void removeAnimationTrack(AnimationTrack track) {
@@ -87,10 +98,12 @@ public abstract class Object3D {
     private int animate(int time, Hashtable visited) {
         if (visited.put(this, this) != null) return Integer.MAX_VALUE;
         int nextChange = Integer.MAX_VALUE;
+        float[][] values = null;
         for (int index = 0; index < tracks.size(); index++) {
             AnimationTrack track = getAnimationTrack(index);
             AnimationController controller = track.getController();
-            if (controller == null || controller.getWeight() == 0) {
+            float weight = controller == null ? 0 : controller.getWeight();
+            if (weight == 0) {
                 continue;
             }
             int from = controller.getActiveIntervalStart();
@@ -99,9 +112,24 @@ public abstract class Object3D {
                 nextChange = Math.min(nextChange,
                     (int) Math.min(Integer.MAX_VALUE, (long) from - time));
             } else if (from == until || time < until) {
-                animated(track.property, track.sequence.sample(controller.getPosition(time)));
+                if (values == null) {
+                    values = new float[AnimationTrack.VISIBILITY - AnimationTrack.ALPHA + 1][];
+                }
+                float[] sample = track.sequence.sample(controller.getPosition(time));
+                int property = track.property - AnimationTrack.ALPHA;
+                float[] sum = values[property];
+                if (sum == null) {
+                    sum = new float[sample.length];
+                    values[property] = sum;
+                }
+                for (int i = 0; i < sum.length; i++) {
+                    sum[i] += weight * sample[i];
+                }
                 nextChange = Math.min(nextChange, 1);
             }
+        }
+        if (values != null) {
+            applyAnimation(values);
         }
         Vector objects = new Vector();
         references(objects);
@@ -111,8 +139,32 @@ public abstract class Object3D {
         return nextChange;
     }
 
+    void applyAnimation(float[][] values) {
+        for (int i = 0; i < values.length; i++) {
+            if (values[i] != null) {
+                animated(i + AnimationTrack.ALPHA, values[i]);
+            }
+        }
+    }
+
+    boolean animatable(int property) {
+        return false;
+    }
+
     void animated(int property, float[] values) {
         throw new IllegalArgumentException("animation property for object");
+    }
+
+    static int channel(float value) {
+        return round(Math.min(1, Math.max(0, value)) * 255);
+    }
+
+    static int rgb(float[] values) {
+        return channel(values[0]) << 16 | channel(values[1]) << 8 | channel(values[2]);
+    }
+
+    static int round(float value) {
+        return (int) Math.floor((double) value + .5);
     }
 
     public final Object3D duplicate() {

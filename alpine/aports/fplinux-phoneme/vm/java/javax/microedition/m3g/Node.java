@@ -127,6 +127,12 @@ public abstract class Node extends Transformable {
         return result;
     }
 
+    boolean animatable(int property) {
+        return property == AnimationTrack.VISIBILITY ||
+            property == AnimationTrack.PICKABILITY ||
+            property == AnimationTrack.ALPHA || super.animatable(property);
+    }
+
     void animated(int property, float[] values) {
         if (property == AnimationTrack.VISIBILITY) {
             rendering = values[0] >= .5f;

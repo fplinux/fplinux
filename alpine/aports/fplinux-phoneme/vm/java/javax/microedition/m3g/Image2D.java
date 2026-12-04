@@ -13,21 +13,28 @@ public class Image2D extends Object3D {
     final int format;
     private final int width, height;
     private final boolean mutable;
-    // Set for an image made from a platform Image; its texels are read on first use.
-    private final Image image;
     // ARGB texels as the renderer reads them: ALPHA keeps only the alpha channel,
     // luminance formats repeat the level in the color channels.
-    private int[] pixels;
+    private final int[] pixels;
 
     public Image2D(int format, Object provider) {
         if (format < ALPHA || format > RGBA || !(provider instanceof Image)) {
             throw new IllegalArgumentException("image format or source");
         }
+        // The texels are copied now: later drawing on a mutable Image does not
+        // change this immutable Image2D.
+        Image image = (Image) provider;
         this.format = format;
-        image = (Image) provider;
         width = image.getWidth();
         height = image.getHeight();
         mutable = false;
+        pixels = new int[width * height];
+        image.getRGB(pixels, 0, width, 0, 0, width, height);
+        if (format == RGB) {
+            for (int i = 0; i < pixels.length; i++) {
+                pixels[i] |= 0xff000000;
+            }
+        }
     }
 
     public Image2D(int format, int width, int height, byte[] image) {
@@ -48,7 +55,6 @@ public class Image2D extends Object3D {
         this.height = height;
         this.pixels = pixels;
         this.mutable = mutable;
-        image = null;
     }
 
     public int getFormat() {
@@ -84,15 +90,6 @@ public class Image2D extends Object3D {
     }
 
     int[] pixels() {
-        if (pixels == null) {
-            pixels = new int[width * height];
-            image.getRGB(pixels, 0, width, 0, 0, width, height);
-            if (format == RGB) {
-                for (int i = 0; i < pixels.length; i++) {
-                    pixels[i] |= 0xff000000;
-                }
-            }
-        }
         return pixels;
     }
 
@@ -173,7 +170,6 @@ public class Image2D extends Object3D {
     }
 
     Object3D newCopy() {
-        if (image != null) return new Image2D(format, image);
         int[] copy = pixels;
         if (mutable) {
             copy = new int[pixels.length];

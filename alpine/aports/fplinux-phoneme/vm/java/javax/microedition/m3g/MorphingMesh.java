@@ -49,9 +49,15 @@ public class MorphingMesh extends Mesh {
         if (values.length < weights.length) throw new IllegalArgumentException("morph weights");
     }
 
+    boolean animatable(int property) {
+        return property == AnimationTrack.MORPH_WEIGHTS || super.animatable(property);
+    }
+
     void animated(int property, float[] values) {
         if (property == AnimationTrack.MORPH_WEIGHTS) {
-            setWeights(values);
+            for (int i = 0; i < weights.length; i++) {
+                weights[i] = i < values.length ? values[i] : 0;
+            }
         } else {
             super.animated(property, values);
         }

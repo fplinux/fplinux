@@ -155,7 +155,14 @@ public class SkinnedMesh extends Mesh {
             bone.pose.postMultiply(bone.bind);
             if (vertices.normals != null) {
                 bone.normal.set(bone.pose);
-                bone.normal.invert();
+                try {
+                    bone.normal.invert();
+                } catch (ArithmeticException singularPose) {
+                    // A bone scaled to zero collapses its vertices to a point;
+                    // their normals no longer matter. Animations use this to
+                    // hide parts of a model.
+                    bone.normal.setIdentity();
+                }
             }
         }
     }

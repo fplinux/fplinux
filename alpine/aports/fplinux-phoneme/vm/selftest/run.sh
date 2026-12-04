@@ -421,6 +421,14 @@ grep -qx 'PM-IMAGE failures=0' "${work}/image-alpha.txt" || {
 	fail "image alpha probe output differs"
 }
 
+"${qemu_arm}" -L "${sysroot}" "${headless}" \
+	--timeout-ms 30000 "${work}/canvas.jar" \
+	fplinux.fixtures.canvas.M3gAnimationMIDlet >"${work}/m3g-animation.txt"
+grep -qx 'PM-M3G-ANIMATION failures=0' "${work}/m3g-animation.txt" || {
+	cat "${work}/m3g-animation.txt" >&2
+	fail "M3G animation or loading differs"
+}
+
 # The arrow releases before its numeric alias, then a quick fire tap
 # switches to a plain Canvas and back.
 "${qemu_arm}" -L "${sysroot}" "${headless}" \

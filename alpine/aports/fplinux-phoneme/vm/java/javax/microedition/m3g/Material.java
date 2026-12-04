@@ -53,6 +53,37 @@ public class Material extends Object3D {
         if ((target & SPECULAR) != 0) specular = rgb;
     }
 
+    boolean animatable(int property) {
+        return property == AnimationTrack.ALPHA ||
+            property == AnimationTrack.AMBIENT_COLOR ||
+            property == AnimationTrack.DIFFUSE_COLOR ||
+            property == AnimationTrack.EMISSIVE_COLOR ||
+            property == AnimationTrack.SPECULAR_COLOR ||
+            property == AnimationTrack.SHININESS;
+    }
+
+    void animated(int property, float[] values) {
+        switch (property) {
+            case AnimationTrack.ALPHA:
+                diffuse = channel(values[0]) << 24 | (diffuse & 0x00ffffff);
+                break;
+            case AnimationTrack.AMBIENT_COLOR:
+                ambient = rgb(values);
+                break;
+            case AnimationTrack.DIFFUSE_COLOR:
+                diffuse = (diffuse & 0xff000000) | rgb(values);
+                break;
+            case AnimationTrack.EMISSIVE_COLOR:
+                emissive = rgb(values);
+                break;
+            case AnimationTrack.SPECULAR_COLOR:
+                specular = rgb(values);
+                break;
+            default:
+                shininess = Math.min(128, Math.max(0, values[0]));
+        }
+    }
+
     Object3D newCopy() {
         return new Material();
     }

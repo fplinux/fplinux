@@ -92,6 +92,27 @@ public class Background extends Object3D {
         this.height = height;
     }
 
+    boolean animatable(int property) {
+        return property == AnimationTrack.ALPHA ||
+            property == AnimationTrack.COLOR || property == AnimationTrack.CROP;
+    }
+
+    void animated(int property, float[] values) {
+        if (property == AnimationTrack.ALPHA) {
+            color = channel(values[0]) << 24 | (color & 0x00ffffff);
+        } else if (property == AnimationTrack.COLOR) {
+            color = (color & 0xff000000) | rgb(values);
+        } else {
+            // Two components move the crop rectangle, four also resize it.
+            x = round(values[0]);
+            y = round(values[1]);
+            if (values.length >= 4) {
+                width = Math.max(0, round(values[2]));
+                height = Math.max(0, round(values[3]));
+            }
+        }
+    }
+
     void references(Vector objects) {
         super.references(objects);
         addReference(objects, image);

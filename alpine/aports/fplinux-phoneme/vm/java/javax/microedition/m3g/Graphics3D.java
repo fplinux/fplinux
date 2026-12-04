@@ -167,7 +167,7 @@ public final class Graphics3D {
         properties.put("maxViewportHeight", new Integer(MAX_DIMENSION));
         properties.put("maxViewportDimension", new Integer(MAX_DIMENSION));
         properties.put("maxTextureDimension", new Integer(MAX_DIMENSION));
-        properties.put("maxSpriteCropDimension", new Integer(MAX_DIMENSION));
+        properties.put("maxSpriteCropDimension", new Integer(Sprite3D.MAX_CROP_DIMENSION));
         properties.put("maxTransformsPerVertex", new Integer(4));
         properties.put("numTextureUnits", new Integer(1));
         return properties;

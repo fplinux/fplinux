@@ -107,8 +107,8 @@ final class Rasterizer {
         MorphingMesh morph = mesh instanceof MorphingMesh ? (MorphingMesh) mesh : null;
         boolean deformed = skin != null || morph != null;
         Transform texture = null;
+        // This renderer uses the first texture unit even when content sets a second.
         Texture2D texture0 = look.textures[0];
-        if (look.textures[1] != null) throw new IllegalStateException("multiple textures");
         if (texture0 != null) {
             texture = scratchTexture;
             texture0.getCompositeTransform(texture);

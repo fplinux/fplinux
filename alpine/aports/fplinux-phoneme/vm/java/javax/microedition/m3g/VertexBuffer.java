@@ -139,6 +139,18 @@ public class VertexBuffer extends Object3D {
         return new VertexBuffer();
     }
 
+    boolean animatable(int property) {
+        return property == AnimationTrack.ALPHA || property == AnimationTrack.COLOR;
+    }
+
+    void animated(int property, float[] values) {
+        if (property == AnimationTrack.ALPHA) {
+            defaultColor = channel(values[0]) << 24 | (defaultColor & 0x00ffffff);
+        } else {
+            defaultColor = (defaultColor & 0xff000000) | rgb(values);
+        }
+    }
+
     void copyFields(Object3D copy, Hashtable copies) {
         super.copyFields(copy, copies);
         VertexBuffer target = (VertexBuffer) copy;

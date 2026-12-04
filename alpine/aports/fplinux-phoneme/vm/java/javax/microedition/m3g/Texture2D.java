@@ -102,6 +102,18 @@ public class Texture2D extends Transformable {
         objects.addElement(image);
     }
 
+    boolean animatable(int property) {
+        return property == AnimationTrack.COLOR || super.animatable(property);
+    }
+
+    void animated(int property, float[] values) {
+        if (property == AnimationTrack.COLOR) {
+            blendColor = rgb(values);
+        } else {
+            super.animated(property, values);
+        }
+    }
+
     Object3D newCopy() {
         return new Texture2D(image);
     }

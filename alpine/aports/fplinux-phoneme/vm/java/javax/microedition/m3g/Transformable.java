@@ -121,6 +121,12 @@ public abstract class Transformable extends Object3D {
         result.postMultiply(generic);
     }
 
+    boolean animatable(int property) {
+        return property == AnimationTrack.TRANSLATION ||
+            property == AnimationTrack.SCALE ||
+            property == AnimationTrack.ORIENTATION || super.animatable(property);
+    }
+
     void animated(int property, float[] values) {
         switch (property) {
             case AnimationTrack.TRANSLATION:
@@ -132,7 +138,13 @@ public abstract class Transformable extends Object3D {
                 break;
             case AnimationTrack.ORIENTATION:
                 orientation.setIdentity();
-                orientation.postRotateQuat(values[0], values[1], values[2], values[3]);
+                // Rescale before taking the norm so small weights do not underflow.
+                float scale = Math.max(Math.max(Math.abs(values[0]), Math.abs(values[1])),
+                                       Math.max(Math.abs(values[2]), Math.abs(values[3])));
+                if (scale != 0) {
+                    orientation.postRotateQuat(values[0] / scale, values[1] / scale,
+                                               values[2] / scale, values[3] / scale);
+                }
                 break;
             default:
                 super.animated(property, values);

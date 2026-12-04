@@ -37,9 +37,6 @@ public class Light extends Node {
     }
 
     public void setIntensity(float value) {
-        if (value < 0) {
-            throw new IllegalArgumentException("light intensity");
-        }
         intensity = value;
     }
 
@@ -87,9 +84,22 @@ public class Light extends Node {
         return spotExponent;
     }
 
+    boolean animatable(int property) {
+        return property == AnimationTrack.COLOR ||
+            property == AnimationTrack.INTENSITY ||
+            property == AnimationTrack.SPOT_ANGLE ||
+            property == AnimationTrack.SPOT_EXPONENT || super.animatable(property);
+    }
+
     void animated(int property, float[] values) {
-        if (property == AnimationTrack.INTENSITY) {
+        if (property == AnimationTrack.COLOR) {
+            color = rgb(values);
+        } else if (property == AnimationTrack.INTENSITY) {
             setIntensity(values[0]);
+        } else if (property == AnimationTrack.SPOT_ANGLE) {
+            spotAngle = Math.min(90, Math.max(0, values[0]));
+        } else if (property == AnimationTrack.SPOT_EXPONENT) {
+            spotExponent = Math.min(128, Math.max(0, values[0]));
         } else {
             super.animated(property, values);
         }

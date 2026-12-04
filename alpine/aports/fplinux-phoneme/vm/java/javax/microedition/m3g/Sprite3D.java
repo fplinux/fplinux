@@ -5,6 +5,8 @@ import java.util.Hashtable;
 import java.util.Vector;
 
 public class Sprite3D extends Node {
+    static final int MAX_CROP_DIMENSION = 1024;
+
     private final boolean scaled;
     private Image2D image;
     private Appearance appearance;
@@ -62,6 +64,28 @@ public class Sprite3D extends Node {
 
     public int getCropHeight() {
         return cropHeight;
+    }
+
+    boolean animatable(int property) {
+        return property == AnimationTrack.CROP || super.animatable(property);
+    }
+
+    void animated(int property, float[] values) {
+        if (property == AnimationTrack.CROP) {
+            // Two components move the crop rectangle, four also resize it.
+            cropX = round(values[0]);
+            cropY = round(values[1]);
+            if (values.length == 4) {
+                cropWidth = cropDimension(values[2]);
+                cropHeight = cropDimension(values[3]);
+            }
+        } else {
+            super.animated(property, values);
+        }
+    }
+
+    private static int cropDimension(float value) {
+        return Math.max(-MAX_CROP_DIMENSION, Math.min(MAX_CROP_DIMENSION, round(value)));
     }
 
     void references(Vector objects) {

@@ -7,6 +7,8 @@ public class Camera extends Node {
     public static final int GENERIC = 48;
     public static final int PARALLEL = 49;
     public static final int PERSPECTIVE = 50;
+    private static final float MAX_PERSPECTIVE_FOV =
+        Float.intBitsToFloat(Float.floatToIntBits(180) - 1);
 
     final Transform projection = new Transform();
     private int projectionMode = GENERIC;
@@ -15,34 +17,43 @@ public class Camera extends Node {
     public void setPerspective(float fovy, float aspectRatio, float nearPlane,
                                float farPlane) {
         if (fovy <= 0 || fovy >= 180 || aspectRatio <= 0 ||
-                nearPlane <= 0 || farPlane <= nearPlane) {
+                nearPlane <= 0 || farPlane <= 0) {
             throw new IllegalArgumentException("perspective projection");
         }
-        float zoom = 1 / (float) Math.tan(fovy * Math.PI / 360);
-        float depth = farPlane - nearPlane;
-        projection.set(new float[] {
-            zoom / aspectRatio, 0, 0, 0,
-            0, zoom, 0, 0,
-            0, 0, -(farPlane + nearPlane) / depth,
-            -2 * farPlane * nearPlane / depth,
-            0, 0, -1, 0,
-        });
         remember(PERSPECTIVE, fovy, aspectRatio, nearPlane, farPlane);
+        updateProjection();
     }
 
     public void setParallel(float height, float aspectRatio, float nearPlane,
                             float farPlane) {
-        if (height <= 0 || aspectRatio <= 0 || farPlane <= nearPlane) {
+        if (height <= 0 || aspectRatio <= 0) {
             throw new IllegalArgumentException("parallel projection");
         }
-        float depth = farPlane - nearPlane;
-        projection.set(new float[] {
-            2 / (height * aspectRatio), 0, 0, 0,
-            0, 2 / height, 0, 0,
-            0, 0, -2 / depth, -(farPlane + nearPlane) / depth,
-            0, 0, 0, 1,
-        });
         remember(PARALLEL, height, aspectRatio, nearPlane, farPlane);
+        updateProjection();
+    }
+
+    private void updateProjection() {
+        float depth = far - near;
+        if (depth == 0) {
+            // A zero-volume view cannot project any vertices.
+            projection.set(new float[16]);
+        } else if (projectionMode == PERSPECTIVE) {
+            float zoom = 1 / (float) Math.tan(extent * Math.PI / 360);
+            projection.set(new float[] {
+                zoom / aspect, 0, 0, 0,
+                0, zoom, 0, 0,
+                0, 0, -(far + near) / depth, -2 * far * near / depth,
+                0, 0, -1, 0,
+            });
+        } else {
+            projection.set(new float[] {
+                2 / (extent * aspect), 0, 0, 0,
+                0, 2 / extent, 0, 0,
+                0, 0, -2 / depth, -(far + near) / depth,
+                0, 0, 0, 1,
+            });
+        }
     }
 
     public void setGeneric(Transform value) {
@@ -52,6 +63,9 @@ public class Camera extends Node {
 
     public int getProjection(Transform result) {
         if (result != null) {
+            if (projectionMode != GENERIC && near == far) {
+                throw new ArithmeticException("projection has no volume");
+            }
             result.set(projection);
         }
         return projectionMode;
@@ -80,22 +94,50 @@ public class Camera extends Node {
         far = back;
     }
 
+    boolean animatable(int property) {
+        return isProjectionProperty(property) || super.animatable(property);
+    }
+
+    private static boolean isProjectionProperty(int property) {
+        return property == AnimationTrack.FIELD_OF_VIEW ||
+            property == AnimationTrack.NEAR_DISTANCE ||
+            property == AnimationTrack.FAR_DISTANCE;
+    }
+
+    void applyAnimation(float[][] values) {
+        super.applyAnimation(values);
+        // Update the projection once all three parameters have been sampled.
+        if (projectionMode != GENERIC &&
+                (values[AnimationTrack.FIELD_OF_VIEW - AnimationTrack.ALPHA] != null ||
+                 values[AnimationTrack.NEAR_DISTANCE - AnimationTrack.ALPHA] != null ||
+                 values[AnimationTrack.FAR_DISTANCE - AnimationTrack.ALPHA] != null)) {
+            updateProjection();
+        }
+    }
+
     void animated(int property, float[] values) {
-        float size = extent, front = near, back = far;
-        if (property == AnimationTrack.FIELD_OF_VIEW && projectionMode != GENERIC) {
-            size = values[0];
-        } else if (property == AnimationTrack.NEAR_DISTANCE && projectionMode != GENERIC) {
-            front = values[0];
-        } else if (property == AnimationTrack.FAR_DISTANCE && projectionMode != GENERIC) {
-            back = values[0];
-        } else {
+        if (!isProjectionProperty(property)) {
             super.animated(property, values);
             return;
         }
+        if (projectionMode == GENERIC) {
+            return;
+        }
+        float value = values[0];
+        if (property == AnimationTrack.FIELD_OF_VIEW) {
+            extent = Math.max(Float.MIN_VALUE, value);
+            if (projectionMode == PERSPECTIVE) {
+                extent = Math.min(MAX_PERSPECTIVE_FOV, extent);
+            }
+            return;
+        }
         if (projectionMode == PERSPECTIVE) {
-            setPerspective(size, aspect, front, back);
+            value = Math.max(Float.MIN_VALUE, value);
+        }
+        if (property == AnimationTrack.NEAR_DISTANCE) {
+            near = value;
         } else {
-            setParallel(size, aspect, front, back);
+            far = value;
         }
     }
 

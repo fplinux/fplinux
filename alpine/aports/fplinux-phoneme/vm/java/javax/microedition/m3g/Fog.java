@@ -60,6 +60,25 @@ public class Fog extends Object3D {
         return new Fog();
     }
 
+    boolean animatable(int property) {
+        return property == AnimationTrack.COLOR ||
+            property == AnimationTrack.DENSITY ||
+            property == AnimationTrack.NEAR_DISTANCE ||
+            property == AnimationTrack.FAR_DISTANCE;
+    }
+
+    void animated(int property, float[] values) {
+        if (property == AnimationTrack.COLOR) {
+            color = rgb(values);
+        } else if (property == AnimationTrack.DENSITY) {
+            density = Math.max(0, values[0]);
+        } else if (property == AnimationTrack.NEAR_DISTANCE) {
+            near = values[0];
+        } else {
+            far = values[0];
+        }
+    }
+
     void copyFields(Object3D copy, Hashtable copies) {
         super.copyFields(copy, copies);
         Fog target = (Fog) copy;
