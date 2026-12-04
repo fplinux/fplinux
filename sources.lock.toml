@@ -560,12 +560,12 @@ url = "https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.4/e2
 algorithm = "sha512"
 checksum = "c316ce38d73786fb45b3728cd31991fe81b14a1e61dae645f3471c3f35983c4394e4606b47194c3e607897b7ae5a5ef1d376adb204383afa8c4219db8617d970"
 
-[aport_expat_2_10_0_tar_xz]
-version = "2.10.0"
-name = "expat-2.10.0.tar.xz"
-url = "https://distfiles.alpinelinux.org/distfiles/v3.24/expat-2.10.0.tar.xz"
+[aport_expat_2_11_0_tar_xz]
+version = "2.11.0"
+name = "expat-2.11.0.tar.xz"
+url = "https://distfiles.alpinelinux.org/distfiles/v3.24/expat-2.11.0.tar.xz"
 algorithm = "sha512"
-checksum = "bd61f361d823f67586dad246fa4d4abbe3d22f5a0f9a28401e7a2fc96753d5bae33fbe4068fae72f016998d0da9d8c92edc4abd2fe8a8e4aafc775a8ab547c44"
+checksum = "9a820eba2d2fc966d891e60e38c832a1477e16aa2f35c2f0e9cec36b10a70cccbf6b94dd2750b74925b74210543c57acb22b344ce522b7d03bfdadeeacbcca03"
 
 [aport_ffmpeg_9_0_2_tar_xz]
 version = "9.0.2"
@@ -676,11 +676,11 @@ algorithm = "sha512"
 checksum = "ef2abddea59d1e93c83a48de920431b839ab50d6071ef4da3cf126e7d64ba7b235f2e34e1169d49ad9de2937a0a18acd66bb8d324b067239b1136e0ddbe792a1"
 
 [aport_libffi_license]
-version = "3.5.2"
+version = "3.8.2"
 name = "libffi-LICENSE"
-url = "https://raw.githubusercontent.com/libffi/libffi/v3.5.2/LICENSE"
+url = "https://raw.githubusercontent.com/libffi/libffi/v3.8.2/LICENSE"
 algorithm = "sha512"
-checksum = "7a1f749140afdc9550ec12b69df3b8c2bd6567bd38b0345fe728a32dd8552f4d2eb12a973c75d8aafe5a7d637a4d2332d7eee657c7b17d521cc8f90780d807c4"
+checksum = "00328b201888e7c4353b86039d876babd4bd30fa57a676c9f2e159aaa5c341e4aee2b12363ba96762a57035ce99a00cff2accfc30052ebdd00098aab8bb5359a"
 
 [aport_libidn2_2_3_8_tar_gz]
 version = "2.3.8"
@@ -748,6 +748,7 @@ name = "libpng-1.6.59.tar.gz"
 url = "https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.59.tar.gz"
 algorithm = "sha512"
 checksum = "2d753e764846a0a75a10f2a00c6f4ae23d2ae37237c69d59d5e619da3f143d59f4ea9ce29c1fb39435df1cef77877c83b042a2275934c353a6603061da2d2dd9"
+bytes = 1600400
 
 [aport_libpng_fix_arm_neon_patch]
 version = "8f222b50cd6e31c83f7dd69ab7c00e7471e11d4b"
@@ -1347,11 +1348,11 @@ algorithm = "sha256"
 checksum = "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"
 
 [linux_host_expat]
-version = "2.10.0"
-name = "expat-2.10.0.tar.xz"
-url = "https://github.com/libexpat/libexpat/releases/download/R_2_10_0/expat-2.10.0.tar.xz"
+version = "2.11.0"
+name = "expat-2.11.0.tar.xz"
+url = "https://github.com/libexpat/libexpat/releases/download/R_2_11_0/expat-2.11.0.tar.xz"
 algorithm = "sha256"
-checksum = "c624ba2998fc65df1163a49641ff3f9ab73138b11641d92c86bee0fb01b1bc7f"
+checksum = "61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa"
 
 [linux_host_libedit]
 version = "20260508.3.1"
@@ -1361,11 +1362,11 @@ algorithm = "sha256"
 checksum = "91f42d6571dd8d92faedd1341134ce5abca0c5d0b4b352814186d33f2b11272e"
 
 [linux_host_libffi]
-version = "3.5.2"
-name = "libffi-3.5.2.tar.gz"
-url = "https://github.com/libffi/libffi/releases/download/v3.5.2/libffi-3.5.2.tar.gz"
+version = "3.8.2"
+name = "libffi-3.8.2.tar.gz"
+url = "https://github.com/libffi/libffi/releases/download/v3.8.2/libffi-3.8.2.tar.gz"
 algorithm = "sha256"
-checksum = "f3a3082a23b37c293a4fcd1053147b371f2ff91fa7ea1b2a52e335676bac82dc"
+checksum = "a699fda2b090c4b46cb79cf60c4dacfce480eb05742c0de66acf3af174a47f92"
 
 [linux_host_libusb]
 version = "1.0.30"
@@ -1399,7 +1400,7 @@ checksum = "933438009f594f54656c53c7bc347a7e0ff21881700fc3db811086f7a3fd3b60"
 [linux_host_openssh]
 version = "10.3_p1"
 name = "openssh-10.3p1.tar.gz"
-url = "https://ftp.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.3p1.tar.gz"
+url = "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.3p1.tar.gz"
 algorithm = "sha256"
 checksum = "56682a36bb92dcf4b4f016fd8ec8e74059b79a8de25c15d670d731e7d18e45f4"
 
@@ -1433,12 +1434,12 @@ algorithm = "sha256"
 checksum = "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
 
 [linux_host_zstd]
-version = "1.5.7"
-name = "zstd-1.5.7.tar.gz"
-url = "https://github.com/facebook/zstd/archive/v1.5.7.tar.gz"
+version = "1.6.0"
+name = "zstd-1.6.0.tar.gz"
+url = "https://github.com/facebook/zstd/archive/v1.6.0.tar.gz"
 algorithm = "sha256"
-checksum = "37d7284556b20954e56e1ca85b80226768902e2edabd3b649e9e72c0c9012ee3"
-bytes = 2451884
+checksum = "289bb207935e5b4f241239f9832e665fa6b9636c3f87f479e125371e13842b8e"
+bytes = 2583537
 
 [llvm_project]
 version = "23.1.6"

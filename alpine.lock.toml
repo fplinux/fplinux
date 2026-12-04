@@ -25,7 +25,7 @@ fplinux-bluetooth = [
   "dbus-1.16.2-r2.apk",
   "dbus-libs-1.16.2-r2.apk",
   "dbus-openrc-1.16.2-r2.apk",
-  "libexpat-2.10.0-r0.apk",
+  "libexpat-2.11.0-r0.apk",
   "ncurses-terminfo-base-6.6_p20260516-r0.apk",
 ]
 fplinux-bluez = ["dbus-daemon-launch-helper-1.16.2-r2.apk"]
@@ -36,7 +36,7 @@ fplinux-debug-tools = [
   "musl-fts-1.2.7-r7.apk",
   "strace-6.19-r1.apk",
   "xz-libs-5.8.4-r0.apk",
-  "zstd-libs-1.5.7-r2.apk",
+  "zstd-libs-1.6.0-r1.apk",
 ]
 fplinux-fluidsynth = ["libstdc++-15.2.0-r5.apk"]
 fplinux-launcher = ["dbus-libs-1.16.2-r2.apk"]
@@ -47,7 +47,7 @@ fplinux-libweston = [
   "mtdev-1.1.7-r0.apk",
   "pixman-0.46.4-r0.apk",
 ]
-fplinux-mesa = ["libexpat-2.10.0-r0.apk", "libstdc++-15.2.0-r5.apk"]
+fplinux-mesa = ["libexpat-2.11.0-r0.apk", "libstdc++-15.2.0-r5.apk"]
 fplinux-microsd-root = [
   "cloud-utils-growpart-0.33-r1.apk",
   "e2fsprogs-libs-1.47.4-r0.apk",
@@ -68,12 +68,12 @@ fplinux-session = ["dbus-libs-1.16.2-r2.apk", "json-c-0.18-r1.apk"]
 fplinux-settings = ["dbus-libs-1.16.2-r2.apk"]
 fplinux-uclient = ["ca-certificates-bundle-20261020-r0.apk"]
 fplinux-ui = ["json-c-0.18-r1.apk"]
-fplinux-wayland = ["libffi-3.5.2-r1.apk"]
+fplinux-wayland = ["libffi-3.8.2-r0.apk"]
 fplinux-wifi = [
   "dbus-1.16.2-r2.apk",
   "dbus-libs-1.16.2-r2.apk",
   "dbus-openrc-1.16.2-r2.apk",
-  "libexpat-2.10.0-r0.apk",
+  "libexpat-2.11.0-r0.apk",
   "openresolv-3.17.4-r0.apk",
   "wireless-regdb-2025.10.07-r0.apk",
 ]
@@ -128,9 +128,9 @@ packages = [
   "libelf-0.195-r0.apk",
   "libevdev-1.13.6-r0.apk",
   "libevdev-dev-1.13.6-r0.apk",
-  "libexpat-2.10.0-r0.apk",
-  "libffi-3.5.2-r1.apk",
-  "libffi-dev-3.5.2-r1.apk",
+  "libexpat-2.11.0-r0.apk",
+  "libffi-3.8.2-r0.apk",
+  "libffi-dev-3.8.2-r0.apk",
   "libformw-6.6_p20260516-r0.apk",
   "libgcc-15.2.0-r5.apk",
   "libgcc-static-15.2.0-r5.apk",
@@ -190,9 +190,9 @@ packages = [
   "zlib-1.4-r0.apk",
   "zlib-dev-1.4-r0.apk",
   "zlib-static-1.4-r0.apk",
-  "zstd-1.5.7-r2.apk",
-  "zstd-dev-1.5.7-r2.apk",
-  "zstd-libs-1.5.7-r2.apk",
+  "zstd-1.6.0-r1.apk",
+  "zstd-dev-1.6.0-r1.apk",
+  "zstd-libs-1.6.0-r1.apk",
 ]
 
 [[package]]
@@ -485,9 +485,9 @@ bytes = 23211
 
 [[package]]
 repository = "main"
-file = "libexpat-2.10.0-r0.apk"
-sha256 = "7e8e1e95c28a5b56498a16709e9bf9d3c9d18f6f63b17bc31d280e21763ddf32"
-bytes = 54580
+file = "libexpat-2.11.0-r0.apk"
+sha256 = "d8403b2f3d330c284e65156d1bc57d8f562289d4d192b0dde0cc12b14044bb40"
+bytes = 56316
 
 [[package]]
 repository = "main"
@@ -497,15 +497,15 @@ bytes = 125946
 
 [[package]]
 repository = "main"
-file = "libffi-3.5.2-r1.apk"
-sha256 = "cf9343ce68d6c54f1112c5328c8a39ea3a3c289c1020ddec164f0f5e5e19aaf4"
-bytes = 15149
+file = "libffi-3.8.2-r0.apk"
+sha256 = "e90550be8b94480b452949c8e612a7f0aab19aea2931e50c7639db556eed3f68"
+bytes = 15958
 
 [[package]]
 repository = "main"
-file = "libffi-dev-3.5.2-r1.apk"
-sha256 = "f4a07c9f59c177ac3d3d3cc6eba982b6a8d8fdf356af67cd18a01c660d43775d"
-bytes = 75512
+file = "libffi-dev-3.8.2-r0.apk"
+sha256 = "021999adb39f961639bdd958666851581485cd370d883067750efe6878d80f4a"
+bytes = 79197
 
 [[package]]
 repository = "main"
@@ -941,18 +941,18 @@ bytes = 47519
 
 [[package]]
 repository = "main"
-file = "zstd-1.5.7-r2.apk"
-sha256 = "44b26583537b5188dbc854462d91436b3ab81bf7c22c4400d6c1925fef9a722d"
-bytes = 124890
+file = "zstd-1.6.0-r1.apk"
+sha256 = "214cea63d9ac28ccf59d30e0ad4b28f08f4d2c5f1b57ad523382e1d041fcec8c"
+bytes = 128790
 
 [[package]]
 repository = "main"
-file = "zstd-dev-1.5.7-r2.apk"
-sha256 = "8dd10f5d0be52ae50827504192179f43a54d99c047fac79e6e24ef453c66be5f"
-bytes = 54932
+file = "zstd-dev-1.6.0-r1.apk"
+sha256 = "beacc7ed5873c5439157f380b2d6c8447623f9ac7ed52726ffd88dea3a7a4466"
+bytes = 56945
 
 [[package]]
 repository = "main"
-file = "zstd-libs-1.5.7-r2.apk"
-sha256 = "15a00d79b69cb9b3ce7252dc35a370406623ebc96e8631e04f6d48c7421a55d4"
-bytes = 337879
+file = "zstd-libs-1.6.0-r1.apk"
+sha256 = "0ffea5b968b4452711f0f7d22bc5e5fd537fd3f719f103a5b0646d95fb1d56d1"
+bytes = 311630

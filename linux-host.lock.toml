@@ -6,13 +6,13 @@ version = "1.0.8-r6"
 
 [expat]
 source = "linux_host_expat"
-licenses = ["expat-2.10.0/COPYING"]
-version = "2.10.0-r0"
+licenses = ["expat-2.11.0/COPYING"]
+version = "2.11.0-r0"
 
 [libffi]
 source = "linux_host_libffi"
-licenses = ["libffi-3.5.2/LICENSE"]
-version = "3.5.2-r1"
+licenses = ["libffi-3.8.2/LICENSE"]
+version = "3.8.2-r0"
 
 [libedit]
 source = "linux_host_libedit"
@@ -75,5 +75,5 @@ version = "1.4-r0"
 
 [zstd]
 source = "linux_host_zstd"
-licenses = ["zstd-1.5.7/LICENSE", "zstd-1.5.7/COPYING"]
-version = "1.5.7-r2"
+licenses = ["zstd-1.6.0/LICENSE", "zstd-1.6.0/COPYING"]
+version = "1.6.0-r1"
