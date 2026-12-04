@@ -413,6 +413,14 @@ if ! cmp -s "${here}/canvas.expected" "${work}/canvas.txt"; then
 	fail "canvas probe output differs"
 fi
 
+"${qemu_arm}" -L "${sysroot}" "${headless}" \
+	--timeout-ms 30000 "${work}/canvas.jar" \
+	fplinux.fixtures.canvas.ImageAlphaMIDlet >"${work}/image-alpha.txt"
+grep -qx 'PM-IMAGE failures=0' "${work}/image-alpha.txt" || {
+	cat "${work}/image-alpha.txt" >&2
+	fail "image alpha probe output differs"
+}
+
 # The arrow releases before its numeric alias, then a quick fire tap
 # switches to a plain Canvas and back.
 "${qemu_arm}" -L "${sysroot}" "${headless}" \

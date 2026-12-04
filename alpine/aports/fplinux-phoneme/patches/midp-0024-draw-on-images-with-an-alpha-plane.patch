@@ -1,0 +1,281 @@
+Draw into mutable Nokia images without losing alpha.
+
+The native rectangle fill updates both color and alpha for opaque paint.
+Outlines, other shapes, and text render through the existing coverage
+path when the target has an alpha plane. Creating an immutable copy
+preserves both planes independently of later changes to its source.
+
+--- a/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_graphics.c
++++ b/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_graphics.c
+@@ -24,6 +24,9 @@
+  * information or have any questions.
+  */
+ 
++#include <stdint.h>
++#include <string.h>
++
+ #include <kni.h>
+ #include <midp_logging.h>
+ 
+@@ -448,24 +451,29 @@
+ }
+ #endif
+ 
+-void fastFill_rect(unsigned short color, gxj_screen_buffer *sbuf, int x, int y, int width, int height, int cliptop, int clipbottom) {
+-	int screen_horiz=sbuf->width;
+-	unsigned short* raster;
+-
+-    if (width<=0) {return;}
+-	if (x > screen_horiz) { return; }
+-	if (y > sbuf->height) { return; }
+-	if (x < 0) { width+=x; x=0; }
+-	if (y < cliptop) { height+=y-cliptop; y=cliptop; }
+-	if (x+width  > screen_horiz) { width=screen_horiz - x; }
+-	if (y+height > clipbottom) { height= clipbottom - y; }
+-
+-
+-	raster=sbuf->pixelData + y*screen_horiz+x;
+-	for(;height>0;height--) {
+-		fast_pixel_set((unsigned *)raster, color, width);
+-		raster+=screen_horiz;
+-	}
++static void
++fast_fill_rect(gxj_pixel_type color, gxj_screen_buffer *sbuf,
++               const jshort *clip, int x, int y, int width, int height) {
++    int left = x > clip[0] ? x : clip[0];
++    int top = y > clip[1] ? y : clip[1];
++    int64_t right = (int64_t)x + width;
++    int64_t bottom = (int64_t)y + height;
++    int row, span;
++
++    if (right > clip[2])
++        right = clip[2];
++    if (bottom > clip[3])
++        bottom = clip[3];
++    if (left >= right || top >= bottom)
++        return;
++
++    span = (int)right - left;
++    for (row = top; row < (int)bottom; row++) {
++        int offset = row * sbuf->width + left;
++        fast_pixel_set((unsigned *)(sbuf->pixelData + offset), color, span);
++        if (sbuf->alphaData != NULL)
++            memset(sbuf->alphaData + offset, 255, span);
++    }
+ }
+ 
+ /**
+@@ -479,15 +487,15 @@
+   gxj_pixel_type pixelColor = GXJ_RGB24TORGB16(color);
+   gxj_screen_buffer screen_buffer;
+   const jshort clipX1 = clip[0];
+-  const jshort clipY1 = clip[1];
+   const jshort clipX2 = clip[2];
+-  const jshort clipY2 = clip[3];
+   gxj_screen_buffer *sbuf = gxj_get_image_screen_buffer_impl(dst, &screen_buffer, NULL);
+   sbuf = (gxj_screen_buffer *)getScreenBuffer(sbuf);
+ 
+ 
+-  if ((clipX1==0)&&(clipX2==sbuf->width)&&(dotted!=DOTTED)) {
+-    fastFill_rect(pixelColor, sbuf, x, y, width, height, clipY1, clipY2 );
++  if (sbuf->alphaData != NULL ||
++      (clipX1 == 0 && clipX2 == sbuf->width && dotted != DOTTED)) {
++    CHECK_SBUF_CLIP_BOUNDS(sbuf, clip);
++    fast_fill_rect(pixelColor, sbuf, clip, x, y, width, height);
+     return;
+   }
+ 
+--- a/midp/src/lowlevelui/graphics_api/gxapi_native/classes/javax/microedition/lcdui/Graphics.java
++++ b/midp/src/lowlevelui/graphics_api/gxapi_native/classes/javax/microedition/lcdui/Graphics.java
+@@ -1069,7 +1069,7 @@
+      * @param y2 the y coordinate of the end of the line
+      */
+     public void drawLine(int x1, int y1, int x2, int y2) {
+-        if (alpha == 255) {
++        if (drawsDirectly()) {
+             drawLine0(x1, y1, x2, y2);
+         } else if (alpha != 0) {
+             Graphics mask = coverage(Math.min(x1, x2), Math.min(y1, y2),
+@@ -1122,7 +1122,7 @@
+      * @see #fillRect(int, int, int, int)
+      */
+     public void drawRect(int x, int y, int width, int height) {
+-        if (alpha == 255) {
++        if (drawsDirectly()) {
+             drawRect0(x, y, width, height);
+         } else if (alpha != 0 && width >= 0 && height >= 0) {
+             Graphics mask = coverage(x, y, (long) x + width + 1,
+@@ -1154,7 +1154,7 @@
+      */
+     public void drawRoundRect(int x, int y, int width, int height,
+                               int arcWidth, int arcHeight) {
+-        if (alpha == 255) {
++        if (drawsDirectly()) {
+             drawRoundRect0(x, y, width, height, arcWidth, arcHeight);
+         } else if (alpha != 0 && width >= 0 && height >= 0) {
+             Graphics mask = coverage(x, y, (long) x + width + 1,
+@@ -1184,7 +1184,7 @@
+      */
+     public void fillRoundRect(int x, int y, int width, int height,
+                               int arcWidth, int arcHeight) {
+-        if (alpha == 255) {
++        if (drawsDirectly()) {
+             fillRoundRect0(x, y, width, height, arcWidth, arcHeight);
+         } else if (alpha != 0 && width > 0 && height > 0) {
+             Graphics mask = coverage(x, y, (long) x + width,
+@@ -1247,7 +1247,7 @@
+      */
+     public void fillArc(int x, int y, int width, int height,
+                         int startAngle, int arcAngle) {
+-        if (alpha == 255) {
++        if (drawsDirectly()) {
+             fillArc0(x, y, width, height, startAngle, arcAngle);
+         } else if (alpha != 0 && width > 0 && height > 0) {
+             Graphics mask = coverage(x, y, (long) x + width,
+@@ -1306,7 +1306,7 @@
+      */
+     public void drawArc(int x, int y, int width, int height,
+                         int startAngle, int arcAngle) {
+-        if (alpha == 255) {
++        if (drawsDirectly()) {
+             drawArc0(x, y, width, height, startAngle, arcAngle);
+         } else if (alpha != 0 && width >= 0 && height >= 0) {
+             Graphics mask = coverage(x, y, (long) x + width + 1,
+@@ -1334,7 +1334,7 @@
+      * @see #drawChars(char[], int, int, int, int, int)
+      */
+     public void drawString(java.lang.String str, int x, int y, int anchor) {
+-        if (alpha == 255) {
++        if (drawsDirectly()) {
+             drawString0(str, x, y, anchor);
+             return;
+         }
+@@ -1385,7 +1385,7 @@
+      */
+     public void drawSubstring(String str, int offset, int len,
+                               int x, int y, int anchor) {
+-        if (alpha == 255) {
++        if (drawsDirectly()) {
+             drawSubstring0(str, offset, len, x, y, anchor);
+             return;
+         }
+@@ -1423,7 +1423,7 @@
+      * @see #drawChars(char[], int, int, int, int, int)
+      */
+     public void drawChar(char character, int x, int y, int anchor) {
+-        if (alpha == 255) {
++        if (drawsDirectly()) {
+             drawChar0(character, x, y, anchor);
+             return;
+         }
+@@ -1470,7 +1470,7 @@
+      */
+     public void drawChars(char[] data, int offset, int length,
+                           int x, int y, int anchor) {
+-        if (alpha == 255) {
++        if (drawsDirectly()) {
+             drawChars0(data, offset, length, x, y, anchor);
+             return;
+         }
+@@ -1735,7 +1735,7 @@
+      *
+      */
+     public void fillTriangle(int x1, int y1, int x2, int y2, int x3, int y3) {
+-        if (alpha == 255) {
++        if (drawsDirectly()) {
+             fillTriangle0(x1, y1, x2, y2, x3, y3);
+         } else if (alpha != 0) {
+             Graphics mask = coverage(Math.min(x1, Math.min(x2, x3)),
+@@ -1964,6 +1964,11 @@
+         return alpha;
+     }
+ 
++    /** The native outline, glyph and shape routines write only RGB565. */
++    private boolean drawsDirectly() {
++        return alpha == 255 && !FPLinuxNokiaImage.hasAlpha(this);
++    }
++
+     /**
+      * Intersects a rectangle with the clip.
+      *
+@@ -2032,8 +2037,8 @@
+ 
+     /**
+      * Blends the current color over a region that lies within the clip. The
+-     * pixels are read back, blended once and written without further alpha
+-     * processing, because the native alpha drawing weakens the alpha.
++     * pixels are read back, blended once using glyph or shape coverage, and
++     * written back as final pixel values.
+      *
+      * @param coverage black for full coverage, white for none and gray in
+      * between, or null for full coverage throughout
+--- a/midp/src/lowlevelui/image/img_putpixel/classes/javax/microedition/lcdui/ImageData.java
++++ b/midp/src/lowlevelui/image/img_putpixel/classes/javax/microedition/lcdui/ImageData.java
+@@ -101,29 +101,15 @@
+     private static native void clearPixelData0(byte[] pixels);
+ 
+     /**
+-     * Constructs mutable or immutable <code> ImageData </code>
+-     * using passed in width, height and pixel data.
+-     *
+-     * @param width The width of the <code>ImageData </code> to be created.
+-     * @param height The height of the <code>ImageData </code> to be created.
+-     * @param isMutable true to create mutable <code>ImageData</code>,
+-     *                  false to create immutable <code>ImageData</code>
+-     * @param pixelData byte array that contains pixel data for the
+-     *                  <code>ImageData</code>.
++     * Copies mutable image data into an independent immutable image.
+      */
+-    ImageData(int width, int height, boolean isMutable,
+-              byte[] pixelData) {
+-        this.width = width;
+-        this.height = height;
+-        this.isMutable = isMutable;
+-
+-        int length = width * height * 2;
+-        byte[] newPixelData = new byte[length];
+-        System.arraycopy(pixelData, 0, newPixelData, 0, length);
+-
+-        this.pixelData = newPixelData;
+-
+-
++    ImageData(ImageData source) {
++        initImageData(source.width, source.height, false,
++                      source.alphaData != null);
++        System.arraycopy(source.pixelData, 0, pixelData, 0, pixelData.length);
++        if (alphaData != null) {
++            System.arraycopy(source.alphaData, 0, alphaData, 0, alphaData.length);
++        }
+     }
+ 
+     /**
+@@ -269,13 +255,4 @@
+     public void removeAlpha() {
+         alphaData = null;
+     }
+-
+-    /**
+-     * Gets pixel data associated with this <code> ImageData</code> instance.
+-     * @return byte arra that represents pixel data associated with this
+-     *         <code>ImageData</code> instance.
+-     */
+-    byte[] getPixelData() {
+-        return pixelData;
+-    }
+ }
+--- a/midp/src/lowlevelui/image/img_putpixel/classes/javax/microedition/lcdui/ImageDataFactory.java
++++ b/midp/src/lowlevelui/image/img_putpixel/classes/javax/microedition/lcdui/ImageDataFactory.java
+@@ -123,12 +123,7 @@
+      * @throws NullPointerException if <code>source</code> is <code>null</code>
+      */
+     public ImageData createImmutableCopy(ImageData mutableSource) {
+-        int width  = mutableSource.getWidth();
+-        int height = mutableSource.getHeight();
+-        int length = width * height * 2;
+-
+-        return  new ImageData(width, height, false,
+-                              mutableSource.getPixelData());
++        return new ImageData(mutableSource);
+     }
+ 
+     /**

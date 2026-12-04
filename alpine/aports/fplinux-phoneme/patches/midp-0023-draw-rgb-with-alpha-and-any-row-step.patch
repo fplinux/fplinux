@@ -1,0 +1,259 @@
+Blend drawRGB with the whole alpha byte and honor every row step.
+
+Read the full alpha byte in the unrolled loop. Validate the source
+indices with Java long arithmetic and calculate each row from its
+logical index. A zero step repeats a row, a short step overlaps rows,
+and a negative step reverses them.
+
+For targets with an alpha plane, reuse the image renderer's source-over
+operation to update both planes without allocating a temporary image.
+
+--- a/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_graphics.c
++++ b/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_graphics.c
+@@ -170,8 +170,8 @@
+ 
+ #define SRC_PIXEL_TO_DEST_WITH_ALPHA(pSrc, pDest) \
+         src = *pSrc++;  \
+-        As = src >> 26; \
+-        if (As == 0x3F) {   \
++        As = (unsigned char)(src >> 24); \
++        if (As == 0xFF) {   \
+             *pDest = GXJ_RGB24TORGB16(src);  \
+         } else if (As != 0) {   \
+             *pDest = alphaComposition(src, *pDest, (unsigned char)As);   \
+@@ -183,6 +183,27 @@
+         *pDest = GXJ_RGB24TORGB16(src); \
+         pDest++
+ 
++static void
++draw_rgb_with_alpha_plane(gxj_screen_buffer *sbuf, const jint *rgbData,
++                          int offset, int scanlen, int x, int y,
++                          int width, int height, jboolean processAlpha) {
++    int row, col;
++
++    for (row = 0; row < height; row++) {
++        int target = (y + row) * sbuf->width + x;
++        const jint *src = rgbData + (offset + row * scanlen);
++        gxj_pixel_type *pixels = sbuf->pixelData + target;
++        gxj_alpha_type *alpha = sbuf->alphaData + target;
++
++        for (col = 0; col < width; col++) {
++            unsigned int argb = src[col];
++            unsigned int opacity = processAlpha ? argb >> 24 : 255;
++            gxj_composite_pixel(pixels + col, alpha + col,
++                                GXJ_RGB24TORGB16(argb), opacity);
++        }
++    }
++}
++
+ /** Draw image in RGB format */
+ void
+ gx_draw_rgb(const jshort *clip,
+@@ -225,8 +246,15 @@
+         return;
+     }
+ 
++    CHECK_SBUF_CLIP_BOUNDS(sbuf, clip);
++    if (sbuf->alphaData != NULL) {
++        draw_rgb_with_alpha_plane(sbuf, rgbData, offset, scanlen, x, y,
++                                  width, height, processAlpha);
++        return;
++    }
++
+ #if (UNDER_CE)
+-    if (!processAlpha) {
++    if (!processAlpha && scanlen >= width) {
+         asm_draw_rgb(rgbData + offset, scanlen - width,
+             sbuf->pixelData + sbufWidth * y + x,
+             sbufWidth - width, width, height);
+@@ -234,22 +262,14 @@
+     }
+ #endif
+ 
+-    CHECK_SBUF_CLIP_BOUNDS(sbuf, clip);
+-
+ #if USE_SLOW_LOOPS
+     {
+-      gxj_pixel_type * pdst = &sbuf->pixelData[y * sbufWidth + x];
+-      jint * psrc = &rgbData[offset];
+-      int pdst_delta = sbufWidth - width;
+-      int psrc_delta = scanlen - width;
+-      gxj_pixel_type * pdst_end = pdst + height * sbufWidth;
+-
+-      if (pdst_delta < 0 || psrc_delta < 0) {
+-        return;
+-      }
++      int row;
+ 
+       if (!processAlpha) {
+-	do {
++	for (row = 0; row < height; row++) {
++	  gxj_pixel_type *pdst = sbuf->pixelData + (y + row) * sbufWidth + x;
++	  const jint *psrc = rgbData + (offset + row * scanlen);
+ 	  gxj_pixel_type * pdst_stop = pdst + width;
+ 
+ 	  do {
+@@ -260,11 +280,11 @@
+ 	    *pdst = GXJ_RGB24TORGB16(src);
+ 	  } while (++pdst < pdst_stop);
+ 
+-	  psrc += psrc_delta;
+-	  pdst += pdst_delta;
+-	} while (pdst < pdst_end);
++	}
+       } else {
+-	do {
++	for (row = 0; row < height; row++) {
++	  gxj_pixel_type *pdst = sbuf->pixelData + (y + row) * sbufWidth + x;
++	  const jint *psrc = rgbData + (offset + row * scanlen);
+ 	  gxj_pixel_type * pdst_stop = pdst + width;
+ 
+ 	  do {
+@@ -276,9 +296,7 @@
+ 	    *pdst = alphaComposition(src, *pdst, As);
+ 	  } while (++pdst < pdst_stop);
+ 
+-	  psrc += psrc_delta;
+-	  pdst += pdst_delta;
+-	} while (pdst < pdst_end);
++	}
+       }
+     }
+ #else
+@@ -286,21 +304,15 @@
+         const unsigned int width16 = width & 0xFFFFFFF0;
+         const unsigned int widthRemain = width & 0xF;
+         unsigned int col;
+-
+-        gxj_pixel_type * pdst = &sbuf->pixelData[y * sbufWidth + x];
+-        jint * psrc = &rgbData[offset];
+-        int pdst_delta = sbufWidth - width;
+-        int psrc_delta = scanlen - width;
+-        gxj_pixel_type * pdst_end = pdst + height * sbufWidth;
++        int row;
+         unsigned int  src;
+         unsigned char As;
+ 
+-        if (pdst_delta < 0 || psrc_delta < 0) {
+-            return;
+-        }
+-
+         if (processAlpha) {
+-            do {
++            for (row = 0; row < height; row++) {
++                gxj_pixel_type *pdst = sbuf->pixelData + (y + row) * sbufWidth + x;
++                const jint *psrc = rgbData + (offset + row * scanlen);
++
+                 for (col = width16; col != 0; col -= 16) {
+                     SRC_PIXEL_TO_DEST_WITH_ALPHA(psrc, pdst);
+                     SRC_PIXEL_TO_DEST_WITH_ALPHA(psrc, pdst);
+@@ -324,11 +336,12 @@
+                     SRC_PIXEL_TO_DEST_WITH_ALPHA(psrc, pdst);
+                 }
+ 
+-                psrc += psrc_delta;
+-                pdst += pdst_delta;
+-            } while (pdst < pdst_end);
++            }
+         } else {
+-            do {
++            for (row = 0; row < height; row++) {
++                gxj_pixel_type *pdst = sbuf->pixelData + (y + row) * sbufWidth + x;
++                const jint *psrc = rgbData + (offset + row * scanlen);
++
+                 for (col = width16; col != 0; col -= 16) {
+                     SRC_PIXEL_TO_DEST(psrc, pdst);
+                     SRC_PIXEL_TO_DEST(psrc, pdst);
+@@ -352,9 +365,7 @@
+                     SRC_PIXEL_TO_DEST(psrc,pdst);
+                 }
+ 
+-                psrc += psrc_delta;
+-                pdst += pdst_delta;
+-            } while (pdst < pdst_end);
++            }
+         }
+     }
+ #endif
+--- a/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_image.c
++++ b/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_image.c
+@@ -295,9 +295,9 @@
+ }
+ 
+ /* Straight-alpha source-over for an offscreen image with an alpha plane. */
+-static void
+-composite_pixel(gxj_pixel_type *dest, unsigned char *destAlpha,
+-                gxj_pixel_type source, unsigned int sourceAlpha) {
++void
++gxj_composite_pixel(gxj_pixel_type *dest, gxj_alpha_type *destAlpha,
++                    gxj_pixel_type source, unsigned int sourceAlpha) {
+     unsigned int retained, alpha, red, green, blue;
+     gxj_pixel_type old;
+ 
+@@ -593,8 +593,9 @@
+                         } else if (srcAlpha[column] == 0) {
+                             end = alpha_run_end(srcAlpha, column, width, 0xFF, 0);
+                         } else {
+-                            composite_pixel(pDest + column, dstAlpha + column,
+-                                            pSrc[column], srcAlpha[column]);
++                            gxj_composite_pixel(pDest + column,
++                                                dstAlpha + column,
++                                                pSrc[column], srcAlpha[column]);
+                             end = column + 1;
+                         }
+                         column = end;
+--- a/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_intern_image.h
++++ b/midp/src/lowlevelui/graphics/gx_putpixel/native/gxj_intern_image.h
+@@ -31,6 +31,9 @@
+ 
+ #include "gxj_intern_putpixel.h"
+ 
++void gxj_composite_pixel(gxj_pixel_type *dest, gxj_alpha_type *destAlpha,
++                         gxj_pixel_type source, unsigned int sourceAlpha);
++
+ /**
+  * Renders the contents of the specified region of this
+  * mutable image onto the destination specified.
+--- a/midp/src/lowlevelui/graphics_api/gxapi_native/native/gxapi_graphics_kni.c
++++ b/midp/src/lowlevelui/graphics_api/gxapi_native/native/gxapi_graphics_kni.c
+@@ -837,7 +837,7 @@
+     jint offset = KNI_GetParameterAsInt(2);
+     jint buflen;
+     jint *rgbBuffer;
+-    long min, max, l_scanlen, l_height, l_tmpexp;
++    jlong min, max, row_offset;
+ 
+     KNI_StartHandles(2);
+     KNI_DeclareHandle(rgbData);
+@@ -866,25 +866,20 @@
+              * - To translate "<" to "<=", we minus one from height
+              * and width (the ceiling operation), for all cases
+              * except when height or width is zero.
+-             * - To avoid overflow (or underflow), we cast the
+-             * variables scanlen and height to long first */
++             * - Use jlong for the index arithmetic on 32-bit targets. */
+ 
+-            l_scanlen = (long) scanlen;
+-            l_height  = (long) height - 1;
+-            l_tmpexp  = (height == 0) ? 0 : l_height * l_scanlen ;
++            row_offset = (height == 0) ? 0 : ((jlong)height - 1) * scanlen;
+ 
+             /* Find the max/min of the index for rgbData array */
+-            max = offset + ((width==0) ? 0 : (width-1))
+-                + ((scanlen<0) ? 0 : l_tmpexp);
+-            min = offset + ((scanlen<0) ? l_tmpexp : 0);
++            max = offset + ((width == 0) ? 0 : (jlong)width - 1)
++                + ((scanlen < 0) ? 0 : row_offset);
++            min = offset + ((scanlen < 0) ? row_offset : 0);
+ 
+             if ((max >= buflen) || (min < 0) || (max < 0) || (min >= buflen)) {
+                 KNI_ThrowNew(midpArrayIndexOutOfBoundsException, NULL);
+             } else {
+ 
+-                if ((0 == scanlen ||
+-                     0 == width   ||
+-                     0 == height)) {
++                if (0 == width || 0 == height) {
+ 
+                     /* Valid values, but nothing to render. */
+ 

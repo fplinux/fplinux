@@ -140,9 +140,9 @@ static struct fplinux_pm_font glyph_font(struct theme_font *font)
 
 /*
  * x, y is the top left of the text, gxj_text.c having applied the anchor
- * with gxjport_get_chars_width() and gxjport_get_font_info(). Like the
- * putpixel primitives, text changes only pixelData: a mutable image has no
- * alpha. Dotted strokes and the Font face do not apply.
+ * with gxjport_get_chars_width() and gxjport_get_font_info(). This port
+ * writes RGB565; Graphics blends text coverage into images with an alpha
+ * plane. Dotted strokes and the Font face do not apply.
  */
 int gxjport_draw_chars(int pixel, const jshort *clip, void *dst, int dotted,
 		       int face, int style, int size, int x, int y, int anchor,
