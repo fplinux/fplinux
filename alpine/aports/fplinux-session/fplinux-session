@@ -17,10 +17,6 @@ if [ "$#" -gt 1 ]; then
 fi
 set -eu
 
-if [ -f /etc/fplinux/preparation ]; then
-	exec /usr/libexec/fplinux/preparation /run/fplinux-preparation-status
-fi
-
 /usr/libexec/fplinux/accounts
 
 # Correct existing private directories do not need metadata writes on startup.
