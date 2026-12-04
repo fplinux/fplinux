@@ -127,8 +127,9 @@ static int guest_has_callbacks(void)
 			return 1;
 	uint64_t now = monotonic_ms();
 	return camera_timeout_ms(now) >= 0 || media_timeout_ms(now) >= 0 ||
-	       editor_timeout_ms(now) >= 0 || native_http.active_id ||
-	       native_http_response_pending() || native_audio_pending();
+	       editor_timeout_ms(now) >= 0 || native_http_active() ||
+	       native_http_response_pending() || native_audio_pending() ||
+	       native_socket_active();
 }
 
 static void dispatch_viewer(void)

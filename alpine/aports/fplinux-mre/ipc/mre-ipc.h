@@ -6,6 +6,7 @@
 
 #include "mre-audio.h"
 #include "mre-http.h"
+#include "mre-socket.h"
 #include "mre-vfs.h"
 
 #define MRE_SHARED_FD 3
@@ -48,10 +49,13 @@ struct mre_shared {
 	struct mre_vfs_request vfs_request;
 	struct mre_vfs_response vfs_response;
 	uint32_t http_available;
+	int32_t http_call_result;
 	struct mre_http_request http_request;
 	struct mre_http_response http_response;
 	struct mre_audio_request audio_request;
 	struct mre_audio_response audio_response;
+	struct mre_socket_request socket_request;
+	struct mre_socket_response socket_response;
 	uint32_t camera_bytes;
 	unsigned char camera_data[MRE_CAMERA_BYTES];
 	uint32_t media_bytes;

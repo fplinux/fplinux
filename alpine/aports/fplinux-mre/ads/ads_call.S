@@ -37,6 +37,38 @@ ads_guest_call:
     bx r6
 .size ads_guest_call,.-ads_guest_call
 
+.global ads_guest_callv
+.type ads_guest_callv,%function
+ads_guest_callv:
+    push {r4-r11,lr}
+    sub sp,sp,#4
+    vpush {d8-d15}
+    sub sp,sp,#8
+    ldr r12,=ads_active_frame
+    ldr r4,[r12]
+    str r4,[sp]
+    str sp,[r12]
+    mov r6,r0
+    mov r7,r1
+    mov r9,r2
+    mov r8,r3
+    ldr r5,[sp,#112]
+    add r4,r5,#1
+    bic r4,r4,#1
+    sub r7,r7,r4,lsl #2
+    mov r4,r7
+    add r12,r8,#16
+1:
+    ldr lr,[r12],#4
+    str lr,[r4],#4
+    subs r5,r5,#1
+    bne 1b
+    ldm r8,{r0-r3}
+    ldr lr,=ads_guest_return
+    mov sp,r7
+    bx r6
+.size ads_guest_callv,.-ads_guest_callv
+
 .global ads_guest_return
 .type ads_guest_return,%function
 ads_guest_return:

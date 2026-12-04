@@ -17,10 +17,12 @@ msgfmt --check --output-file="$work/locale/ru/LC_MESSAGES/org.fplinux.mre.mo" "$
 msgfmt --check --output-file="$work/locale/ru/LC_MESSAGES/fplinux-ui.mo" "$root/alpine/aports/fplinux-ui/ru.po"
 
 # shellcheck disable=SC2046
-ui_host_build_application -I"$aport" -I"$shared" \
+ui_host_build_application -I"$aport" -I"$shared" -I"$ui_host_shared" \
 	"$aport/fplinux-mre.c" "$aport/mre-selector-files.c" \
 	"$aport/ipc/mre-control.c" \
 	"$aport/runtime-paths.c" "$aport/brokers/vfs-broker.c" "$aport/brokers/vfs-path.c" \
+	"$aport/brokers/socket-broker.c" "$aport/brokers/socket-tls.c" \
+	"$aport/brokers/network-interface.c" \
 	"$aport/text-codec.c" "$aport/brokers/http-broker.c" "$fixtures/adapter.c" \
 	"$fixtures/audio-boundary.c" \
 	"$shared/ui-observer.c" "$shared/commit-layout.c" "$screens/native-glyph-resources.c" \
@@ -30,7 +32,8 @@ ui_host_build_application -I"$aport" -I"$shared" \
 	-Wl,--wrap=fplinux_ui_open -Wl,--wrap=lv_timer_create \
 	-Wl,--wrap=lv_timer_pause -Wl,--wrap=lv_timer_resume \
 	-Wl,--wrap=lv_display_flush_ready \
-	$(pkg-config --cflags --libs libcurl mbedcrypto) -o "$work/mre"
+	$(pkg-config --cflags --libs libcurl) -lcares -lmbedtls -lmbedx509 \
+	$(pkg-config --cflags --libs mbedcrypto) -o "$work/mre"
 # The real engine address-space limit cannot contain ASan's shadow mapping.
 ui_host_compile -fno-sanitize=all -I"$aport" "$fixtures/engine-peer.c" -o "$work/engine-peer"
 # shellcheck disable=SC2046

@@ -41,7 +41,15 @@ def control(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 
 @pytest.mark.parametrize(
     "scenario",
-    ["encoding", "fragmented-read", "malformed", "partial-write", "viewer-reply"],
+    [
+        "encoding",
+        "network",
+        "fragmented-read",
+        "malformed",
+        "partial-write",
+        "viewer-reply",
+        "long-socket-input",
+    ],
 )
 def test_mre_control_pipe_contract(control: Path, scenario: str) -> None:
     run_process(

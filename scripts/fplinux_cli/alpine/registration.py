@@ -245,6 +245,7 @@ SHARED_APORT_SOURCES = {
         *FONT_SOURCES,
         *KEYPAD_CODE_SOURCES,
         *TEXT_INPUT_SOURCES,
+        "lib/fplinux-shared/fplinux-tls-fd.h",
         "LICENSE",
         "LICENSES/0BSD.txt",
     ),
@@ -253,7 +254,11 @@ SHARED_APORT_SOURCES = {
         "alpine/aports/fplinux-mesa/NOTICE",
     ),
     "fplinux-notes": CLI_SOURCES,
-    "fplinux-phoneme": (*CLI_SOURCES, *UTF8_SOURCES),
+    "fplinux-phoneme": (
+        *CLI_SOURCES,
+        *UTF8_SOURCES,
+        "lib/fplinux-shared/fplinux-tls-fd.h",
+    ),
     "fplinux-present": (
         *DRM_SESSION_SOURCES,
         *CLI_SOURCES,
@@ -458,6 +463,7 @@ LOCAL_BUILD_DEPENDENCIES: dict[str, tuple[str | AvailableAport, ...]] = {
         "fplinux-mre-curl-dev",
         "fplinux-runtime-media-dev",
     ),
+    "fplinux-mre-curl-dev": ("fplinux-mbedtls-static-dev",),
     "fplinux-music": ("fplinux-ui-dev", "fplinux-media-dev", "fplinux-midi-dev"),
     "fplinux-libweston": (
         "fplinux-wayland-dev",

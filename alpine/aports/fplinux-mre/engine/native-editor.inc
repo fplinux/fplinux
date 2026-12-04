@@ -928,80 +928,6 @@ static void editor_key(enum mre_key_event event, int32_t key, uint64_t time_ms)
 	}
 }
 
-/* Raw TCP is unavailable. A positive
- * pending handle lets the original yield; one deferred SDK failure then ends
- * its TLS retry loop. No socket, TLS success or fabricated reply is produced. */
-static struct {
-	int32_t next_handle, handle, port;
-	char host[256];
-	event_fn callback;
-	int failure_pending;
-} editor_tcp;
-
-int32_t MRE_ABI host_editor_tcp_connect(const char *host, int32_t port,
-					int32_t apn, event_fn callback)
-{
-	check_guest_api_stack();
-	if (app.exited || editor_tcp.handle ||
-	    editor_tcp.next_handle == INT32_MAX || port <= 0 || port > 65535 ||
-	    apn < 1 || apn > 6 || !guest_code((uintptr_t)callback))
-		return -2;
-	char copied[sizeof(editor_tcp.host)];
-	size_t length;
-	for (length = 0; length < sizeof(copied); ++length) {
-		if (!guest_data(host + length, 1, PF_R))
-			return -2;
-		unsigned char byte = (unsigned char)host[length];
-		copied[length] = (char)byte;
-		if (!byte)
-			break;
-		if (byte < 33 || byte > 126)
-			return -2;
-	}
-	if (!length || length == sizeof(copied))
-		return -2;
-	memcpy(editor_tcp.host, copied, length + 1);
-	editor_tcp.port = port;
-	editor_tcp.handle = ++editor_tcp.next_handle;
-	editor_tcp.callback = callback;
-	editor_tcp.failure_pending = 1;
-	fprintf(stderr,
-		"TCP backend unavailable: pending handle=%d; deferred SDK PIPE_BROKEN (4)\n",
-		editor_tcp.handle);
-	return editor_tcp.handle;
-}
-void MRE_ABI host_editor_tcp_close(int32_t handle)
-{
-	check_guest_api_stack();
-	if (handle != editor_tcp.handle)
-		return;
-	editor_tcp.handle = 0;
-	editor_tcp.callback = NULL;
-	editor_tcp.failure_pending = 0;
-	memset(editor_tcp.host, 0, sizeof(editor_tcp.host));
-	editor_tcp.port = 0;
-}
-int32_t MRE_ABI host_editor_tcp_read(int32_t handle, void *buffer,
-				     int32_t bytes)
-{
-	check_guest_api_stack();
-	if (handle <= 0 || handle != editor_tcp.handle || bytes < 0 ||
-	    bytes > (int32_t)FILE_CAP ||
-	    (bytes && !guest_data(buffer, (size_t)bytes, PF_W)))
-		return -2;
-	return -1;
-}
-int32_t MRE_ABI host_editor_tcp_write(int32_t handle, const void *buffer,
-				      int32_t bytes)
-{
-	check_guest_api_stack();
-	if (handle <= 0 || handle != editor_tcp.handle || bytes < 0 ||
-	    bytes > (int32_t)FILE_CAP ||
-	    (bytes && !guest_data(buffer, (size_t)bytes, PF_R)))
-		return -2;
-	return -1;
-}
-
 static bool editor_input_deadline(uint64_t *deadline)
 {
 	struct inline_editor *active =
@@ -1060,26 +986,6 @@ static void editor_dispatch_due(void)
 				 (uint32_t)(uintptr_t)guest_message, 0, 0);
 		app.phase = 0;
 	}
-	if (editor_tcp.failure_pending && !app.exited) {
-		int32_t handle = editor_tcp.handle;
-		event_fn callback = editor_tcp.callback;
-		/* The original's early TLS error path does not call vm_tcp_close.
-		 * Retire before delivery so its next Send can acquire a new handle. */
-		editor_tcp.handle = 0;
-		editor_tcp.callback = NULL;
-		editor_tcp.failure_pending = 0;
-		memset(editor_tcp.host, 0, sizeof(editor_tcp.host));
-		editor_tcp.port = 0;
-		if (handle && callback && guest_code((uintptr_t)callback)) {
-			debug_trace(
-				"DISPATCH TCP handle=%d event=4 backend unavailable\n",
-				handle);
-			app.phase = 2;
-			callback_call((uintptr_t)callback, (uint32_t)handle, 4,
-				      0, 0);
-			app.phase = 0;
-		}
-	}
 }
 static int editor_timeout_ms(uint64_t now)
 {
@@ -1087,8 +993,8 @@ static int editor_timeout_ms(uint64_t now)
 
 	if (app.exited)
 		return -1;
-	if (inline_editors.ime_count || editor_tcp.failure_pending ||
-	    inline_editors.dirty_layers || editor_updates_pending())
+	if (inline_editors.ime_count || inline_editors.dirty_layers ||
+	    editor_updates_pending())
 		return 0;
 	if (!editor_input_deadline(&deadline))
 		return -1;
@@ -1097,7 +1003,6 @@ static int editor_timeout_ms(uint64_t now)
 static void editor_cleanup(void)
 {
 	memset(&inline_editors, 0, sizeof(inline_editors));
-	memset(&editor_tcp, 0, sizeof(editor_tcp));
 }
 
 static uintptr_t editor_resolve(const char *name)
@@ -1125,10 +1030,6 @@ static uintptr_t editor_resolve(const char *name)
 	EDITOR_EXPORT("vm_editor_redraw_ime_screen", host_editor_redraw_ime)
 	EDITOR_EXPORT("vm_editor_activate", host_editor_activate)
 	EDITOR_EXPORT("vm_editor_deactivate", host_editor_deactivate)
-	EDITOR_EXPORT("vm_tcp_connect", host_editor_tcp_connect)
-	EDITOR_EXPORT("vm_tcp_close", host_editor_tcp_close)
-	EDITOR_EXPORT("vm_tcp_read", host_editor_tcp_read)
-	EDITOR_EXPORT("vm_tcp_write", host_editor_tcp_write)
 #undef EDITOR_EXPORT
 	return 0;
 }

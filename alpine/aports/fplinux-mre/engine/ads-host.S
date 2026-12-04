@@ -21,6 +21,37 @@ ADS_API ads_host_app_log, host_app_log, 0
 ADS_API ads_host_ascii_to_wide, host_ascii_to_wide, 0
 ADS_API ads_host_asyn_http_req, host_asyn_http_req, 0
 .ltorg
+ADS_API ads_host_get_http_head_by_index, host_get_http_head_by_index, 0
+ADS_API ads_host_get_http_head_number, host_get_http_head_number, 0
+ADS_API ads_host_enable_proxy, host_enable_proxy, 0
+ADS_API ads_host_http_request, host_http_request, 0
+ADS_API ads_host_reg_http_notification, host_reg_http_notification, 0
+ADS_API ads_host_http_add_header, host_http_add_header, 0
+ADS_API ads_host_http_fetch_handle, host_http_fetch_handle, 0
+ADS_API ads_host_http_free_handle, host_http_free_handle, 0
+.ltorg
+ADS_API ads_host_http_get_current_handle, host_http_get_current_handle, 0
+ADS_API ads_host_http_recv_data, host_http_recv_data, 0
+ADS_API ads_host_http_reg_receiver, host_http_reg_receiver, 0
+ADS_API ads_host_http_reg_sender, host_http_reg_sender, 0
+ADS_API ads_host_http_send_data, host_http_send_data, 0
+ADS_API ads_host_http_set_body, host_http_set_body, 0
+ADS_API ads_host_http_set_current_handle, host_http_set_current_handle, 0
+ADS_API ads_host_http_set_url, host_http_set_url, 0
+.ltorg
+ADS_API ads_host_url_decode_gb2312, host_url_decode_gb2312, 0
+ADS_API ads_host_url_encode_gb2312, host_url_encode_gb2312, 0
+ADS_API ads_host_https_is_supported, host_https_is_supported, 0
+ADS_API ads_host_https_register, host_https_register, 5
+ADS_API ads_host_https_cancel, host_https_cancel, 0
+ADS_API ads_host_https_send_post, host_https_send_post, 1
+ADS_API ads_host_https_read, host_https_read, 0
+ADS_API ads_host_https_send_req, host_https_send_req, 7
+.ltorg
+ADS_API ads_host_https_send_req_ext, host_https_send_req_ext, 5
+ADS_API ads_host_https_set_channel, host_https_set_channel, 10
+ADS_API ads_host_https_unset_channel, host_https_unset_channel, 0
+.ltorg
 ADS_API ads_host_audio_play_bytes, host_audio_play_bytes, 2
 ADS_API ads_host_audio_stop, host_audio_stop, 0
 ADS_API ads_host_blt, host_blt, 5
@@ -65,13 +96,12 @@ ADS_API ads_host_editor_set_update_text, host_editor_set_update_text, 0
 ADS_API ads_host_editor_show, host_editor_show, 0
 ADS_API ads_host_editor_size, host_editor_size, 0
 ADS_API ads_host_editor_softkey_height, host_editor_softkey_height, 0
-ADS_API ads_host_editor_tcp_close, host_editor_tcp_close, 0
-ADS_API ads_host_editor_tcp_connect, host_editor_tcp_connect, 0
-ADS_API ads_host_editor_tcp_read, host_editor_tcp_read, 0
-ADS_API ads_host_editor_tcp_write, host_editor_tcp_write, 0
 ADS_API ads_host_editor_title, host_editor_title, 0
 ADS_API ads_host_exec_filename, host_exec_filename, 0
 .ltorg
+#define MRE_SOCKET_API(symbol, function, words) ADS_API ads_##function, function, words; .ltorg
+#include "socket-apis.inc"
+#undef MRE_SOCKET_API
 ADS_API ads_host_exit, host_exit, 0
 ADS_API ads_host_fill, host_fill, 3
 ADS_API ads_host_fill_ellipse_ex, host_fill_ellipse_ex, 1
@@ -257,6 +287,35 @@ arm_guest_call4:
     add sp, sp, #4
     pop {r4-r11, pc}
 .size arm_guest_call4, . - arm_guest_call4
+
+.global arm_guest_callv
+.type arm_guest_callv, %function
+arm_guest_callv:
+    push {r4-r11,lr}
+    sub sp,sp,#4
+    vpush {d8-d15}
+    mov r5,sp
+    mov r6,r0
+    mov r7,r1
+    mov r8,r2
+    add r4,r3,#1
+    bic r4,r4,#1
+    sub r7,r7,r4,lsl #2
+    mov r4,r7
+    add r12,r8,#16
+1:
+    ldr lr,[r12],#4
+    str lr,[r4],#4
+    subs r3,r3,#1
+    bne 1b
+    ldm r8,{r0-r3}
+    mov sp,r7
+    blx r6
+    mov sp,r5
+    vpop {d8-d15}
+    add sp,sp,#4
+    pop {r4-r11,pc}
+.size arm_guest_callv, . - arm_guest_callv
 .section .note.GNU-stack,"",%progbits
 
 

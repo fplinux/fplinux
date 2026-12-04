@@ -4,6 +4,7 @@
 /* Isolated interactive engine for native ARM VXP images.
  * Native code shares this process memory; seccomp limits its Linux capabilities. */
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -12,6 +13,8 @@
 #include <linux/filter.h>
 #include <linux/memfd.h>
 #include <linux/seccomp.h>
+#include <mbedtls/base64.h>
+#include <mbedtls/md.h>
 #include <poll.h>
 #include <stddef.h>
 #include <signal.h>
@@ -65,6 +68,12 @@ extern uint32_t arm_guest_call(uintptr_t fn, void *stack_top, uint32_t r0,
 			       uint32_t r1, uint32_t r2);
 extern uint32_t arm_guest_call4(uintptr_t fn, void *stack_top, uint32_t r0,
 				uint32_t r1, uint32_t r2, uint32_t r3);
+extern uint32_t arm_guest_callv(uintptr_t fn, void *stack_top,
+				const uint32_t *arguments,
+				unsigned stack_words);
+extern uint32_t ads_guest_callv(uintptr_t fn, void *stack_top, uintptr_t sb,
+				const uint32_t *arguments,
+				unsigned stack_words);
 struct segment {
 	uint32_t addr, size, flags;
 };
@@ -178,9 +187,10 @@ static int utility_vfs_exchange(const struct mre_vfs_request *request,
 				struct mre_vfs_response *response);
 static void native_http_cancel_all(void);
 static int native_http_receive_response(uint32_t id);
-static void utility_http_accept(uint32_t id);
+static int32_t utility_http_accept(uint32_t id);
 static int native_http_response_pending(void);
 static void native_http_dispatch_response(void);
+static int native_http_timeout_ms(uint64_t now);
 static int utility_charset(int32_t source, int32_t destination,
 			   const char *text, uint16_t *out, int32_t bytes);
 static int trace_enabled;
@@ -2179,6 +2189,23 @@ static uint32_t callback_call(uintptr_t callback, uint32_t first,
 	return callback_call_at(callback, app.stack_top, first, second, third,
 				fourth);
 }
+static void callback_call_vector(uintptr_t callback, const uint32_t *arguments,
+				 unsigned count)
+{
+	if (!guest_code(callback) || count <= 4 || count > 16 ||
+	    ((uintptr_t)app.stack_top & 7))
+		fail("invalid SDK callback and stack arguments");
+	int outer_phase = app.phase;
+	uintptr_t outer_api_sp = ads_active_api_sp;
+	app.phase = 2;
+	if (guest_uses_ads_abi())
+		ads_guest_callv(callback, app.stack_top, app.ads.data_base,
+				arguments, count - 4);
+	else
+		arm_guest_callv(callback, app.stack_top, arguments, count - 4);
+	ads_active_api_sp = outer_api_sp;
+	app.phase = outer_phase;
+}
 #include "native-services.inc"
 static uint32_t utility_copy_callback(uintptr_t callback, int32_t stage,
 				      uint32_t total, uint32_t done,
@@ -2204,6 +2231,7 @@ static uint32_t utility_copy_callback(uintptr_t callback, int32_t stage,
 #include "native-camera.inc"
 #include "native-media.inc"
 #include "native-editor.inc"
+#include "native-socket.inc"
 int32_t MRE_ABI utility_string_equals(const char *first, const char *second)
 {
 	check_guest_api_stack();
@@ -2466,6 +2494,10 @@ static bool queue_service_message(const struct mre_control_message *message)
 	case MRE_CONTROL_HTTP_RESPONSE:
 		(void)native_http_receive_response(message->http_id);
 		return true;
+	case MRE_CONTROL_SOCKET_EVENT:
+		native_socket_receive(message->socket.handle,
+				      message->socket.event);
+		return true;
 	default:
 		return false;
 	}
@@ -2510,7 +2542,7 @@ static bool wait_for_viewer_sequence(enum mre_control_opcode expected,
 		MRE_CONTROL_NO_REPLY);
 }
 
-static void utility_http_accept(uint32_t id)
+static int32_t utility_http_accept(uint32_t id)
 {
 	struct mre_control_message reply;
 
@@ -2524,6 +2556,7 @@ static void utility_http_accept(uint32_t id)
 				   MRE_CONTROL_NO_REPLY))
 		_exit(0);
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	return app.shared->http_call_result;
 }
 
 static int32_t native_audio_exchange(void)
@@ -2649,6 +2682,7 @@ static int receive_interactive_command(struct mre_control_message *message)
 		if (native_http_response_pending())
 			native_http_dispatch_response();
 		native_audio_dispatch();
+		native_socket_dispatch();
 		camera_dispatch_due();
 		media_dispatch_due();
 		editor_dispatch_due();
@@ -2664,15 +2698,17 @@ static int receive_interactive_command(struct mre_control_message *message)
 		}
 		if (!publish_frame())
 			return 0;
+		native_socket_start_tls();
 		if (app.deferred.count || (app.visible && app.paint_pending) ||
 		    native_http_response_pending() ||
-		    native_audio_events_pending())
+		    native_audio_events_pending() || native_socket_pending())
 			continue;
 		int timeout_ms = -1;
 		uint64_t now = monotonic_ms();
 		int camera_delay = camera_timeout_ms(now);
 		int media_delay = media_timeout_ms(now);
 		int editor_delay = editor_timeout_ms(now);
+		int http_delay = native_http_timeout_ms(now);
 		if (camera_delay >= 0)
 			timeout_ms = camera_delay;
 		if (media_delay >= 0 &&
@@ -2681,6 +2717,9 @@ static int receive_interactive_command(struct mre_control_message *message)
 		if (editor_delay >= 0 &&
 		    (timeout_ms < 0 || editor_delay < timeout_ms))
 			timeout_ms = editor_delay;
+		if (http_delay >= 0 &&
+		    (timeout_ms < 0 || http_delay < timeout_ms))
+			timeout_ms = http_delay;
 		for (size_t i = 0; i < ALL_TIMER_CAP; ++i) {
 			if (!app.timers[i].callback)
 				continue;
@@ -2730,6 +2769,7 @@ static void cleanup(void)
 	media_cleanup();
 	native_audio_cleanup();
 	editor_cleanup();
+	native_socket_cleanup();
 	native_http_cancel_all();
 	while (app.canvases)
 		free_canvas_pointer(app.canvases->buffer);

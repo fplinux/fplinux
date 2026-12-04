@@ -17,6 +17,33 @@ extern void ads_host_alpha_layer(void);
 extern void ads_host_app_log(void);
 extern void ads_host_ascii_to_wide(void);
 extern void ads_host_asyn_http_req(void);
+extern void ads_host_get_http_head_by_index(void);
+extern void ads_host_get_http_head_number(void);
+extern void ads_host_enable_proxy(void);
+extern void ads_host_http_request(void);
+extern void ads_host_reg_http_notification(void);
+extern void ads_host_http_add_header(void);
+extern void ads_host_http_fetch_handle(void);
+extern void ads_host_http_free_handle(void);
+extern void ads_host_http_get_current_handle(void);
+extern void ads_host_http_recv_data(void);
+extern void ads_host_http_reg_receiver(void);
+extern void ads_host_http_reg_sender(void);
+extern void ads_host_http_send_data(void);
+extern void ads_host_http_set_body(void);
+extern void ads_host_http_set_current_handle(void);
+extern void ads_host_http_set_url(void);
+extern void ads_host_url_decode_gb2312(void);
+extern void ads_host_url_encode_gb2312(void);
+extern void ads_host_https_is_supported(void);
+extern void ads_host_https_register(void);
+extern void ads_host_https_cancel(void);
+extern void ads_host_https_send_post(void);
+extern void ads_host_https_read(void);
+extern void ads_host_https_send_req(void);
+extern void ads_host_https_send_req_ext(void);
+extern void ads_host_https_set_channel(void);
+extern void ads_host_https_unset_channel(void);
 extern void ads_host_audio_play_bytes(void);
 extern void ads_host_audio_stop(void);
 extern void ads_host_blt(void);
@@ -59,10 +86,6 @@ extern void ads_host_editor_set_update_text(void);
 extern void ads_host_editor_show(void);
 extern void ads_host_editor_size(void);
 extern void ads_host_editor_softkey_height(void);
-extern void ads_host_editor_tcp_close(void);
-extern void ads_host_editor_tcp_connect(void);
-extern void ads_host_editor_tcp_read(void);
-extern void ads_host_editor_tcp_write(void);
 extern void ads_host_editor_title(void);
 extern void ads_host_exec_filename(void);
 extern void ads_host_exit(void);
@@ -212,4 +235,9 @@ extern void ads_utility_viewer_set_direction(void);
 extern void ads_utility_viewer_set_filename(void);
 extern void ads_utility_viewer_set_title(void);
 extern void ads_utility_wide_to_gb2312(void);
+
+#define MRE_SOCKET_API(symbol, function, words) \
+	extern void ads_##function(void);
+#include "socket-apis.inc"
+#undef MRE_SOCKET_API
 #endif

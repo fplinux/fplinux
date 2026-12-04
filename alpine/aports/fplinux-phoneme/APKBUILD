@@ -6,7 +6,7 @@ pkgrel=0
 pkgdesc="phoneME Feature CLDC-HI VM and MIDP 2.0 for MIDlets"
 url="https://github.com/magicus/phoneME"
 arch="armv7"
-license="GPL-2.0-only AND MIT"
+license="GPL-2.0-only AND MIT AND 0BSD"
 depends="ca-certificates-bundle fplinux-ui fplinux-runtime-media"
 makedepends_build="clang23 lld23 llvm23 binutils gcc linux-headers make patch pkgconf python3 gettext
 	glib-dev glib-static pcre2-static py3-pip py3-setuptools py3-wheel samurai zlib-static"
@@ -24,6 +24,7 @@ source="
 	fplinux-cli.h
 	fplinux-utf8.c
 	fplinux-utf8.h
+	fplinux-tls-fd.h
 	@source:phoneme@
 	@source:phoneme_mascotme@
 	@source:phoneme_host_musl@
@@ -214,6 +215,7 @@ _build_vm() {
 		--generated "$srcdir/midp-build/c" \
 		--sysroot "$CBUILDROOT" \
 		--include "$startdir/vm" \
+		--include "$srcdir" \
 		--include "$cldc/dist/include" \
 		--extra-source "$startdir/vm/fplinux-pm-vm.c" \
 		--extra-source "$startdir/vm/fplinux-pm-jar.c" \
@@ -336,4 +338,5 @@ sha512sums="
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
 0ded6f822b59d68de21ce64d03e892f27e2f190366ff39f154b88a73b0c7c3627c2787ddf37817ad85cc8206a20243b3f3c13b039d3d06955392a6b5a70e1bcd  fplinux-utf8.c
 8143f656608c63e42016da2003174d6fb2ac043daaad07e63e006bf3dc76544e76e820ae52a9c50f5559d58757c44aeded2b1cd4b01b4665938a7e88b4bc1d43  fplinux-utf8.h
+ec2025879a7bf02e4d99cef66bf92352484833a9c1e631983f97f95b79c300dd0d3f3e239edc0e033fa9f78b683df0fe2899eaf01100102173955b9554da3864  fplinux-tls-fd.h
 "

@@ -79,6 +79,89 @@ static void check_encoding(void)
 	assert(!memcmp(encoded + sizeof(select_header), path, sizeof(path)));
 }
 
+static void check_network_messages(void)
+{
+	static const struct {
+		struct mre_control_message message;
+		enum mre_control_side sender;
+		uint8_t bytes[11];
+		size_t length;
+	} cases[] = {
+		{ { .opcode = MRE_CONTROL_SOCKET_REQUEST,
+		    .sequence = 0x12345678 },
+		  MRE_CONTROL_ENGINE,
+		  { 32, 4, 0, 0x78, 0x56, 0x34, 0x12 },
+		  7 },
+		{ { .opcode = MRE_CONTROL_SOCKET_REPLY,
+		    .sequence = 0x12345678 },
+		  MRE_CONTROL_FRONTEND,
+		  { 33, 4, 0, 0x78, 0x56, 0x34, 0x12 },
+		  7 },
+		{ { .opcode = MRE_CONTROL_SOCKET_EVENT,
+		    .socket = { .handle = 5, .event = -1 } },
+		  MRE_CONTROL_FRONTEND,
+		  { 34, 8, 0, 5, 0, 0, 0, 0xff, 0xff, 0xff, 0xff },
+		  11 },
+		{ { .opcode = MRE_CONTROL_HTTP_CONSUMED, .http_id = 7 },
+		  MRE_CONTROL_ENGINE,
+		  { 35, 4, 0, 7, 0, 0, 0 },
+		  7 },
+	};
+	struct mre_control_deferred deferred = { 0 };
+	struct mre_control_message expected = {
+		.opcode = MRE_CONTROL_SOCKET_REPLY,
+		.sequence = 0x12345678,
+	};
+
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+		uint8_t encoded[11];
+		struct mre_control_reader reader = { 0 };
+		struct mre_control_message decoded;
+		int fds[2];
+
+		assert(mre_control_encode(&cases[i].message, cases[i].sender,
+					  encoded,
+					  sizeof(encoded)) == cases[i].length);
+		assert(!memcmp(encoded, cases[i].bytes, cases[i].length));
+		enum mre_control_side wrong_sender =
+			cases[i].sender == MRE_CONTROL_ENGINE ?
+				MRE_CONTROL_FRONTEND :
+				MRE_CONTROL_ENGINE;
+
+		assert(!mre_control_encode(&cases[i].message, wrong_sender,
+					   encoded, sizeof(encoded)));
+		assert(pipe(fds) == 0);
+		write_bytes(fds[1], cases[i].bytes, cases[i].length);
+		assert(mre_control_read(&reader, fds[0], cases[i].sender,
+					&decoded) == MRE_CONTROL_MESSAGE);
+		assert(decoded.opcode == cases[i].message.opcode);
+		if (decoded.opcode == MRE_CONTROL_SOCKET_EVENT) {
+			assert(decoded.socket.handle == 5 &&
+			       decoded.socket.event == -1);
+			assert(mre_control_route_reply(&deferred, &decoded,
+						       &expected,
+						       MRE_CONTROL_NO_REPLY) ==
+			       MRE_CONTROL_REPLY_SERVICE);
+		} else if (decoded.opcode == MRE_CONTROL_HTTP_CONSUMED) {
+			assert(decoded.http_id == 7);
+		} else {
+			assert(decoded.sequence == 0x12345678);
+		}
+		if (decoded.opcode == MRE_CONTROL_SOCKET_REPLY) {
+			assert(mre_control_route_reply(&deferred, &decoded,
+						       &expected,
+						       MRE_CONTROL_NO_REPLY) ==
+			       MRE_CONTROL_REPLY_MATCH);
+			decoded.sequence++;
+			assert(mre_control_route_reply(&deferred, &decoded,
+						       &expected,
+						       MRE_CONTROL_NO_REPLY) ==
+			       MRE_CONTROL_REPLY_WRONG_IDENTITY);
+		}
+		assert(close(fds[0]) == 0 && close(fds[1]) == 0);
+	}
+}
+
 static void check_fragmented_read(void)
 {
 	static const uint8_t fragment[] = { 4, 0, 0x12, 0x34 };
@@ -308,11 +391,75 @@ static void check_viewer_reply_and_async_input(void)
 	assert(!mre_control_take_input(&deferred, &message));
 }
 
+static void check_long_socket_input(void)
+{
+	struct mre_control_deferred deferred = { 0 };
+	struct mre_control_message expected = {
+		.opcode = MRE_CONTROL_SOCKET_REPLY,
+		.sequence = 1,
+	};
+	struct mre_control_message message = {
+		.opcode = MRE_CONTROL_KEY,
+		.input.key = { .event = MRE_KEY_EVENT_UP, .code = -1 },
+	};
+
+	/* A release for a key held before the wait must survive compaction. */
+	assert(mre_control_route_reply(&deferred, &message, &expected,
+				       MRE_CONTROL_NO_REPLY) ==
+	       MRE_CONTROL_REPLY_DEFERRED);
+	for (int i = 0; i < 200; ++i) {
+		message.input.key.event = MRE_KEY_EVENT_DOWN;
+		message.input.key.code = -2;
+		assert(mre_control_route_reply(&deferred, &message, &expected,
+					       MRE_CONTROL_NO_REPLY) ==
+		       MRE_CONTROL_REPLY_DEFERRED);
+		message.input.key.event = MRE_KEY_EVENT_UP;
+		assert(mre_control_route_reply(&deferred, &message, &expected,
+					       MRE_CONTROL_NO_REPLY) ==
+		       MRE_CONTROL_REPLY_DEFERRED);
+	}
+	message = (struct mre_control_message){
+		.opcode = MRE_CONTROL_VISIBILITY,
+		.input.visible = false,
+	};
+	assert(mre_control_route_reply(&deferred, &message, &expected,
+				       MRE_CONTROL_NO_REPLY) ==
+	       MRE_CONTROL_REPLY_DEFERRED);
+	message = expected;
+	assert(mre_control_route_reply(&deferred, &message, &expected,
+				       MRE_CONTROL_NO_REPLY) ==
+	       MRE_CONTROL_REPLY_MATCH);
+	assert(mre_control_take_input(&deferred, &message));
+	assert(message.opcode == MRE_CONTROL_KEY &&
+	       message.input.key.event == MRE_KEY_EVENT_UP &&
+	       message.input.key.code == -1);
+	int balance = 0;
+	bool cancelled = false, hidden = false;
+
+	while (mre_control_take_input(&deferred, &message)) {
+		if (message.opcode == MRE_CONTROL_KEY) {
+			assert(message.input.key.code == -2);
+			balance += message.input.key.event ==
+						   MRE_KEY_EVENT_DOWN ?
+					   1 :
+					   -1;
+			assert(balance >= 0 && balance <= 1);
+		} else if (message.opcode == MRE_CONTROL_KEY_CANCEL) {
+			cancelled = true;
+		} else if (message.opcode == MRE_CONTROL_VISIBILITY) {
+			hidden = !message.input.visible;
+		}
+	}
+	assert(!balance && cancelled && hidden);
+}
+
 int main(int argc, char **argv)
 {
 	assert(argc == 2);
 	if (!strcmp(argv[1], "encoding"))
 		check_encoding();
+	else if (!strcmp(argv[1], "network"))
+		check_network_messages();
 	else if (!strcmp(argv[1], "fragmented-read"))
 		check_fragmented_read();
 	else if (!strcmp(argv[1], "malformed"))
@@ -321,6 +468,8 @@ int main(int argc, char **argv)
 		check_partial_write();
 	else if (!strcmp(argv[1], "viewer-reply"))
 		check_viewer_reply_and_async_input();
+	else if (!strcmp(argv[1], "long-socket-input"))
+		check_long_socket_input();
 	else
 		assert(false);
 	return 0;

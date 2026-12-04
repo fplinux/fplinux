@@ -14,6 +14,7 @@
 
 #include "brokers/audio-broker.h"
 #include "brokers/http-broker.h"
+#include "brokers/socket-broker.h"
 #include "brokers/vfs-broker.h"
 #include "ipc/mre-control.h"
 #include "ipc/mre-ipc.h"
@@ -44,7 +45,6 @@
 #define ENGINE "/usr/libexec/fplinux/mre-engine"
 #define SEND_LIMIT 65536U
 #define VFS_REQUEST_LIMIT 1000000U
-#define HTTP_REQUEST_LIMIT 100000U
 #define POINTER_STEP_PX 16
 #define POINTER_SIZE_PX 9
 #define POINTER_PREF "pointer-mode"
@@ -131,10 +131,12 @@ struct app {
 	struct mre_vfs *vfs;
 	uint32_t vfs_sequence;
 	struct mre_http_broker *http;
+	struct mre_socket_broker *sockets;
+	uint32_t socket_sequence;
 	struct mre_audio_broker *audio;
 	uint32_t audio_sequence;
 	bool audio_failed;
-	uint32_t http_active_id, http_last_id, http_requests;
+	uint32_t http_last_id, http_sent_id;
 	bool picture_requested, picture_retained, has_frame;
 	bool viewer_visible, pointer_available, pointer_mode;
 	bool editor_focused, guest_pound_held;
@@ -172,7 +174,7 @@ static void update_tick(struct app *app)
 {
 	bool active = app->validator > 0 || app->child > 0 ||
 		      app->input_fd >= 0 || app->output_fd >= 0 ||
-		      app->outgoing_used || app->http || app->http_active_id ||
+		      app->outgoing_used || app->http || app->http_sent_id ||
 		      app->transport_failure_at;
 
 	if (!app->tick)
@@ -272,13 +274,15 @@ static void release_runtime(struct app *app)
 	app->audio_failed = false;
 	mre_http_broker_destroy(app->http);
 	app->http = NULL;
+	mre_socket_broker_destroy(app->sockets);
+	app->sockets = NULL;
+	app->socket_sequence = 0;
 	mre_vfs_destroy(app->vfs);
 	app->vfs = NULL;
 	if (app->shared)
 		munmap(app->shared, sizeof(*app->shared));
 	app->shared = NULL;
-	app->vfs_sequence = app->http_active_id = app->http_last_id = 0;
-	app->http_requests = 0;
+	app->vfs_sequence = app->http_last_id = app->http_sent_id = 0;
 	app->native = app->modal = false;
 	app->deferred_modal = VIEW_IDLE;
 	app->picture_requested = app->picture_retained = app->has_frame = false;
@@ -1543,6 +1547,8 @@ static bool publish_http(struct app *app,
 	if (!app->shared)
 		return false;
 	memcpy(&app->shared->http_response, response, sizeof(*response));
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	app->http_sent_id = response->id;
 	return send_control(app, (struct mre_control_message){
 					 .opcode = MRE_CONTROL_HTTP_RESPONSE,
 					 .http_id = response->id,
@@ -1552,55 +1558,93 @@ static bool publish_http(struct app *app,
 static bool request_http(struct app *app, uint32_t id)
 {
 	struct mre_http_request request;
-	struct mre_http_response failure = { .id = id, .transport = 2 };
-	if (!app->shared || !id || id > INT32_MAX || id <= app->http_last_id)
+	if (!app->shared || !id || id > INT32_MAX)
 		return false;
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
 	memcpy(&request, &app->shared->http_request, sizeof(request));
 	if (request.id != id)
 		return false;
-	app->http_last_id = id;
-	/* Release the SDK producer only after its shared slot has been copied.
-	 * Acceptance confirms ownership of arguments, not HTTP success. */
-	if (!send_control(app, (struct mre_control_message){
-				       .opcode = MRE_CONTROL_HTTP_ACCEPTED,
-				       .http_id = id,
-			       }))
+	if (request.operation == MRE_HTTP_START) {
+		if (id <= app->http_last_id)
+			return false;
+		app->http_last_id = id;
+	} else if (id > app->http_last_id) {
 		return false;
-	if (app->http_active_id || ++app->http_requests > HTTP_REQUEST_LIMIT ||
-	    !memchr(request.url, 0, sizeof(request.url)))
-		return publish_http(app, &failure);
-	/* Each request authorizes precisely the URL copied from that SDK call.
-         * The broker does not inspect executable names or fetch credentials. */
-	mre_http_broker_destroy(app->http);
-	app->http = mre_http_broker_create(request.url, 1);
-	if (!app->http || mre_http_broker_start(app->http, &request) != 0) {
-		mre_http_broker_destroy(app->http);
-		app->http = NULL;
-		return publish_http(app, &failure);
 	}
-	app->http_active_id = id;
-	return true;
+	app->shared->http_call_result =
+		app->http ? mre_http_broker_request(app->http, &request) : -4;
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	return send_control(app, (struct mre_control_message){
+					 .opcode = MRE_CONTROL_HTTP_ACCEPTED,
+					 .http_id = id,
+				 });
 }
 
 static bool poll_http(struct app *app)
 {
 	struct mre_http_response response;
 	int result;
-	if (!app->http || !app->http_active_id)
+	if (!app->http || app->http_sent_id)
 		return true;
 	result = mre_http_broker_poll(app->http, &response);
-	if (!result)
-		return true;
-	if (result < 0) {
-		memset(&response, 0, sizeof(response));
-		response.id = app->http_active_id;
-		response.transport = 2;
+	return result >= 0 && (!result || publish_http(app, &response));
+}
+
+static bool publish_socket_reply(const struct mre_socket_response *response,
+				 void *context)
+{
+	struct app *app = context;
+
+	if (!app->shared || app->saw_end)
+		return false;
+	memcpy(&app->shared->socket_response, response, sizeof(*response));
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	return send_control(app, (struct mre_control_message){
+					 .opcode = MRE_CONTROL_SOCKET_REPLY,
+					 .sequence = response->sequence,
+				 });
+}
+
+static bool publish_socket_event(uint32_t handle, int32_t event, void *context)
+{
+	struct app *app = context;
+
+	return send_control(
+		app, (struct mre_control_message){
+			     .opcode = MRE_CONTROL_SOCKET_EVENT,
+			     .socket = { .handle = handle, .event = event },
+		     });
+}
+
+static bool dispatch_socket(struct app *app, uint32_t sequence)
+{
+	if (!app->shared || app->saw_end || !sequence || sequence > INT32_MAX ||
+	    sequence <= app->socket_sequence)
+		return false;
+	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	struct mre_socket_request request;
+
+	memcpy(&request, &app->shared->socket_request, sizeof(request));
+	if (request.sequence != sequence)
+		return false;
+	app->socket_sequence = sequence;
+	if (!app->sockets)
+		app->sockets = mre_socket_broker_create(
+			publish_socket_reply, publish_socket_event, app);
+	if (!app->sockets) {
+		app->shared->socket_response.sequence = sequence;
+		app->shared->socket_response.length = 0;
+		app->shared->socket_response.result = MRE_SOCKET_LIMIT;
+		app->shared->socket_response.error = MRE_SOCKET_LIMIT;
+		__atomic_thread_fence(__ATOMIC_RELEASE);
+		return send_control(app,
+				    (struct mre_control_message){
+					    .opcode = MRE_CONTROL_SOCKET_REPLY,
+					    .sequence = sequence,
+				    });
 	}
-	app->http_active_id = 0;
-	mre_http_broker_destroy(app->http);
-	app->http = NULL;
-	return publish_http(app, &response);
+	return mre_socket_broker_request(app->sockets, &request,
+					 fplinux_ui_now_ms());
 }
 
 static void dispatch_engine_message(struct app *app,
@@ -1609,6 +1653,10 @@ static void dispatch_engine_message(struct app *app,
 	switch (message->opcode) {
 	case MRE_CONTROL_AUDIO_REQUEST:
 		if (!dispatch_audio(app, message->sequence))
+			goto malformed;
+		return;
+	case MRE_CONTROL_SOCKET_REQUEST:
+		if (!dispatch_socket(app, message->sequence))
 			goto malformed;
 		return;
 	case MRE_CONTROL_VFS_REQUEST:
@@ -1622,12 +1670,12 @@ static void dispatch_engine_message(struct app *app,
 	case MRE_CONTROL_HTTP_CANCEL:
 		if (!message->http_id || message->http_id > app->http_last_id)
 			goto malformed;
-		if (message->http_id == app->http_active_id) {
-			mre_http_broker_cancel(app->http, message->http_id);
-			mre_http_broker_destroy(app->http);
-			app->http = NULL;
-			app->http_active_id = 0;
-		}
+		mre_http_broker_cancel(app->http, message->http_id);
+		return;
+	case MRE_CONTROL_HTTP_CONSUMED:
+		if (!message->http_id || message->http_id != app->http_sent_id)
+			goto malformed;
+		app->http_sent_id = 0;
 		return;
 	case MRE_CONTROL_VIEW_PICTURE:
 		if (!app->native)
@@ -1915,10 +1963,10 @@ static void start_engine_document(struct app *app)
 	memcpy(app->shared->input_locale, app->engine_input_locale,
 	       sizeof(app->shared->input_locale));
 	load_device_fixtures(app);
-	struct mre_http_broker *probe =
-		mre_http_broker_create("http://127.0.0.1/", 1);
-	app->shared->http_available = probe ? 1U : 0U;
-	mre_http_broker_destroy(probe);
+	app->http = mre_http_broker_create();
+	app->shared->http_available = app->http ? MRE_HTTP_AVAILABLE : 0;
+	if (mre_http_broker_has_tls(app->http))
+		app->shared->http_available |= MRE_HTTPS_AVAILABLE;
 	/* Move sources above the fixed inherited descriptors before dup2:
          * startup remains correct even when the UI owned fd 3 or 4. */
 	int source[4] = { incoming[0], outgoing[1], shared, original };
@@ -2289,7 +2337,9 @@ static void poll_children(struct app *app)
 		engine_output(app->ui, app->output_fd, POLLIN, app);
 	if (app->child <= 0)
 		return;
-	if (!flush_outgoing(app) || (!app->saw_end && !poll_http(app))) {
+	if (!flush_outgoing(app) || (!app->saw_end && !poll_http(app)) ||
+	    (!app->saw_end && app->sockets &&
+	     !mre_socket_broker_poll(app->sockets, fplinux_ui_now_ms()))) {
 		show_error(app, _("The application did not respond."));
 		return;
 	}

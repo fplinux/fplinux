@@ -8,7 +8,7 @@ pkgdesc="MRE runtime for native ARM VXP applications"
 url="https://github.com/fplinux/fplinux"
 arch="armv7"
 license="GPL-2.0-only AND 0BSD AND MIT AND Zlib AND libpng-2.0 AND IJG AND BSD-3-Clause AND curl"
-depends="fplinux-ui fplinux-runtime-media fplinux-font-terminus-8x16 c-ares fplinux-libidn2"
+depends="fplinux-ui fplinux-runtime-media fplinux-font-terminus-8x16 c-ares fplinux-libidn2 ca-certificates-bundle"
 makedepends_build="clang23 lld23 pkgconf cmake samurai gettext gawk"
 makedepends_host="musl-dev musl-libintl linux-headers gcc zlib-dev zlib-static
 	c-ares-dev libidn2-dev fplinux-mre-curl-dev fplinux-mbedtls-static-dev fplinux-ui-dev fplinux-runtime-media-dev"
@@ -37,6 +37,7 @@ source="
 	fplinux-utf8.h
 	fplinux-cli.c
 	fplinux-cli.h
+	fplinux-tls-fd.h
 	fplinux-keypad.h
 	fplinux-text-input.c
 	fplinux-text-input.h
@@ -72,15 +73,21 @@ build() {
 	export PKG_CONFIG_SYSROOT_DIR="$CBUILDROOT"
 	export PKG_CONFIG_LIBDIR="$CBUILDROOT/usr/lib/pkgconfig:$CBUILDROOT/usr/share/pkgconfig"
 	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror \
-		-I"$srcdir/include" -I"$startdir" -I"$CBUILDROOT/usr/include/fplinux-mre-curl" \
-		$(pkg-config --cflags fplinux-ui fplinux-runtime-media fplinux-mbedcrypto) \
+		-I"$srcdir" -I"$srcdir/include" -I"$startdir" -I"$CBUILDROOT/usr/include/fplinux-mre-curl" \
+		$(pkg-config --cflags fplinux-ui fplinux-runtime-media fplinux-mbedtls) \
 		fplinux-mre.c mre-selector-files.c runtime-paths.c text-codec.c \
 		"$startdir/ipc/mre-control.c" \
 		"$startdir/brokers/vfs-broker.c" "$startdir/brokers/vfs-path.c" \
 		"$startdir/brokers/http-broker.c" "$startdir/brokers/audio-broker.c" fplinux-cli.c \
+		"$startdir/brokers/socket-broker.c" "$startdir/brokers/socket-tls.c" \
+		"$startdir/brokers/network-interface.c" \
 		"$CBUILDROOT/usr/lib/fplinux-mre-curl/libcurl.a" -lcares -lidn2 \
 		$(pkg-config --libs fplinux-ui fplinux-runtime-media) \
-		"$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libmbedcrypto.a" $LDFLAGS \
+		"$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libmbedtls.a" \
+		"$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libmbedx509.a" \
+		"$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libmbedcrypto.a" \
+		"$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libeverest.a" \
+		"$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libp256m.a" -pthread $LDFLAGS \
 		-o fplinux-mre
 	for _lang in ru bn; do
 		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
@@ -141,6 +148,7 @@ build() {
 	for unit in engine/engine ipc/mre-control ads/ads_image memory/mre-memory gif/resize-image text-codec; do
 		"$CC" $CPPFLAGS $CFLAGS -marm -std=c11 -Wall -Wextra -Werror \
 			-I"$srcdir/include" -I"$srcdir" -I"$startdir" \
+			$(pkg-config --cflags fplinux-mbedcrypto) \
 			-c "$startdir/$unit.c" -o "engine-objects/${unit##*/}.o"
 	done
 	"$CC" $CPPFLAGS $CFLAGS -marm -std=c11 -Wall -Wextra -Werror \
@@ -174,6 +182,7 @@ build() {
 		engine-objects/guest_call.o engine-objects/ads-host.o \
 		engine-objects/ads_call.o jpeg-build/libjpeg.a \
 		png-build/libpng16.a "$CBUILDROOT/usr/lib/libz.a" -lm \
+		$(pkg-config --static --libs fplinux-mbedcrypto) \
 		$LDFLAGS -o mre-engine
 }
 
@@ -209,7 +218,7 @@ package() {
 
 sha512sums="
 f199f96b30558ca3fa5b5b218d224519c74acf507a967d3ad45a2ac4195d090cb5edfd0d2184ed5f514df935b7accee8a28f71b86e59017ecd26347a0ef796c7  subblock-length.patch
-97791bf3d2445279d4b3f3477277c5abe8da6a16f72efd1584d1fcd510fc3d4119a3b328e17f101ccc9b43741988a8ff87b63c3af57d7495205064222756336a  fplinux-mre.c
+2edf82e7f45505cad3c7a277443fb523176d531cc00d890328d9dfdde762f0c171b4cc76e21fbe3ac9ed8ef70aeb7bf214a2d043c94b27d8886f7f3a73508f65  fplinux-mre.c
 3319217790f76d4180a0154aff6cbdff6daa0ee1947decaf13dccfd16fa1b92968ef7ababfb6bf61dd54e513e8823f3fdb96dc6ff1c44056aed7cc994fe4dd23  mre-selector-files.c
 403e538f2a6ba540d106086455336d7b2f0209453b01305bb36aeb5fb3f2afadc22bf33d3416f97f1661f81a87e99eb52f2354d9f1f8880330545dd2fabdb7df  mre-selector-files.h
 e2b895041dc513fe1bd4463d66a222ceeb2e941d2bcf83d71ec2541d00fa5c4eea423058083957c1b3a36cbe873a456ee0d972e4d63335cd56d38e789f2d3475  runtime-paths.c
@@ -225,6 +234,7 @@ ea1b7d5a48c7c0f6a06693e843620cc87a0553e0a1ea70604d4162bec7b44384e53d6eb946310f58
 8143f656608c63e42016da2003174d6fb2ac043daaad07e63e006bf3dc76544e76e820ae52a9c50f5559d58757c44aeded2b1cd4b01b4665938a7e88b4bc1d43  fplinux-utf8.h
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
+ec2025879a7bf02e4d99cef66bf92352484833a9c1e631983f97f95b79c300dd0d3f3e239edc0e033fa9f78b683df0fe2899eaf01100102173955b9554da3864  fplinux-tls-fd.h
 176041e65ebde0bc06c829b93431b3bf71692b04e9a88f06103222b360c5c397a33e0c0791f3c66c56c43cc25371775d409a3735f9e6498ba755435c938282fd  fplinux-keypad.h
 8ad2c955c6f6b33560d58b560ea7d9edeb6ce83089fed479f6670f43620ad4b96adb9ef53ca600bb1da728367221773e84f0db83e231bc00554ebd839c386847  fplinux-text-input.c
 5ee12e23c1a30fb03d085fe09e5cdf3dfbb5da596ef778178b19db059ebb0b6beb0d0886f0e470c301cb1a9cddbde831d8caeada67529d7dfd56119c345627aa  fplinux-text-input.h

@@ -36,6 +36,7 @@ def http_broker(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 f"-I{APORT}",
                 str(ROOT / "tests/host_tool/mre/http-broker.c"),
                 str(APORT / "brokers/http-broker.c"),
+                str(APORT / "brokers/network-interface.c"),
                 "-lcurl",
             ],
             name="compile production MRE HTTP broker",
@@ -106,3 +107,80 @@ def test_connection_refusal_reports_transport_error_without_http_status(http_bro
         )
 
     assert result.stdout == "1 7 0\n"
+
+
+def test_post_streams_upload_and_download_beyond_one_wire_segment(http_broker: Path) -> None:
+    expected_response = b"FPLinux HTTP\n" * 4096
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+
+        def reply(_process: Popen[str], deadline: float) -> None:
+            server.settimeout(max(0, deadline - time.monotonic()))
+            connection, _ = server.accept()
+            with connection, connection.makefile("rb") as request:
+                connection.settimeout(max(0, deadline - time.monotonic()))
+                assert request.readline() == b"POST /upload HTTP/1.1\r\n"
+                headers = {}
+                for line in iter(request.readline, b"\r\n"):
+                    assert line
+                    field, value = line.rstrip(b"\r\n").split(b":", 1)
+                    headers[field.lower()] = value.strip()
+                assert headers[b"content-length"] == b"34000"
+                if headers.get(b"expect") == b"100-continue":
+                    connection.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+                assert request.read(34000) == b"A" * 10000 + b"B" * 12000 + b"C" * 12000
+                connection.sendall(
+                    b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+                    + str(len(expected_response)).encode()
+                    + b"\r\n\r\n"
+                    + expected_response
+                )
+
+        result = run_process(
+            [str(http_broker), f"http://127.0.0.1:{port}/upload", "post"],
+            name="MRE HTTP broker streamed POST",
+            timeout=10,
+            while_running=reply,
+            check=True,
+        )
+
+    headers, body = result.stdout.split("\n\n", 1)
+    assert headers.startswith("1 0 200\nHTTP/1.1 200 OK\n")
+    assert body.encode() == expected_response
+
+
+@pytest.mark.parametrize("status", [302, 303, 307, 308])
+def test_streamed_post_returns_redirect_without_replaying_body(
+    http_broker: Path, status: int
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        port = server.getsockname()[1]
+
+        def reply(_process: Popen[str], deadline: float) -> None:
+            server.settimeout(max(0, deadline - time.monotonic()))
+            connection, _ = server.accept()
+            with connection, connection.makefile("rb") as request:
+                connection.settimeout(max(0, deadline - time.monotonic()))
+                assert request.readline() == b"POST /upload HTTP/1.1\r\n"
+                headers = {}
+                for line in iter(request.readline, b"\r\n"):
+                    assert line
+                    field, value = line.rstrip(b"\r\n").split(b":", 1)
+                    headers[field.lower()] = value.strip()
+                if headers.get(b"expect") == b"100-continue":
+                    connection.sendall(b"HTTP/1.1 100 Continue\r\n\r\n")
+                assert request.read(34000) == b"A" * 10000 + b"B" * 12000 + b"C" * 12000
+                connection.sendall(
+                    f"HTTP/1.1 {status} Redirect\r\n".encode()
+                    + b"Location: http://127.0.0.1:1/target\r\n"
+                    + b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+
+        result = run_process(
+            [str(http_broker), f"http://127.0.0.1:{port}/upload", "post-redirect"],
+            name="MRE HTTP broker non-replayable POST redirect",
+            timeout=10,
+            while_running=reply,
+            check=True,
+        )
+    assert result.stdout.startswith(f"1 0 {status}\n")

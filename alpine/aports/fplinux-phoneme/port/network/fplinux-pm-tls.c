@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 
 #include "network-internal.h"
+#include "fplinux-tls-fd.h"
 
 #include <errno.h>
 #include <netdb.h>
@@ -88,29 +89,17 @@ static int verify_certificate(void *context, mbedtls_x509_crt *cert, int depth,
 static int send_encrypted(void *context, const unsigned char *data, size_t size)
 {
 	struct fplinux_pm_tls *tls = context;
-	ssize_t count;
 
-	do {
-		count = send(tls->fd, data, size, MSG_NOSIGNAL);
-	} while (count < 0 && errno == EINTR);
-	if (count >= 0)
-		return count;
-	return errno == EAGAIN ? MBEDTLS_ERR_SSL_WANT_WRITE :
-				 MBEDTLS_ERR_NET_SEND_FAILED;
+	return fplinux_tls_fd_send(tls->fd, data, size,
+				   MBEDTLS_ERR_NET_SEND_FAILED);
 }
 
 static int receive_encrypted(void *context, unsigned char *data, size_t size)
 {
 	struct fplinux_pm_tls *tls = context;
-	ssize_t count;
 
-	do {
-		count = recv(tls->fd, data, size, 0);
-	} while (count < 0 && errno == EINTR);
-	if (count >= 0)
-		return count;
-	return errno == EAGAIN ? MBEDTLS_ERR_SSL_WANT_READ :
-				 MBEDTLS_ERR_NET_RECV_FAILED;
+	return fplinux_tls_fd_receive(tls->fd, data, size,
+				      MBEDTLS_ERR_NET_RECV_FAILED);
 }
 
 short fplinux_pm_tls_poll_events(int result)

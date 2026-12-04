@@ -9,6 +9,37 @@ struct sdk_api {
 static const struct sdk_api sdk_apis[] = {
 	{ "vm_res_init_with_language", (uintptr_t)host_res_init_with_language },
 	{ "get_http_head", (uintptr_t)host_get_http_head },
+	{ "get_http_head_by_index", (uintptr_t)host_get_http_head_by_index },
+	{ "get_http_head_number", (uintptr_t)host_get_http_head_number },
+	{ "vm_enable_proxy", (uintptr_t)host_enable_proxy },
+	{ "vm_http_request", (uintptr_t)host_http_request },
+	{ "vm_reg_http_notification", (uintptr_t)host_reg_http_notification },
+	{ "vm_http_add_header", (uintptr_t)host_http_add_header },
+	{ "vm_http_fetch_handle", (uintptr_t)host_http_fetch_handle },
+	{ "vm_http_free_handle", (uintptr_t)host_http_free_handle },
+	{ "vm_http_get_current_handle",
+	  (uintptr_t)host_http_get_current_handle },
+	{ "vm_http_recv_data", (uintptr_t)host_http_recv_data },
+	{ "vm_http_reg_receiver", (uintptr_t)host_http_reg_receiver },
+	{ "vm_http_reg_sender", (uintptr_t)host_http_reg_sender },
+	{ "vm_http_send_data", (uintptr_t)host_http_send_data },
+	{ "vm_http_set_body", (uintptr_t)host_http_set_body },
+	{ "vm_http_set_current_handle",
+	  (uintptr_t)host_http_set_current_handle },
+	{ "vm_http_set_url", (uintptr_t)host_http_set_url },
+	{ "vm_url_decode_gb2312", (uintptr_t)host_url_decode_gb2312 },
+	{ "vm_url_encode_gb2312", (uintptr_t)host_url_encode_gb2312 },
+	{ "vm_https_is_supported", (uintptr_t)host_https_is_supported },
+	{ "vm_https_register_wps_cntxt_and_callback",
+	  (uintptr_t)host_https_register },
+	{ "vm_https_send_cancel_req", (uintptr_t)host_https_cancel },
+	{ "vm_https_send_post_content_res", (uintptr_t)host_https_send_post },
+	{ "vm_https_send_read_content_req", (uintptr_t)host_https_read },
+	{ "vm_https_send_req", (uintptr_t)host_https_send_req },
+	{ "vm_https_send_req_ext", (uintptr_t)host_https_send_req_ext },
+	{ "vm_https_send_set_channel_req", (uintptr_t)host_https_set_channel },
+	{ "vm_https_send_unset_channel_req",
+	  (uintptr_t)host_https_unset_channel },
 	{ "rand", (uintptr_t)host_rand },
 	{ "strtoi", (uintptr_t)utility_strtoi },
 	{ "vm_app_log", (uintptr_t)host_app_log },
@@ -189,6 +220,8 @@ uintptr_t MRE_ABI host_resolve(const char *name)
 		address = media_resolve(name);
 	if (!address)
 		address = editor_resolve(name);
+	if (!address)
+		address = socket_resolve(name);
 	for (size_t i = 0;
 	     !address && i < sizeof(sdk_apis) / sizeof(sdk_apis[0]); ++i)
 		if (!strcmp(name, sdk_apis[i].name))

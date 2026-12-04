@@ -2,12 +2,12 @@
 pkgname=fplinux-mre-curl-dev
 pkgver=@version:aport_curl_8_23_0_tar_xz@
 pkgrel=0
-pkgdesc="Private HTTP/1.1 libcurl for the MRE broker"
+pkgdesc="Private HTTP and HTTPS libcurl for the MRE broker"
 url="https://curl.se/"
 arch="armv7"
 license="curl"
 makedepends_build="clang23 lld23 llvm23 cmake pkgconf samurai"
-makedepends_host="c-ares-dev libidn2-dev musl-dev"
+makedepends_host="c-ares-dev fplinux-mbedtls-static-dev libidn2-dev musl-dev"
 options="!check"
 source="
 	@source:aport_curl_8_23_0_tar_xz@
@@ -41,7 +41,12 @@ build() {
 		-DCURL_DISABLE_INSTALL=ON \
 		-DENABLE_ARES=ON -DENABLE_THREADED_RESOLVER=OFF \
 		-DUSE_LIBIDN2=ON -DCMAKE_REQUIRE_FIND_PACKAGE_Libidn2=ON \
-		-DCURL_ENABLE_SSL=OFF -DUSE_NGHTTP2=OFF \
+		-DCURL_USE_OPENSSL=OFF -DCURL_USE_MBEDTLS=ON -DUSE_NGHTTP2=OFF \
+		-DCURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt -DCURL_CA_PATH=none \
+		-DMBEDTLS_INCLUDE_DIR="$CBUILDROOT/usr/include/fplinux-mbedtls-static" \
+		-DMBEDTLS_LIBRARY="$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libmbedtls.a" \
+		-DMBEDX509_LIBRARY="$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libmbedx509.a" \
+		-DMBEDCRYPTO_LIBRARY:STRING="$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libmbedcrypto.a;$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libeverest.a;$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libp256m.a;pthread" \
 		-DCURL_USE_LIBPSL=OFF -DCURL_USE_LIBSSH2=OFF \
 		-DCURL_ZLIB=OFF -DCURL_BROTLI=OFF -DCURL_ZSTD=OFF \
 		-DCURL_DISABLE_COOKIES=ON -DCURL_DISABLE_MIME=ON -DCURL_DISABLE_NETRC=ON \

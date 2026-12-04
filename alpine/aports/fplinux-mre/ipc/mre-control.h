@@ -52,6 +52,10 @@ enum mre_control_opcode {
 	MRE_CONTROL_KEY_CANCEL = 29,
 	MRE_CONTROL_EDITOR_FOCUS = 30,
 	MRE_CONTROL_INPUT_LOCALE = 31,
+	MRE_CONTROL_SOCKET_REQUEST = 32,
+	MRE_CONTROL_SOCKET_REPLY = 33,
+	MRE_CONTROL_SOCKET_EVENT = 34,
+	MRE_CONTROL_HTTP_CONSUMED = 35,
 };
 
 enum mre_key_event {
@@ -90,6 +94,10 @@ struct mre_control_message {
 			uint32_t handle;
 			int32_t event;
 		} audio;
+		struct {
+			uint32_t handle;
+			int32_t event;
+		} socket;
 		uint32_t sequence;
 		uint32_t http_id;
 		bool pointer_available;
@@ -155,6 +163,8 @@ enum mre_control_reply_result {
 /* While waiting for a reply, the engine copies async broker results now and
  * holds ordinary input until guest callbacks can run. Both reply opcodes
  * are explicit; use MRE_CONTROL_NO_REPLY when there is no alternate.
+ * A long socket wait may discard complete queued key or pen gestures and
+ * coalesce visibility or pointer movement to keep ordinary input bounded.
  */
 enum mre_control_reply_result
 mre_control_route_reply(struct mre_control_deferred *deferred,

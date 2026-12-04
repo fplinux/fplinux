@@ -28,6 +28,7 @@ static bool payload_bounds(enum mre_control_opcode opcode,
 	case MRE_CONTROL_HTTP_ACCEPTED:
 	case MRE_CONTROL_HTTP_RESPONSE:
 	case MRE_CONTROL_AUDIO_REPLY:
+	case MRE_CONTROL_SOCKET_REPLY:
 		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 4, 4 };
 		break;
 	case MRE_CONTROL_KEY:
@@ -48,6 +49,7 @@ static bool payload_bounds(enum mre_control_opcode opcode,
 						   MRE_VFS_PATH_BYTES - 1 };
 		break;
 	case MRE_CONTROL_AUDIO_EVENT:
+	case MRE_CONTROL_SOCKET_EVENT:
 		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 8, 8 };
 		break;
 	case MRE_CONTROL_INPUT:
@@ -61,7 +63,9 @@ static bool payload_bounds(enum mre_control_opcode opcode,
 	case MRE_CONTROL_VFS_REQUEST:
 	case MRE_CONTROL_HTTP_REQUEST:
 	case MRE_CONTROL_HTTP_CANCEL:
+	case MRE_CONTROL_HTTP_CONSUMED:
 	case MRE_CONTROL_AUDIO_REQUEST:
+	case MRE_CONTROL_SOCKET_REQUEST:
 		*bounds = (struct payload_bounds){ MRE_CONTROL_ENGINE, 4, 4 };
 		break;
 	case MRE_CONTROL_POINTER_AVAILABLE:
@@ -182,10 +186,13 @@ static bool decode(enum mre_control_opcode opcode, const uint8_t *payload,
 	case MRE_CONTROL_VFS_REPLY:
 	case MRE_CONTROL_AUDIO_REQUEST:
 	case MRE_CONTROL_AUDIO_REPLY:
+	case MRE_CONTROL_SOCKET_REQUEST:
+	case MRE_CONTROL_SOCKET_REPLY:
 		message->sequence = get_u32(payload);
 		return true;
 	case MRE_CONTROL_HTTP_REQUEST:
 	case MRE_CONTROL_HTTP_CANCEL:
+	case MRE_CONTROL_HTTP_CONSUMED:
 	case MRE_CONTROL_HTTP_ACCEPTED:
 	case MRE_CONTROL_HTTP_RESPONSE:
 		message->http_id = get_u32(payload);
@@ -193,6 +200,10 @@ static bool decode(enum mre_control_opcode opcode, const uint8_t *payload,
 	case MRE_CONTROL_AUDIO_EVENT:
 		message->audio.handle = get_u32(payload);
 		message->audio.event = get_i32(payload + 4);
+		return true;
+	case MRE_CONTROL_SOCKET_EVENT:
+		message->socket.handle = get_u32(payload);
+		message->socket.event = get_i32(payload + 4);
 		return true;
 	case MRE_CONTROL_INPUT_LOCALE:
 		message->text.data = (const char *)payload;
@@ -266,10 +277,13 @@ size_t mre_control_encode(const struct mre_control_message *message,
 	case MRE_CONTROL_VFS_REPLY:
 	case MRE_CONTROL_AUDIO_REQUEST:
 	case MRE_CONTROL_AUDIO_REPLY:
+	case MRE_CONTROL_SOCKET_REQUEST:
+	case MRE_CONTROL_SOCKET_REPLY:
 		put_u32(payload, message->sequence);
 		break;
 	case MRE_CONTROL_HTTP_REQUEST:
 	case MRE_CONTROL_HTTP_CANCEL:
+	case MRE_CONTROL_HTTP_CONSUMED:
 	case MRE_CONTROL_HTTP_ACCEPTED:
 	case MRE_CONTROL_HTTP_RESPONSE:
 		put_u32(payload, message->http_id);
@@ -277,6 +291,10 @@ size_t mre_control_encode(const struct mre_control_message *message,
 	case MRE_CONTROL_AUDIO_EVENT:
 		put_u32(payload, message->audio.handle);
 		put_u32(payload + 4, (uint32_t)message->audio.event);
+		break;
+	case MRE_CONTROL_SOCKET_EVENT:
+		put_u32(payload, message->socket.handle);
+		put_u32(payload + 4, (uint32_t)message->socket.event);
 		break;
 	case MRE_CONTROL_INPUT_LOCALE:
 		if (!message->text.data ||
@@ -372,6 +390,89 @@ bool mre_control_flush(int fd, uint8_t *bytes, size_t *used)
 	return true;
 }
 
+static bool compact_socket_input(struct mre_control_deferred *deferred,
+				 const struct mre_control_message *message)
+{
+	struct mre_control_deferred_input
+		events[sizeof(deferred->events) / sizeof(deferred->events[0]) +
+		       1];
+	size_t count = deferred->count;
+
+	memcpy(events, deferred->events, count * sizeof(events[0]));
+	events[count++] = (struct mre_control_deferred_input){
+		.opcode = message->opcode,
+		.payload = message->input,
+	};
+	for (size_t i = 0; i < count; ++i) {
+		if (i && events[i].opcode == MRE_CONTROL_KEY_CANCEL &&
+		    events[i - 1].opcode == MRE_CONTROL_KEY_CANCEL) {
+			memmove(events + i, events + i + 1,
+				(count - i - 1) * sizeof(events[0]));
+			--count;
+			break;
+		}
+		if (events[i].opcode == MRE_CONTROL_PEN &&
+		    events[i].payload.pen.event == MRE_PEN_EVENT_MOVE) {
+			memmove(events + i, events + i + 1,
+				(count - i - 1) * sizeof(events[0]));
+			--count;
+			break;
+		}
+		if (events[i].opcode == MRE_CONTROL_PEN &&
+		    events[i].payload.pen.event == MRE_PEN_EVENT_TAP) {
+			for (size_t j = i + 1; j < count; ++j) {
+				if (events[j].opcode != MRE_CONTROL_PEN)
+					continue;
+				if (events[j].payload.pen.event !=
+				    MRE_PEN_EVENT_RELEASE)
+					break;
+				memmove(events + j, events + j + 1,
+					(count - j - 1) * sizeof(events[0]));
+				--count;
+				memmove(events + i, events + i + 1,
+					(count - i - 1) * sizeof(events[0]));
+				--count;
+				goto compacted;
+			}
+		}
+		if (events[i].opcode == MRE_CONTROL_VISIBILITY) {
+			for (size_t j = i + 1; j < count; ++j) {
+				if (events[j].opcode != MRE_CONTROL_VISIBILITY)
+					continue;
+				memmove(events + i, events + i + 1,
+					(count - i - 1) * sizeof(events[0]));
+				--count;
+				goto compacted;
+			}
+		}
+		if (events[i].opcode != MRE_CONTROL_KEY ||
+		    events[i].payload.key.event != MRE_KEY_EVENT_DOWN)
+			continue;
+		for (size_t j = i + 1; j < count; ++j) {
+			if (events[j].opcode != MRE_CONTROL_KEY ||
+			    events[j].payload.key.code !=
+				    events[i].payload.key.code)
+				continue;
+			if (events[j].payload.key.event != MRE_KEY_EVENT_UP)
+				break;
+			/* The guest sees neither half; cancel editor key state. */
+			events[i] = (struct mre_control_deferred_input){
+				.opcode = MRE_CONTROL_KEY_CANCEL,
+			};
+			memmove(events + j, events + j + 1,
+				(count - j - 1) * sizeof(events[0]));
+			--count;
+			goto compacted;
+		}
+	}
+compacted:
+	if (count > sizeof(deferred->events) / sizeof(deferred->events[0]))
+		return false;
+	memcpy(deferred->events, events, count * sizeof(events[0]));
+	deferred->count = count;
+	return true;
+}
+
 enum mre_control_reply_result
 mre_control_route_reply(struct mre_control_deferred *deferred,
 			const struct mre_control_message *message,
@@ -383,6 +484,7 @@ mre_control_route_reply(struct mre_control_deferred *deferred,
 		case MRE_CONTROL_ACK:
 		case MRE_CONTROL_VFS_REPLY:
 		case MRE_CONTROL_AUDIO_REPLY:
+		case MRE_CONTROL_SOCKET_REPLY:
 			if (message->sequence != expected->sequence)
 				return MRE_CONTROL_REPLY_WRONG_IDENTITY;
 			break;
@@ -401,14 +503,19 @@ mre_control_route_reply(struct mre_control_deferred *deferred,
 	case MRE_CONTROL_AUDIO_EVENT:
 	case MRE_CONTROL_HTTP_RESPONSE:
 	case MRE_CONTROL_INPUT_LOCALE:
+	case MRE_CONTROL_SOCKET_EVENT:
 		return MRE_CONTROL_REPLY_SERVICE;
 	case MRE_CONTROL_KEY:
 	case MRE_CONTROL_PEN:
 	case MRE_CONTROL_VISIBILITY:
 	case MRE_CONTROL_KEY_CANCEL:
 		if (deferred->count ==
-		    sizeof(deferred->events) / sizeof(deferred->events[0]))
+		    sizeof(deferred->events) / sizeof(deferred->events[0])) {
+			if (expected->opcode == MRE_CONTROL_SOCKET_REPLY &&
+			    compact_socket_input(deferred, message))
+				return MRE_CONTROL_REPLY_DEFERRED;
 			return MRE_CONTROL_REPLY_QUEUE_FULL;
+		}
 		deferred->events[deferred->count++] =
 			(struct mre_control_deferred_input){
 				.opcode = message->opcode,
