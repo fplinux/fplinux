@@ -342,6 +342,7 @@ class GlobalProfileTests:
             ("inoi-240-modern-4g", "inoi240_sd_stage0.bin"),
             ("inoi-244-modern-4g", "inoi244_sd_stage0.bin"),
             ("itel-neo-r60-plus", "itel_neo_r60_plus_sd_stage0.bin"),
+            ("konrow-senior-280-plus", "konrow_senior_280_plus_sd_stage0.bin"),
             ("maxvi-k15n-4g", "maxvi_k15n_4g_sd_stage0.bin"),
             ("nokia-110-4g", "nokia_110_4g_sd_stage0.bin"),
             ("nokia-ta1618", "ta1618_sd_stage0.bin"),
@@ -351,7 +352,7 @@ class GlobalProfileTests:
     def test_ums9117_system_card_preserves_board_boot_policy(
         self, target: str, stage0_image: str
     ) -> None:
-        """All eight released UMS9117 targets offer the intended system-card entry points."""
+        """UMS9117 boards select their own system-card entry points."""
         assert paths.discover_profiles(target) == ("default", "microsd-uboot")
         card = targets.load_target(target, "microsd-uboot")
         assert card["bootstrap"]["image"] == stage0_image
@@ -366,9 +367,24 @@ class GlobalProfileTests:
         generated = UMS_RECIPE.generated_bootstrap_files(card, platforms.load_platform("ums9117"))
         assert b'"--headless"' in generated["generated/fplinux-bootstrap-options.h"]
 
-    def test_konrow_stays_ram_only(self) -> None:
-        """Other slot-capable boards do not enable Konrow's system-card profile."""
-        assert paths.discover_profiles("konrow-senior-280-plus") == ("default",)
+    def test_konrow_bootstrap_display_is_shared_by_ram_and_card(self) -> None:
+        """Both entries select the DBI panel and the same white backlight arguments."""
+        ram = targets.load_target("konrow-senior-280-plus")
+        card = targets.load_target("konrow-senior-280-plus", "microsd-uboot")
+        platform = platforms.load_platform("ums9117")
+        for config in (ram, card):
+            assert UMS_RECIPE.bootstrap_display(config)["width"] == 240
+            assert UMS_RECIPE.bootstrap_display(config)["height"] == 320
+            assert config["bootstrap"]["lcd_config"] == "bootstrap/lcd_config.h"
+            assert config["bootstrap"]["layout"]["ram_size"] == 0x03000000
+            assert config["runtime"]["adapter"]["lcd_id"] == 0x9306
+            assert config["runtime"]["adapter"]["backlight_channels"] == "w"
+            assert config["runtime"]["adapter"]["backlight_level"] == 0x22
+        generated = UMS_RECIPE.generated_bootstrap_files(card, platform)
+        options = generated["generated/fplinux-bootstrap-options.h"]
+        assert b'"--lcd",\n\t"0x9306"' in options
+        assert b'"--bl_extra",\n\t"w=0x22"' in options
+        assert b'"--headless"' not in options
 
     def test_qin_and_nokia_share_card_policy_but_keep_distinct_boot_paths(self) -> None:
         """The same clean-install card policy resolves each phone's own loader and memory map."""

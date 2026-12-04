@@ -546,3 +546,61 @@
  
  	if (!sys_data.headless) {
  		lcd_init(lcm_init());
+--- a/ums9117/syscode.c
++++ b/ums9117/syscode.c
+@@ -565,7 +565,11 @@
+ 		lcd_init(lcm_init());
+ 		lcd_appinit();
+ 		lcdc_init();
++#ifdef FPLINUX_LCD_BACKLIGHT_INIT
++		FPLINUX_LCD_BACKLIGHT_INIT();
++#else
+ 		backlight_init();
++#endif
+ 	}
+ 
+ 	sys_data.init_done = 1;
+@@ -582,7 +586,11 @@
+ void sys_exit(void) {
+ 	if (sys_data.init_done) {
+ 		if (!sys_data.headless) {
++#ifdef FPLINUX_LCD_BACKLIGHT_STOP
++			FPLINUX_LCD_BACKLIGHT_STOP();
++#else
+ 			sys_brightness(0);
++#endif
+ 			LCDC_BASE->ctrl &= ~1;
+ 			AHB_PWR_OFF(0x800 | 0x1000); // LCDC, LCM
+ 		}
+--- a/ums9117/entry.c
++++ b/ums9117/entry.c
+@@ -3,6 +3,9 @@
+ #include "usbio.h"
+ #include "syscode.h"
+ #include "ram-probe.h"
++#include "display-heap.h"
++#include "fplinux-bootstrap-display.h"
++#include "fplinux-boot-layout.h"
+ 
+ #include <stdio.h>
+ #include <string.h>
+@@ -174,7 +177,19 @@
+ #endif
+ 	{
+ 		char *addr = image_addr + image_size + bss_size;
++#if FPLINUX_BOOTSTRAP_DISPLAY_WIDTH && !TWO_STAGE
++		size_t size;
++
++		if (!ums9117_bootstrap_display_heap_size(ram_addr, ram_size,
++				(uint32_t)(uintptr_t)addr,
++				FPLINUX_BOOT_LAYOUT_FRAMEBUFFER_PHYS,
++				FPLINUX_BOOT_LAYOUT_FRAMEBUFFER_BYTES, &size)) {
++			_debug_msg("invalid bootstrap display heap");
++			for (;;) {}
++		}
++#else
+ 		size_t size = ram_addr + ram_size - (uint32_t)addr;
++#endif
+ #if LIBC_SDIO
+ 		fatdata_glob.buf = (uint8_t*)ram_addr + 0x8000;
+ #endif

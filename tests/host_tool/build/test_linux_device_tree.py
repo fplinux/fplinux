@@ -959,6 +959,30 @@ class LinuxDeviceTreeProfileTests:
                     linux_identity_dtsi(identity, platform)
                 )
             identity_tree = (TREE_FIXTURES / "identity.dts.fixture").read_text(encoding="ascii")
+def test_konrow_compiled_microsd_tree_preserves_the_boot_display_reservation(
+    tmp_path: Path,
+) -> None:
+    """The compact board layout keeps Linux RAM and scanout memory separate."""
+    dtb = _compile_target_dtb(tmp_path, "konrow-senior-280-plus", profile="microsd-uboot")
+    layout = {
+        "ram_base": 0x80000000,
+        "ram_size": 0x03000000,
+        "fdt_load": 0x82E00000,
+        "fdt_size": 0x00010000,
+        "fdt_pad": 0x00003000,
+        "framebuffer": 0x82F00000,
+        "framebuffer_size": 0x00100000,
+    }
+    verify_profile_dtb_layout(dtb, layout, {"base": 0x80200000, "size": 0x02C00000})
+    nodes = exact_path_properties(
+        dtb, ("/memory@80200000", "/reserved-memory/framebuffer@82f00000")
+    )
+    assert nodes["/memory@80200000"]["reg"] == bytes.fromhex("80200000 02c00000")
+    reservation = nodes["/reserved-memory/framebuffer@82f00000"]
+    assert reservation["reg"] == bytes.fromhex("82f00000 00100000")
+    assert reservation["no-map"] == b""
+
+
             for target in ("first", "second"):
                 (source / f"{target}.dts").write_text(
                     identity_tree.format(target=target), encoding="ascii"

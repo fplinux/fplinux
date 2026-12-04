@@ -17,6 +17,13 @@
 	};
 
 	soc {
+	reserved-memory {
+		framebuffer@82f00000 {
+			reg = <0x82f00000 0x00100000>;
+			no-map;
+		};
+	};
+
 		display@20800000 {
 			reg = <0x20800000 0x00001000>,
 			      <0x20a00000 0x00001000>,

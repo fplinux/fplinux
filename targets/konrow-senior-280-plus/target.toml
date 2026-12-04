@@ -35,6 +35,7 @@ source = "linux/fragments/dts/unisoc.Makefile"
 destination = "arch/arm/boot/dts/unisoc/Makefile"
 
 [bootstrap]
+lcd_config = "bootstrap/lcd_config.h"
 image = "konrow_senior_280_plus_linux_bootstrap.bin"
 map = "obj/konrow_senior_280_plus_linux_bootstrap_map.txt"
 dtb_destination = "konrow_senior_280_plus.dtb"
@@ -53,6 +54,9 @@ framebuffer_size = 0x00100000
 timer_hz = 1000
 
 [adapter]
+spi_mode = 0
+backlight_channels = "w"
+backlight_level = 0x22
 session_name = "konrow-senior-280-plus-linux"
 boot_instructions = "Power the phone off, hold 1, then connect USB while keeping 1 pressed."
 
@@ -64,3 +68,7 @@ originals_parser = "device-data/konrow280plus_device_data.py"
 firmware = [
   { source = "konrow280plus-audio-profile.bin", destination = "fplinux/konrow280plus-audio-profile.bin", size = 283 },
 ]
+
+[microsd.bootstrap]
+image = "konrow_senior_280_plus_sd_stage0.bin"
+map = "obj/konrow_senior_280_plus_sd_stage0_map.txt"

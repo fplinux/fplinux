@@ -4,8 +4,8 @@
     "status": "verified"
   },
   "persistent-boot": {
-    "note": "FPLinux starts in RAM through the PC's USB loader.",
-    "status": "unsupported"
+    "note": "A microSD system-card profile is provided. Startup on the physical phone remains untested.",
+    "status": "untested"
   },
   "local-console": {
     "note": "The graphical interface runs. The local terminal and full keypad map remain untested.",
@@ -100,8 +100,8 @@
     "stock": "unknown"
   },
   "removable-system-root": {
-    "note": "FPLinux has no microSD system-card profile for this phone.",
-    "status": "unsupported"
+    "note": "A microSD system-card profile is provided. Startup on the physical phone remains untested.",
+    "status": "untested"
   },
   "internal-phone-storage": {
     "hardware": "present",

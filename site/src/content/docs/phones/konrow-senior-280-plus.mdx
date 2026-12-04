@@ -15,9 +15,11 @@ See [Support status](/fplinux/phones/#support-status) for the checklist labels a
 
 ## Boot
 
-Use the RAM profile from a [source checkout](/fplinux/start/run/). You can also [package a Linux archive locally](/fplinux/develop/packaging/). The graphical interface appears after Linux starts.
+Use the RAM profile from a [source checkout](/fplinux/start/run/). You can also [package a Linux archive locally](/fplinux/develop/packaging/). The early loader is configured to show boot progress, but its screen output has not been verified on this phone. The graphical interface appears after Linux starts.
 
 <PhoneBoot />
+
+The build also offers USB startup from a [microSD system card](/fplinux/guides/microsd-system-card/). USB system-card startup and startup without a PC have not been verified on this phone.
 
 ## Controls
 
@@ -25,7 +27,7 @@ The green call key is OK. The side Volume − key moves left and Volume + moves 
 
 ## Storage and audio
 
-Insert the microSD card before boot and [unmount it before shutdown](/fplinux/use/power/#unmount-data-cards). The card is available for files during the RAM session. The [first-run backup](/fplinux/start/run/) reads 136 MiB of raw NAND, including spare bytes. Keep the matching receipt alongside the backup when reusing it.
+Insert the microSD card before boot. In a RAM session it is available for files; [unmount it before shutdown](/fplinux/use/power/#unmount-data-cards). A system card must remain inserted until the phone shuts down. The [first-run backup](/fplinux/start/run/) reads 136 MiB of raw NAND, including spare bytes. Keep the matching receipt alongside the backup when reusing it.
 
 Wired headphones work. Phone-data preparation extracts their playback calibration from the NAND backup. Loudspeaker output, microphone input, automatic headset detection and Bluetooth are unavailable.
 

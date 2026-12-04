@@ -149,8 +149,6 @@ def _platform_bootstrap(value: object) -> dict[str, Any]:
             "uboot_load",
             "uboot_size",
             "uboot_stack",
-            "fit_load",
-            "fit_size",
             "fdt_pad",
         },
     )
@@ -332,7 +330,7 @@ def _stage0_card_layout(normalized: dict[str, int]) -> dict[str, int]:
     """Check the resident stage and fitted payloads against the resolved RAM layout."""
     name = "UMS9117 system-card layout"
     kernel_end = normalized["kernel_load"] + normalized["kernel_size"]
-    fit_end = normalized["fit_load"] + normalized["fit_size"]
+    fit_size = normalized["fdt_load"] - kernel_end
     if not (
         normalized["ram_base"]
         <= normalized["resident_start"]
@@ -343,11 +341,9 @@ def _stage0_card_layout(normalized: dict[str, int]) -> dict[str, int]:
         fail(f"{name} resident stage, stack and U-Boot load are inconsistent")
     if normalized["uboot_load"] + normalized["uboot_size"] > normalized["kernel_load"]:
         fail(f"{name} U-Boot binary arena overlaps the kernel arena")
-    if kernel_end != normalized["fit_load"]:
-        fail(f"{name} FIT arena must start at the kernel arena boundary")
-    if fit_end != normalized["fdt_load"]:
-        fail(f"{name} FIT arena must end at the fixed DTB address")
-    return normalized
+    if fit_size <= 0:
+        fail(f"{name} FIT arena must have positive size")
+    return {**normalized, "fit_load": kernel_end, "fit_size": fit_size}
 
 
 def resolve_card_boot(

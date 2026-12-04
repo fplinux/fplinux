@@ -1,3 +1,2 @@
 # SPDX-License-Identifier: GPL-2.0-only
 publish = false
-documents = ["release/FIRST-RUN.txt"]
