@@ -93,12 +93,14 @@ apk_groups = [
     "spirv-llvm-translator-dev=23.1.1-r0",
     "spirv-tools-dev=1.4.357.0-r0",
     "swig=4.4.1-r1",
+    "tinycbor-dev=7.0-r0",
     "xz-dev=5.8.4-r0",
     "zlib-dev=1.4-r0",
     "zlib-static=1.4-r0",
   ],
   [
     "py3-attrs=26.1.0-r0",
+    "py3-cbor2=5.6.5-r1",
     "py3-click=8.3.3-r1",
     "py3-debian=1.1.0-r0",
     "py3-elftools=0.32-r1",
@@ -1826,6 +1828,15 @@ purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
+key = "environment:apk:x86_64:libtinycbor-7.0-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/libtinycbor-7.0-r0.apk"
+sha256 = "75f58f40ea43fd98a8a403861d1019285c9ef2acefe5a9f4d720cc736a1a2149"
+bytes = 18222
+destination = "downloads/environment/apk/community/x86_64/libtinycbor-7.0-r0.apk"
+purpose = "environment-package"
+arch = "x86_64"
+
+[[input]]
 key = "environment:apk:x86_64:libtool-2.6.0-r1.apk"
 url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libtool-2.6.0-r1.apk"
 sha256 = "4304c7a8b5d81e0912415bdba4297aeccb00e3fe019d3581a970e129b6fecc69"
@@ -2483,6 +2494,24 @@ purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
+key = "environment:apk:x86_64:py3-cbor2-5.6.5-r1.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/py3-cbor2-5.6.5-r1.apk"
+sha256 = "6ac475d13c898a143415271abfcf3c2bd5518f7df7e6462e1e8ca50e275bce6d"
+bytes = 63835
+destination = "downloads/environment/apk/community/x86_64/py3-cbor2-5.6.5-r1.apk"
+purpose = "environment-package"
+arch = "x86_64"
+
+[[input]]
+key = "environment:apk:x86_64:py3-cbor2-pyc-5.6.5-r1.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/py3-cbor2-pyc-5.6.5-r1.apk"
+sha256 = "485c30f1b59ffc0ca25e6a54667c5ffcfaf960061a199611ec2c1183e01c2908"
+bytes = 45089
+destination = "downloads/environment/apk/community/x86_64/py3-cbor2-pyc-5.6.5-r1.apk"
+purpose = "environment-package"
+arch = "x86_64"
+
+[[input]]
 key = "environment:apk:x86_64:py3-charset-normalizer-3.4.9-r0.apk"
 url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/py3-charset-normalizer-3.4.9-r0.apk"
 sha256 = "4a567523cd4f88d0c6cc84be1e81a55475045717f275eca48b8b66cf875b43a4"
@@ -3109,6 +3138,15 @@ url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/tar-1.35-r5.apk"
 sha256 = "5dad2fe0c7d18394dd7ffb64682760ce63718a7a1552b661f6e63036ce8b4958"
 bytes = 209614
 destination = "downloads/environment/apk/main/x86_64/tar-1.35-r5.apk"
+purpose = "environment-package"
+arch = "x86_64"
+
+[[input]]
+key = "environment:apk:x86_64:tinycbor-dev-7.0-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/community/x86_64/tinycbor-dev-7.0-r0.apk"
+sha256 = "67620ea33057c55166309d9f2f84befd10a52161f3d8a951b57d95811589ca1e"
+bytes = 11878
+destination = "downloads/environment/apk/community/x86_64/tinycbor-dev-7.0-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 

@@ -871,6 +871,7 @@ class CheckScopeTests:
             ("metadata", "other.JSON", True),
             ("metadata", "package-lock.json", True),
             ("shell", "alpine/abuild.conf", False),
+            ("shell", "lib/fplinux-shared/build-tinycbor-static.sh", False),
             ("shell", "launcher.sh.in", False),
             ("shell", "other.conf", True),
             ("shell", "package-lock.json", True),
@@ -884,6 +885,7 @@ class CheckScopeTests:
             "metadata-unsupported-json",
             "metadata-npm-lock",
             "shell-abuild",
+            "shell-tinycbor-fragment",
             "shell-template",
             "shell-unrelated-config",
             "shell-npm-lock",
@@ -906,6 +908,7 @@ class CheckScopeTests:
             "shell": (
                 {
                     "alpine/abuild.conf": b"CFLAGS=-Os\n",
+                    "lib/fplinux-shared/build-tinycbor-static.sh": b"build_tinycbor() { :; }\n",
                     "launcher.sh.in": b"#!/bin/sh\nprintf '%s\\n' '@NAME@'\n",
                 },
                 {"other.conf": b"setting=value\n"},

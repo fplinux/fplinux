@@ -30,6 +30,7 @@ class SourceFormatClassificationTests:
             "alpine/aports/fplinux-mre/ads/ads_api.inc": ".macro WRAPPER\n.endm\n",
             "unknown.inc": "unknown language\n",
             "script.sh": "#!/bin/sh\necho ok\n",
+            "lib/fplinux-shared/build-tinycbor-static.sh": "build_tinycbor() { :; }\n",
             "script.sh.in": "#!/bin/sh\nprintf '%s\\n' '@NAME@'\n",
             "service.initd": "#!/sbin/openrc-run\n",
             "helper": "#!/usr/bin/env bash\necho ok\n",
@@ -60,6 +61,7 @@ class SourceFormatClassificationTests:
         assert (formats.json) == (("data.json", "settings.jsonc"))
         assert (formats.toml) == (("target.toml", "target.toml.in"))
         assert (formats.posix_shell) == (("script.sh", "script.sh.in", "service.initd"))
+        assert formats.posix_shell_fragments == ("lib/fplinux-shared/build-tinycbor-static.sh",)
         assert (formats.bash) == (("helper", "terminal.bashrc"))
         assert formats.c == (
             "alpine/aports/fplinux-mre/engine/native-vfs.inc",

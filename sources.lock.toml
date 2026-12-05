@@ -1090,6 +1090,14 @@ url = "https://deb.debian.org/debian/pool/main/t/timgm6mb-soundfont/timgm6mb-sou
 algorithm = "sha512"
 checksum = "21efc109f3e046625433dbbac093b5a42d7469a482e3b15e387f5b65b61d49fa29f17e68593a40ceecfd3105fa226d4a9fc07e4b360e9679f38b400762d2b455"
 
+[aport_tinycbor_7_0_tar_gz]
+version = "7.0"
+name = "tinycbor-7.0.tar.gz"
+url = "https://github.com/intel/tinycbor/archive/refs/tags/v7.0.tar.gz"
+algorithm = "sha512"
+checksum = "193f995ecf1098accd04add3271aae834fd08aba94b7360ed0c22f8cc52d212cfe9c708c3cd89accaa27448078e95ae847ae91da661ca2cc4a1029e73b250b57"
+bytes = 102505
+
 [aport_tinysoundfont_853a0a17_h]
 version = "0.9"
 name = "tsf.h"

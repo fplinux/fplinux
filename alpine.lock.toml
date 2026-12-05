@@ -157,6 +157,7 @@ packages = [
   "libssl3-3.5.9-r1.apk",
   "libstdc++-15.2.0-r5.apk",
   "libstdc++-dev-15.2.0-r5.apk",
+  "libtinycbor-7.0-r0.apk",
   "libunistring-1.4.2-r0.apk",
   "linux-headers-7.0.0-r1.apk",
   "mbedtls3-3.6.8-r0.apk",
@@ -183,6 +184,7 @@ packages = [
   "skalibs-dev-2.15.0.0-r0.apk",
   "skalibs-libs-2.15.0.0-r0.apk",
   "skalibs-static-2.15.0.0-r0.apk",
+  "tinycbor-dev-7.0-r0.apk",
   "utmps-dev-0.1.3.3-r0.apk",
   "utmps-libs-0.1.3.3-r0.apk",
   "utmps-static-0.1.3.3-r0.apk",
@@ -678,6 +680,12 @@ sha256 = "95057d417dcfe05ba78ad680d37a27d90b435e9a5cc87e1ad446c948f2a3608f"
 bytes = 4222537
 
 [[package]]
+repository = "community"
+file = "libtinycbor-7.0-r0.apk"
+sha256 = "85271a73397eab778b26945d176a03140b4a80a9490b632e42bbcb6762420426"
+bytes = 15747
+
+[[package]]
 repository = "main"
 file = "libunistring-1.4.2-r0.apk"
 sha256 = "01bf97512514e408b8c0e0341398dfd7d260949c2b614ff9b01440fb769d166f"
@@ -880,6 +888,12 @@ repository = "main"
 file = "strace-6.19-r1.apk"
 sha256 = "3bb0b0ec565033bfd2f3c1baa9f4d16572fe51f3d341879c8e2e506b081e72dd"
 bytes = 447969
+
+[[package]]
+repository = "community"
+file = "tinycbor-dev-7.0-r0.apk"
+sha256 = "fcbe21a0a1e64002c2a745ac5cc4cd599273c32fdaecdea254d6e35a13bbed95"
+bytes = 11858
 
 [[package]]
 repository = "main"

@@ -120,8 +120,8 @@ def is_javascript_source(relative: str) -> bool:
 
 
 def is_posix_shell_fragment(relative: str) -> bool:
-    """Identify sourced configuration files with a declared POSIX dialect."""
-    return relative == "alpine/abuild.conf"
+    """Identify sourced files with a declared POSIX dialect."""
+    return relative in {"alpine/abuild.conf", "lib/fplinux-shared/build-tinycbor-static.sh"}
 
 
 def classify_source_formats(files: Sequence[Path], *, root: Path) -> SourceFormats:
