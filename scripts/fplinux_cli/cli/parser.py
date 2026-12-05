@@ -240,7 +240,7 @@ def create_parser(
         "--test-workers",
         type=_positive_integer,
         metavar="N",
-        help="limit parallel host-tool test workers",
+        help="limit parallel test workers",
     )
     check_parser.add_argument(
         "--profile",

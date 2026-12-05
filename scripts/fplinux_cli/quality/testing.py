@@ -197,9 +197,7 @@ def add_test_arguments(parser: argparse.ArgumentParser) -> None:
         "--workers",
         type=test_workers,
         metavar="N",
-        help=(
-            "limit parallel host-tool workers (default: up to 8; 1 with --failfast or --sanitize)"
-        ),
+        help="limit parallel test workers (default: up to 8; 1 with --failfast or --sanitize)",
     )
     history = parser.add_mutually_exclusive_group()
     history.add_argument(
@@ -227,6 +225,7 @@ def _pytest_command(  # noqa: PLR0913 -- output, stop and history policies stay 
     failed_first: bool = False,
     workers: int = 1,
     junit: Path | None = None,
+    schedule_host_tools: bool = False,
 ) -> list[str]:
     options = (
         (["-v"] if verbose else [])
@@ -244,6 +243,11 @@ def _pytest_command(  # noqa: PLR0913 -- output, stop and history policies stay 
                 "--max-worker-restart=0",
             ]
             if workers > 1
+            else []
+        )
+        + (
+            ["-p", "fplinux_cli.quality.host_tool_scheduling", "--no-loadscope-reorder"]
+            if schedule_host_tools and workers > 1
             else []
         )
         + ([f"--junitxml={junit}"] if junit is not None else [])
@@ -499,16 +503,24 @@ def run_test_workload(  # noqa: PLR0913 -- public selection and runtime inputs s
                 parallel = (
                     worker_limit > 1
                     and not (last_failed or failed_first)
-                    and (host_tool_selection if names else label == "host_tool")
+                    and (
+                        host_tool_selection
+                        if names
+                        else label in ("small", "host_tool", "host_process")
+                    )
+                )
+                schedule_host_tools = parallel and (
+                    host_tool_selection if names else label == "host_tool"
                 )
 
-                def invocation(
+                def invocation(  # noqa: PLR0913 -- explicit inputs and bound worker policy.
                     selectors: list[str],
                     *,
                     host: bool,
                     log_name: str | None = None,
                     ignored: tuple[str, ...] = (),
                     worker_count: int = worker_limit if parallel else 1,
+                    schedule: bool = schedule_host_tools,
                 ) -> _PytestInvocation:
                     report_name = f"{stage.name}-{next(report_numbers)}-junit.xml"
                     nodes = list(selectors)
@@ -523,6 +535,7 @@ def run_test_workload(  # noqa: PLR0913 -- public selection and runtime inputs s
                         failed_first=failed_first,
                         workers=worker_count if not host else 1,
                         junit=reporter.root / report_name if host else Path("/logs") / report_name,
+                        schedule_host_tools=not host and schedule,
                     )
                     return _PytestInvocation(
                         "host" if host else "container", command, log_name, tuple(selectors)

@@ -155,6 +155,187 @@ class SelectedTestRunTests:
         assert "FPLINUX_SCREEN_CAPTURE_JOBS=1" in options
 
     @pytest.mark.parametrize(
+        ("names", "tier", "workers", "mode", "scheduled"),
+        [
+            ([], None, 4, "", True),
+            ([], "host_tool", 4, "", True),
+            (["tests/host_tool/gui"], None, 4, "", True),
+            (["tests/host_tool/gui/test_example.py"], None, 4, "", False),
+            ([], "small", 4, "", False),
+            ([], "host_tool", 1, "", False),
+            ([], "host_tool", 4, "last_failed", False),
+            ([], "host_tool", 4, "failed_first", False),
+            ([], "host_tool", 1, "failfast", False),
+            ([], "host_tool", 1, "sanitize", False),
+        ],
+    )
+    def test_host_tool_scheduling_only_for_parallel_discovery(  # noqa: PLR0913
+        self,
+        tmp_path: Path,
+        names: list[str],
+        tier: str | None,
+        workers: int,
+        mode: str,
+        *,
+        scheduled: bool,
+    ) -> None:
+        """History and explicit test cases retain their existing ordering policy."""
+        module = tmp_path / "tests/host_tool/gui/test_example.py"
+        module.parent.mkdir(parents=True)
+        module.touch()
+        reporter = output.RunReporter(
+            "test", tmp_path / "logs", str(tmp_path / "logs"), verbose=False
+        )
+        with mock.patch.object(runtime, "run_quality_command") as container:
+            testing.run_test_workload(
+                reporter,
+                tmp_path,
+                kern="kern",
+                rootfs=Path("/environment/rootfs"),
+                names=names,
+                tier=tier,
+                cache=tmp_path / ".data",
+                workers=workers,
+                last_failed=mode == "last_failed",
+                failed_first=mode == "failed_first",
+                failfast=mode == "failfast",
+                sanitize=mode == "sanitize",
+            )
+        commands = [call.args[2] for call in container.call_args_list]
+        scheduled_commands = [
+            command
+            for command in commands
+            if "fplinux_cli.quality.host_tool_scheduling" in command
+        ]
+        assert len(scheduled_commands) == int(scheduled)
+        for command in commands:
+            assert ("--no-loadscope-reorder" in command) == (command in scheduled_commands)
+
+    @pytest.mark.parametrize(
+        ("names", "tier", "parallel"),
+        [
+            pytest.param([], "small", True, id="tier"),
+            pytest.param(["tests/small"], None, False, id="directory"),
+        ],
+    )
+    def test_small_worker_policy(
+        self,
+        tmp_path: Path,
+        names: list[str],
+        tier: str | None,
+        *,
+        parallel: bool,
+    ) -> None:
+        """Parallelize complete small discovery without changing explicit selections."""
+        module = tmp_path / "tests/small/test_example.py"
+        module.parent.mkdir(parents=True)
+        module.touch()
+        reporter = output.RunReporter(
+            "test", tmp_path / "logs", str(tmp_path / "logs"), verbose=False
+        )
+        with mock.patch.object(runtime, "run_quality_command") as container:
+            testing.run_test_workload(
+                reporter,
+                tmp_path,
+                kern="kern",
+                rootfs=Path("/environment/rootfs"),
+                names=names,
+                tier=tier,
+                cache=tmp_path / ".data",
+                workers=4,
+            )
+        [call] = container.call_args_list
+        command = call.args[2]
+        assert call.kwargs["test_workers"] == (4 if parallel else 1)
+        if parallel:
+            assert command[command.index("-n") + 1] == "4"
+            assert command[command.index("--dist") + 1] == "loadfile"
+        else:
+            assert "-n" not in command
+
+    @pytest.mark.parametrize(
+        ("names", "tier", "workers", "mode", "parallel"),
+        [
+            ([], None, 4, "", True),
+            ([], "host_process", 4, "", True),
+            (["tests/host_process"], None, 4, "", False),
+            ([], "host_process", 1, "", False),
+            ([], "host_process", 4, "last_failed", False),
+            ([], "host_process", 4, "failed_first", False),
+            ([], "host_process", 1, "failfast", False),
+            ([], "host_process", 1, "sanitize", False),
+        ],
+        ids=[
+            "full",
+            "tier",
+            "directory",
+            "one-worker",
+            "last-failed",
+            "failed-first",
+            "failfast",
+            "sanitize",
+        ],
+    )
+    def test_host_process_partition_and_worker_policy(  # noqa: PLR0913 -- explicit test matrix.
+        self,
+        tmp_path: Path,
+        names: list[str],
+        tier: str | None,
+        *,
+        workers: int,
+        mode: str,
+        parallel: bool,
+    ) -> None:
+        """Only discovery parallelizes the container tests; host tests always run serially."""
+        host_module = "tests/host_process/cache/test_prune_rootfs_ownership.py"
+        module = tmp_path / host_module
+        module.parent.mkdir(parents=True)
+        module.touch()
+        reporter = output.RunReporter(
+            "test", tmp_path / "logs", str(tmp_path / "logs"), verbose=False
+        )
+        with (
+            mock.patch.object(
+                host_testing,
+                "host_pytest_environment",
+                return_value=contextlib.nullcontext((Path(sys.executable), {})),
+            ),
+            mock.patch.object(runtime, "run_quality_command") as container,
+            mock.patch.object(output.Stage, "run") as host,
+        ):
+            testing.run_test_workload(
+                reporter,
+                tmp_path,
+                kern="kern",
+                rootfs=Path("/environment/rootfs"),
+                names=names,
+                tier=tier,
+                cache=tmp_path / ".data",
+                workers=workers,
+                last_failed=mode == "last_failed",
+                failed_first=mode == "failed_first",
+                failfast=mode == "failfast",
+                sanitize=mode == "sanitize",
+            )
+
+        [command] = [
+            call.args[2]
+            for call in container.call_args_list
+            if "tests/host_process" in call.args[2]
+        ]
+        assert command[command.index("--ignore") + 1] == host_module
+        if parallel:
+            assert command[command.index("-n") + 1] == "4"
+            assert command[command.index("--dist") + 1] == "loadfile"
+        else:
+            assert "-n" not in command
+        host.assert_called_once()
+        host_command = host.call_args.args[0]
+        assert host_module in host_command
+        assert "-n" not in host_command
+        assert "--ignore" not in host_command
+
+    @pytest.mark.parametrize(
         ("names", "tier"),
         [
             pytest.param([], "artifact", id="tier"),

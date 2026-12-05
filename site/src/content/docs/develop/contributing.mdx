@@ -47,7 +47,7 @@ On a PC with little memory, check the kernel configurations one at a time:
 
 For `check`, `--jobs` limits simultaneous kernel configurations, not test processes. Its default is three when kernel checks are selected, and one otherwise or with `--verbose`. Explicit values above one require the `kernel` scope and cannot be combined with `--verbose`. For `build`, `--jobs` instead limits parallel compilation.
 
-Use `test --workers N` or `check --test-workers N` to limit parallel native test workers. The default leaves two available CPUs free, up to eight workers. Directory and tier selections of `host_tool` run in parallel; tests in the same file stay together so their module fixtures are reused. Explicit module and node selections retain sequential execution, order and collection-error handling. Other tiers and host namespace tests also run sequentially. `--workers 1` selects sequential execution. Stop-first, sanitizer and outcome-history runs run sequentially; explicit values above one cannot be combined with `--failfast` or `--sanitize`.
+Use `test --workers N` or `check --test-workers N` to limit parallel test workers. The default leaves two available CPUs free, up to eight workers. The `small` tier, directory and tier selections of `host_tool`, and the container portion of the `host_process` tier run in parallel; tests in the same file stay together so their module fixtures are reused. Explicit module and node selections retain sequential execution, order and collection-error handling. Other selections, other tiers and host namespace tests also run sequentially. `--workers 1` selects sequential execution. Stop-first, sanitizer and outcome-history runs run sequentially; explicit values above one cannot be combined with `--failfast` or `--sanitize`.
 
 An ordinary build or RAM load without source changes does not need the gate.
 
@@ -80,7 +80,7 @@ The command logs also contain JUnit XML for every pytest invocation, including e
 
 Add `--sanitize` to a test selection to instrument native GCC builds, including LVGL, with AddressSanitizer and fatal UndefinedBehaviorSanitizer. Leak checking is disabled (`detect_leaks=0`). The command first checks fatal undefined-behavior reports in the pinned runtime. It retains complete reports with the command logs and treats findings as failures even when pytest expects a child to fail. ARM cross builds, freestanding code, static ABI probes and the MRE engine peer with its real address-space limit remain outside native instrumentation.
 
-Sanitizer workloads use a 3 GiB memory cap, 2 GiB of temporary space, and budgets of 2700 seconds for `host_tool` and 900 seconds for `host_process`. Parallel native tests scale the memory and temporary-space limits with their worker count; sequential workloads retain their existing limits.
+Sanitizer workloads use a 3 GiB memory cap, 2 GiB of temporary space, and budgets of 2700 seconds for `host_tool` and 900 seconds for `host_process`. Parallel tests scale the memory and temporary-space limits with their worker count; sequential workloads retain their existing limits.
 
 ## Update Alpine package checksums
 
