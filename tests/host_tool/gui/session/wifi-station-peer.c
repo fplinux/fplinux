@@ -34,6 +34,7 @@ struct peer {
 
 static const char *processes;
 static int net_namespace_error;
+static bool inspect_saved_config;
 
 DIR *__real_opendir(const char *path);
 int __real_stat(const char *path, struct stat *status);
@@ -141,6 +142,26 @@ static DBusMessage *handle_request(DBusMessage *request, struct peer *peer)
 		assert(!strcmp(dictionary_string(request, "Driver"),
 			       "nl80211"));
 		assert(config && strlen(config) < sizeof(peer->config));
+		if (inspect_saved_config) {
+			char text[512];
+			struct stat info;
+			FILE *saved = fopen(config, "r");
+			size_t length;
+
+			assert(saved);
+			assert(fstat(fileno(saved), &info) == 0);
+			assert((info.st_mode & 0777) == 0600);
+			length = fread(text, 1, sizeof(text) - 1, saved);
+			assert(!ferror(saved) && feof(saved));
+			text[length] = '\0';
+			fclose(saved);
+			assert(!strcmp(text, "update_config=1\np2p_disabled=1\n"
+					     "network={\n\tssid=00ff41\n"
+					     "\tdisabled=1\n"
+					     "\tid_str=\"fplinux-00000023\"\n"
+					     "\tscan_ssid=1\n"
+					     "\tkey_mgmt=WPA-PSK\n}\n"));
+		}
 		strcpy(peer->config, config);
 		peer->has_interface = true;
 		path = IFACE_PATH;
@@ -219,10 +240,10 @@ static DBusMessage *handle_request(DBusMessage *request, struct peer *peer)
 		file = fopen(temporary, "w");
 		assert(file);
 		assert(fprintf(file,
-			       "update_config=1\np2p_disabled=1\n"
+			       "update_config=1\np2p_disabled=1\ncountry=US\n"
 			       "\nnetwork={\n\tssid=\"test\"\n\tpsk=\"rejected-pass\"\n"
 			       "\tdisabled=1\n\tid_str=\"%s\"\n}\n"
-			       "\nnetwork={\n\tssid=\"test\"\n\tpsk=\"accepted-pass\"\n"
+			       "\nnetwork={\n\tssid=\"test\"\n\tscan_ssid=1\n\tpsk=\"accepted-pass\"\n"
 			       "\tid_str=\"%s\"\n}\n",
 			       peer->tags[0], peer->tags[1]) > 0);
 		assert(fclose(file) == 0);
@@ -364,6 +385,7 @@ static void check_saved_without_radio(const char *config)
 	station = fplinux_session_wifi_station_create("testwlan", config);
 	assert(station);
 	state = fplinux_session_wifi_station_state(station);
+	assert(!state->saved_profiles_error);
 	assert(state->saved_count == 2);
 	assert(state->saved[0].profile_id == 0x23 &&
 	       !strcmp(state->saved[0].name, "Secret lab"));
@@ -394,7 +416,57 @@ int main(int argc, char **argv)
 		check_saved_without_radio(argv[1]);
 		return 0;
 	}
+	if (!strcmp(argv[3], "offline-readonly")) {
+		struct fplinux_session_wifi_station *station =
+			fplinux_session_wifi_station_create("testwlan",
+							    argv[1]);
+		const struct fplinux_ui_wifi_state *state;
+
+		assert(station);
+		state = fplinux_session_wifi_station_state(station);
+		assert(!state->saved_profiles_error && state->saved_count == 1);
+		assert(state->saved[0].profile_id == 0x23 &&
+		       !strcmp(state->saved[0].name, "Secret lab"));
+		fplinux_session_wifi_station_destroy(station);
+		return 0;
+	}
+	if (!strcmp(argv[3], "offline-invalid") ||
+	    !strcmp(argv[3], "offline-empty")) {
+		struct fplinux_session_wifi_station *station =
+			fplinux_session_wifi_station_create("testwlan",
+							    argv[1]);
+		const struct fplinux_ui_wifi_state *state;
+
+		assert(station);
+		state = fplinux_session_wifi_station_state(station);
+		assert(state->saved_profiles_error ==
+		       !strcmp(argv[3], "offline-invalid"));
+		assert(!state->saved_count);
+		assert(fplinux_session_wifi_station_forget_saved(
+			       station, 0x23) != FPLINUX_UI_WIFI_APPLIED);
+		fplinux_session_wifi_station_destroy(station);
+		return 0;
+	}
+	if (!strcmp(argv[3], "offline-changed")) {
+		struct fplinux_session_wifi_station *station =
+			fplinux_session_wifi_station_create("testwlan",
+							    argv[1]);
+		FILE *file;
+
+		assert(station);
+		assert(fplinux_session_wifi_station_state(station)
+			       ->saved_count == 1);
+		file = fopen(argv[1], "w");
+		assert(file && fputs("corrupt", file) >= 0 &&
+		       fclose(file) == 0);
+		assert(fplinux_session_wifi_station_forget_saved(station,
+								 0x23) ==
+		       FPLINUX_UI_WIFI_PROFILE_FAILED);
+		fplinux_session_wifi_station_destroy(station);
+		return 0;
+	}
 	processes = argv[2];
+	inspect_saved_config = !strcmp(argv[3], "loaded");
 	assert(setenv("DBUS_SYSTEM_BUS_ADDRESS",
 		      getenv("DBUS_SESSION_BUS_ADDRESS"), 1) == 0);
 	assert(pipe(ready) == 0);
@@ -408,7 +480,27 @@ int main(int argc, char **argv)
 	close(ready[1]);
 	assert(read(ready[0], &started, 1) == 1 && started == '1');
 	close(ready[0]);
-	if (!strcmp(argv[3], "no-netns")) {
+	if (!strcmp(argv[3], "loaded")) {
+		struct fplinux_session_wifi_station *station =
+			fplinux_session_wifi_station_create("testwlan",
+							    argv[1]);
+
+		assert(station);
+		assert(fplinux_session_wifi_station_acquire(station) ==
+		       FPLINUX_UI_WIFI_APPLIED);
+		fplinux_session_wifi_station_destroy(station);
+	} else if (!strcmp(argv[3], "invalid")) {
+		struct fplinux_session_wifi_station *station =
+			fplinux_session_wifi_station_create("testwlan",
+							    argv[1]);
+
+		assert(station);
+		assert(!fplinux_session_wifi_station_state(station)
+				->saved_count);
+		assert(fplinux_session_wifi_station_acquire(station) ==
+		       FPLINUX_UI_WIFI_PROFILE_FAILED);
+		fplinux_session_wifi_station_destroy(station);
+	} else if (!strcmp(argv[3], "no-netns")) {
 		check_station_without_netns(argv[1], peer);
 	} else {
 		assert(!strcmp(argv[3], "cancel"));

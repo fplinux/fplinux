@@ -449,6 +449,18 @@ static void settings_scenario(struct capture *capture, const char *document,
 		open_running_settings(capture, document, true);
 		assert_settings(capture, "Integer", "270°",
 				capture->mre ? "On" : "176x208");
+		if (capture->mre) {
+			assert(!has_label(capture, "Unsaved"));
+		} else {
+			assert(has_label(capture, "Unsaved"));
+			choose_value(capture, 2, 8, 5);
+			dismiss_java_restart(capture);
+			assert_settings(capture, "Integer", "270°", "240x320");
+			assert(!has_label(capture, "Unsaved"));
+		}
+	} else if (!strcmp(scenario, "roundtrip-canvas-reopen")) {
+		open_running_settings(capture, document, true);
+		assert_settings(capture, "Integer", "270°", "240x320");
 		assert(!has_label(capture, "Unsaved"));
 	} else if (!strcmp(scenario, "roundtrip-read-error")) {
 		open_global_settings(capture);

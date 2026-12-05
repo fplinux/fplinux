@@ -22,8 +22,9 @@ enum fplinux_ui_view_setting {
 };
 
 struct fplinux_ui_view_settings fplinux_ui_view_settings_defaults(void);
-/* Missing or invalid fields inherit defaults independently. An invalid
- * view-settings object returns false with defaults in settings. */
+/* A missing entry or missing/invalid fields inherit defaults independently.
+ * A non-map entry or a map with unknown or duplicate keys returns false/EINVAL
+ * with both defaults in settings. */
 bool fplinux_ui_view_settings_load(
 	struct fplinux_ui_view_settings *settings,
 	const struct fplinux_ui_prefs *prefs,

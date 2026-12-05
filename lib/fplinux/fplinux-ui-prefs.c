@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #define _GNU_SOURCE
-#include "fplinux-ui-prefs.h"
+#include "fplinux-ui-prefs-internal.h"
 #include "fplinux-utf8.h"
 
 #include <ctype.h>
@@ -12,12 +12,13 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <tinycbor/cbor.h>
 #include <unistd.h>
 
 #define KEY_MAX_BYTES 63U
 #define VALUE_MAX_BYTES 65535U
-/* The longest stored line: key, '=', a value with every byte escaped. */
-#define LINE_MAX_BYTES (KEY_MAX_BYTES + 1U + 2U * VALUE_MAX_BYTES)
+/* Covers the nested records of the structured preferences owners. */
+#define CBOR_MAX_CONTAINERS 8
 
 static bool state_directory_path(const char *app_id, char *path,
 				 size_t capacity)
@@ -123,16 +124,21 @@ struct fplinux_ui_prefs *fplinux_ui_program_prefs_open(const char *app_id,
 	return fplinux_ui_prefs_open_directory(directory);
 }
 
-struct preference {
-	char *key;
-	char *value;
+enum preference_type {
+	PREF_TEXT,
+	PREF_INT,
+	PREF_BOOL,
+	PREF_CBOR,
 };
 
-/*
- * The file holds one "key=value" line per preference in insertion order.
- * Values escape '\\' as "\\\\", a line feed as "\\n" and a carriage return
- * as "\\r"; every other byte is stored as it is.
- */
+struct preference {
+	char *key;
+	char *data;
+	size_t length;
+	int64_t number;
+	enum preference_type type;
+};
+
 struct fplinux_ui_prefs {
 	char directory[PATH_MAX];
 	char path[PATH_MAX];
@@ -190,135 +196,218 @@ static struct preference *find(const struct fplinux_ui_prefs *prefs,
 
 /* Sets an already validated value; false with errno on allocation failure. */
 static bool store(struct fplinux_ui_prefs *prefs, const char *key,
-		  const char *value)
+		  enum preference_type type, const void *data, size_t length,
+		  int64_t number)
 {
 	struct preference *item = find(prefs, key);
 	char *copy;
 
-	if (item && !strcmp(item->value, value))
+	if (item && item->type == type && item->length == length &&
+	    !memcmp(item->data, data, length))
 		return true;
-	copy = strdup(value);
+	copy = malloc(length + 1);
 	if (!copy)
 		return false;
+	memcpy(copy, data, length);
+	copy[length] = '\0';
 	if (item) {
-		free(item->value);
-		item->value = copy;
-		prefs->changed = true;
-		return true;
-	}
-	if (prefs->count == prefs->capacity) {
-		size_t capacity = prefs->capacity ? 2 * prefs->capacity : 8;
-		struct preference *items =
-			reallocarray(prefs->items, capacity, sizeof(*items));
+		free(item->data);
+	} else {
+		if (prefs->count == prefs->capacity) {
+			size_t capacity =
+				prefs->capacity ? 2 * prefs->capacity : 8;
+			struct preference *items = reallocarray(
+				prefs->items, capacity, sizeof(*items));
 
-		if (!items) {
+			if (!items) {
+				free(copy);
+				return false;
+			}
+			prefs->items = items;
+			prefs->capacity = capacity;
+		}
+		item = &prefs->items[prefs->count];
+		item->key = strdup(key);
+		if (!item->key) {
 			free(copy);
 			return false;
 		}
-		prefs->items = items;
-		prefs->capacity = capacity;
+		++prefs->count;
 	}
-	item = &prefs->items[prefs->count];
-	item->key = strdup(key);
-	if (!item->key) {
-		free(copy);
-		return false;
-	}
-	item->value = copy;
-	++prefs->count;
+	item->data = copy;
+	item->length = length;
+	item->number = number;
+	item->type = type;
 	prefs->changed = true;
 	return true;
 }
 
-/* Undoes the escaping in place; false for an unknown or unfinished escape. */
-static bool unescape(char *text, size_t *length)
+static bool store_number(struct fplinux_ui_prefs *prefs, const char *key,
+			 enum preference_type type, int64_t number)
 {
-	size_t out = 0;
+	char text[32];
+	int length = snprintf(text, sizeof(text), "%lld", (long long)number);
 
-	for (size_t in = 0; in < *length; ++in) {
-		char byte = text[in];
+	return store(prefs, key, type, text, (size_t)length, number);
+}
 
-		if (byte == '\\') {
-			if (++in == *length)
+static bool read_text(CborValue *value, const char **text, size_t *length)
+{
+	return cbor_value_is_text_string(value) &&
+	       cbor_value_is_length_known(value) &&
+	       !cbor_value_begin_string_iteration(value) &&
+	       !cbor_value_get_text_string_chunk(value, text, length, value) &&
+	       !cbor_value_finish_string_iteration(value) &&
+	       !memchr(*text, '\0', *length) && valid_utf8(*text, *length);
+}
+
+/* The domain owner checks the meaning and shape of its embedded record. */
+static bool advance_cbor(CborValue *value, unsigned int containers_left)
+{
+	if (cbor_value_is_container(value)) {
+		CborValue child;
+
+		if (!containers_left || !cbor_value_is_length_known(value) ||
+		    cbor_value_enter_container(value, &child))
+			return false;
+		while (!cbor_value_at_end(&child))
+			if (!advance_cbor(&child, containers_left - 1))
 				return false;
-			if (text[in] == 'n')
-				byte = '\n';
-			else if (text[in] == 'r')
-				byte = '\r';
-			else if (text[in] == '\\')
-				byte = '\\';
-			else
-				return false;
-		}
-		text[out++] = byte;
+		return !cbor_value_leave_container(value, &child);
 	}
-	text[out] = '\0';
-	*length = out;
-	return true;
+	if (cbor_value_is_text_string(value)) {
+		const char *text;
+		size_t length;
+
+		return read_text(value, &text, &length);
+	}
+	if (cbor_value_is_byte_string(value))
+		return cbor_value_is_length_known(value) &&
+		       !cbor_value_advance(value);
+	return (cbor_value_is_integer(value) || cbor_value_is_boolean(value) ||
+		cbor_value_is_null(value) || cbor_value_is_double(value)) &&
+	       !cbor_value_advance_fixed(value);
 }
 
-enum line_result {
-	LINE_STORED,
-	LINE_MALFORMED,
-	LINE_FAILED,
-};
-
-static enum line_result parse_line(struct fplinux_ui_prefs *prefs, char *line,
-				   size_t length)
+static bool read_value(struct fplinux_ui_prefs *prefs, const char *key,
+		       CborValue *value)
 {
-	char *equals = memchr(line, '=', length);
-	char *value;
-	size_t value_length;
+	if (cbor_value_is_container(value)) {
+		const uint8_t *data = cbor_value_get_next_byte(value);
+		size_t length;
 
-	if (!equals || length > LINE_MAX_BYTES || memchr(line, '\0', length))
-		return LINE_MALFORMED;
-	*equals = '\0';
-	value = equals + 1;
-	value_length = length - (size_t)(value - line);
-	if (!valid_key(line) || !unescape(value, &value_length) ||
-	    value_length > VALUE_MAX_BYTES || !valid_utf8(value, value_length))
-		return LINE_MALFORMED;
-	return store(prefs, line, value) ? LINE_STORED : LINE_FAILED;
+		if (!advance_cbor(value, CBOR_MAX_CONTAINERS))
+			goto invalid;
+		length = (size_t)(cbor_value_get_next_byte(value) - data);
+		if (length > FPLINUX_UI_PREFS_CBOR_MAX_BYTES)
+			goto invalid;
+		return store(prefs, key, PREF_CBOR, data, length, 0);
+	}
+	if (cbor_value_is_text_string(value)) {
+		const char *text;
+		size_t length;
+
+		if (!read_text(value, &text, &length) ||
+		    length > VALUE_MAX_BYTES)
+			goto invalid;
+		return store(prefs, key, PREF_TEXT, text, length, 0);
+	}
+	if (cbor_value_is_integer(value)) {
+		int64_t number;
+
+		if (cbor_value_get_int64_checked(value, &number) ||
+		    cbor_value_advance_fixed(value))
+			goto invalid;
+		return store_number(prefs, key, PREF_INT, number);
+	}
+	if (cbor_value_is_boolean(value)) {
+		bool enabled;
+
+		if (cbor_value_get_boolean(value, &enabled) ||
+		    cbor_value_advance_fixed(value))
+			goto invalid;
+		return store_number(prefs, key, PREF_BOOL, enabled);
+	}
+invalid:
+	errno = EINVAL;
+	return false;
 }
 
-/* A missing file is empty; malformed lines are reported and skipped. */
+static bool parse(struct fplinux_ui_prefs *prefs, const uint8_t *data,
+		  size_t length)
+{
+	CborParser parser;
+	CborValue map, entry;
+
+	if (cbor_parser_init(data, length, 0, &parser, &map) ||
+	    !cbor_value_is_map(&map) || !cbor_value_is_length_known(&map) ||
+	    cbor_value_enter_container(&map, &entry))
+		goto invalid;
+	while (!cbor_value_at_end(&entry)) {
+		char key[KEY_MAX_BYTES + 1];
+		const char *text;
+		size_t key_length;
+
+		if (!read_text(&entry, &text, &key_length) ||
+		    key_length > KEY_MAX_BYTES || cbor_value_at_end(&entry))
+			goto invalid;
+		memcpy(key, text, key_length);
+		key[key_length] = '\0';
+		if (!valid_key(key) || find(prefs, key))
+			goto invalid;
+		if (!read_value(prefs, key, &entry))
+			return false;
+	}
+	if (cbor_value_leave_container(&map, &entry) ||
+	    cbor_value_get_next_byte(&map) != data + length)
+		goto invalid;
+	prefs->changed = false;
+	return true;
+invalid:
+	errno = EINVAL;
+	return false;
+}
+
 static bool load(struct fplinux_ui_prefs *prefs)
 {
 	FILE *file = fopen(prefs->path, "re");
-	char *line = NULL;
-	size_t size = 0;
-	size_t number = 0;
-	ssize_t read;
+	struct stat status;
+	uint8_t *data = NULL;
+	size_t length;
 	int error = 0;
 
 	if (!file)
 		return errno == ENOENT;
-	while ((read = getline(&line, &size, file)) >= 0) {
-		size_t length = (size_t)read;
-		enum line_result result;
-
-		++number;
-		if (length && line[length - 1] == '\n')
-			line[--length] = '\0';
-		if (!length)
-			continue;
-		result = parse_line(prefs, line, length);
-		if (result == LINE_FAILED) {
-			error = errno;
-			break;
-		}
-		if (result == LINE_MALFORMED)
-			fprintf(stderr,
-				"fplinux-ui: %s:%zu: malformed preference ignored\n",
-				prefs->path, number);
+	if (fstat(fileno(file), &status) < 0) {
+		error = errno;
+		goto done;
 	}
-	if (!error && ferror(file))
-		error = errno ? errno : EIO;
-	free(line);
+	if (!S_ISREG(status.st_mode)) {
+		error = S_ISDIR(status.st_mode) ? EISDIR : EINVAL;
+		goto done;
+	}
+	if (status.st_size < 0 || (uintmax_t)status.st_size > PTRDIFF_MAX) {
+		error = EFBIG;
+		goto done;
+	}
+	length = (size_t)status.st_size;
+	data = malloc(length ? length : 1);
+	if (!data) {
+		error = errno;
+		goto done;
+	}
+	errno = 0;
+	if (fread(data, 1, length, file) != length || fgetc(file) != EOF ||
+	    ferror(file)) {
+		error = ferror(file) ? (errno ? errno : EIO) : EINVAL;
+		goto done;
+	}
+	if (!parse(prefs, data, length))
+		error = errno;
+done:
+	free(data);
 	if (fclose(file) && !error)
 		error = errno ? errno : EIO;
-	/* The file as loaded is the saved state. */
-	prefs->changed = false;
 	errno = error;
 	return !error;
 }
@@ -395,14 +484,19 @@ fplinux_ui_prefs_copy(const struct fplinux_ui_prefs *prefs)
 	if (!copy->items)
 		goto fail;
 	for (size_t i = 0; i < prefs->count; ++i) {
+		const struct preference *original = &prefs->items[i];
 		struct preference *item = &copy->items[copy->count++];
 
-		item->key = strdup(prefs->items[i].key);
+		item->key = strdup(original->key);
 		if (!item->key)
 			goto fail;
-		item->value = strdup(prefs->items[i].value);
-		if (!item->value)
+		item->data = malloc(original->length + 1);
+		if (!item->data)
 			goto fail;
+		memcpy(item->data, original->data, original->length + 1);
+		item->length = original->length;
+		item->type = original->type;
+		item->number = original->number;
 	}
 	return copy;
 fail:
@@ -418,7 +512,7 @@ void fplinux_ui_prefs_close(struct fplinux_ui_prefs *prefs)
 		return;
 	for (size_t i = 0; i < prefs->count; ++i) {
 		free(prefs->items[i].key);
-		free(prefs->items[i].value);
+		free(prefs->items[i].data);
 	}
 	free(prefs->items);
 	free(prefs);
@@ -432,19 +526,28 @@ const char *fplinux_ui_prefs_get(const struct fplinux_ui_prefs *prefs,
 	if (!prefs || !valid_key(key))
 		return fallback;
 	item = find(prefs, key);
-	return item ? item->value : fallback;
+	return item && item->type != PREF_CBOR ? item->data : fallback;
 }
 
 /* The whole value must be a decimal number within long long. */
 long long fplinux_ui_prefs_get_int(const struct fplinux_ui_prefs *prefs,
 				   const char *key, long long fallback)
 {
-	const char *text = fplinux_ui_prefs_get(prefs, key, NULL);
-	int saved = errno;
+	const struct preference *item;
+	const char *text;
 	long long value;
+	int saved = errno;
 	char *end;
 
-	if (!text || !text[0] || isspace((unsigned char)text[0]))
+	if (!prefs || !valid_key(key))
+		return fallback;
+	item = find(prefs, key);
+	if (!item || item->type == PREF_CBOR)
+		return fallback;
+	if (item->type != PREF_TEXT)
+		return item->number;
+	text = item->data;
+	if (!text[0] || isspace((unsigned char)text[0]))
 		return fallback;
 	errno = 0;
 	value = strtoll(text, &end, 10);
@@ -452,6 +555,17 @@ long long fplinux_ui_prefs_get_int(const struct fplinux_ui_prefs *prefs,
 		value = fallback;
 	errno = saved;
 	return value;
+}
+
+long long fplinux_ui_prefs_get_int_strict(const struct fplinux_ui_prefs *prefs,
+					  const char *key, long long fallback)
+{
+	const struct preference *item;
+
+	if (!prefs || !valid_key(key))
+		return fallback;
+	item = find(prefs, key);
+	return item && item->type == PREF_INT ? item->number : fallback;
 }
 
 long long fplinux_ui_prefs_get_int_range(const struct fplinux_ui_prefs *prefs,
@@ -487,22 +601,69 @@ bool fplinux_ui_prefs_set(struct fplinux_ui_prefs *prefs, const char *key,
 		errno = EILSEQ;
 		return false;
 	}
-	return store(prefs, key, value);
+	return store(prefs, key, PREF_TEXT, value, length, 0);
 }
 
 bool fplinux_ui_prefs_set_int(struct fplinux_ui_prefs *prefs, const char *key,
 			      long long value)
 {
-	char text[32];
-
-	snprintf(text, sizeof(text), "%lld", value);
-	return fplinux_ui_prefs_set(prefs, key, text);
+	if (!prefs || !valid_key(key)) {
+		errno = EINVAL;
+		return false;
+	}
+	return store_number(prefs, key, PREF_INT, value);
 }
 
 bool fplinux_ui_prefs_set_bool(struct fplinux_ui_prefs *prefs, const char *key,
 			       bool value)
 {
-	return fplinux_ui_prefs_set(prefs, key, value ? "1" : "0");
+	if (!prefs || !valid_key(key)) {
+		errno = EINVAL;
+		return false;
+	}
+	return store_number(prefs, key, PREF_BOOL, value);
+}
+
+const uint8_t *fplinux_ui_prefs_get_cbor(const struct fplinux_ui_prefs *prefs,
+					 const char *key, size_t *length)
+{
+	const struct preference *item;
+
+	if (!prefs || !valid_key(key) || !length) {
+		errno = EINVAL;
+		return NULL;
+	}
+	item = find(prefs, key);
+	if (!item || item->type != PREF_CBOR) {
+		errno = item ? EINVAL : ENOENT;
+		return NULL;
+	}
+	*length = item->length;
+	return (const uint8_t *)item->data;
+}
+
+bool fplinux_ui_prefs_set_cbor(struct fplinux_ui_prefs *prefs, const char *key,
+			       const uint8_t *data, size_t length)
+{
+	CborParser parser;
+	CborValue value;
+
+	if (!prefs || !valid_key(key) || !data || !length) {
+		errno = EINVAL;
+		return false;
+	}
+	if (length > FPLINUX_UI_PREFS_CBOR_MAX_BYTES) {
+		errno = E2BIG;
+		return false;
+	}
+	if (cbor_parser_init(data, length, 0, &parser, &value) ||
+	    !cbor_value_is_container(&value) ||
+	    !advance_cbor(&value, CBOR_MAX_CONTAINERS) ||
+	    cbor_value_get_next_byte(&value) != data + length) {
+		errno = EINVAL;
+		return false;
+	}
+	return store(prefs, key, PREF_CBOR, data, length, 0);
 }
 
 /* Removing a key that is not there succeeds. */
@@ -520,7 +681,7 @@ bool fplinux_ui_prefs_remove(struct fplinux_ui_prefs *prefs, const char *key)
 		return true;
 	index = (size_t)(item - prefs->items);
 	free(item->key);
-	free(item->value);
+	free(item->data);
 	memmove(item, item + 1,
 		(prefs->count - index - 1) * sizeof(*prefs->items));
 	--prefs->count;
@@ -528,27 +689,51 @@ bool fplinux_ui_prefs_remove(struct fplinux_ui_prefs *prefs, const char *key)
 	return true;
 }
 
-static void write_value(FILE *file, const char *value)
+static CborError write_bytes(void *stream, const void *data, size_t length,
+			     CborEncoderAppendType type)
 {
-	for (; *value; ++value) {
-		if (*value == '\\')
-			fputs("\\\\", file);
-		else if (*value == '\n')
-			fputs("\\n", file);
-		else if (*value == '\r')
-			fputs("\\r", file);
-		else
-			fputc(*value, file);
+	(void)type;
+	return fwrite(data, 1, length, stream) == length ? CborNoError :
+							   CborErrorIO;
+}
+
+static CborError write_value(CborEncoder *encoder,
+			     const struct preference *item)
+{
+	switch (item->type) {
+	case PREF_TEXT:
+		return cbor_encode_text_string(encoder, item->data,
+					       item->length);
+	case PREF_INT:
+		return cbor_encode_int(encoder, item->number);
+	case PREF_BOOL:
+		return cbor_encode_boolean(encoder, item->number);
+	case PREF_CBOR:
+		return cbor_encode_raw(encoder, (const uint8_t *)item->data,
+				       item->length);
 	}
+	return CborErrorInternalError;
 }
 
 static bool write_items(FILE *file, const struct fplinux_ui_prefs *prefs)
 {
+	CborEncoder encoder, map;
+
+	/*
+	 * Write the definite map header, then stream exactly one key and one
+	 * value per entry. TinyCBOR appends embedded values without counting
+	 * them as items, so the entries are encoded separately from the header.
+	 */
+	cbor_encoder_init_writer(&encoder, write_bytes, file);
+	if (cbor_encoder_create_map(&encoder, &map, prefs->count))
+		return false;
 	for (size_t i = 0; i < prefs->count; ++i) {
-		fputs(prefs->items[i].key, file);
-		fputc('=', file);
-		write_value(file, prefs->items[i].value);
-		fputc('\n', file);
+		const struct preference *item = &prefs->items[i];
+
+		cbor_encoder_init_writer(&encoder, write_bytes, file);
+		if (cbor_encode_text_stringz(&encoder, item->key) ||
+		    write_value(&encoder, item))
+			return false;
 	}
 	return !ferror(file) && !fflush(file);
 }

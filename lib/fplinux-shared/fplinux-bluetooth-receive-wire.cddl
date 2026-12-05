@@ -1,0 +1,10 @@
+; SPDX-License-Identifier: GPL-2.0-only
+; The inherited SOCK_SEQPACKET socket has one CBOR item per packet.
+event = [availability: 0..3]
+      / [phase: 4..8, id: 1..4294967295, transferred-bytes: uint,
+         total-bytes: uint, total-known: bool, peer: tstr .size (0..255),
+         filename: tstr .size (1..255), path: bstr .size (0..4095)]
+; Only phase 6 has a path; it is absolute and contains no NUL.
+; Strings contain no NUL. STOPPED is synthesized locally after worker reap.
+command = [0, previous-id: 0..4294967295, enabled: bool]
+        / [1, id: 1..4294967295, accept: bool]

@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
 #include "session-core.h"
+#include "session-settings.h"
 #include "session-wireless.h"
+#include "fplinux-audio-control.h"
 #include "launcher-observer.h"
 #include "ui-frame-peer.h"
 
@@ -41,6 +43,8 @@ struct fixture {
 	char boot_purpose_path[PATH_MAX];
 	char applications[PATH_MAX];
 	char clock_directory[PATH_MAX];
+	unsigned char initial_settings[512];
+	size_t initial_settings_bytes;
 };
 
 /* Wireless discovery is outside the volume/session boundary. */
@@ -65,11 +69,15 @@ static void write_file(const char *path, const char *contents)
 	assert(chmod(path, 0600) == 0);
 }
 
-static void acknowledge_volume(int fd, uint8_t class, uint8_t level)
+static void acknowledge_volume(int fd, enum fplinux_audio_class class,
+			       unsigned int level)
 {
-	const uint8_t reply[] = { 8, class, level };
+	const struct fplinux_audio_control reply = {
+		.type = FPLINUX_AUDIO_VOLUME_APPLIED,
+		.volume = { .class = class, .level = level },
+	};
 
-	assert(send(fd, reply, sizeof(reply), MSG_NOSIGNAL) == sizeof(reply));
+	assert(fplinux_audio_control_send(fd, &reply) == 0);
 }
 
 /* The peer can hold the media acknowledgement while the Launcher preview changes. */
@@ -85,40 +93,41 @@ static void observe_audio(struct fixture *fixture)
 		}
 	}
 	for (;;) {
-		uint8_t packet[10];
-		ssize_t bytes = recv(fixture->audio_control, packet,
-				     sizeof(packet), MSG_DONTWAIT | MSG_TRUNC);
+		struct fplinux_audio_control message;
+		int received = fplinux_audio_control_receive(
+			fixture->audio_control, FPLINUX_AUDIO_TO_SERVICE,
+			&message);
 
-		if (bytes < 0 && errno == EAGAIN)
+		if (received < 0 && errno == EAGAIN)
 			return;
-		assert(bytes > 0);
-		if (packet[0] == 2) {
-			assert(bytes == 2 && packet[1] <= 2);
-			const uint8_t reply[] = { 9, packet[1] };
+		assert(received == 1);
+		if (message.type == FPLINUX_AUDIO_SET_OUTPUT) {
+			message.type = FPLINUX_AUDIO_OUTPUT_APPLIED;
 
-			assert(send(fixture->audio_control, reply,
-				    sizeof(reply),
-				    MSG_NOSIGNAL) == sizeof(reply));
+			assert(fplinux_audio_control_send(
+				       fixture->audio_control, &message) == 0);
 			continue;
 		}
-		if (packet[0] != 1)
+		if (message.type != FPLINUX_AUDIO_SET_VOLUME)
 			continue;
-		assert(bytes == 3 && (packet[1] == 1 || packet[1] == 2) &&
-		       packet[2] <= 10);
-		if (packet[1] == 2) {
-			acknowledge_volume(fixture->audio_control, 2,
-					   packet[2]);
+		if (message.volume.class == FPLINUX_AUDIO_ALARM) {
+			acknowledge_volume(fixture->audio_control,
+					   FPLINUX_AUDIO_ALARM,
+					   message.volume.level);
 			continue;
 		}
+		assert(message.volume.class == FPLINUX_AUDIO_MEDIA);
 		assert(fixture->audio_count < sizeof(fixture->audio_levels));
-		fixture->audio_levels[fixture->audio_count++] = packet[2];
+		fixture->audio_levels[fixture->audio_count++] =
+			message.volume.level;
 		if (fixture->hold_audio_ack) {
 			assert(!fixture->audio_ack_held);
-			fixture->held_audio_level = packet[2];
+			fixture->held_audio_level = message.volume.level;
 			fixture->audio_ack_held = true;
 		} else {
-			acknowledge_volume(fixture->audio_control, 1,
-					   packet[2]);
+			acknowledge_volume(fixture->audio_control,
+					   FPLINUX_AUDIO_MEDIA,
+					   message.volume.level);
 		}
 	}
 }
@@ -189,24 +198,31 @@ static void press(struct fixture *fixture, unsigned int key)
 static void expect_settings(struct fixture *fixture, const char *volume,
 			    bool saved)
 {
-	char actual[256], expected[256];
-	FILE *file = fopen(fixture->settings, "r");
+	unsigned char actual[512];
+	struct fplinux_session_settings settings;
+	FILE *file = fopen(fixture->settings, "rb");
 	size_t bytes;
 
 	assert(file);
-	bytes = fread(actual, 1, sizeof(actual) - 1, file);
+	bytes = fread(actual, 1, sizeof(actual), file);
 	assert(bytes > 0 && !ferror(file) && fclose(file) == 0);
-	actual[bytes] = '\0';
-	assert(snprintf(expected, sizeof(expected),
-			"screen_off_seconds=30\nauto_lock_seconds=off\n"
-			"%slocale=en\ninput_locale=en\ntheme=light\n"
-			"brightness=7\nvolume=%s\n",
-			saved ? "autosleep=off\n" : "",
-			volume) < (int)sizeof(expected));
-	if (strcmp(actual, expected))
-		fprintf(stderr, "Expected settings:\n%sActual settings:\n%s",
-			expected, actual);
-	assert(!strcmp(actual, expected));
+	if (!saved)
+		assert(bytes == fixture->initial_settings_bytes &&
+		       !memcmp(actual, fixture->initial_settings, bytes));
+	assert(fplinux_session_settings_load(&settings, NULL,
+					     fixture->settings));
+	assert(settings.screen_off_seconds == 30 &&
+	       settings.auto_lock_seconds == FPLINUX_SESSION_AUTO_LOCK_OFF &&
+	       !settings.has_autosleep && settings.has_brightness &&
+	       settings.brightness == 7 && settings.has_volume &&
+	       settings.volume == (unsigned int)atoi(volume) &&
+	       !settings.has_alarm_volume && !strcmp(settings.locale, "en") &&
+	       !strcmp(settings.input_locale, "en") &&
+	       settings.theme == FPLINUX_UI_SESSION_THEME_LIGHT &&
+	       !strcmp(settings.audio_output, "AUTO") &&
+	       !strcmp(settings.midi_soundfont, "default") &&
+	       !settings.wifi_enabled && !settings.bluetooth_enabled &&
+	       !settings.bluetooth_receive_disabled);
 }
 
 static void start(struct fixture *fixture, char **arguments)
@@ -217,6 +233,7 @@ static void start(struct fixture *fixture, char **arguments)
 	const unsigned char features_value[] = { 0, 0, 0, 15 };
 	const unsigned char purpose_value[] = { 0, 0, 0, 0 };
 	FILE *handoff;
+	struct fplinux_session_settings settings;
 	int wayland[2], observer[2];
 	const char *root = arguments[3];
 
@@ -245,10 +262,22 @@ static void start(struct fixture *fixture, char **arguments)
 			"Exec=%s\nX-FPLinux-Mode=launcher\n",
 			arguments[1]) < (int)sizeof(desktop));
 	write_file(path, desktop);
-	write_file(
-		fixture->settings,
-		"screen_off_seconds=30\nauto_lock_seconds=off\n"
-		"locale=en\ninput_locale=en\ntheme=light\nbrightness=7\nvolume=8\n");
+	fplinux_session_settings_defaults(&settings, NULL);
+	assert(fplinux_session_settings_parse(
+		&settings, NULL, FPLINUX_SESSION_SETTING_AUTO_LOCK, "off"));
+	assert(fplinux_session_settings_parse(
+		&settings, NULL, FPLINUX_SESSION_SETTING_BRIGHTNESS, "7"));
+	assert(fplinux_session_settings_parse(
+		&settings, NULL, FPLINUX_SESSION_SETTING_VOLUME, "8"));
+	assert(fplinux_session_settings_save(&settings, fixture->settings)
+		       .state == FPLINUX_STORAGE_DURABLE);
+	handoff = fopen(fixture->settings, "rb");
+	assert(handoff);
+	fixture->initial_settings_bytes =
+		fread(fixture->initial_settings, 1,
+		      sizeof(fixture->initial_settings), handoff);
+	assert(fixture->initial_settings_bytes && !ferror(handoff) &&
+	       fclose(handoff) == 0);
 	fixture->audio_listener = socket(
 		AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 	assert(fixture->audio_listener >= 0);
@@ -342,7 +371,8 @@ int main(int argc, char **argv)
 	press(&fixture, save ? KEY_F13 : KEY_RIGHT);
 	wait_label(&fixture, save ? "Save" : "← 8 →", !save);
 	pump(&fixture);
-	acknowledge_volume(fixture.audio_control, 1, fixture.held_audio_level);
+	acknowledge_volume(fixture.audio_control, FPLINUX_AUDIO_MEDIA,
+			   fixture.held_audio_level);
 	fixture.audio_ack_held = false;
 	fixture.hold_audio_ack = false;
 	if (save) {

@@ -1,0 +1,11 @@
+; SPDX-License-Identifier: MIT
+; Authentication values: password = 1, key = 2, either = 3.
+wifi-ssh-policy = [enabled: bool, auth: 1..3, allow-root: bool]
+wifi-ssh-snapshot = [
+  policy: wifi-ssh-policy,
+  has-password: bool,
+  has-key: bool,
+  root-has-password: bool,
+  root-has-key: bool,
+  fingerprint: tstr .size (0..63)
+]

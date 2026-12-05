@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from tests import ROOT
-from tests.c_harness import c_build_directory, compile_c
+from tests.c_harness import c_build_directory, compile_c, session_wire_sources
 from tests.gettext_support import gettext_link_flags
 from tests.process import run_process
 
@@ -65,12 +65,14 @@ def settings_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 str(ROOT / "lib/fplinux/fplinux-files-browse.c"),
                 str(ROOT / "lib/fplinux/fplinux-multitap.c"),
                 str(ROOT / "lib/fplinux/fplinux-ui-session.c"),
+                *session_wire_sources(),
                 str(ROOT / "lib/fplinux/fplinux-utf8.c"),
                 str(ROOT / "lib/fplinux-shared/fplinux-cli.c"),
                 str(ROOT / "lib/fplinux/fplinux-ui-profile.c"),
                 str(app_object),
                 "-Wl,--wrap=fopen",
                 *json_flags.stdout.split(),
+                "-ltinycbor",
                 *gettext_link_flags(),
             ],
             name="link Settings application harness",

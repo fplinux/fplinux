@@ -30,6 +30,7 @@ def settings_sync_harness(tmp_path: Path) -> Path:
             str(ROOT / "lib/fplinux-shared/fplinux-settings-values.c"),
             str(ROOT / "lib/fplinux/fplinux-language.c"),
             str(ROOT / "lib/fplinux/fplinux-utf8.c"),
+            "-ltinycbor",
             "-Wl,--wrap=fsync",
             "-o",
             str(executable),

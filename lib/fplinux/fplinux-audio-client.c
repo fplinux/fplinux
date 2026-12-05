@@ -45,12 +45,32 @@ static uint64_t now_ms(void)
 	return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
 }
 
-static void send_message(int fd, uint32_t type, uint32_t stream)
+static bool send_packet(int fd, const struct fplinux_audio_message *message)
+{
+	uint8_t packet[FPLINUX_AUDIO_STREAM_PACKET_BYTES];
+	size_t size =
+		fplinux_audio_stream_encode(message, packet, sizeof(packet));
+	ssize_t sent;
+
+	if (!size) {
+		errno = EINVAL;
+		return false;
+	}
+	sent = send(fd, packet, size, MSG_DONTWAIT | MSG_NOSIGNAL);
+	if (sent == (ssize_t)size)
+		return true;
+	if (sent >= 0)
+		errno = EIO;
+	return false;
+}
+
+static bool notify_stream(int fd, enum fplinux_audio_message_type type,
+			  uint32_t stream)
 {
 	struct fplinux_audio_message message = { .type = type,
 						 .stream = stream };
 
-	(void)send(fd, &message, sizeof(message), MSG_DONTWAIT | MSG_NOSIGNAL);
+	return send_packet(fd, &message);
 }
 
 static void hang_up(struct fplinux_audio_client *client)
@@ -94,16 +114,16 @@ static int connect_service(void)
 	return -1;
 }
 
-/* The caller owns the sole received descriptor, including rejected answers. */
+/* On success the caller owns any received descriptor. */
 static int receive_message(int socket_fd, struct fplinux_audio_message *message,
 			   int *fd)
 {
+	uint8_t packet[FPLINUX_AUDIO_STREAM_PACKET_BYTES];
 	union {
 		char bytes[CMSG_SPACE(2 * sizeof(int))];
 		struct cmsghdr alignment;
 	} control;
-	struct iovec vector = { .iov_base = message,
-				.iov_len = sizeof(*message) };
+	struct iovec vector = { .iov_base = packet, .iov_len = sizeof(packet) };
 	struct msghdr header = {
 		.msg_iov = &vector,
 		.msg_iovlen = 1,
@@ -155,8 +175,11 @@ static int receive_message(int socket_fd, struct fplinux_audio_message *message,
 	}
 	if (received == 0)
 		errno = ECONNRESET;
-	else if ((size_t)received != sizeof(*message) || extra ||
-		 (header.msg_flags & (MSG_TRUNC | MSG_CTRUNC)))
+	else if (extra || (header.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) ||
+		 !fplinux_audio_stream_decode(packet, received,
+					      FPLINUX_AUDIO_STREAM_REPLY,
+					      message) ||
+		 (message->type == FPLINUX_AUDIO_ERROR && *fd >= 0))
 		errno = EPROTO;
 	else
 		return 1;
@@ -169,8 +192,9 @@ static int receive_message(int socket_fd, struct fplinux_audio_message *message,
 static void drop_answer(struct fplinux_audio_client *client,
 			const struct fplinux_audio_message *message, int fd)
 {
-	if (message->type == FPLINUX_AUDIO_OPENED && message->stream)
-		send_message(client->fd, FPLINUX_AUDIO_CLOSE, message->stream);
+	if (message->type == FPLINUX_AUDIO_OPENED)
+		notify_stream(client->fd, FPLINUX_AUDIO_CLOSE,
+			      message->opened.stream);
 	if (fd >= 0)
 		close(fd);
 }
@@ -185,9 +209,10 @@ map_stream(const struct fplinux_audio_message *message, int fd, uint32_t rate,
 	struct fplinux_audio_ring *ring;
 	struct stat status;
 
-	if (fd < 0 || !message->stream || message->rate != rate ||
-	    message->channels != channels || fstat(fd, &status) < 0 ||
-	    status.st_size < 0 || (size_t)status.st_size != bytes) {
+	if (fd < 0 || message->opened.format.rate != rate ||
+	    message->opened.format.channels != channels ||
+	    fstat(fd, &status) < 0 || status.st_size < 0 ||
+	    (size_t)status.st_size != bytes) {
 		errno = EPROTO;
 		return NULL;
 	}
@@ -208,7 +233,7 @@ map_stream(const struct fplinux_audio_message *message, int fd, uint32_t rate,
 	stream->ring = ring;
 	stream->frames = fplinux_audio_ring_frames(ring);
 	stream->bytes = bytes;
-	stream->id = message->stream;
+	stream->id = message->opened.stream;
 	stream->capacity = capacity;
 	stream->channels = channels;
 	stream->written =
@@ -222,12 +247,10 @@ request_stream(struct fplinux_audio_client *client, uint32_t rate,
 {
 	struct fplinux_audio_message hello = {
 		.type = FPLINUX_AUDIO_HELLO,
-		.version = FPLINUX_AUDIO_PROTOCOL_VERSION,
 	};
 	struct fplinux_audio_message request = {
 		.type = FPLINUX_AUDIO_OPEN,
-		.rate = rate,
-		.channels = channels,
+		.open = { .rate = rate, .channels = channels },
 	};
 	bool fresh = client->fd < 0;
 	int error;
@@ -237,12 +260,10 @@ request_stream(struct fplinux_audio_client *client, uint32_t rate,
 		client->fd = connect_service();
 		if (client->fd < 0)
 			return NULL;
-		if (send(client->fd, &hello, sizeof(hello),
-			 MSG_DONTWAIT | MSG_NOSIGNAL) < 0)
+		if (!send_packet(client->fd, &hello))
 			goto broken;
 	}
-	if (send(client->fd, &request, sizeof(request),
-		 MSG_DONTWAIT | MSG_NOSIGNAL) < 0) {
+	if (!send_packet(client->fd, &request)) {
 		struct fplinux_audio_message answer;
 		int fd;
 
@@ -250,8 +271,7 @@ request_stream(struct fplinux_audio_client *client, uint32_t rate,
 		if (fresh && receive_message(client->fd, &answer, &fd) > 0) {
 			if (fd >= 0)
 				close(fd);
-			if (answer.type == FPLINUX_AUDIO_ERROR &&
-			    answer.error > 0) {
+			if (answer.type == FPLINUX_AUDIO_ERROR) {
 				hang_up(client);
 				errno = answer.error;
 				return NULL;
@@ -283,20 +303,15 @@ request_stream(struct fplinux_audio_client *client, uint32_t rate,
 			error = errno;
 			if (fd >= 0)
 				close(fd);
-			if (!stream && answer.stream)
-				send_message(client->fd, FPLINUX_AUDIO_CLOSE,
-					     answer.stream);
+			if (!stream)
+				notify_stream(client->fd, FPLINUX_AUDIO_CLOSE,
+					      answer.opened.stream);
 			errno = error;
 			return stream;
 		}
 		if (received > 0) {
 			if (fd >= 0)
 				close(fd);
-			if (answer.type != FPLINUX_AUDIO_ERROR ||
-			    answer.error <= 0) {
-				errno = EPROTO;
-				goto broken;
-			}
 			if (fresh)
 				hang_up(client);
 			errno = answer.error;
@@ -412,14 +427,8 @@ long fplinux_audio_stream_write(struct fplinux_audio_stream *stream,
 	if (!atomic_load(&ring->sleeping))
 		stream->kicked = false;
 	else if (!stream->kicked || read != stream->kick_read) {
-		struct fplinux_audio_message kick = {
-			.type = FPLINUX_AUDIO_KICK,
-			.stream = stream->id,
-		};
-
-		if (send(stream->client->fd, &kick, sizeof(kick),
-			 MSG_DONTWAIT | MSG_NOSIGNAL) ==
-		    (ssize_t)sizeof(kick)) {
+		if (notify_stream(stream->client->fd, FPLINUX_AUDIO_KICK,
+				  stream->id)) {
 			stream->kicked = true;
 			stream->kick_read = read;
 		}
@@ -452,9 +461,9 @@ bool fplinux_audio_stream_pause(struct fplinux_audio_stream *stream,
 {
 	struct fplinux_audio_message message = {
 		.type = FPLINUX_AUDIO_PAUSE,
-		.flags = paused ? 1 : 0,
+		.pause.paused = paused,
 	};
-	ssize_t sent;
+	bool sent;
 
 	if (!stream) {
 		errno = EINVAL;
@@ -466,15 +475,12 @@ bool fplinux_audio_stream_pause(struct fplinux_audio_stream *stream,
 		errno = EPIPE;
 		return false;
 	}
-	message.stream = stream->id;
+	message.pause.stream = stream->id;
 	do {
-		sent = send(stream->client->fd, &message, sizeof(message),
-			    MSG_DONTWAIT | MSG_NOSIGNAL);
-	} while (sent < 0 && errno == EINTR);
-	if (sent == (ssize_t)sizeof(message))
+		sent = send_packet(stream->client->fd, &message);
+	} while (!sent && errno == EINTR);
+	if (sent)
 		return true;
-	if (sent >= 0)
-		errno = EIO;
 	if (errno != EAGAIN && errno != EWOULDBLOCK) {
 		int error = errno;
 
@@ -508,7 +514,7 @@ void fplinux_audio_stream_close(struct fplinux_audio_stream *stream)
 		return;
 	client = stream->client;
 	if (!stream->ended)
-		send_message(client->fd, FPLINUX_AUDIO_CLOSE, stream->id);
+		notify_stream(client->fd, FPLINUX_AUDIO_CLOSE, stream->id);
 	for (size_t i = 0; i < FPLINUX_AUDIO_CLIENT_STREAMS; ++i)
 		if (client->streams[i] == stream)
 			client->streams[i] = NULL;

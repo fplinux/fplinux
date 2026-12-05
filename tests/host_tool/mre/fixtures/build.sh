@@ -41,7 +41,7 @@ ui_host_compile -fno-sanitize=all -I"$aport" "$fixtures/engine-peer.c" \
 	"$aport/ipc/mre-shared.c" "$aport/text-codec.c" \
 	$(pkg-config --cflags --libs tinycbor) -o "$work/engine-peer"
 # shellcheck disable=SC2046
-ui_host_compile -I"$root/include/fplinux" -I"$ui_host_inputs" -I"$screens" \
+ui_host_compile_session_peer -I"$root/include/fplinux" -I"$ui_host_inputs" -I"$screens" \
 	$(pkg-config --cflags wayland-server xkbcommon json-c) \
 	"$fixtures/screens.c" "$screens/ui-frame-peer.c" \
 	"$ui_host_ui/fplinux-ui-session.c" "$ui_host_ui/fplinux-ui-profile.c" \

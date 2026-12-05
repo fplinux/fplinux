@@ -54,6 +54,7 @@ def program_settings(
             *shlex.split(flags.stdout),
         ],
         name="link common program settings save harness",
+        libraries=("tinycbor",),
     )
     return executable
 

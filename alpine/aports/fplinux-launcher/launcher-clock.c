@@ -51,17 +51,14 @@ bool fplinux_launcher_clock_is_waiting(
 }
 
 bool fplinux_launcher_clock_update(struct fplinux_launcher_clock *clock,
-				   const char *data)
+				   const struct clock_ring *ring)
 {
-	struct clock_ring ring = { 0 };
-
-	if (data[0] &&
-	    clock_wire_ring_decode(data, strlen(data), &ring) != CLOCK_OK)
+	if (!ring)
 		return false;
-	if (ring.event.id != clock->ring.event.id)
+	if (ring->event.id != clock->ring.event.id)
 		clock->action_failed = false;
-	clock->ring = ring;
-	if (clock->pending && ring.event.id != clock->pending_event_id) {
+	clock->ring = *ring;
+	if (clock->pending && ring->event.id != clock->pending_event_id) {
 		clock->pending = 0;
 		clock->pending_event_id = 0;
 	}
@@ -196,9 +193,8 @@ static void clock_command(struct fplinux_ui *ui,
 	clock->pending = message.serial;
 	clock->pending_event_id = request.event_id;
 	clock->action_failed = false;
-	if (clock_wire_request_encode(&request, message.clock_data,
-				      sizeof(message.clock_data)) != CLOCK_OK ||
-	    !fplinux_ui_send(ui, &message)) {
+	message.clock_request = request;
+	if (!fplinux_ui_send(ui, &message)) {
 		clock->pending = 0;
 		clock->pending_event_id = 0;
 		clock->action_failed = true;
@@ -282,16 +278,18 @@ bool fplinux_launcher_clock_receive(
 	struct fplinux_launcher_clock *clock,
 	const struct fplinux_ui_session_message *message)
 {
-	if (message->type != FPLINUX_UI_SESSION_CLOCK)
+	if (message->type != FPLINUX_UI_SESSION_CLOCK_REPLY)
 		return false;
 	if (!clock->pending || message->serial != clock->pending ||
 	    clock->pending_event_id != clock->ring.event.id)
 		return true;
 	clock->pending = 0;
 	clock->pending_event_id = 0;
-	clock->action_failed = message->reason[0] != '\0';
-	if (!message->clock_data[0] ||
-	    !fplinux_launcher_clock_update(clock, message->clock_data))
+	clock->action_failed = message->clock_reply.kind !=
+				       FPLINUX_UI_CLOCK_RING ||
+			       message->clock_reply.status != CLOCK_OK;
+	if (message->clock_reply.kind != FPLINUX_UI_CLOCK_RING ||
+	    !fplinux_launcher_clock_update(clock, &message->clock_reply.ring))
 		clock->action_failed = true;
 	if (clock->changed)
 		clock->changed(clock->context);

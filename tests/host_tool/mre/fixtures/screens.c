@@ -906,7 +906,15 @@ int main(int argc, char **argv)
 	pump_for(&capture, 100);
 	fplinux_ui_frame_focus_keyboard(&capture.peer.keyboards[1]);
 	if (argc == 9) {
-		if (!strcmp(argv[8], "recent-remove-last")) {
+		if (!strcmp(argv[8], "recent-open") ||
+		    !strcmp(argv[8], "recent-open-error")) {
+			document(&capture, argv[4], "first.vxp", 1);
+			wait_result(&capture, 1, FPLINUX_UI_DOCUMENT_ACCEPTED);
+			if (!strcmp(argv[8], "recent-open-error"))
+				wait_label(&capture, "Cannot save");
+			else
+				assert_frame(&capture, 0xf800);
+		} else if (!strcmp(argv[8], "recent-remove-last")) {
 			wait_centre(&capture, "Select");
 			press(&capture, KEY_DOWN);
 			press(&capture, KEY_OK);

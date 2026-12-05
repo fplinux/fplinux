@@ -18,10 +18,19 @@ import pytest
 
 from tests import ROOT
 from tests.c_harness import c_build_directory
+from tests.host_tool.language_fixtures import build_installed_languages
 from tests.process import run_process
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+
+
+@pytest.fixture(scope="session")
+def installed_languages(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Build the same language records installed by the language aports."""
+    directory = tmp_path_factory.mktemp("installed-languages")
+    build_installed_languages(directory)
+    return directory
 
 
 @pytest.fixture(scope="session")

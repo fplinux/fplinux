@@ -1,0 +1,24 @@
+; SPDX-License-Identifier: LGPL-2.1-or-later
+; One definite-length array per connection, followed by EOF.
+
+audio-status = [
+  1,
+  media-volume: 0..10,
+  alarm-volume: 0..10,
+  rate: 8000..48000,
+  route: audio-route,
+  applied-route: audio-route,
+  speaker: bool,
+  headphones: bool,
+  jack: bool,
+  plugged: bool,
+  fm: bool,
+  fm-active: bool,
+  clock: bool,
+  foreground: bool,
+  pcm: bool,
+  clipped: uint,
+  error: 0..2147483647,
+]
+
+audio-route = 0..3  ; Auto, Speaker, Headphones, Bluetooth

@@ -38,6 +38,8 @@ bool bluez_fake_powered(const struct bluez_fake *fake, const char *path);
 /* How the following Set requests are answered, after delay_ms. */
 void bluez_fake_answer(struct bluez_fake *fake, enum bluez_fake_answer answer,
 		       unsigned int delay_ms);
+/* Complete a silent request with a timeout without applying it. */
+void bluez_fake_timeout_silent(struct bluez_fake *fake);
 unsigned int bluez_fake_requests(const struct bluez_fake *fake);
 
 enum bluez_fake_agent_kind {

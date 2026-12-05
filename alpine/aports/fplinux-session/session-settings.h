@@ -83,7 +83,7 @@ bool fplinux_session_settings_apply(struct fplinux_session_settings *settings,
 union fplinux_ui_setting_value
 fplinux_session_settings_value(const struct fplinux_session_settings *settings,
 			       enum fplinux_ui_setting_kind kind);
-/* Formats a persistent value as the file spells it. */
+/* Formats a persistent value for display and validation. */
 bool fplinux_session_settings_format(
 	const struct fplinux_session_settings *settings,
 	enum fplinux_session_setting setting, char *value, size_t capacity);
@@ -91,9 +91,8 @@ bool fplinux_session_settings_format(
 bool fplinux_session_soundfont_path(const char *directory, const char *id,
 				    char *path, size_t capacity);
 /*
- * Loads key=value lines over the defaults. A missing file leaves the defaults;
- * an unknown key or invalid value is ignored. Returns false only when an
- * existing file cannot be read.
+ * Loads CBOR over the defaults. A missing file leaves the defaults; an
+ * invalid or unreadable record returns false and leaves the defaults.
  */
 bool fplinux_session_settings_load(struct fplinux_session_settings *settings,
 				   const char *languages, const char *path);

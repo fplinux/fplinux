@@ -8,11 +8,9 @@ static bool send_request(struct fplinux_ui *ui,
 {
 	struct fplinux_ui_session_message message = { 0 };
 
-	if (clock_wire_request_encode(request, message.clock_data,
-				      sizeof(message.clock_data)) != CLOCK_OK)
-		return false;
 	message.type = FPLINUX_UI_SESSION_CLOCK;
 	message.serial = serial;
+	message.clock_request = *request;
 	if (!fplinux_ui_send(ui, &message))
 		return false;
 	return true;
@@ -51,11 +49,6 @@ clock_client_receive(struct clock_client *client,
 		     const struct fplinux_ui_session_message *message,
 		     enum clock_status *status)
 {
-	struct clock_model snapshot;
-	struct clock_result decoded_result;
-	const char *name;
-	size_t length;
-
 	if (!client || !message || !status || !client->pending ||
 	    message->serial != client->serial)
 		return CLOCK_CLIENT_IGNORED;
@@ -64,26 +57,20 @@ clock_client_receive(struct clock_client *client,
 		client->deadline_ms = 0;
 		return CLOCK_CLIENT_ERROR;
 	}
-	name = clock_wire_request_name(client->request.op);
-	if (message->type != FPLINUX_UI_SESSION_CLOCK || !name ||
-	    strcmp(message->name, name))
+	if (message->type != FPLINUX_UI_SESSION_CLOCK_REPLY ||
+	    message->clock_reply.operation != client->request.op)
 		return CLOCK_CLIENT_IGNORED;
-	for (length = 0; length < sizeof(message->clock_data); ++length)
-		if (!message->clock_data[length])
-			break;
-	if (length == sizeof(message->clock_data) ||
-	    clock_wire_snapshot_decode(message->clock_data, length, &snapshot,
-				       &decoded_result) != CLOCK_OK) {
+	if (message->clock_reply.kind != FPLINUX_UI_CLOCK_SNAPSHOT) {
 		client->pending = client->request.op != CLOCK_REQUEST_SNAPSHOT;
 		client->deadline_ms = 0;
 		return CLOCK_CLIENT_ERROR;
 	}
-	client->snapshot = snapshot;
-	client->result = decoded_result;
+	client->snapshot = message->clock_reply.snapshot;
+	client->result = message->clock_reply.result;
 	client->received = true;
 	client->pending = false;
 	client->deadline_ms = 0;
-	*status = decoded_result.status;
+	*status = client->result.status;
 	return CLOCK_CLIENT_SNAPSHOT;
 }
 

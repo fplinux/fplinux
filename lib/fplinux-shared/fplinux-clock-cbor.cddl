@@ -1,0 +1,125 @@
+; SPDX-License-Identifier: GPL-2.0-only
+; Session embeds the request, snapshot or ring as a native CBOR item.
+clock-item = clock-request / clock-snapshot / clock-ring
+
+clock-request = [0]                        ; snapshot
+              / [1, alarm: alarm-spec]     ; alarm-add
+              / [2, id: row-id, cancel-active: bool, alarm: alarm-spec]
+              / [3, id: row-id, cancel-active: bool, enabled: bool]
+              / [4, id: row-id, cancel-active: bool]
+              / [5, event-id: event-id]     ; dismiss
+              / [6, event-id: event-id, minutes: 0..30]
+              / [7, seconds: timer-seconds]
+              / [8 / 9 / 10 / 11 / 12]     ; timer controls
+              / [13 / 14 / 15 / 16]        ; stopwatch controls
+              / [17, offset-minutes: world-offset]
+              / [18, id: row-id, offset-minutes: world-offset]
+              / [19, id: row-id]            ; world-delete
+              / [20, view: 0..1]
+              / [21, minutes: snooze-minutes]
+              / [22 / 23]                  ; clear-missed, save
+              / [24, id: row-id]            ; alarm-cancel-snooze
+
+clock-snapshot = [result: clock-result, model: clock-model]
+clock-result = [
+  status: 0..10,
+  applied: bool,
+  storage: 0..2,
+  errno: 0..2147483647
+]
+clock-ring = [event: event, snooze: snooze-minutes, missed-total: uint]
+clock-configuration = [
+  display-settings,
+  duration: timer-seconds,
+  next-alarm-id: uint32,
+  next-world-id: uint32,
+  alarms: [*8 alarm-configuration],
+  world: world-entries
+]
+clock-model = [
+  wall-utc: wall,
+  monotonic-ms: uint,
+  display-settings,
+  alarms: [*8 alarm],
+  active: event,
+  queue: [*8 event],
+  missed: [*8 event],
+  missed-total: uint,
+  timer: timer,
+  stopwatch: stopwatch,
+  world: world-entries,
+  next-alarm-id: uint32,
+  next-world-id: uint32,
+  next-event-id: uint
+]
+
+display-settings = (
+  view: 0..1,
+  snooze-minutes: snooze-minutes,
+  last-alarm-hour: 0..23,
+  last-alarm-minute: 0..59
+)
+alarm-spec = [
+  label: clock-label,
+  schedule: 0,
+  once-utc: wall,
+  hour: 0,
+  minute: 0,
+  repeat-days: 0,
+  enabled: bool
+] / [
+  label: clock-label,
+  schedule: 1,
+  once-utc: 0,
+  hour: 0..23,
+  minute: 0..59,
+  repeat-days: 1..127,
+  enabled: bool
+]
+alarm-configuration = [
+  id: row-id,
+  generation: row-id,
+  spec: alarm-spec,
+  last-due: wall-or-zero
+]
+alarm = [
+  configuration: alarm-configuration,
+  next-due: wall-or-zero,
+  snoozed: bool,
+  snooze-deadline: uint
+]
+event = [
+  id: uint,
+  kind: 0..2,
+  source-id: uint32,
+  generation: uint32,
+  label: clock-label,
+  due-wall-utc: wall-or-zero,
+  due-monotonic-ms: uint,
+  ring-started-ms: uint,
+  snoozed: bool,
+  missed-reason: 0..3
+]
+timer = [
+  state: 0..3,
+  generation: row-id,
+  duration-seconds: timer-seconds,
+  remaining-ms: 0..359999000,
+  deadline-ms: uint
+]
+stopwatch = [running: bool, elapsed-ms: uint, laps: [*20 lap]]
+lap = [elapsed-ms: uint, difference-ms: uint]
+world-entries = [*8 world-entry]
+world-entry = [id: row-id, offset-minutes: world-offset]
+
+; Clock additionally checks schedule alignment, unique IDs and offsets,
+; event kinds and roles, storage status consistency, and label codepoints.
+clock-label = tstr .size (0..128)
+wall = 315532800..4102444799
+wall-or-zero = 0 / wall
+timer-seconds = 0..359999
+snooze-minutes = 1..30
+world-offset = -720..840
+uint32 = 0..4294967295
+row-id = 1..4294967295
+event-id = 1..18446744073709551615

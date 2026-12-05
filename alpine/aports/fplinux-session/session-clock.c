@@ -7,6 +7,7 @@
 
 #include "fplinux-ui-prefs.h"
 #include "fplinux-ui-session.h"
+#include "fplinux-clock-cbor.h"
 
 #define CLOCK_RETRY_INITIAL_MS 1000U
 #define CLOCK_RETRY_MAX_MS 30000U
@@ -58,10 +59,10 @@ static void saved(struct fplinux_session_clock *clock,
 
 static struct fplinux_storage_result
 save_configuration(struct fplinux_session_clock *clock,
-		   const char *configuration)
+		   const uint8_t *configuration, size_t length)
 {
-	if (!fplinux_ui_prefs_set(clock->preferences, "configuration",
-				  configuration))
+	if (!fplinux_ui_prefs_set_cbor(clock->preferences, "configuration",
+				       configuration, length))
 		return (struct fplinux_storage_result){
 			.state = FPLINUX_STORAGE_UNPUBLISHED,
 			.error = errno,
@@ -69,25 +70,14 @@ save_configuration(struct fplinux_session_clock *clock,
 	return fplinux_ui_prefs_save(clock->preferences);
 }
 
-static enum clock_status configurations(const struct clock_model *before,
-					const struct clock_model *after,
-					char *old, char *current)
-{
-	if (clock_wire_preferences_encode(before, old, CLOCK_WIRE_CAPACITY) !=
-		    CLOCK_OK ||
-	    clock_wire_preferences_encode(after, current,
-					  CLOCK_WIRE_CAPACITY) != CLOCK_OK)
-		return CLOCK_INVALID;
-	return CLOCK_OK;
-}
-
 struct clock_result
 fplinux_session_clock_init(struct fplinux_session_clock *clock,
 			   int64_t wall_utc, uint64_t mono_ms,
 			   const char *preferences_directory)
 {
-	const char *configuration;
-	char normalized[CLOCK_WIRE_CAPACITY];
+	const uint8_t *configuration;
+	uint8_t normalized[CLOCK_PREFERENCES_CAPACITY];
+	size_t length, normalized_length;
 	enum clock_status status;
 
 	if (!clock || !preferences_directory || !preferences_directory[0])
@@ -107,21 +97,28 @@ fplinux_session_clock_init(struct fplinux_session_clock *clock,
 		};
 		return result(clock, CLOCK_STORAGE_ERROR, false);
 	}
-	configuration =
-		fplinux_ui_prefs_get(clock->preferences, "configuration", NULL);
-	if (!configuration)
+	configuration = fplinux_ui_prefs_get_cbor(clock->preferences,
+						  "configuration", &length);
+	if (!configuration && errno == ENOENT)
 		return result(clock, CLOCK_OK, true);
-	status = clock_wire_preferences_decode(
-		configuration, strlen(configuration), &clock->model);
+	status = configuration ?
+			 clock_cbor_preferences_decode(configuration, length,
+						       &clock->model) :
+			 CLOCK_INVALID;
 	if (status == CLOCK_OK)
-		status = clock_wire_preferences_encode(
-			&clock->model, normalized, sizeof(normalized));
+		status = clock_cbor_preferences_encode(&clock->model,
+						       normalized,
+						       sizeof(normalized),
+						       &normalized_length);
 	if (status != CLOCK_OK) {
 		fplinux_session_clock_cleanup(clock);
 		return result(clock, status, false);
 	}
-	if (strcmp(configuration, normalized))
-		saved(clock, save_configuration(clock, normalized), mono_ms);
+	if (length != normalized_length ||
+	    memcmp(configuration, normalized, length))
+		saved(clock,
+		      save_configuration(clock, normalized, normalized_length),
+		      mono_ms);
 	return result(clock, CLOCK_OK, true);
 }
 
@@ -137,16 +134,18 @@ struct clock_result
 fplinux_session_clock_retry(struct fplinux_session_clock *clock,
 			    uint64_t mono_ms)
 {
-	char configuration[CLOCK_WIRE_CAPACITY];
+	uint8_t configuration[CLOCK_PREFERENCES_CAPACITY];
+	size_t length;
 
 	if (!clock || !clock->preferences)
 		return result(clock, CLOCK_INVALID, false);
 	if (clock->storage.state != FPLINUX_STORAGE_DURABLE) {
-		if (clock_wire_preferences_encode(&clock->model, configuration,
-						  sizeof(configuration)) !=
-		    CLOCK_OK)
+		if (clock_cbor_preferences_encode(&clock->model, configuration,
+						  sizeof(configuration),
+						  &length) != CLOCK_OK)
 			return result(clock, CLOCK_INVALID, false);
-		saved(clock, save_configuration(clock, configuration), mono_ms);
+		saved(clock, save_configuration(clock, configuration, length),
+		      mono_ms);
 	}
 	return result(clock,
 		      clock->storage.state == FPLINUX_STORAGE_DURABLE ?
@@ -160,7 +159,8 @@ fplinux_session_clock_tick(struct fplinux_session_clock *clock,
 			   int64_t wall_utc, uint64_t mono_ms)
 {
 	struct clock_model candidate;
-	char configuration[CLOCK_WIRE_CAPACITY];
+	uint8_t configuration[CLOCK_PREFERENCES_CAPACITY];
+	size_t length;
 	enum clock_status status;
 	bool preferences_changed;
 
@@ -172,14 +172,17 @@ fplinux_session_clock_tick(struct fplinux_session_clock *clock,
 	if (status != CLOCK_OK)
 		return result(clock, status, false);
 	if (preferences_changed) {
-		status = clock_wire_preferences_encode(
-			&candidate, configuration, sizeof(configuration));
+		status = clock_cbor_preferences_encode(&candidate,
+						       configuration,
+						       sizeof(configuration),
+						       &length);
 		if (status != CLOCK_OK)
 			return result(clock, status, false);
 	}
 	clock->model = candidate;
 	if (preferences_changed)
-		saved(clock, save_configuration(clock, configuration), mono_ms);
+		saved(clock, save_configuration(clock, configuration, length),
+		      mono_ms);
 	else if (clock->retry_at_ms && mono_ms >= clock->retry_at_ms)
 		fplinux_session_clock_retry(clock, mono_ms);
 	return result(clock, CLOCK_OK, true);
@@ -213,7 +216,9 @@ fplinux_session_clock_apply(struct fplinux_session_clock *clock,
 	struct clock_model candidate;
 	struct clock_result outcome;
 	struct fplinux_storage_result storage;
-	char before[CLOCK_WIRE_CAPACITY], after[CLOCK_WIRE_CAPACITY];
+	uint8_t before[CLOCK_PREFERENCES_CAPACITY],
+		after[CLOCK_PREFERENCES_CAPACITY];
+	size_t before_length, after_length;
 	enum clock_status status;
 
 	if (!clock || !request)
@@ -222,23 +227,26 @@ fplinux_session_clock_apply(struct fplinux_session_clock *clock,
 	if (outcome.status != CLOCK_OK)
 		return outcome;
 	candidate = clock->model;
-	status = clock_wire_request_apply(&candidate, request);
+	status = clock_cbor_request_apply(&candidate, request);
 	if (status == CLOCK_OK)
-		status = configurations(&clock->model, &candidate, before,
-					after);
+		status = clock_cbor_preferences_encode(
+			&clock->model, before, sizeof(before), &before_length);
+	if (status == CLOCK_OK)
+		status = clock_cbor_preferences_encode(
+			&candidate, after, sizeof(after), &after_length);
 	if (status != CLOCK_OK)
 		return result(clock, status, false);
-	if (!strcmp(before, after)) {
+	if (clock_cbor_preferences_equal(&clock->model, &candidate)) {
 		clock->model = candidate;
 		if (configuration_request(request->op))
 			return fplinux_session_clock_retry(clock, mono_ms);
 		return result(clock, CLOCK_OK, true);
 	}
-	storage = save_configuration(clock, after);
+	storage = save_configuration(clock, after, after_length);
 	if (storage.state == FPLINUX_STORAGE_UNPUBLISHED) {
 		/* Rejected edits must not become the next runtime checkpoint. */
-		fplinux_ui_prefs_set(clock->preferences, "configuration",
-				     before);
+		fplinux_ui_prefs_set_cbor(clock->preferences, "configuration",
+					  before, before_length);
 		outcome = result(clock, CLOCK_STORAGE_ERROR, false);
 		outcome.storage = storage;
 		return outcome;

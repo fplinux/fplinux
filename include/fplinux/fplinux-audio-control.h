@@ -8,9 +8,8 @@
 #include <sys/types.h>
 
 /*
- * On the control socket, a packet is one byte of type followed by the fields
- * listed below. Multibyte numbers are little-endian. APP and CLOCK replace
- * a process's policy; a new APP background grant revokes the old one.
+ * Each packet on the control socket is one CBOR record. APP and CLOCK replace
+ * a process's policy. A new APP background grant revokes the old one.
  * GONE ends a process's connections. ELIGIBLE follows the foreground state
  * of an APP or the lifetime of the single registered CLOCK helper.
  *
@@ -19,20 +18,20 @@
  * The service reports APP activity after SYNC and on each change.
  */
 enum fplinux_audio_control_type {
-	FPLINUX_AUDIO_SET_VOLUME = 1, /* class u8, level u8 */
-	FPLINUX_AUDIO_SET_OUTPUT = 2, /* route u8 */
-	FPLINUX_AUDIO_CONTROL_APP = 3, /* pid u32, uid u32, background u8 */
-	FPLINUX_AUDIO_CONTROL_CLOCK = 4, /* pid u32, uid u32 */
-	FPLINUX_AUDIO_CONTROL_GONE = 5, /* pid u32 */
-	FPLINUX_AUDIO_CONTROL_ELIGIBLE = 6, /* pid u32, eligible u8 */
+	FPLINUX_AUDIO_SET_VOLUME = 1,
+	FPLINUX_AUDIO_SET_OUTPUT = 2,
+	FPLINUX_AUDIO_CONTROL_APP = 3,
+	FPLINUX_AUDIO_CONTROL_CLOCK = 4,
+	FPLINUX_AUDIO_CONTROL_GONE = 5,
+	FPLINUX_AUDIO_CONTROL_ELIGIBLE = 6,
 	FPLINUX_AUDIO_CONTROL_SYNC = 7,
-	FPLINUX_AUDIO_VOLUME_APPLIED = 8, /* class u8, level u8 */
-	FPLINUX_AUDIO_OUTPUT_APPLIED = 9, /* route u8 */
-	FPLINUX_AUDIO_OUTPUT_ERROR = 10, /* errno u16 */
-	FPLINUX_AUDIO_CONTROL_ACTIVITY = 11, /* pid u32, uid u32, state u8 */
-	FPLINUX_AUDIO_SET_BLUETOOTH = 12, /* NUL-terminated Bluetooth address */
+	FPLINUX_AUDIO_VOLUME_APPLIED = 8,
+	FPLINUX_AUDIO_OUTPUT_APPLIED = 9,
+	FPLINUX_AUDIO_OUTPUT_ERROR = 10,
+	FPLINUX_AUDIO_CONTROL_ACTIVITY = 11,
+	FPLINUX_AUDIO_SET_BLUETOOTH = 12,
 	FPLINUX_AUDIO_BLUETOOTH_LOST = 13,
-	FPLINUX_AUDIO_HEADPHONE_JACK = 14, /* plugged u8 */
+	FPLINUX_AUDIO_HEADPHONE_JACK = 14,
 };
 
 enum fplinux_audio_control_direction {

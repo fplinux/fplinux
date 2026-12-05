@@ -1,0 +1,19 @@
+; SPDX-License-Identifier: LGPL-2.1-or-later
+; Each packet contains one definite-length array.
+
+audio-stream = to-service / to-client
+
+to-service =
+  [1] /                                 ; Hello
+  [2, rate: uint32, channels: uint32] /   ; Open
+  [5, stream: uint32] /                  ; Close
+  [6, stream: uint32] /                  ; Kick
+  [7, stream: uint32, paused: bool]       ; Pause
+
+to-client =
+  [3, stream: 1..4294967295, rate: uint32, channels: uint32] /
+  [4, error: 1..2147483647]
+
+; The opened reply carries exactly one PCM ring descriptor via SCM_RIGHTS.
+; The service accepts an open with rate 8000..48000 and channels 1..2.
+uint32 = 0..4294967295

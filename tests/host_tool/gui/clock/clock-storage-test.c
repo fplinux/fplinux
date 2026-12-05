@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "session-clock.h"
+#include "fplinux-clock-cbor.h"
 #include "fplinux-ui-prefs.h"
 
 #include <assert.h>
@@ -9,8 +10,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-#include <json-c/json.h>
 
 static bool fail_file_sync;
 static bool fail_directory_sync;
@@ -218,8 +217,13 @@ static void missed_weekly_occurrence_survives_restart(const char *directory)
 }
 
 static void signed_offsets_and_deleted_ids_survive_a_real_preferences_restart(
-	const char *directory, const char *fixtures)
+	const char *directory)
 {
+	static const uint8_t expected[] = {
+		0x89, 0x00, 0x05, 0x07, 0x00, 0x00, 0x01, 0x05,
+		0x80, 0x83, 0x82, 0x01, 0x38, 0xd1, 0x82, 0x03,
+		0x19, 0x01, 0x59, 0x82, 0x04, 0x00,
+	};
 	struct fplinux_session_clock owner, restored;
 	struct fplinux_ui_prefs *prefs;
 	struct clock_request request = {
@@ -227,17 +231,14 @@ static void signed_offsets_and_deleted_ids_survive_a_real_preferences_restart(
 		.offset_minutes = -240,
 	};
 	struct clock_model before;
-	struct json_object *expected, *actual;
-	const char *configuration;
-	char world_directory[4096], fixture_path[4096];
+	const uint8_t *configuration;
+	size_t length;
+	char world_directory[4096];
 	int written;
 
 	written = snprintf(world_directory, sizeof(world_directory), "%s/world",
 			   directory);
 	assert(written > 0 && (size_t)written < sizeof(world_directory));
-	written = snprintf(fixture_path, sizeof(fixture_path),
-			   "%s/preferences.json", fixtures);
-	assert(written > 0 && (size_t)written < sizeof(fixture_path));
 	assert(fplinux_session_clock_init(&owner, 1704067200, 1000,
 					  world_directory)
 		       .status == CLOCK_OK);
@@ -267,16 +268,12 @@ static void signed_offsets_and_deleted_ids_survive_a_real_preferences_restart(
 		       .status == CLOCK_INVALID);
 	assert(!memcmp(&owner.model, &before, sizeof(before)));
 
-	expected = json_object_from_file(fixture_path);
-	assert(expected);
 	prefs = fplinux_ui_prefs_open_directory(world_directory);
 	assert(prefs);
-	configuration = fplinux_ui_prefs_get(prefs, "configuration", NULL);
-	assert(configuration);
-	actual = json_tokener_parse(configuration);
-	assert(actual && json_object_equal(actual, expected));
-	json_object_put(actual);
-	json_object_put(expected);
+	configuration =
+		fplinux_ui_prefs_get_cbor(prefs, "configuration", &length);
+	assert(configuration && length == sizeof(expected));
+	assert(!memcmp(configuration, expected, length));
 	fplinux_ui_prefs_close(prefs);
 
 	assert(fplinux_session_clock_init(&restored, 1704153600, 0,
@@ -401,7 +398,8 @@ static void published_add_retains_identity_and_requires_directory_sync(
 		},
 	};
 	struct clock_result result;
-	const char *configuration;
+	const uint8_t *configuration;
+	size_t length;
 	char path[4096];
 	unsigned int saved_count;
 
@@ -416,12 +414,12 @@ static void published_add_retains_identity_and_requires_directory_sync(
 	       owner.model.next_alarm_id == 2);
 	visible = fplinux_ui_prefs_open_directory(path);
 	assert(visible);
-	configuration = fplinux_ui_prefs_get(visible, "configuration", NULL);
+	configuration =
+		fplinux_ui_prefs_get_cbor(visible, "configuration", &length);
 	assert(configuration);
 	assert(clock_model_init(&decoded, 1704067200, 0) == CLOCK_OK);
-	assert(clock_wire_preferences_decode(configuration,
-					     strlen(configuration),
-					     &decoded) == CLOCK_OK);
+	assert(clock_cbor_preferences_decode(configuration, length, &decoded) ==
+	       CLOCK_OK);
 	assert(decoded.alarm_count == 1 && decoded.alarms[0].id == 1 &&
 	       decoded.next_alarm_id == 2);
 	fplinux_ui_prefs_close(visible);
@@ -493,16 +491,128 @@ normalization_failure_keeps_a_valid_owner_ready(const char *directory)
 	fplinux_session_clock_cleanup(&owner);
 }
 
+static void invalid_configuration_is_rejected(const char *directory)
+{
+	struct fplinux_session_clock owner;
+	struct fplinux_ui_prefs *prefs;
+	static const uint8_t malformed[] = { 0x81, 0x00 };
+	char path[4096];
+
+	assert(snprintf(path, sizeof(path), "%s/invalid", directory) > 0);
+	prefs = fplinux_ui_prefs_open_directory(path);
+	assert(prefs);
+	assert(fplinux_ui_prefs_set(prefs, "configuration", "{}"));
+	assert(fplinux_ui_prefs_save(prefs).state == FPLINUX_STORAGE_DURABLE);
+	fplinux_ui_prefs_close(prefs);
+	assert(fplinux_session_clock_init(&owner, 1704067200, 0, path).status ==
+	       CLOCK_INVALID);
+	prefs = fplinux_ui_prefs_open_directory(path);
+	assert(prefs);
+	assert(fplinux_ui_prefs_set_cbor(prefs, "configuration", malformed,
+					 sizeof(malformed)));
+	assert(fplinux_ui_prefs_save(prefs).state == FPLINUX_STORAGE_DURABLE);
+	fplinux_ui_prefs_close(prefs);
+	assert(fplinux_session_clock_init(&owner, 1704067200, 0, path).status ==
+	       CLOCK_INVALID);
+}
+
+static void
+literal_configuration_restores_without_a_write(const char *directory)
+{
+	static const uint8_t configuration[] = {
+		0x89, 0x01, 0x0c, 0x07, 0x18, 0x1e, 0x18, 0x5a,
+		0x01, 0x02, 0x80, 0x81, 0x82, 0x01, 0x38, 0xd1,
+	};
+	struct fplinux_session_clock owner;
+	struct fplinux_ui_prefs *prefs;
+	unsigned int saved_count;
+	char path[4096];
+
+	assert(snprintf(path, sizeof(path), "%s/literal", directory) > 0);
+	prefs = fplinux_ui_prefs_open_directory(path);
+	assert(prefs);
+	assert(fplinux_ui_prefs_set_cbor(prefs, "configuration", configuration,
+					 sizeof(configuration)));
+	assert(fplinux_ui_prefs_save(prefs).state == FPLINUX_STORAGE_DURABLE);
+	fplinux_ui_prefs_close(prefs);
+	saved_count = file_sync_count;
+	assert(fplinux_session_clock_init(&owner, 1704067200, 0, path).status ==
+	       CLOCK_OK);
+	assert(owner.model.view == CLOCK_VIEW_ANALOG &&
+	       owner.model.snooze_minutes == 12);
+	assert(owner.model.last_alarm_hour == 7 &&
+	       owner.model.last_alarm_minute == 30);
+	assert(owner.model.timer.duration_seconds == 90 &&
+	       owner.model.world_count == 1 &&
+	       owner.model.world[0].offset_minutes == -210);
+	assert(file_sync_count == saved_count);
+	fplinux_session_clock_cleanup(&owner);
+}
+
+static void request_validation_and_scheduling(void)
+{
+	struct clock_model model, before;
+	struct clock_request request = {
+		.op = CLOCK_REQUEST_ALARM_ADD,
+		.alarm = {
+			.schedule = CLOCK_ALARM_ONCE,
+			.once_utc = 1704067260,
+			.enabled = true,
+		},
+	};
+
+	assert(clock_model_init(&model, 1704067200, 0) == CLOCK_OK);
+	assert(clock_cbor_request_apply(&model, &request) == CLOCK_OK);
+	assert(model.alarm_count == 1 &&
+	       model.alarms[0].next_due_utc == 1704067260);
+	before = model;
+	request.alarm.once_utc = 1704067200;
+	assert(clock_cbor_request_apply(&model, &request) == CLOCK_INVALID);
+	assert(!memcmp(&model, &before, sizeof(model)));
+	request.alarm.enabled = false;
+	assert(clock_cbor_request_apply(&model, &request) == CLOCK_OK);
+	request.alarm.once_utc = 1704067201;
+	assert(clock_cbor_request_apply(&model, &request) == CLOCK_INVALID);
+	request.alarm.once_utc = 1704067260;
+	request.alarm.schedule = (enum clock_alarm_schedule) - 1;
+	assert(clock_cbor_request_apply(&model, &request) == CLOCK_INVALID);
+	request = (struct clock_request){ .op = (enum clock_request_op) - 1 };
+	assert(clock_cbor_request_apply(&model, &request) == CLOCK_INVALID);
+	request.op =
+		(enum clock_request_op)(CLOCK_REQUEST_ALARM_CANCEL_SNOOZE + 1);
+	assert(clock_cbor_request_apply(&model, &request) == CLOCK_INVALID);
+	request = (struct clock_request){ .op = CLOCK_REQUEST_SET_VIEW,
+					  .view = (enum clock_view) - 1 };
+	assert(clock_cbor_request_apply(&model, &request) == CLOCK_INVALID);
+	request.view = (enum clock_view)(CLOCK_VIEW_ANALOG + 1);
+	assert(clock_cbor_request_apply(&model, &request) == CLOCK_INVALID);
+	request = (struct clock_request){ .op = CLOCK_REQUEST_SET_SNOOZE,
+					  .minutes = 0 };
+	assert(clock_cbor_request_apply(&model, &request) == CLOCK_INVALID);
+	request.minutes = 31;
+	assert(clock_cbor_request_apply(&model, &request) == CLOCK_INVALID);
+	request = (struct clock_request){ .op = CLOCK_REQUEST_WORLD_EDIT,
+					  .id = 0,
+					  .offset_minutes = 0 };
+	assert(clock_cbor_request_apply(&model, &request) == CLOCK_INVALID);
+	request.id = 1;
+	request.offset_minutes = 841;
+	assert(clock_cbor_request_apply(&model, &request) == CLOCK_INVALID);
+}
+
 int main(int argc, char **argv)
 {
-	assert(argc == 3);
+	assert(argc == 2);
 	configuration_survives_restart_without_transient_activity(argv[1]);
 	missed_weekly_occurrence_survives_restart(argv[1]);
 	signed_offsets_and_deleted_ids_survive_a_real_preferences_restart(
-		argv[1], argv[2]);
+		argv[1]);
 	pending_checkpoint_keeps_time_and_ring_controls_available(argv[1]);
 	published_add_retains_identity_and_requires_directory_sync(argv[1]);
 	normalization_failure_keeps_a_valid_owner_ready(argv[1]);
+	invalid_configuration_is_rejected(argv[1]);
+	literal_configuration_restores_without_a_write(argv[1]);
+	request_validation_and_scheduling();
 	puts("clock-storage: durable configuration and transactional failures passed");
 	return 0;
 }

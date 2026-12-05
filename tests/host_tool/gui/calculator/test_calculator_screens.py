@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import struct
@@ -87,10 +88,46 @@ def test_calculator_rejects_arguments_before_preferences_and_ui(
     assert not state.exists()
 
 
+@pytest.mark.parametrize(
+    "record",
+    [
+        b"\xa1\x65state\x01",
+        b"\xa1\x65state\x81\x18\x63",
+    ],
+    ids=["wrong-preference-type", "invalid-calculation"],
+)
+def test_calculator_rejects_invalid_saved_state_before_opening_ui(
+    calculator_native: Path, tmp_path: Path, record: bytes
+) -> None:
+    preferences = tmp_path / "state/fplinux/org.fplinux.calculator/preferences"
+    preferences.parent.mkdir(parents=True)
+    preferences.parent.chmod(0o700)
+    preferences.write_bytes(record)
+    preferences.chmod(0o600)
+    result = run_process(
+        [str(calculator_native / "calculator")],
+        name="Calculator rejects damaged saved calculation",
+        env={
+            "XDG_STATE_HOME": str(tmp_path / "state"),
+            "FPLINUX_UI_SESSION_SOCKET": str(tmp_path / "missing.sock"),
+            "WAYLAND_DISPLAY": "missing-calculator-display",
+        },
+        timeout=10,
+    )
+    assert result.returncode == 1
+    assert f"fplinux-calculator: restore state: {os.strerror(errno.EINVAL)}" in result.stderr
+    assert "open UI" not in result.stderr
+    assert preferences.read_bytes() == record
+
+
 @pytest.mark.parametrize("screen", [(128, 128), (128, 160), (176, 220), (240, 320), (320, 240)])
 @pytest.mark.parametrize("locale", ["en", "ru"])
 def test_actual_calculator_storage_failure_retains_draft_and_honors_close_choices(
-    calculator_native: Path, tmp_path: Path, screen: tuple[int, int], locale: str
+    calculator_native: Path,
+    installed_languages: Path,
+    tmp_path: Path,
+    screen: tuple[int, int],
+    locale: str,
 ) -> None:
     result = run_process(
         [
@@ -106,7 +143,7 @@ def test_actual_calculator_storage_failure_retains_draft_and_honors_close_choice
         name="actual Calculator draft and close decisions after a failed write",
         env={
             "FPLINUX_UI_LOCALE_DIRECTORY": str(calculator_native / "locale"),
-            "FPLINUX_CALCULATOR_LANGUAGE_DIRECTORY": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_CALCULATOR_LANGUAGE_DIRECTORY": str(installed_languages),
         },
         timeout=30,
     )
@@ -120,8 +157,13 @@ def test_actual_calculator_storage_failure_retains_draft_and_honors_close_choice
 @pytest.mark.parametrize("screen", [(128, 128), (128, 160), (176, 220), (240, 320), (320, 240)])
 @pytest.mark.parametrize("locale", ["en", "ru"])
 @pytest.mark.parametrize("theme", ["dark", "light"])
-def test_actual_calculator_header_marks_failed_save_and_clears_after_durable_save(
-    calculator_native: Path, tmp_path: Path, screen: tuple[int, int], locale: str, theme: str
+def test_actual_calculator_header_marks_failed_save_and_clears_after_durable_save(  # noqa: PLR0913, PLR0917 -- native resources and display parameters.
+    calculator_native: Path,
+    installed_languages: Path,
+    tmp_path: Path,
+    screen: tuple[int, int],
+    locale: str,
+    theme: str,
 ) -> None:
     width, height = screen
     result = run_process(
@@ -140,7 +182,7 @@ def test_actual_calculator_header_marks_failed_save_and_clears_after_durable_sav
         name=f"actual Calculator unsaved header at {width}x{height} in {locale}/{theme}",
         env={
             "FPLINUX_UI_LOCALE_DIRECTORY": str(calculator_native / "locale"),
-            "FPLINUX_CALCULATOR_LANGUAGE_DIRECTORY": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_CALCULATOR_LANGUAGE_DIRECTORY": str(installed_languages),
         },
         timeout=30,
     )
@@ -188,7 +230,11 @@ def test_open_preserves_the_live_calculation_and_resume_keeps_options(
 @pytest.mark.parametrize("screen", [(128, 128), (128, 160), (176, 220), (240, 320), (320, 240)])
 @pytest.mark.parametrize("locale", ["en", "ru"])
 def test_actual_calculator_unconfirmed_save_closes_without_claiming_a_rollback(
-    calculator_native: Path, tmp_path: Path, screen: tuple[int, int], locale: str
+    calculator_native: Path,
+    installed_languages: Path,
+    tmp_path: Path,
+    screen: tuple[int, int],
+    locale: str,
 ) -> None:
     result = run_process(
         [
@@ -204,7 +250,7 @@ def test_actual_calculator_unconfirmed_save_closes_without_claiming_a_rollback(
         name="actual Calculator keeps published state after unconfirmed save",
         env={
             "FPLINUX_UI_LOCALE_DIRECTORY": str(calculator_native / "locale"),
-            "FPLINUX_CALCULATOR_LANGUAGE_DIRECTORY": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_CALCULATOR_LANGUAGE_DIRECTORY": str(installed_languages),
         },
         timeout=30,
     )
@@ -229,6 +275,7 @@ def test_actual_calculator_unconfirmed_save_closes_without_claiming_a_rollback(
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_actual_calculator_explains_errors_and_digit_limit_at_every_profile(  # noqa: PLR0913, PLR0917 -- explicit native inputs and expected surface.
     calculator_native: Path,
+    installed_languages: Path,
     tmp_path: Path,
     screen: tuple[int, int],
     surface: tuple[int, int],
@@ -252,7 +299,7 @@ def test_actual_calculator_explains_errors_and_digit_limit_at_every_profile(  # 
         name=f"actual Calculator reasons and limit at {width}x{height} in {locale}/{theme}",
         env={
             "FPLINUX_UI_LOCALE_DIRECTORY": str(calculator_native / "locale"),
-            "FPLINUX_CALCULATOR_LANGUAGE_DIRECTORY": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_CALCULATOR_LANGUAGE_DIRECTORY": str(installed_languages),
         },
         timeout=30,
     )

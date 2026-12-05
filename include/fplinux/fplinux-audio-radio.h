@@ -9,12 +9,13 @@
  * One request and one reply per lease. SCAN reserves the tuner silently,
  * PLAY waits for the service to apply the FM route. An active clock may
  * interrupt FM; playback resumes at the original station. Close releases FM.
+ * Each packet contains the array defined in fplinux-audio-radio.cddl.
  */
 enum fplinux_audio_radio_type {
 	FPLINUX_AUDIO_RADIO_SCAN = 1,
-	FPLINUX_AUDIO_RADIO_PLAY = 2, /* frequency in 100 kHz units, u16le */
+	FPLINUX_AUDIO_RADIO_PLAY = 2, /* frequency in 100 kHz units */
 	FPLINUX_AUDIO_RADIO_READY = 3,
-	FPLINUX_AUDIO_RADIO_ERROR = 4, /* positive errno, u32le */
+	FPLINUX_AUDIO_RADIO_ERROR = 4, /* positive errno */
 };
 
 enum fplinux_audio_radio_direction {

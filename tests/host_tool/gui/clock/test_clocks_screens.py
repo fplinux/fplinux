@@ -49,7 +49,7 @@ def test_actual_alarm_time_focus_and_editing_are_visible(
         name=f"observe actual alarm focus and OK in {theme}",
         env={
             "FPLINUX_CLOCKS_TEST_THEME": theme,
-            "FPLINUX_CLOCKS_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_CLOCKS_LANGUAGE_DIR": str(clocks_native / "languages"),
         },
         timeout=20,
     )
@@ -172,7 +172,10 @@ def test_fixed_offset_projection_crosses_calendar_and_supported_clock_edges(
 
 @pytest.fixture(scope="module")
 def clocks_native(
-    tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path, ui_icon_resources: Path
+    tmp_path_factory: pytest.TempPathFactory,
+    ui_host_inputs: Path,
+    ui_icon_resources: Path,
+    installed_languages: Path,
 ) -> Iterator[Path]:
     """Build the real app and peer against the shared native UI inputs."""
     with c_build_directory(tmp_path_factory, "clocks-native") as directory:
@@ -183,6 +186,7 @@ def clocks_native(
             check=True,
         )
         (directory / "icons").symlink_to(ui_icon_resources, target_is_directory=True)
+        (directory / "languages").symlink_to(installed_languages, target_is_directory=True)
         yield directory
 
 
@@ -575,7 +579,7 @@ def test_actual_clocks_root_values_fit_and_share_a_landscape_column(
         env={
             "FPLINUX_CLOCKS_TEST_LOCALE": locale,
             "FPLINUX_CLOCKS_TEST_THEME": theme,
-            "FPLINUX_CLOCKS_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_CLOCKS_LANGUAGE_DIR": str(clocks_native / "languages"),
         },
         timeout=20,
     )

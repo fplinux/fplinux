@@ -6,13 +6,15 @@ pkgdesc="BlueZ OPP and PAN client for FPLinux"
 url="https://github.com/fplinux/fplinux"
 arch="armv7"
 license="GPL-2.0-only"
-depends="fplinux-bluez dbus dbus-openrc"
+depends="fplinux-bluez dbus dbus-openrc libtinycbor"
 makedepends_build="clang23 lld23"
-makedepends_host="dbus-dev musl-dev pkgconf"
+makedepends_host="dbus-dev musl-dev pkgconf tinycbor-dev"
 options="!check"
 source="
 	fplinux-bluetooth.c
 	fplinux-bluetooth-receive.c
+	fplinux-bluetooth-receive-wire.c
+	fplinux-bluetooth-receive-wire.cddl
 	fplinux-bluetooth-receive.h
 	fplinux-bluez-adapter.c
 	fplinux-bluez-adapter.h
@@ -38,12 +40,13 @@ build() {
 		-I"$srcdir" \
 		$(pkg-config --cflags dbus-1) "$srcdir/fplinux-bluetooth.c" \
 		"$srcdir/fplinux-bluetooth-receive.c" \
+		"$srcdir/fplinux-bluetooth-receive-wire.c" \
 		"$srcdir/fplinux-bluez-adapter.c" \
 		"$srcdir/fplinux-bluetooth-common.c" \
 		"$srcdir/fplinux-bluetooth-opp.c" \
 		"$srcdir/fplinux-bluetooth-pan.c" \
 		"$srcdir/fplinux-bluetooth-start.c" \
-		"$srcdir/fplinux-cli.c" $(pkg-config --libs dbus-1) $LDFLAGS \
+		"$srcdir/fplinux-cli.c" $(pkg-config --libs dbus-1) -ltinycbor $LDFLAGS \
 		-Wl,--gc-sections -o fplinux-bluetooth
 }
 
@@ -66,8 +69,10 @@ package() {
 
 sha512sums="
 d36d6fcf874c74897f3cff7adf302996f8c5bb649128df0f94fac9682cfb5b3f4cbac130908a87e130cd92900d4d08d2a099c72d300bd25636239a5750a00bb4  fplinux-bluetooth.c
-df76d3daf634c5f431dbbd04471e168e662d024df67b25b2ffd7d715561b64f6e71abf2227a659514a493f8abef309db8979a21de15830bf5339b60eeef4073c  fplinux-bluetooth-receive.c
-8dcd98e0fa6fcb11a6d195707a5d2138263833c83d9e954d188224ab7dc1becd127b4ed81519879a3055b9aaaede40622e0e1630b9896f71e51c1104b9ae163d  fplinux-bluetooth-receive.h
+710b2a3b547426d69c7a123c40f7ba2ee0865d6e90731e8625760157e8982dc95a8f7ad4dc13000b502cc902eb5c01ec9f8bd1bce8da9038143696f104d82dc6  fplinux-bluetooth-receive.c
+0e58e20b2c162bdfa146e7aec33343c93e52c637ccc202654cb2a3e214a5a451d002dd82f4d4cfcc87d46467d53238ddb306c7747f7a5e23150eeb310cf104cd  fplinux-bluetooth-receive-wire.c
+9bd521a161c9e56cb3faa297eb4012377ef6cac671f635ea021992f7eef593411e62f3fbf8ba8a9d9e9121995884831dea4577774494bde68e7b61bdd449defa  fplinux-bluetooth-receive-wire.cddl
+bf9651080150ddca7462ae7a7b29471bf9bef56c970a2d985a0ff17d23f7dcfce9b26c4ebc8053cb274a34624658399fe0b1876c215ecd380fe80c3d758cd363  fplinux-bluetooth-receive.h
 2d45490e1678a0a2fb59f46643fdd5cd27eee17e06cfa41e50eaa4dc8ac0f51e5de19ce665d11ac151e335920c1320eef90aaae38d0b74ad32aab2a6d9bba8f8  fplinux-bluez-adapter.c
 d0e7185bdf2af1b23eb6d7fe78c242c85f105d022776cb932990a42a50430ff590967a51495bdb1d107f1c0f554239d71ef476ff1058986ee04ddc910ea2ca1f  fplinux-bluez-adapter.h
 d8ee187b2aeca1e44eace0f423420af8d9112a8a3d7a2565ecf15de413c136435b5a6c9d93cd7264306287405b46418ed7e87616c6e3523f7c49667244052929  fplinux-bluetooth-common.c
@@ -76,7 +81,7 @@ a6dc229e2d6b85dba567d09130ba1ee7204944c156baaf3ccb95049c0b58e64260ba12bb34efa498
 2236ff46252bce9b8964efb898a0ae5de401ca461916cf4930a609bcb1996f2421387db8132d3711e1e415d297fdfd3a7a03cee7ce8acd03cfd343860fe39942  fplinux-bluetooth-opp.h
 2d6d13d350fa61ee893f4f6c5b9e90efbfe5605eed5869505f787d0ba9ce54d1dfea348414d6f1f04b554ce71e3218b2d774b61013e40c67d07c82a04352982b  fplinux-bluetooth-pan.c
 293dcf46f95d7017793ac48c72d7b893abc0ec5b3870cc65cb4b4b09794c4e66259f13efec069fab9b0365a1c1588e08d4a90240b2747f4684bf7418ab6f4351  fplinux-bluetooth-pan.h
-95bb7806e54df64ea05cdce19b19c1a3aa5367975a90ab4829fa48d37b7397c41d7a79c0bc999e4092801367acbad9996bb4c86d6ac2224099350fcee8f51d35  fplinux-bluetooth-start.c
+1c9a3fd7e94100cf1cbcf6c5151325d0d598e603218bfe1e20a97d2fe8925cd7a450ce744f2aebab34deb3a51c3a4e656a5a594938fe3fedc4ef8c0d380c23aa  fplinux-bluetooth-start.c
 d78ae52c5e4b2fbc4c3ff5e718fd8d40784e7b890d5ba48f09af5ce4e0f707ede2b5b28951398dc5d3a6ed22242fbd9a29a2ae61b87a39105dce53c68e185cb4  fplinux-bluetooth-start.h
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h

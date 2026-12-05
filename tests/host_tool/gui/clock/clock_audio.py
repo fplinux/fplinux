@@ -11,6 +11,8 @@ import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
+import cbor2
+
 from tests import audio_wire
 from tests.process import run_process
 
@@ -18,8 +20,6 @@ if TYPE_CHECKING:
     import subprocess
     from collections.abc import Callable, Iterator
     from pathlib import Path
-
-MESSAGE = struct.Struct("=IIIIIIiI")
 
 
 class ApplicationAudio:
@@ -52,7 +52,7 @@ class ApplicationAudio:
             self.written += 1
         struct.pack_into("=I", self.ring, 16, self.written)
         if self.field(32):
-            self.client.send(MESSAGE.pack(6, 0, self.stream, 0, 0, 0, 0, 0))
+            self.client.send(cbor2.dumps([6, self.stream]))
 
 
 class ClockAudioService:
@@ -147,13 +147,15 @@ class ClockAudioService:
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
             client.settimeout(3)
             client.connect(str(self.work / "stream.sock"))
-            client.send(MESSAGE.pack(1, 1, 0, 0, 0, 0, 0, 0))
-            client.send(MESSAGE.pack(2, 0, 0, 48000, 1, 0, 0, 0))
-            data, descriptors, _, _ = socket.recv_fds(client, MESSAGE.size, 1)
-            answer = MESSAGE.unpack(data)
+            client.send(b"\x81\x01")
+            client.send(b"\x83\x02\x19\xbb\x80\x01")
+            data, descriptors, flags, _ = socket.recv_fds(client, 64, 1)
+            assert not (flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC))
+            answer = cbor2.loads(data)
             assert answer[0] == 3, answer
+            assert answer[2:] == [48000, 1]
             assert len(descriptors) == 1
-            application = ApplicationAudio(client, descriptors[0], answer[2])
+            application = ApplicationAudio(client, descriptors[0], answer[1])
             try:
                 yield application
             finally:

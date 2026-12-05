@@ -43,9 +43,9 @@ These are display formats. Keep protocol numbers and machine-readable files in t
 
 ## Add a system or keypad language
 
-Language definitions live in `alpine/aports/fplinux-language/` and are installed as `/usr/share/fplinux/languages/<code>`. Use a two- or three-letter lowercase code. The current `en` and `ru` definitions are complete examples; their separate `fplinux-language-en` and `fplinux-language-ru` aports package them.
+Language definitions live in `alpine/aports/fplinux-language/` and are compiled into CBOR files installed as `/usr/share/fplinux/languages/<code>`. Use a two- or three-letter lowercase code. The current `en`, `ru` and `bn` definitions are complete examples; their separate language aports package them.
 
-The file uses UTF-8 `key=value` lines. Blank lines and lines beginning with `#` are ignored. Values are not trimmed: the leading space in `multitap.0= 0` is significant. Known keys cannot be repeated. Write a literal backslash as `\\`; values must not contain line breaks or other control characters.
+The source file uses UTF-8 `key=value` lines. Blank lines and lines beginning with `#` are ignored. Values are not trimmed: the leading space in `multitap.0= 0` is significant. Known keys cannot be repeated. Write a literal backslash as `\\`; values must not contain line breaks or other control characters.
 
 | Data | Purpose |
 | --- | --- |

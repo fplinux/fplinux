@@ -1,0 +1,9 @@
+; SPDX-License-Identifier: GPL-2.0-only
+; Independent records in the lease directory. A missing status means waiting.
+; The empty resolver marker is independent of these records.
+dhcp-status = [ipv4] / null
+dhcp-address = ipv4-cidr
+dhcp-routes = [* [("default" / ipv4-cidr), ipv4, uint .le 4294967295]]
+
+ipv4 = tstr .regexp "[0-9]{1,3}(\\.[0-9]{1,3}){3}"
+ipv4-cidr = tstr .regexp "[0-9]{1,3}(\\.[0-9]{1,3}){3}/([0-9]|[12][0-9]|3[0-2])"

@@ -43,7 +43,7 @@ def test_limited_settings_hides_sound_but_retains_display_and_time(
             str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
-            str(ROOT / "alpine/aports/fplinux-language"),
+            str(settings_native / "languages"),
             "limited",
         ],
         name="limited Settings keeps independent rows and hides Sound",
@@ -66,7 +66,7 @@ def test_actual_settings_root_sound_summary_follows_live_media_level(
             str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
-            str(ROOT / "alpine/aports/fplinux-language"),
+            str(settings_native / "languages"),
             "root-sound",
         ],
         name=f"refresh actual Settings root Sound at {width}x{height} in {locale}",
@@ -108,7 +108,7 @@ def test_actual_settings_sound_shows_media_alarm_values_output_choices_and_edito
             str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
-            str(ROOT / "alpine/aports/fplinux-language"),
+            str(settings_native / "languages"),
             "sound",
         ],
         name=f"measure actual Settings Sound at {width}x{height} in {locale}",
@@ -172,7 +172,7 @@ def test_actual_settings_about_never_leaves_the_last_line_partly_hidden(
             str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
-            str(ROOT / "alpine/aports/fplinux-language"),
+            str(settings_native / "languages"),
             "about-edges",
         ],
         name="measure actual Settings About scrolling at 320x240",
@@ -202,7 +202,10 @@ def test_actual_settings_about_never_leaves_the_last_line_partly_hidden(
 
 @pytest.fixture(scope="module")
 def settings_native(
-    tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path, ui_icon_resources: Path
+    tmp_path_factory: pytest.TempPathFactory,
+    ui_host_inputs: Path,
+    ui_icon_resources: Path,
+    installed_languages: Path,
 ) -> Iterator[Path]:
     """Build the real app and peer against the shared native UI inputs."""
     with c_build_directory(tmp_path_factory, "settings-native") as directory:
@@ -213,6 +216,7 @@ def settings_native(
             check=True,
         )
         (directory / "icons").symlink_to(ui_icon_resources, target_is_directory=True)
+        (directory / "languages").symlink_to(installed_languages, target_is_directory=True)
         yield directory
 
 
@@ -230,7 +234,7 @@ def test_actual_settings_wifi_follows_station_peer_through_keypad(
             str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
-            str(ROOT / "alpine/aports/fplinux-language"),
+            str(settings_native / "languages"),
             "wifi",
         ],
         name=f"Settings Wi-Fi station navigation at {width}x{height} in {locale}",
@@ -269,7 +273,7 @@ def test_actual_settings_applied_storage_errors_commit_before_ack_and_keep_notic
             str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
-            str(ROOT / "alpine/aports/fplinux-language"),
+            str(settings_native / "languages"),
         ],
         name="apply Settings theme and locale storage failures through actual UI frames",
         timeout=20,
@@ -320,7 +324,7 @@ def test_actual_settings_root_values_fit_scroll_and_follow_current_replies(
             str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
-            str(ROOT / "alpine/aports/fplinux-language"),
+            str(settings_native / "languages"),
             "root-values",
         ],
         name=f"measure actual Settings root values at {width}x{height} in {locale}/{theme}",
@@ -385,7 +389,7 @@ def test_actual_settings_sections_use_the_same_value_layout_as_the_root(
             str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
             str(tmp_path / "session.sock"),
             str(tmp_path),
-            str(ROOT / "alpine/aports/fplinux-language"),
+            str(settings_native / "languages"),
             "section-values",
         ],
         name=f"measure actual Settings section values at {width}x{height} in {locale}/{theme}",
@@ -456,7 +460,7 @@ def test_actual_settings_bluetooth_switch_follows_session_with_whole_rows(
                 str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
                 str(tmp_path / "session.sock"),
                 str(tmp_path),
-                str(ROOT / "alpine/aports/fplinux-language"),
+                str(settings_native / "languages"),
                 "bluetooth",
             ],
             name=f"switch Bluetooth in the actual Settings at {width}x{height} ({theme})",
@@ -524,7 +528,7 @@ def test_actual_settings_bluetooth_devices_use_live_paths_and_pairing_consent(
                 str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
                 str(tmp_path / "session.sock"),
                 str(tmp_path),
-                str(ROOT / "alpine/aports/fplinux-language"),
+                str(settings_native / "languages"),
                 "bluetooth-devices",
             ],
             name=f"navigate real Bluetooth devices at {width}x{height}",
@@ -569,7 +573,7 @@ def test_actual_settings_bluetooth_audio_waits_for_session_and_tracks_selected_o
                 str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
                 str(tmp_path / "session.sock"),
                 str(tmp_path),
-                str(ROOT / "alpine/aports/fplinux-language"),
+                str(settings_native / "languages"),
                 "bluetooth-audio",
             ],
             name="connect the paired audio sink and switch the live Settings output",
@@ -604,7 +608,7 @@ def test_actual_settings_bluetooth_sends_selected_file_and_waits_for_cancellatio
                 str(ROOT / "tests/host_tool/gui/screens/keypad.xkb"),
                 str(tmp_path / "session.sock"),
                 str(tmp_path),
-                str(ROOT / "alpine/aports/fplinux-language"),
+                str(settings_native / "languages"),
                 "bluetooth-transfers",
             ],
             name="send and cancel the Files selection through real Settings",

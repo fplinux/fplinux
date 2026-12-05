@@ -47,20 +47,20 @@ ssize_t send(int fd, const void *data, size_t bytes, int flags)
 	const unsigned char *packet = data;
 
 	(void)flags;
-	if (fd != 18 || (bytes != 1 && bytes != 3)) {
+	if (fd != 18) {
 		errno = EINVAL;
 		return -1;
 	}
 	if (getenv("FM_TEST_EXPECT_983") &&
-	    (bytes != 3 || memcmp(data, "\x02\xd7\x03", 3))) {
+	    (bytes != 5 || memcmp(data, "\x82\x02\x19\x03\xd7", 5))) {
 		errno = EINVAL;
 		return -1;
 	}
-	if (bytes == 1 && packet[0] == 1)
+	if (bytes == 2 && !memcmp(packet, "\x81\x01", 2))
 		fputs("REQUEST SCAN\n", stderr);
-	else if (bytes == 3 && packet[0] == 2)
+	else if (bytes == 5 && !memcmp(packet, "\x82\x02\x19", 3))
 		fprintf(stderr, "REQUEST PLAY %u\n",
-			packet[1] | (unsigned int)packet[2] << 8);
+			(unsigned int)packet[3] << 8 | packet[4]);
 	else {
 		errno = EINVAL;
 		return -1;
@@ -76,7 +76,7 @@ ssize_t recv(int fd, void *data, size_t bytes, int flags)
 
 	(void)fd;
 	if (!reply)
-		reply = "03";
+		reply = "8103";
 	length = strlen(reply) / 2;
 	if (bytes > length)
 		bytes = length;

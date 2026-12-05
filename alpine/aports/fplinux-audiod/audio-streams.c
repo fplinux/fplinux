@@ -78,14 +78,18 @@ static pid_t stream_pid(const struct fplinux_audio_streams *streams,
 /* Sends one message, with the ring's descriptor when ring is not -1. */
 static bool reply(int fd, const struct fplinux_audio_message *message, int ring)
 {
+	uint8_t packet[FPLINUX_AUDIO_STREAM_PACKET_BYTES];
+	size_t size =
+		fplinux_audio_stream_encode(message, packet, sizeof(packet));
 	union {
 		struct cmsghdr header;
 		char data[CMSG_SPACE(sizeof(int))];
 	} control;
-	struct iovec iov = { .iov_base = (void *)message,
-			     .iov_len = sizeof(*message) };
+	struct iovec iov = { .iov_base = packet, .iov_len = size };
 	struct msghdr header = { .msg_iov = &iov, .msg_iovlen = 1 };
 
+	if (!size)
+		return false;
 	if (ring >= 0) {
 		struct cmsghdr *rights;
 
@@ -99,7 +103,7 @@ static bool reply(int fd, const struct fplinux_audio_message *message, int ring)
 		memcpy(CMSG_DATA(rights), &ring, sizeof(int));
 	}
 	return sendmsg(fd, &header, MSG_DONTWAIT | MSG_NOSIGNAL) ==
-	       (ssize_t)sizeof(*message);
+	       (ssize_t)size;
 }
 
 static bool refuse(int fd, int error)
@@ -132,7 +136,7 @@ void fplinux_audio_streams_disconnect(struct fplinux_audio_streams *streams,
 {
 	struct fplinux_audio_connection *connection =
 		&streams->connections[index];
-	struct fplinux_audio_message unread;
+	uint8_t unread[FPLINUX_AUDIO_STREAM_PACKET_BYTES];
 	unsigned int i;
 
 	for (i = 0; i < FPLINUX_AUDIO_STREAMS; ++i)
@@ -145,7 +149,7 @@ void fplinux_audio_streams_disconnect(struct fplinux_audio_streams *streams,
 	 * refused HELLO is still queued.
 	 */
 	for (i = 0; i < PACKETS_PER_ROUND; ++i)
-		if (recv(connection->fd, &unread, sizeof(unread),
+		if (recv(connection->fd, unread, sizeof(unread),
 			 MSG_DONTWAIT) <= 0)
 			break;
 	close(connection->fd);
@@ -215,14 +219,13 @@ static bool update(struct fplinux_audio_streams *streams,
 
 static bool open_stream(struct fplinux_audio_streams *streams,
 			unsigned int index,
-			const struct fplinux_audio_message *request)
+			const struct fplinux_audio_stream_format *format)
 {
 	struct fplinux_audio_connection *connection =
 		&streams->connections[index];
 	struct fplinux_audio_message answer = {
 		.type = FPLINUX_AUDIO_OPENED,
-		.rate = request->rate,
-		.channels = request->channels,
+		.opened.format = *format,
 	};
 	struct fplinux_audio_stream *stream = NULL;
 	struct fplinux_audio_ring *ring = MAP_FAILED;
@@ -236,9 +239,9 @@ static bool open_stream(struct fplinux_audio_streams *streams,
 	bool sent;
 	int fd;
 
-	if (request->rate < FPLINUX_AUDIO_RATE_MIN ||
-	    request->rate > FPLINUX_AUDIO_RATE_MAX || !request->channels ||
-	    request->channels > FPLINUX_AUDIO_CHANNELS_MAX || request->flags)
+	if (format->rate < FPLINUX_AUDIO_RATE_MIN ||
+	    format->rate > FPLINUX_AUDIO_RATE_MAX || !format->channels ||
+	    format->channels > FPLINUX_AUDIO_CHANNELS_MAX)
 		return refuse(connection->fd, EINVAL);
 	for (i = first; i < limit; ++i) {
 		if (!streams->streams[i].ring) {
@@ -253,8 +256,8 @@ static bool open_stream(struct fplinux_audio_streams *streams,
 		return refuse(connection->fd, EMFILE);
 	if (!stream)
 		return refuse(connection->fd, EBUSY);
-	capacity = fplinux_audio_ring_capacity(request->rate);
-	bytes = FPLINUX_AUDIO_RING_BYTES(capacity, request->channels);
+	capacity = fplinux_audio_ring_capacity(format->rate);
+	bytes = FPLINUX_AUDIO_RING_BYTES(capacity, format->channels);
 	/* Sealed so that the application cannot shrink it under audiod. */
 	fd = memfd_create("fplinux-audio", MFD_CLOEXEC | MFD_ALLOW_SEALING);
 	if (fd >= 0 && ftruncate(fd, (off_t)bytes) == 0 &&
@@ -268,8 +271,8 @@ static bool open_stream(struct fplinux_audio_streams *streams,
 		return refuse(connection->fd, ENOMEM);
 	}
 	ring->magic = FPLINUX_AUDIO_RING_MAGIC;
-	ring->rate = request->rate;
-	ring->channels = request->channels;
+	ring->rate = format->rate;
+	ring->channels = format->channels;
 	ring->capacity = capacity;
 	/* Stream IDs are nonzero and never reused on a connection. */
 	if (!++connection->last_id)
@@ -282,17 +285,17 @@ static bool open_stream(struct fplinux_audio_streams *streams,
 	};
 	fplinux_audio_mixer_stream_init(&stream->mixer,
 					fplinux_audio_ring_frames(ring),
-					capacity, request->rate,
-					request->channels, streams->mixed);
+					capacity, format->rate,
+					format->channels, streams->mixed);
 	if (!connection->clock && streams->bluetooth_history)
 		fplinux_audio_mixer_history(
 			&stream->mixer,
 			streams->bluetooth_history[stream - streams->streams],
 			streams->mixed);
-	stream->mixer.step = ((uint64_t)request->rate << 32) / streams->rate;
+	stream->mixer.step = ((uint64_t)format->rate << 32) / streams->rate;
 	update(streams, stream);
 	stream->mixer.gain.current = stream->mixer.gain.target;
-	answer.stream = stream->id;
+	answer.opened.stream = stream->id;
 	sent = reply(connection->fd, &answer, fd);
 	close(fd);
 	if (!sent) {
@@ -325,18 +328,13 @@ static bool handle(struct fplinux_audio_streams *streams, unsigned int index,
 	struct fplinux_audio_process *process;
 	struct fplinux_audio_stream *stream;
 
-	if (message->error || message->reserved)
+	if (message->type != FPLINUX_AUDIO_HELLO &&
+	    connection->state != FPLINUX_AUDIO_CONNECTION_READY)
 		return false;
 	switch (message->type) {
 	case FPLINUX_AUDIO_HELLO:
-		if (connection->state != FPLINUX_AUDIO_CONNECTION_NEW ||
-		    message->stream || message->rate || message->channels ||
-		    message->flags)
+		if (connection->state != FPLINUX_AUDIO_CONNECTION_NEW)
 			return false;
-		if (message->version != FPLINUX_AUDIO_PROTOCOL_VERSION) {
-			refuse(connection->fd, EPROTONOSUPPORT);
-			return false;
-		}
 		process = find_process(streams, connection->pid);
 		if (!process && find_gone(streams, connection->pid)) {
 			refuse(connection->fd, EAGAIN);
@@ -354,28 +352,22 @@ static bool handle(struct fplinux_audio_streams *streams, unsigned int index,
 		connection->clock = process->clock;
 		return true;
 	case FPLINUX_AUDIO_OPEN:
-		if (connection->state != FPLINUX_AUDIO_CONNECTION_READY ||
-		    message->version || message->stream)
-			return false;
-		return open_stream(streams, index, message);
+		return open_stream(streams, index, &message->open);
 	case FPLINUX_AUDIO_CLOSE:
-	case FPLINUX_AUDIO_KICK:
-	case FPLINUX_AUDIO_PAUSE:
-		if (connection->state != FPLINUX_AUDIO_CONNECTION_READY ||
-		    message->version || message->rate || message->channels ||
-		    (message->type == FPLINUX_AUDIO_PAUSE ?
-			     message->flags > 1 :
-			     message->flags != 0))
-			return false;
-		/* A KICK only wakes the poll loop, which looks at the ring. */
 		stream = find_stream(streams, index, message->stream);
-		if (stream && message->type == FPLINUX_AUDIO_CLOSE)
+		if (stream)
 			end_stream(streams, stream);
-		if (stream && message->type == FPLINUX_AUDIO_PAUSE) {
-			stream->user_paused = message->flags != 0;
-			if (!message->flags)
+		return true;
+	case FPLINUX_AUDIO_PAUSE:
+		stream = find_stream(streams, index, message->pause.stream);
+		if (stream) {
+			stream->user_paused = message->pause.paused;
+			if (!message->pause.paused)
 				stream->route_paused = false;
 		}
+		return true;
+	case FPLINUX_AUDIO_KICK:
+		/* A KICK only wakes the poll loop, which looks at the ring. */
 		return true;
 	default:
 		return false;
@@ -390,6 +382,7 @@ void fplinux_audio_streams_receive(struct fplinux_audio_streams *streams,
 	unsigned int packet;
 
 	for (packet = 0; packet < PACKETS_PER_ROUND; ++packet) {
+		uint8_t buffer[FPLINUX_AUDIO_STREAM_PACKET_BYTES];
 		struct fplinux_audio_message message;
 		ssize_t length;
 
@@ -398,11 +391,14 @@ void fplinux_audio_streams_receive(struct fplinux_audio_streams *streams,
 		    connection->state == FPLINUX_AUDIO_CONNECTION_WAITING)
 			return;
 		/* No control buffer: descriptors sent to audiod are discarded. */
-		length = recv(connection->fd, &message, sizeof(message),
+		length = recv(connection->fd, buffer, sizeof(buffer),
 			      MSG_DONTWAIT | MSG_TRUNC);
 		if (length < 0 && (errno == EAGAIN || errno == EINTR))
 			return;
-		if (length != (ssize_t)sizeof(message) ||
+		if (length <= 0 ||
+		    !fplinux_audio_stream_decode(buffer, length,
+						 FPLINUX_AUDIO_STREAM_REQUEST,
+						 &message) ||
 		    !handle(streams, index, &message)) {
 			fplinux_audio_streams_disconnect(streams, index);
 			return;

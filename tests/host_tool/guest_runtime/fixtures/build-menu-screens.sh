@@ -11,8 +11,10 @@ ui=$root/lib/fplinux
 # shellcheck source=tests/host_tool/gui/screens/ui-host-build.sh
 . "$screens/ui-host-build.sh"
 
+ui_host_prepare "$root" "$work" "$inputs"
+
 # shellcheck disable=SC2046
-ui_host_compile -I"$root/include/fplinux" -I"$inputs" -I"$screens" \
+ui_host_compile_session_peer -I"$root/include/fplinux" -I"$inputs" -I"$screens" \
 	$(pkg-config --cflags wayland-server xkbcommon json-c) \
 	"$fixtures/menu-screens.c" "$screens/ui-frame-peer.c" "$screens/screen-frame.c" \
 	"$ui/fplinux-ui-session.c" "$ui/fplinux-ui-profile.c" \

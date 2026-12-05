@@ -41,13 +41,26 @@ struct fplinux_session_bluetooth_event {
 	char path[FPLINUX_BLUETOOTH_RECEIVE_PATH_BYTES];
 };
 
-struct fplinux_bluetooth_receive_decision {
-	/* Zero sets whether to offer new files to the user. */
+enum fplinux_bluetooth_receive_command_type {
+	FPLINUX_BLUETOOTH_RECEIVE_POLICY,
+	FPLINUX_BLUETOOTH_RECEIVE_DECISION,
+};
+
+struct fplinux_bluetooth_receive_command {
+	enum fplinux_bluetooth_receive_command_type type;
 	uint32_t id;
-	/* The first decision carries the last offer ID across worker restarts. */
 	uint32_t previous_id;
 	bool accept;
 };
+
+bool fplinux_bluetooth_event_send(
+	int fd, const struct fplinux_session_bluetooth_event *event);
+int fplinux_bluetooth_event_receive(
+	int fd, struct fplinux_session_bluetooth_event *event);
+bool fplinux_bluetooth_command_send(
+	int fd, const struct fplinux_bluetooth_receive_command *command);
+int fplinux_bluetooth_command_receive(
+	int fd, struct fplinux_bluetooth_receive_command *command);
 
 /* A successful claim may return -1 in headless operation. Close a returned
  * descriptor only after the CLI's registered receive agent has stopped. */

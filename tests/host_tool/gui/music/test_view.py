@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT
@@ -22,7 +23,9 @@ SCREENS = ROOT / "tests/host_tool/gui/music/native"
 
 
 @pytest.fixture(scope="module")
-def music_view(tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path) -> Iterator[Path]:
+def music_view(
+    tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path, installed_languages: Path
+) -> Iterator[Path]:
     with c_build_directory(tmp_path_factory, "music-view") as directory:
         run_process(
             ["sh", str(SCREENS / "build-view.sh"), str(directory), str(ui_host_inputs)],
@@ -30,6 +33,7 @@ def music_view(tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path) -
             timeout=180,
             check=True,
         )
+        (directory / "languages").symlink_to(installed_languages, target_is_directory=True)
         yield directory
 
 
@@ -38,6 +42,7 @@ def music_app(
     tmp_path_factory: pytest.TempPathFactory,
     ui_host_inputs: Path,
     music_app_decoder_args: list[str],
+    installed_languages: Path,
 ) -> Iterator[Path]:
     with c_build_directory(tmp_path_factory, "music-app") as directory:
         run_process(
@@ -52,6 +57,7 @@ def music_app(
             timeout=180,
             check=True,
         )
+        (directory / "languages").symlink_to(installed_languages, target_is_directory=True)
         yield directory
 
 
@@ -77,7 +83,7 @@ def _exercise_music_app(
         env={
             "HOME": str(tmp_path),
             "XDG_STATE_HOME": str(state),
-            "FPLINUX_MUSIC_TEST_LANGUAGES": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_MUSIC_TEST_LANGUAGES": str(music_app / "languages"),
             "FPLINUX_MUSIC_TEST_LOCALE_DIR": str(music_app / "locale"),
         },
         timeout=15,
@@ -93,7 +99,7 @@ def test_music_options_open_repeat_choices_and_save_selected_mode(
 ) -> None:
     state = _exercise_music_app(music_app, tmp_path, size=size, scene="repeat", locale=locale)
     preferences = state / "fplinux/org.fplinux.music/preferences"
-    assert "repeat=1" in preferences.read_text(encoding="utf-8").splitlines()
+    assert cbor2.loads(preferences.read_bytes())["repeat"] == 1
 
 
 def test_music_volume_warning_follows_current_media_step_reply(
@@ -133,7 +139,7 @@ def test_music_view_keeps_transport_text_and_progress_inside_every_profile(
             ],
             name=f"measure real Music view bounds at {width}x{height} ({scene})",
             env={
-                "FPLINUX_MUSIC_TEST_LANGUAGES": str(ROOT / "alpine/aports/fplinux-language"),
+                "FPLINUX_MUSIC_TEST_LANGUAGES": str(music_view / "languages"),
                 "FPLINUX_MUSIC_TEST_LOCALE_DIR": str(music_view / "locale"),
             },
             timeout=15,

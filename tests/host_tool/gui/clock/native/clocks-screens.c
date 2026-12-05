@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
-#include "fplinux-clock-wire.h"
+#include "fplinux-clock-cbor.h"
 #include "session-clock.h"
 #include "clocks-observer.h"
 #include "fplinux-ui-profile.h"
@@ -82,23 +82,13 @@ static void reply_result(struct capture *capture,
 			 const struct clock_result *result)
 {
 	struct fplinux_ui_session_message response = {
-		.type = FPLINUX_UI_SESSION_CLOCK,
+		.type = FPLINUX_UI_SESSION_CLOCK_REPLY,
 		.serial = request->serial,
 	};
-	const char *name = request->name;
-
-	if (!name[0]) {
-		struct clock_request operation;
-
-		assert(clock_wire_request_decode(request->clock_data,
-						 strlen(request->clock_data),
-						 &operation) == CLOCK_OK);
-		name = clock_wire_request_name(operation.op);
-	}
-	strcpy(response.name, name);
-	assert(clock_wire_snapshot_encode(
-		       &capture->owner, result, response.clock_data,
-		       sizeof(response.clock_data)) == CLOCK_OK);
+	response.clock_reply.operation = request->clock_request.op;
+	response.clock_reply.kind = FPLINUX_UI_CLOCK_SNAPSHOT;
+	response.clock_reply.snapshot = capture->owner;
+	response.clock_reply.result = *result;
 	assert(fplinux_ui_session_send(capture->session, &response));
 }
 
@@ -146,13 +136,7 @@ static void pump(struct capture *capture)
 						      &message)) == 1) {
 		assert(message.type != FPLINUX_UI_SESSION_EXIT);
 		if (message.type == FPLINUX_UI_SESSION_CLOCK) {
-			struct clock_request operation;
-
-			assert(clock_wire_request_decode(
-				       message.clock_data,
-				       strlen(message.clock_data),
-				       &operation) == CLOCK_OK);
-			assert(!message.name[0]);
+			struct clock_request operation = message.clock_request;
 			if (operation.op == CLOCK_REQUEST_SNAPSHOT) {
 				++capture->snapshots;
 				if (capture->drop_snapshot)
@@ -163,9 +147,10 @@ static void pump(struct capture *capture)
 				if (capture->has_request) {
 					assert(message.serial ==
 					       capture->request.serial);
-					assert(!strcmp(
-						message.clock_data,
-						capture->request.clock_data));
+					assert(clock_cbor_request_equal(
+						&message.clock_request,
+						&capture->request
+							 .clock_request));
 					++capture->retransmissions;
 				} else {
 					capture->has_request = true;
@@ -327,15 +312,13 @@ static void expect_request(struct capture *capture, enum clock_request_op op)
 		pump(capture);
 	if (!capture->has_request)
 		fprintf(stderr,
-			"Clock: missing request %s; legends [%s|%s|%s]; labels:%s\n",
-			clock_wire_request_name(op), capture->left,
-			capture->centre, capture->right,
-			capture->observed.labels);
+			"Clock: missing request %u; legends [%s|%s|%s]; labels:%s\n",
+			(unsigned int)op, capture->left, capture->centre,
+			capture->right, capture->observed.labels);
 	assert(capture->has_request);
 	if (capture->operation.op != op)
-		fprintf(stderr, "Clock: request %s, expected %s\n",
-			clock_wire_request_name(capture->operation.op),
-			clock_wire_request_name(op));
+		fprintf(stderr, "Clock: request %u, expected %u\n",
+			(unsigned int)capture->operation.op, (unsigned int)op);
 	assert(capture->operation.op == op);
 }
 
@@ -352,7 +335,7 @@ static struct clock_result apply_received_request(struct capture *capture)
 		capture->storage = capture->storage_owner->storage;
 	} else {
 		result = (struct clock_result){
-			.status = clock_wire_request_apply(&capture->owner,
+			.status = clock_cbor_request_apply(&capture->owner,
 							   &capture->operation),
 			.storage = capture->storage,
 		};
@@ -736,7 +719,7 @@ static void alarm_editor(struct capture *capture)
 	++mismatched.serial;
 	reply(capture, &mismatched, CLOCK_OK);
 	mismatched = capture->request;
-	strcpy(mismatched.name, "timer-start");
+	mismatched.clock_request.op = CLOCK_REQUEST_TIMER_START;
 	reply(capture, &mismatched, CLOCK_OK);
 	redraw(capture);
 	assert(has_label(capture, "New alarm"));
@@ -1284,7 +1267,7 @@ static void published_add_retries_accepted_identity(struct capture *capture)
 	activate_editor_action(capture, "Save");
 	expect_request(capture, CLOCK_REQUEST_ALARM_ADD);
 	serial = capture->request.serial;
-	assert(clock_wire_request_apply(&capture->owner, &capture->operation) ==
+	assert(clock_cbor_request_apply(&capture->owner, &capture->operation) ==
 	       CLOCK_OK);
 	assert(capture->owner.alarm_count == 1 &&
 	       capture->owner.alarms[0].id == 1);
@@ -1347,7 +1330,7 @@ background_durable_retains_accepted_revision(struct capture *capture)
 	wait_label(capture, "New alarm");
 	activate_editor_action(capture, "Save");
 	expect_request(capture, CLOCK_REQUEST_ALARM_ADD);
-	assert(clock_wire_request_apply(&capture->owner, &capture->operation) ==
+	assert(clock_cbor_request_apply(&capture->owner, &capture->operation) ==
 	       CLOCK_OK);
 	assert(capture->owner.alarm_count == 1 &&
 	       capture->owner.alarms[0].id == 1 &&
@@ -1375,7 +1358,7 @@ background_durable_retains_accepted_revision(struct capture *capture)
 	assert(capture->operation.id == 1 &&
 	       capture->operation.alarm.once_utc == INT64_C(1704096000));
 	enter_alarm_hour(capture, KEY_NUMERIC_9);
-	assert(clock_wire_request_apply(&capture->owner, &capture->operation) ==
+	assert(clock_cbor_request_apply(&capture->owner, &capture->operation) ==
 	       CLOCK_OK);
 	capture->storage = published.storage;
 	reply_result(capture, &capture->request, &published);
@@ -1656,7 +1639,7 @@ static void active_confirmation_keeps_original_revision(struct capture *capture,
 	assert(clock_model_tick(&capture->owner, INT64_C(1704092400), 25201000,
 				NULL) == CLOCK_OK);
 	assert(capture->owner.active.kind == CLOCK_EVENT_ALARM);
-	assert(clock_wire_request_apply(&capture->owner, &capture->operation) ==
+	assert(clock_cbor_request_apply(&capture->owner, &capture->operation) ==
 	       CLOCK_ACTIVE_EVENT);
 	reply(capture, &capture->request, CLOCK_ACTIVE_EVENT);
 	capture->has_request = false;
@@ -2144,7 +2127,7 @@ static void world_edit(struct capture *capture, uint32_t id)
 	expect_request(capture, CLOCK_REQUEST_WORLD_EDIT);
 	assert(capture->operation.id == id);
 	assert(capture->operation.offset_minutes == 345);
-	assert(clock_wire_request_apply(&capture->owner, &capture->operation) ==
+	assert(clock_cbor_request_apply(&capture->owner, &capture->operation) ==
 	       CLOCK_INVALID);
 	reply(capture, &capture->request, CLOCK_INVALID);
 	capture->has_request = false;
@@ -2231,7 +2214,7 @@ static void world_view(struct capture *capture)
 	press(capture, KEY_F14);
 	count = capture->owner.world_count;
 	choose_offset(capture, KEY_DOWN, 23, 345);
-	assert(clock_wire_request_apply(&capture->owner, &capture->operation) ==
+	assert(clock_cbor_request_apply(&capture->owner, &capture->operation) ==
 	       CLOCK_INVALID);
 	reply(capture, &capture->request, CLOCK_INVALID);
 	capture->has_request = false;

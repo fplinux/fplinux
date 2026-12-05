@@ -1,13 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
 #include "session-wifi-dhcp.h"
+#include "session-wifi-dhcp-records.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <net/if.h>
 #include <signal.h>
 #include <spawn.h>
-#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -142,47 +141,61 @@ enum fplinux_session_wifi_dhcp_state
 fplinux_session_wifi_dhcp_read(struct fplinux_session_wifi_dhcp *dhcp,
 			       char address[INET_ADDRSTRLEN])
 {
-	char path[sizeof(dhcp->directory) + sizeof("/status")];
-	char state[INET_ADDRSTRLEN + 1];
-	struct in_addr ipv4;
-	ssize_t length;
-	int fd;
+	char path[sizeof(dhcp->directory) +
+		  sizeof("/" FPLINUX_SESSION_WIFI_DHCP_STATUS)];
 
 	address[0] = '\0';
 	if (dhcp->child <= 0 || wait_child(dhcp->child, WNOHANG) != 0) {
 		dhcp->child = 0;
 		return FPLINUX_SESSION_WIFI_DHCP_FAILED;
 	}
-	snprintf(path, sizeof(path), "%s/status", dhcp->directory);
-	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
+	snprintf(path, sizeof(path), "%s/" FPLINUX_SESSION_WIFI_DHCP_STATUS,
+		 dhcp->directory);
+	if (!fplinux_session_wifi_dhcp_status_read(path, address))
 		return errno == ENOENT ? FPLINUX_SESSION_WIFI_DHCP_WAITING :
 					 FPLINUX_SESSION_WIFI_DHCP_FAILED;
-	do {
-		length = read(fd, state, sizeof(state));
-	} while (length < 0 && errno == EINTR);
-	close(fd);
-	if (length < 2 || length >= (ssize_t)sizeof(state) ||
-	    state[length - 1] != '\n')
-		return FPLINUX_SESSION_WIFI_DHCP_FAILED;
-	state[length - 1] = '\0';
-	if (inet_pton(AF_INET, state, &ipv4) != 1)
-		return FPLINUX_SESSION_WIFI_DHCP_FAILED;
-	memcpy(address, state, (size_t)length);
-	return FPLINUX_SESSION_WIFI_DHCP_BOUND;
+	return address[0] ? FPLINUX_SESSION_WIFI_DHCP_BOUND :
+			    FPLINUX_SESSION_WIFI_DHCP_FAILED;
+}
+
+int fplinux_session_wifi_dhcp_stop(struct fplinux_session_wifi_dhcp *dhcp)
+{
+	char *arguments[] = { DHCP_HOOK, "stop", NULL };
+	pid_t cleanup;
+	pid_t waited;
+	int error, status;
+
+	if (!dhcp)
+		return 0;
+	stop_client(dhcp->child);
+	dhcp->child = 0;
+	/* Some BusyBox error paths skip the release hook. */
+	error = spawn(dhcp, &cleanup, DHCP_HOOK, arguments, NULL);
+	if (error) {
+		fprintf(stderr,
+			"fplinux-session: DHCP cleanup could not start: %s\n",
+			strerror(error));
+	} else {
+		do {
+			waited = waitpid(cleanup, &status, 0);
+		} while (waited < 0 && errno == EINTR);
+		if (waited < 0 || !WIFEXITED(status) || WEXITSTATUS(status)) {
+			error = waited < 0 ? errno : EIO;
+			fprintf(stderr,
+				"fplinux-session: DHCP cleanup failed for %s\n",
+				dhcp->interface);
+		}
+	}
+	if (!error && rmdir(dhcp->directory) < 0)
+		error = errno;
+	if (error)
+		fprintf(stderr,
+			"fplinux-session: DHCP state retained at %s: %s\n",
+			dhcp->directory, strerror(error));
+	return error;
 }
 
 void fplinux_session_wifi_dhcp_destroy(struct fplinux_session_wifi_dhcp *dhcp)
 {
-	char *arguments[] = { DHCP_HOOK, "stop", NULL };
-	pid_t cleanup;
-
-	if (!dhcp)
-		return;
-	stop_client(dhcp->child);
-	/* Some BusyBox error paths skip the release hook. */
-	if (!spawn(dhcp, &cleanup, DHCP_HOOK, arguments, NULL))
-		wait_child(cleanup, 0);
-	rmdir(dhcp->directory);
 	free(dhcp);
 }

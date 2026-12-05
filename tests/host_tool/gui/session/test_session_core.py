@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import pytest
 
 from tests import ROOT
-from tests.c_harness import compile_c
+from tests.c_harness import compile_c, session_wire_sources
 from tests.gettext_support import gettext_link_flags
 from tests.process import run_process
 
@@ -98,6 +98,7 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
             str(Path(__file__).with_name("fplinux-session-core-test.c")),
             str(APORT / "session-core.c"),
             str(APORT / "session-bluetooth.c"),
+            str(ROOT / "lib/fplinux-shared/fplinux-bluetooth-receive-wire.c"),
             str(APORT / "session-bluetooth-power.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-bluetooth-start.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-bluez-adapter.c"),
@@ -117,9 +118,9 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
             str(APORT / "session-battery.c"),
             str(APORT / "session-clock.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-clock-model.c"),
-            str(ROOT / "lib/fplinux-shared/fplinux-clock-wire.c"),
             str(ROOT / "lib/fplinux/fplinux-ui-prefs.c"),
             str(ROOT / "lib/fplinux/fplinux-ui-session.c"),
+            *session_wire_sources(include_clock_model=False),
             str(ROOT / "lib/fplinux/fplinux-ui-profile.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-brightness-client.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-brightness-wire.c"),
@@ -145,6 +146,7 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
             "-Wl,--wrap=fsync",
             "-Wl,--wrap=write",
             *session_flags.stdout.split(),
+            "-ltinycbor",
             "-o",
             str(executable),
         ],
@@ -370,21 +372,19 @@ def session_core_harness(tmp_path_factory: pytest.TempPathFactory) -> Path:
         "battery-charger-wake-critical",
     ],
 )
-def test_session_manager_host_behavior(session_core_harness: Path, scenario: str) -> None:
+def test_session_manager_host_behavior(
+    session_core_harness: Path, installed_languages: Path, scenario: str
+) -> None:
     # Unix pathname sockets require a short path independent of pytest's case name.
     with TemporaryDirectory(prefix="fplinux-session-") as scratch:
         if scenario.startswith("task-localized-"):
-            shutil.copyfile(
-                ROOT / "alpine/aports/fplinux-language/ru", Path(scratch) / "system-language"
-            )
+            shutil.copyfile(installed_languages / "ru", Path(scratch) / "system-language")
         if scenario in {
             "task-localized-live",
             "task-localized-live-save-fails",
             "task-localized-explicit-default",
         }:
-            shutil.copyfile(
-                ROOT / "alpine/aports/fplinux-language/en", Path(scratch) / "system-language-en"
-            )
+            shutil.copyfile(installed_languages / "en", Path(scratch) / "system-language-en")
         result = run_process(
             [str(session_core_harness), scenario, scratch],
             name=f"run session manager host scenario {scenario}",

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
 #include "session-ssh.h"
+#include "fplinux-wifi-ssh-wire.h"
 
 #include <errno.h>
 #include <signal.h>
@@ -70,48 +71,22 @@ out:
 	return error;
 }
 
-static bool parse_state(const char *text, struct fplinux_ui_ssh_state *state)
+static bool parse_state(const uint8_t *data, size_t length,
+			struct fplinux_ui_ssh_state *state)
 {
-	unsigned int enabled, allow_root, password, key, root_password,
-		root_key;
-	char auth[9];
-	int offset = -1;
-	size_t length;
-	const char *fingerprint;
-	enum fplinux_ui_ssh_auth method;
+	struct fplinux_wifi_ssh_snapshot snapshot;
 
-	if (sscanf(text,
-		   "enabled=%1u\nauth=%8[a-z]\nallow_root=%1u\n"
-		   "has_password=%1u\nhas_key=%1u\n"
-		   "root_has_password=%1u\nroot_has_key=%1u\nfingerprint=%n",
-		   &enabled, auth, &allow_root, &password, &key, &root_password,
-		   &root_key, &offset) != 7 ||
-	    offset < 0 || enabled > 1 || allow_root > 1 || password > 1 ||
-	    key > 1 || root_password > 1 || root_key > 1)
+	if (!fplinux_wifi_ssh_snapshot_decode(data, length, &snapshot))
 		return false;
-	if (!strcmp(auth, auth_names[FPLINUX_UI_SSH_PASSWORD]))
-		method = FPLINUX_UI_SSH_PASSWORD;
-	else if (!strcmp(auth, auth_names[FPLINUX_UI_SSH_KEY]))
-		method = FPLINUX_UI_SSH_KEY;
-	else if (!strcmp(auth, auth_names[FPLINUX_UI_SSH_EITHER]))
-		method = FPLINUX_UI_SSH_EITHER;
-	else
-		return false;
-	fingerprint = text + offset;
-	length = strcspn(fingerprint, "\n");
-	if (length >= sizeof(state->fingerprint) ||
-	    strcmp(fingerprint + length, "\n") ||
-	    (length && strncmp(fingerprint, "SHA256:", 7)))
-		return false;
-	state->auth = method;
-	state->enabled = enabled;
-	state->allow_root = allow_root;
-	state->has_password = password;
-	state->has_key = key;
-	state->root_has_password = root_password;
-	state->root_has_key = root_key;
-	memcpy(state->fingerprint, fingerprint, length);
-	state->fingerprint[length] = '\0';
+	state->auth = snapshot.policy.auth - 1;
+	state->enabled = snapshot.policy.enabled;
+	state->allow_root = snapshot.policy.allow_root;
+	state->has_password = snapshot.has_password;
+	state->has_key = snapshot.has_key;
+	state->root_has_password = snapshot.root_has_password;
+	state->root_has_key = snapshot.root_has_key;
+	memcpy(state->fingerprint, snapshot.fingerprint,
+	       sizeof(state->fingerprint));
 	return true;
 }
 
@@ -131,7 +106,7 @@ static int run_control(struct fplinux_session_ssh *ssh, const char *command,
 	char *args[] = { FPLINUX_WIFI_SSH_EXECUTABLE, (char *)command,
 			 (char *)argument, NULL };
 	struct timeval timeout = { .tv_sec = 10 };
-	char output[256];
+	uint8_t output[FPLINUX_WIFI_SSH_RECORD_BYTES];
 	size_t length = 0;
 	pid_t child;
 	ssize_t count;
@@ -162,14 +137,14 @@ static int run_control(struct fplinux_session_ssh *ssh, const char *command,
 	}
 	shutdown(fd, SHUT_WR);
 	do {
-		count = read(fd, output + length, sizeof(output) - 1 - length);
+		count = read(fd, output + length, sizeof(output) - length);
 		if (count > 0)
 			length += (size_t)count;
-	} while ((count > 0 && length < sizeof(output) - 1) ||
+	} while ((count > 0 && length < sizeof(output)) ||
 		 (count < 0 && errno == EINTR));
 	if (count < 0)
 		error = errno == EAGAIN ? ETIMEDOUT : errno;
-	else if (length == sizeof(output) - 1)
+	else if (length == sizeof(output))
 		error = EOVERFLOW;
 done:
 	close(fd);
@@ -180,8 +155,7 @@ done:
 		return error ? error : EIO;
 	if (error)
 		return error;
-	output[length] = '\0';
-	return parse_state(output, &ssh->state) ? 0 : EIO;
+	return parse_state(output, length, &ssh->state) ? 0 : EIO;
 }
 
 void fplinux_session_ssh_init(struct fplinux_session_ssh *ssh, bool available)

@@ -2139,7 +2139,7 @@ static void receive_active(struct launcher *launcher,
 	receive_reason(launcher, message->reason);
 	receive_battery_notice(launcher, message);
 	if (!fplinux_launcher_clock_update(&launcher->ringing,
-					   message->clock_data))
+					   &message->clock_ring))
 		fprintf(stderr, "fplinux-launcher: invalid clock ring\n");
 	/*
 	 * A launcher restarted after a fullscreen application, a crash or a

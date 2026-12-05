@@ -1,0 +1,56 @@
+; SPDX-License-Identifier: LGPL-2.1-or-later
+; One definite-length payload array per session Wi-Fi message.
+
+wifi-request = [
+  serial: wifi-positive-id,
+  action: 0..8,
+  target: wifi-id,
+  enabled: bool,
+  save: bool,
+  security: 0..1,
+  ssid: bstr .size (0..32),
+  key: tstr .size (0..64),
+]
+; Only Connect Hidden carries a nonempty SSID. The wire preserves its UTF-8 bytes.
+; Connect, Connect Saved, Cancel and Forget carry a positive target.
+; Only the three Connect actions may carry a nonempty key or save the network.
+
+wifi-state = [
+  power: wifi-power,
+  scan: 0..3,
+  link: wifi-link,
+  open-supported: bool,
+  power-timed-out: bool,
+  saved-profiles-error: bool,
+  current: wifi-network / null,
+  address: tstr .size (0..15),
+  available: [0*64 wifi-network],
+  saved: [0*64 wifi-network],
+]
+; Current is null iff disconnected; other links require power On.
+; Connected requires a nonempty address. IDs are unique within each row list.
+; Saved rows use the network ID as the profile ID.
+
+; State conveys progress. Only the terminal result carries a serial.
+wifi-result = [serial: wifi-positive-id, result: 0..8]
+
+wifi-status = [
+  power: wifi-power,
+  link: wifi-link,
+  power-timed-out: bool,
+  name: tstr .size (0..128),
+]
+; Name is empty iff disconnected; other links require power On.
+
+wifi-network = [
+  id: wifi-positive-id,
+  profile-id: wifi-id,
+  security: 0..4,
+  name: tstr .size (1..128),
+]
+
+wifi-id = 0..4294967295
+wifi-positive-id = 1..4294967295
+wifi-power = 0..4
+wifi-link = 0..4
+; Wi-Fi text and hidden SSID bytes exclude C0 controls and DEL.

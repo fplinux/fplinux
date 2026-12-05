@@ -159,6 +159,29 @@ static void lazy_lifecycle(struct driver *driver, bool adapter_late)
 		       !state(driver).powered);
 	}
 	bluez_fake_add_adapter(driver->fake, HCI0, false);
+	if (adapter_late) {
+		/* Hold the Connectable reply after the Powered request completes. */
+		for (int i = 0;
+		     i < 400 && !bluez_fake_powered(driver->fake, HCI0); ++i)
+			step(driver);
+		assert(bluez_fake_powered(driver->fake, HCI0));
+		bluez_fake_answer(driver->fake, BLUEZ_FAKE_SILENT, 0);
+		for (int i = 0;
+		     i < 400 && bluez_fake_requests(driver->fake) < 2; ++i)
+			step(driver);
+		assert(bluez_fake_requests(driver->fake) == 2);
+
+		/* Powered changes bracket Connectable as a delivery barrier. */
+		bluez_fake_set_powered(driver->fake, HCI0, false);
+		expect_state(driver, true, false,
+			     FPLINUX_UI_BLUETOOTH_POWER_IDLE, ETIMEDOUT);
+		bluez_fake_set_connectable(driver->fake, HCI0, true);
+		bluez_fake_set_powered(driver->fake, HCI0, true);
+		expect_state(driver, true, true,
+			     FPLINUX_UI_BLUETOOTH_POWER_IDLE, ETIMEDOUT);
+		bluez_fake_timeout_silent(driver->fake);
+		bluez_fake_answer(driver->fake, BLUEZ_FAKE_APPLY, 0);
+	}
 	/* Hold the sysfs helper in flight while the new Adapter1 is powered. */
 	expect_state(driver, true, true, FPLINUX_UI_BLUETOOTH_POWER_IDLE, 0);
 	assert(bluez_fake_powered(driver->fake, HCI0));

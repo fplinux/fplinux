@@ -26,7 +26,6 @@ msgfmt --check --output-file="$work/locale/ru/LC_MESSAGES/fplinux-ui.mo" "$root/
 ui_host_build_application -I"$common" -I"$clocks" \
 	"$clocks/fplinux-clocks.c" "$clocks/clock-client.c" \
 	"$ui_host_shared/clock-face.c" \
-	"$ui_host_shared/fplinux-clock-model.c" "$ui_host_shared/fplinux-clock-wire.c" \
 	"$clocks/clock-presentation.c" \
 	"$screens_dir/clocks-observer.c" \
 	"$common/list-values-observer.c" \
@@ -48,11 +47,14 @@ ui_host_build_application -I"$common" -I"$clocks" \
 ui_host_compile -I"$common" -I"$root/include/fplinux" -I"$clocks" -I"$session" -I"$ui_host_inputs" \
 	$(pkg-config --cflags wayland-server xkbcommon json-c) \
 	"$screens_dir/clocks-screens.c" \
-	"$ui_host_shared/fplinux-clock-model.c" "$ui_host_shared/fplinux-clock-wire.c" \
+	"$ui_host_shared/fplinux-clock-model.c" \
 	"$session/session-clock.c" "$ui/fplinux-ui-prefs.c" \
 	"$ui/fplinux-utf8.c" \
 	"$common/ui-frame-peer.c" "$common/screen-frame.c" \
 	"$ui/fplinux-ui-session.c" "$ui/fplinux-ui-profile.c" \
+	"$ui/fplinux-ui-session-documents.c" "$ui/fplinux-ui-session-scene.c" \
+	"$ui/fplinux-ui-session-settings-wire.c" "$ui/fplinux-ui-session-tasks-wire.c" \
+	"$ui/fplinux-ui-session-wifi.c" "$ui_host_shared/fplinux-clock-cbor.c" \
 	"$ui_host_inputs/xdg-shell-protocol.c" \
 	$(pkg-config --libs wayland-server xkbcommon json-c) \
-	-Wl,--wrap=fsync -lm -o "$work/clocks-screens"
+	-Wl,--wrap=fsync -lm -ltinycbor -o "$work/clocks-screens"

@@ -1,0 +1,13 @@
+; SPDX-License-Identifier: LGPL-2.1-or-later
+preferences = { * preference-key => preference-value }
+
+preference-key = tstr .regexp "[A-Za-z0-9._-]{1,63}"
+preference-value = preference-text / preference-integer / bool / record
+preference-text = tstr .size (0..65535)
+preference-integer = -9223372036854775808..9223372036854775807
+
+; A domain owns each record schema. The encoded record occupies at most
+; 65535 bytes and nests at most eight containers. Preference keys are unique.
+; Containers and strings have definite lengths, and text excludes U+0000.
+record = [* record-item] / { * record-item => record-item }
+record-item = int / bool / nil / float64 / tstr / bstr / record

@@ -47,36 +47,35 @@ static void wait_open_timeout(struct peer *peer)
 	pthread_mutex_unlock(&peer->mutex);
 }
 
-static void answer_open(struct peer *peer,
-			const struct fplinux_audio_message *request)
+static void answer_open(struct peer *peer, uint32_t rate, uint32_t channels)
 {
-	struct fplinux_audio_message answer = { .type = FPLINUX_AUDIO_OPENED,
-						.stream = peer->opened + 1U,
-						.rate = request->rate,
-						.channels = request->channels };
-	uint32_t capacity = fplinux_audio_ring_capacity(request->rate);
-	size_t bytes = FPLINUX_AUDIO_RING_BYTES(capacity, request->channels);
+	const uint8_t answer[] = {
+		0x84,	      3,	peer->opened + 1U, 0x19, rate >> 8,
+		rate & 0xffU, channels,
+	};
+	uint32_t capacity = fplinux_audio_ring_capacity(rate);
+	size_t bytes = FPLINUX_AUDIO_RING_BYTES(capacity, channels);
 	int fd = memfd_create("audio-client-peer",
 			      MFD_CLOEXEC | MFD_ALLOW_SEALING);
 	struct fplinux_audio_ring *ring;
 	union {
 		struct cmsghdr alignment;
-		char bytes[CMSG_SPACE(sizeof(fd))];
+		char bytes[CMSG_SPACE(2 * sizeof(fd))];
 	} control = { 0 };
-	struct iovec vector = { .iov_base = &answer,
+	struct iovec vector = { .iov_base = (void *)answer,
 				.iov_len = sizeof(answer) };
 	struct msghdr header = { .msg_iov = &vector,
 				 .msg_iovlen = 1,
 				 .msg_control = control.bytes,
-				 .msg_controllen = sizeof(control.bytes) };
+				 .msg_controllen = CMSG_SPACE(sizeof(fd)) };
 	struct cmsghdr *rights = CMSG_FIRSTHDR(&header);
 
 	assert(fd >= 0 && ftruncate(fd, (off_t)bytes) == 0);
 	ring = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
 	assert(ring != MAP_FAILED);
-	ring->magic = FPLINUX_AUDIO_RING_MAGIC;
-	ring->rate = request->rate;
-	ring->channels = request->channels;
+	ring->magic = 0x31415046U;
+	ring->rate = rate;
+	ring->channels = channels;
 	ring->capacity = capacity;
 	atomic_store(&ring->sleeping, 1);
 	if (!strcmp(peer->scenario, "ring")) {
@@ -97,6 +96,11 @@ static void answer_open(struct peer *peer,
 	rights->cmsg_type = SCM_RIGHTS;
 	rights->cmsg_len = CMSG_LEN(sizeof(fd));
 	memcpy(CMSG_DATA(rights), &fd, sizeof(fd));
+	if (!strcmp(peer->scenario, "extra-fd")) {
+		header.msg_controllen = sizeof(control.bytes);
+		rights->cmsg_len = CMSG_LEN(2 * sizeof(fd));
+		memcpy(CMSG_DATA(rights) + sizeof(fd), &fd, sizeof(fd));
+	}
 	assert(sendmsg(peer->fd, &header, MSG_NOSIGNAL) ==
 	       (ssize_t)sizeof(answer));
 	close(fd);
@@ -105,27 +109,38 @@ static void answer_open(struct peer *peer,
 static void *serve(void *data)
 {
 	struct peer *peer = data;
-	struct fplinux_audio_message request;
+	uint8_t packet[16];
+	ssize_t size;
 	int fd = accept4(peer->listener, NULL, NULL, SOCK_CLOEXEC);
 
 	assert(fd >= 0);
 	pthread_mutex_lock(&peer->mutex);
 	peer->fd = fd;
 	pthread_mutex_unlock(&peer->mutex);
-	assert(recv(fd, &request, sizeof(request), 0) ==
-	       (ssize_t)sizeof(request));
-	assert(request.type == FPLINUX_AUDIO_HELLO && request.version == 1);
-	while (recv(fd, &request, sizeof(request), 0) ==
-	       (ssize_t)sizeof(request)) {
-		switch (request.type) {
-		case FPLINUX_AUDIO_OPEN:
+	assert(recv(fd, packet, sizeof(packet), MSG_TRUNC) == 2);
+	assert(!memcmp(packet, "\x81\x01", 2));
+	while ((size = recv(fd, packet, sizeof(packet), MSG_TRUNC)) > 0) {
+		assert(size >= 3 && size <= (ssize_t)sizeof(packet));
+		switch (packet[1]) {
+		case 2: /* OPEN [2, rate, channels] */
+			assert(size == 6 && packet[0] == 0x83 &&
+			       packet[2] == 0x19);
+			assert(packet[5] == 1 || packet[5] == 2);
 			if (!strcmp(peer->scenario, "error")) {
-				struct fplinux_audio_message answer = {
-					.type = FPLINUX_AUDIO_ERROR,
-					.error = EBUSY
-				};
+				assert(send(fd, "\x82\x04\x10", 3,
+					    MSG_NOSIGNAL) == 3);
+				break;
+			}
+			if (!strcmp(peer->scenario, "malformed-reply")) {
+				assert(send(fd, "\x82\x04\x10\x00", 4,
+					    MSG_NOSIGNAL) == 4);
+				break;
+			}
+			if (!strcmp(peer->scenario, "missing-fd")) {
+				const uint8_t answer[] = { 0x84, 3,    1, 0x19,
+							   0x1f, 0x40, 1 };
 
-				assert(send(fd, &answer, sizeof(answer),
+				assert(send(fd, answer, sizeof(answer),
 					    MSG_NOSIGNAL) ==
 				       (ssize_t)sizeof(answer));
 				break;
@@ -133,29 +148,32 @@ static void *serve(void *data)
 			if (!strcmp(peer->scenario, "late-answer") &&
 			    !peer->opened)
 				wait_open_timeout(peer);
-			answer_open(peer, &request);
+			answer_open(peer,
+				    ((uint32_t)packet[3] << 8) | packet[4],
+				    packet[5]);
 			break;
-		case FPLINUX_AUDIO_CLOSE:
+		case 5: /* CLOSE [5, stream] */
+			assert(size == 3 && packet[0] == 0x82 && packet[2] > 0);
 			pthread_mutex_lock(&peer->mutex);
 			if (!strcmp(peer->scenario, "late-answer"))
-				assert(request.stream == peer->closed + 1);
+				assert(packet[2] == peer->closed + 1);
 			++peer->closed;
 			pthread_mutex_unlock(&peer->mutex);
 			break;
-		case FPLINUX_AUDIO_KICK:
+		case 6: /* KICK [6, stream] */
+			assert(size == 3 && packet[0] == 0x82 &&
+			       packet[2] == peer->opened);
 			pthread_mutex_lock(&peer->mutex);
 			++peer->kicked;
 			pthread_mutex_unlock(&peer->mutex);
 			break;
-		case 7: /* PAUSE carries only the stream and a boolean flag. */
-			assert(request.stream == 1 && request.flags <= 1);
-			assert(!request.version && !request.rate &&
-			       !request.channels && !request.error &&
-			       !request.reserved);
+		case 7: /* PAUSE [7, stream, paused] */
+			assert(size == 4 && packet[0] == 0x83 &&
+			       packet[2] == 1);
 			pthread_mutex_lock(&peer->mutex);
-			assert(request.flags == (peer->pauses == 0 ? 1U : 0U));
+			assert(packet[3] == (peer->pauses == 0 ? 0xf5 : 0xf4));
 			atomic_store(&peer->rings[0]->reason,
-				     request.flags ? 1U : 4U);
+				     packet[3] == 0xf5 ? 1U : 4U);
 			atomic_store(&peer->rings[0]->state, 1U);
 			++peer->pauses;
 			pthread_cond_signal(&peer->changed);
@@ -358,7 +376,10 @@ int main(int argc, char **argv)
 	else if (!strcmp(peer.scenario, "error"))
 		assert(!fplinux_audio_stream_open(client, 8000, 1) &&
 		       errno == EBUSY);
-	else if (!strcmp(peer.scenario, "malformed"))
+	else if (!strcmp(peer.scenario, "malformed") ||
+		 !strcmp(peer.scenario, "malformed-reply") ||
+		 !strcmp(peer.scenario, "missing-fd") ||
+		 !strcmp(peer.scenario, "extra-fd"))
 		assert(!fplinux_audio_stream_open(client, 8000, 1) &&
 		       errno == EPROTO);
 	else if (!strcmp(peer.scenario, "late-answer"))
@@ -373,6 +394,8 @@ int main(int argc, char **argv)
 		assert(peer.opened == 2 && peer.closed == 2);
 	if (!strcmp(peer.scenario, "malformed"))
 		assert(peer.opened == 1 && peer.closed == 1);
+	if (!strcmp(peer.scenario, "missing-fd"))
+		assert(peer.closed == 1);
 	if (!strcmp(peer.scenario, "ring"))
 		assert(peer.kicked >= 1);
 	for (size_t i = 0; i < peer.opened; ++i)

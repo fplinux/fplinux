@@ -51,7 +51,7 @@ ui_host_build_application -I"$common" -I"$terminal" \
 	-Wl,--wrap=wl_display_flush \
 	-o "$build/terminal"
 # shellcheck disable=SC2046
-ui_host_compile -I"$common" -I"$root/include" -I"$root/include/fplinux" -I"$ui_host_inputs" \
+ui_host_compile_session_peer -I"$common" -I"$root/include" -I"$root/include/fplinux" -I"$ui_host_inputs" \
 	$(pkg-config --cflags wayland-server xkbcommon json-c) \
 	"$screens_dir/terminal-screens.c" "$common/ui-frame-peer.c" \
 	"$common/screen-frame.c" "$ui/fplinux-ui-session.c" \

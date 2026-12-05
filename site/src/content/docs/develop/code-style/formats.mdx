@@ -31,7 +31,7 @@ Target fields follow their consumer roles:
 | --- | --- |
 | identity | `brand`, `product`, `hardware_codes`, `compatible` |
 | nand | `interface`, `id`, `raw_page_bytes`, `page_main_bytes`, `oob_bytes`, `pages_per_block`, `block_count`, `ecc_format` |
-| display | `panel`, `boot_font` |
+| display | `panel`, `boot_font`, board-specific `compatible` when required |
 | display_brightness | `backlight`, `levels` |
 | rootfs, bundle | `packages` |
 | linux | `config_fragment` (SC9820E), `memory`, `dtb`, `debug_dtb`, `patches`, `additional_forbidden_dtb_markers`, `additional_forbidden_config`, `overlay`, `copies`, `appends`, `dt_config_checks` |
@@ -39,7 +39,7 @@ Target fields follow their consumer roles:
 | copy, append | `source`, `destination` |
 | linux.dt_config_checks | `path`, `compatible`, `property`, `config` |
 | bootstrap | `lcd_config`, `image`, `map`, `dtb_destination`, `record_prefix`, `layout` |
-| adapter | `spi_mode`, `backlight_channels`, `backlight_level`, `exec_distance`, `session_name`, `boot_instructions` |
+| adapter | `backlight_channels`, `backlight_level`, `exec_distance`, `session_name`, `boot_instructions` |
 | device_data | `parser`, `originals_parser`, `fitted_prefix`, `required_groups` |
 | audio_profile | `outputs`, `speaker_vibration`, `speaker_from_headphones`, `headfree_headphones_only`, `firmware` |
 | firmware record | `source`, `destination`, `size`, `sha256` |

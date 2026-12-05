@@ -13,7 +13,7 @@ from typing import cast
 import pytest
 
 from tests import ROOT
-from tests.c_harness import compile_c
+from tests.c_harness import compile_c, session_wire_sources
 from tests.gettext_support import gettext_link_flags
 from tests.process import run_process
 
@@ -23,9 +23,11 @@ def client_frames(
     tmp_path_factory: pytest.TempPathFactory,
     lvgl_library: tuple[Path, Path],
     ui_activity_masks: Path,
+    installed_languages: Path,
 ) -> Path:
     """Link the actual UI library and renderer against real Wayland libraries."""
     directory = tmp_path_factory.mktemp("ui-client-frames")
+    (directory / "languages").symlink_to(installed_languages, target_is_directory=True)
     protocol = "/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml"
     for kind, filename in (
         ("client-header", "xdg-shell-client-protocol.h"),
@@ -102,11 +104,14 @@ def client_frames(
             str(ROOT / "tests/host_tool/gui/ui/ui-screen-wait.c"),
             str(ROOT / "tests/host_tool/gui/screens/ui-frame-peer.c"),
             *(str(ROOT / "lib/fplinux" / source) for source in sources),
+            *session_wire_sources(),
+            str(ROOT / "lib/fplinux-shared/fplinux-audio-stream-wire.c"),
             str(directory / "xdg-shell-protocol.c"),
             str(archive),
             *flags,
             *gettext_link_flags(),
             "-lm",
+            "-ltinycbor",
             "-Wl,--wrap=strdup",
             "-Wl,--wrap=fplinux_language_load",
             "-Wl,--wrap=fplinux_language_list",
@@ -667,7 +672,7 @@ def test_form_decimal_getter_keeps_borrowed_text_valid_between_reads(
     """Decimal reads normalize '.', preserve modifiers, and refresh after an edit."""
     result = run_process(
         [str(client_frames), f"text-decimal-{scenario}", str(tmp_path / "session.sock")],
-        env={"FPLINUX_TEST_LANGUAGE_DIRECTORY": str(ROOT / "alpine/aports/fplinux-language")},
+        env={"FPLINUX_TEST_LANGUAGE_DIRECTORY": str(client_frames.parent / "languages")},
         name=f"read stable real form text through repeated getters: {scenario}",
         timeout=10,
         check=True,
@@ -681,7 +686,7 @@ def test_form_decimal_getter_reports_allocation_failure_and_retries(
     """Failed normalization returns NULL/ENOMEM, and a retry returns canonical text."""
     result = run_process(
         [str(client_frames), "text-decimal-allocation", str(tmp_path / "session.sock")],
-        env={"FPLINUX_TEST_LANGUAGE_DIRECTORY": str(ROOT / "alpine/aports/fplinux-language")},
+        env={"FPLINUX_TEST_LANGUAGE_DIRECTORY": str(client_frames.parent / "languages")},
         name="fail and retry allocation of the real normalized decimal result",
         timeout=10,
         check=True,
@@ -1041,7 +1046,7 @@ def assert_repeat_scenario(client_frames: Path, tmp_path: Path, scenario: str) -
         ],
         name=f"exercise real Wayland UI repeat: {scenario}",
         env=os.environ
-        | {"FPLINUX_TEST_LANGUAGE_DIRECTORY": str(ROOT / "alpine/aports/fplinux-language")}
+        | {"FPLINUX_TEST_LANGUAGE_DIRECTORY": str(client_frames.parent / "languages")}
         if scenario == "keypad-text"
         else None,
         timeout=20 if scenario == "phone" else 10,

@@ -18,10 +18,11 @@ ui_host_build_application -I"$music" \
 	"$music/fplinux-music.c" "$music/music-player.c" \
 	"$music/music-model.c" "$music/music-view.c" "$@" -o "$work/music"
 # shellcheck disable=SC2046
-ui_host_compile -I"$screens" -I"$audio" -I"$root/include/fplinux" -I"$inputs" \
+ui_host_compile_session_peer -I"$screens" -I"$audio" -I"$root/include/fplinux" -I"$inputs" \
 	$(pkg-config --cflags wayland-server xkbcommon json-c) \
 	"$native/music-state-peer.c" "$screens/ui-frame-peer.c" \
 	"$audio/audio-streams.c" "$audio/audio-mixer.c" \
+	"$root/lib/fplinux-shared/fplinux-audio-stream-wire.c" \
 	"$ui/fplinux-ui-profile.c" "$ui/fplinux-ui-session.c" \
 	"$ui/fplinux-ui-prefs.c" "$ui/fplinux-utf8.c" \
 	"$inputs/xdg-shell-protocol.c" \

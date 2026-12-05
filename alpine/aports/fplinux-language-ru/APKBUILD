@@ -6,12 +6,24 @@ pkgdesc="Russian language definition for FPLinux"
 url="https://github.com/fplinux/fplinux"
 arch="noarch"
 license="GPL-2.0-only"
+makedepends_build="python3 py3-cbor2"
 options="!check"
-source="ru"
+source="
+	ru
+	build-language.py
+	fplinux-language.cddl
+"
+builddir="$srcdir"
+
+build() {
+	python3 build-language.py ru ru.cbor
+}
 
 package() {
-	install -Dm644 "$srcdir/ru" "$pkgdir/usr/share/fplinux/languages/ru"
+	install -Dm644 "$builddir/ru.cbor" "$pkgdir/usr/share/fplinux/languages/ru"
 }
 sha512sums="
 a278d00c1622fddb37a78aa953309d6de77745e21c0b42a16d8d9466b93be950313a61aa6b16c45c977be24a89bd4e66d744e6bfde93e1d986aaebc3a0ce1bf3  ru
+56b094fad27e38c6b6aaf0a4b625453707067aa737a3f7d58655fb83d013c41856b276db530a95bd75ff78f86a417d6bd6ffe6eaed065926771f69cd5051a4d8  build-language.py
+ede0aac145db9ce20d3965ec30b05ead7e3ce9bbcee51e1c9cf3e3db7cd9d8139861ce2620dac149f1e8a2d6833dfd232011db6f6b69d7f52e48b6d6c9bcb573  fplinux-language.cddl
 "

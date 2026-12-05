@@ -35,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/vfs.h>
+#include <tinycbor/cbor.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -315,16 +316,17 @@ void fplinux_pm_app_loaded(void)
 
 		if (path) {
 			bool stored =
-				app.prefs &&
+				app.prefs && !app.prefs_read_error &&
 				fplinux_ui_recent_record(
 					&app.recent, path,
 					app.suite.name[0] ? app.suite.name :
 							    NULL) &&
 				fplinux_ui_recent_store(&app.recent, app.prefs);
 
-			int error = stored    ? 0 :
-				    app.prefs ? errno :
-						app.prefs_read_error;
+			int error = stored ? 0 :
+				    app.prefs && !app.prefs_read_error ?
+					     errno :
+					     app.prefs_read_error;
 
 			save_preferences(&app, app.prefs, error, false);
 			free(path);
@@ -653,21 +655,42 @@ static struct pm_canvas_size
 canvas_setting(const struct fplinux_ui_prefs *prefs,
 	       struct pm_canvas_size fallback)
 {
-	long long preset = fplinux_ui_prefs_get_int_range(
-		prefs, "canvas-size", -1, 0, SIZE_CHOICE_COUNT - 1);
-	const char *text;
-	char *end;
-	int width, height;
+	long long preset =
+		fplinux_ui_prefs_get_int_strict(prefs, "canvas-size", -1);
+	const uint8_t *data;
+	size_t length, count;
+	CborParser parser;
+	CborValue array, element;
+	int64_t width, height;
 
-	if (preset >= 0)
+	if (preset >= 0 && preset < (long long)SIZE_CHOICE_COUNT)
 		return (struct pm_canvas_size){ .preset = preset };
-	text = fplinux_ui_prefs_get(prefs, "canvas-size", NULL);
-	if (parse_dimension(text, &end, &width) && *end == 'x' &&
-	    parse_dimension(end + 1, &end, &height) && !*end &&
-	    fplinux_pm_canvas_custom_size_valid(width, height))
+	data = fplinux_ui_prefs_get_cbor(prefs, "canvas-size", &length);
+	if (data && !cbor_parser_init(data, length, 0, &parser, &array) &&
+	    cbor_value_is_array(&array) &&
+	    !cbor_value_get_array_length(&array, &count) && count == 2 &&
+	    !cbor_value_enter_container(&array, &element) &&
+	    cbor_value_is_integer(&element) &&
+	    !cbor_value_get_int64_checked(&element, &width) &&
+	    !cbor_value_advance(&element) && cbor_value_is_integer(&element) &&
+	    !cbor_value_get_int64_checked(&element, &height) && width >= 64 &&
+	    width <= 640 && height >= 64 && height <= 640 &&
+	    fplinux_pm_canvas_custom_size_valid((int)width, (int)height))
 		return (struct pm_canvas_size){ SIZE_CHOICE_COUNT, width,
 						height };
 	return fallback;
+}
+
+static bool canvas_setting_invalid(const struct fplinux_ui_prefs *prefs)
+{
+	struct pm_canvas_size size = canvas_setting(
+		prefs, (struct pm_canvas_size){ .preset = SIZE_INHERIT });
+	size_t length;
+
+	if (!prefs || size.preset != SIZE_INHERIT)
+		return false;
+	return fplinux_ui_prefs_get(prefs, "canvas-size", NULL) ||
+	       fplinux_ui_prefs_get_cbor(prefs, "canvas-size", &length);
 }
 
 static size_t tempo_setting(const struct fplinux_ui_prefs *prefs)
@@ -1632,16 +1655,18 @@ static void settings_closed(void *context)
 static bool settings_unsaved(void *context, bool program)
 {
 	struct pm_app *app = context;
+	const struct fplinux_ui_prefs *prefs = settings_prefs(context, program);
 
 	if (program && app->profile_prefs) {
 		struct fplinux_ui_view_settings view =
 			fplinux_ui_view_settings_defaults();
 
-		return app->profile_error ||
+		return app->profile_error || canvas_setting_invalid(prefs) ||
 		       !fplinux_ui_view_settings_load(&view, app->profile_prefs,
 						      &view);
 	}
-	return has_preferences_error(app, program);
+	return has_preferences_error(app, program) ||
+	       canvas_setting_invalid(prefs);
 }
 
 static void show_restart_notice(struct pm_app *app, const char *message)
@@ -1794,7 +1819,6 @@ store_setting(struct fplinux_ui_prefs *prefs,
 	};
 	const char *key;
 
-	(void)context;
 	if (change->action == FPLINUX_UI_PROGRAM_SETTINGS_RESET) {
 		for (size_t i = SETTING_SIZE;
 		     i < sizeof(keys) / sizeof(keys[0]); ++i)
@@ -1808,8 +1832,28 @@ store_setting(struct fplinux_ui_prefs *prefs,
 		return fplinux_ui_prefs_remove(prefs, key);
 	switch (change->field) {
 	case SETTING_SIZE:
-		if (change->custom)
-			return fplinux_ui_prefs_set(prefs, key, change->custom);
+		if (context) {
+			const struct pm_canvas_size *size = context;
+			CborEncoder encoder, array;
+			uint8_t data[16];
+
+			if (!fplinux_pm_canvas_custom_size_valid(
+				    size->width, size->height)) {
+				errno = EINVAL;
+				return false;
+			}
+			cbor_encoder_init(&encoder, data, sizeof(data), 0);
+			if (cbor_encoder_create_array(&encoder, &array, 2) ||
+			    cbor_encode_int(&array, size->width) ||
+			    cbor_encode_int(&array, size->height) ||
+			    cbor_encoder_close_container(&encoder, &array)) {
+				errno = E2BIG;
+				return false;
+			}
+			return fplinux_ui_prefs_set_cbor(
+				prefs, key, data,
+				cbor_encoder_get_buffer_size(&encoder, data));
+		}
 		return fplinux_ui_prefs_set_int(prefs, key, change->choice);
 	case SETTING_HEAP_SIZE:
 		return fplinux_ui_prefs_set_int(
@@ -1892,7 +1936,8 @@ static void report_launch_change(struct pm_app *app,
 
 static void
 save_setting(struct pm_app *app,
-	     const struct fplinux_ui_program_settings_change *change)
+	     const struct fplinux_ui_program_settings_change *change,
+	     struct pm_canvas_size *custom)
 {
 	struct fplinux_ui_prefs **target =
 		settings_target(app, change->program);
@@ -1916,7 +1961,7 @@ save_setting(struct pm_app *app,
 		retry_field = retry_launch_field(app, change);
 	}
 	result = fplinux_ui_program_settings_save(target, error, change,
-						  store_setting, app);
+						  store_setting, custom);
 	if (result.applied && target != &app->profile_prefs &&
 	    (reset || change->field < SETTING_SIZE))
 		reload_view(app);
@@ -1980,29 +2025,26 @@ static bool read_size_field(struct fplinux_ui_screen *form, size_t item,
 
 static void save_custom_size(struct pm_app *app)
 {
-	int width, height;
-	char value[32];
+	struct pm_canvas_size size = { .preset = SIZE_CHOICE_COUNT };
 
-	if (!read_size_field(app->size_form, app->width_item, &width) ||
-	    !read_size_field(app->size_form, app->height_item, &height) ||
-	    !fplinux_pm_canvas_custom_size_valid(width, height)) {
+	if (!read_size_field(app->size_form, app->width_item, &size.width) ||
+	    !read_size_field(app->size_form, app->height_item, &size.height) ||
+	    !fplinux_pm_canvas_custom_size_valid(size.width, size.height)) {
 		show_alert(
 			app, _("Invalid Canvas size"),
 			_("Use 64 to 640 pixels per side, up to 230,400 pixels total."));
 		return;
 	}
-	snprintf(value, sizeof(value), "%dx%d", width, height);
 	const struct fplinux_ui_program_settings_change change = {
 		.action = FPLINUX_UI_PROGRAM_SETTING_SET,
 		.program = app->size_form_program,
 		.field = SETTING_SIZE,
 		.choice = SIZE_CHOICE_COUNT,
-		.custom = value,
 	};
 
 	app->size_form = NULL;
 	fplinux_ui_pop(app->ui);
-	save_setting(app, &change);
+	save_setting(app, &change, &size);
 }
 
 static void
@@ -2016,7 +2058,7 @@ change_setting(void *context,
 	    change->choice == SIZE_CHOICE_COUNT)
 		open_custom_size(app, change->program);
 	else
-		save_setting(app, change);
+		save_setting(app, change, NULL);
 }
 
 static void open_settings(struct pm_app *app,

@@ -33,6 +33,7 @@ def fm(tmp_path_factory: pytest.TempPathFactory) -> Path:
             str(ROOT / "lib/fplinux-shared/fplinux-audio-radio.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-cli.c"),
             str(ROOT / "tests/host_tool/media/fixtures/fplinux-fm/boundary.c"),
+            "-ltinycbor",
         ],
         name="compile FM frontend with service and tuner boundaries",
     )
@@ -110,15 +111,15 @@ def test_signal_releases_service_lease(fm: Path) -> None:
 @pytest.mark.parametrize(
     ("reply", "error"),
     [
-        (b"\x04\x13\x00\x00\x00", errno.ENODEV),
-        (b"\x04\x05\x00\x00\x00", errno.EIO),
-        (b"\x04\x10\x00\x00\x00", errno.EBUSY),
-        (b"\x04\x13\x00\x00", errno.EBUSY),
-        (b"\x03\x00", errno.EBUSY),
-        (b"\x04\x00\x00\x00\x00", errno.EBUSY),
-        (b"\x04\x00\x00\x00\x80", errno.EBUSY),
-        (b"\x04\x13\x00\x00\x00" + bytes(32), errno.EBUSY),
-        (b"\x02\xd7\x03", errno.EBUSY),
+        (b"\x82\x04\x13", errno.ENODEV),
+        (b"\x82\x04\x05", errno.EIO),
+        (b"\x82\x04\x10", errno.EBUSY),
+        (b"\x82\x04", errno.EBUSY),
+        (b"\x81\x03\x00", errno.EBUSY),
+        (b"\x82\x04\x00", errno.EBUSY),
+        (b"\x82\x04\x1a\x80\x00\x00\x00", errno.EBUSY),
+        (b"\x82\x04\x13" + bytes(32), errno.EBUSY),
+        (b"\x82\x02\x19\x03\xd7", errno.EBUSY),
         (b"", errno.EBUSY),
     ],
 )

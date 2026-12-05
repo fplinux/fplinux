@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import base64
 import errno
-import json
 import os
 import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT
@@ -68,6 +68,7 @@ def phoneme_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 "-ljson-c",
             ],
             name="compile actual phoneME document shell with controlled UI and VM",
+            libraries=("tinycbor",),
         )
         yield executable
 
@@ -177,7 +178,7 @@ def test_removing_last_recent_entry_removes_action_and_preserves_data(
     assert len(storage) == 1
     assert (storage[0] / "record").read_text(encoding="utf-8") == "saved data"
     assert jar.read_bytes() == original
-    assert "recent-documents=[]\n" in (tmp_path / "preferences").read_text(encoding="utf-8")
+    assert cbor2.loads((tmp_path / "preferences").read_bytes())["recent-documents"] == []
 
 
 def test_picker_waits_for_storage_snapshot(phoneme_app: Path, tmp_path: Path) -> None:
@@ -205,6 +206,11 @@ def test_settings_supersede_queued_picker(
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert result.stdout == "picker respects the latest Home action\n"
+
+
+def write_recent_preferences(root: Path, recent: list[dict[str, str]]) -> None:
+    entries = [{**entry, "path": os.fsencode(entry["path"])} for entry in recent]
+    (root / "preferences").write_bytes(cbor2.dumps({"recent-documents": entries}))
 
 
 @pytest.mark.parametrize(
@@ -271,7 +277,45 @@ def test_document_lifecycle_preserves_user_decisions_and_vm(
     if scenario in {"chooser-cancel", "start-failure", "early-exit", "early-error"}:
         assert not preferences.exists()
     else:
-        assert "recent-documents=" in preferences.read_text(encoding="utf-8")
+        assert "recent-documents" in cbor2.loads(preferences.read_bytes())
+
+
+@pytest.mark.parametrize("recent", ["missing", "existing", "invalid"])
+def test_open_updates_recent_only_when_readable(
+    phoneme_app: Path, tmp_path: Path, recent: str
+) -> None:
+    jar = tmp_path / "example.jar"
+    write_suite(jar)
+    preferences = tmp_path / "preferences"
+    values: dict[str, object] = {"heap": 8}
+    if recent != "missing":
+        values["recent-documents"] = (
+            [{"path": b"/earlier.jar", "title": "Earlier"}] if recent == "existing" else "invalid"
+        )
+    original = cbor2.dumps(values)
+    preferences.write_bytes(original)
+    result = run_process(
+        [str(phoneme_app)],
+        name="phoneME opens with invalid Recent",
+        env=os.environ
+        | {
+            "FPLINUX_PM_TEST_SCENARIO": "recent-read-error" if recent == "invalid" else "single",
+            "FPLINUX_PM_TEST_JAR": str(jar),
+            "FPLINUX_PM_TEST_ROOT": str(tmp_path),
+        },
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    if recent == "invalid":
+        assert "document accepted; Recent read error reported" in result.stdout
+        assert preferences.read_bytes() == original
+    else:
+        assert "first MIDlet screen accepts document; one VM started" in result.stdout
+        stored = cbor2.loads(preferences.read_bytes())
+        assert stored["heap"] == 8
+        assert [entry["path"] for entry in stored["recent-documents"]] == (
+            [os.fsencode(jar), b"/earlier.jar"] if recent == "existing" else [os.fsencode(jar)]
+        )
 
 
 def launched_heap_kib(  # noqa: PLR0913 -- paths and launch policies have separate roles.
@@ -351,7 +395,7 @@ def test_global_java_memory_use_default_restores_system_root_policy(
 ) -> None:
     jar = tmp_path / "game.jar"
     write_suite(jar)
-    (tmp_path / "preferences").write_text("heap=16\n", encoding="utf-8")
+    (tmp_path / "preferences").write_bytes(cbor2.dumps({"heap": 16}))
 
     assert (
         launched_heap_kib(
@@ -374,7 +418,7 @@ def test_program_java_memory_selection_and_reset_take_effect_on_relaunch(
     other_jar = tmp_path / "other.jar"
     write_suite(jar)
     write_suite(other_jar, suite_name="Other suite")
-    (tmp_path / "preferences").write_text("heap=8\n", encoding="utf-8")
+    (tmp_path / "preferences").write_bytes(cbor2.dumps({"heap": 8}))
 
     assert (
         launched_heap_kib(
@@ -421,7 +465,7 @@ def test_invalid_stored_global_java_memory_uses_system_root_default(
 ) -> None:
     jar = tmp_path / "game.jar"
     write_suite(jar)
-    (tmp_path / "preferences").write_text(f"heap={value}\n", encoding="utf-8")
+    (tmp_path / "preferences").write_bytes(cbor2.dumps({"heap": value}))
 
     assert launched_heap_kib(phoneme_app, jar, tmp_path, filesystem="ext4") == 8192
 
@@ -431,7 +475,7 @@ def test_invalid_stored_program_java_memory_uses_global_choice(
 ) -> None:
     jar = tmp_path / "game.jar"
     write_suite(jar)
-    (tmp_path / "preferences").write_text("heap=8\n", encoding="utf-8")
+    (tmp_path / "preferences").write_bytes(cbor2.dumps({"heap": 8}))
     launched_heap_kib(
         phoneme_app,
         jar,
@@ -441,7 +485,7 @@ def test_invalid_stored_program_java_memory_uses_global_choice(
         selection="16 MiB",
     )
     (program_preferences,) = tmp_path.glob("programs/*/preferences")
-    program_preferences.write_text("heap=7\n", encoding="utf-8")
+    program_preferences.write_bytes(cbor2.dumps({"heap": 7}))
 
     assert launched_heap_kib(phoneme_app, jar, tmp_path, filesystem="overlay") == 8192
 
@@ -495,10 +539,10 @@ def test_settings_stay_consistent_after_save_warning_and_recent_save(
     assert result.stdout.splitlines()[-1] == (
         "settings remain consistent after save warning and Recent save"
     )
-    preferences = (tmp_path / "preferences").read_text(encoding="utf-8")
-    assert 'view-settings={"scale":"integer","rotation":"90"}\n' in preferences
-    assert "canvas-size=3\n" in preferences
-    assert "recent-documents=[]\n" in preferences
+    preferences = cbor2.loads((tmp_path / "preferences").read_bytes())
+    assert preferences["view-settings"] == {"scale": "integer", "rotation": "90"}
+    assert preferences["canvas-size"] == 3
+    assert preferences["recent-documents"] == []
 
 
 def launched_vm_mode(phoneme_app: Path, jar: Path, root: Path, scenario: str) -> str:
@@ -537,12 +581,12 @@ def test_global_jit_selection_applies_to_new_launches_after_restart(
 def test_program_vm_override_can_be_reset_from_recent(phoneme_app: Path, tmp_path: Path) -> None:
     jar = tmp_path / "game.jar"
     write_suite(jar)
-    (tmp_path / "preferences").write_text("jit=1\n", encoding="utf-8")
+    (tmp_path / "preferences").write_bytes(cbor2.dumps({"jit": True}))
 
     assert launched_vm_mode(phoneme_app, jar, tmp_path, "vm-settings-override") == "JIT"
     assert launched_vm_mode(phoneme_app, jar, tmp_path, "vm-settings-reopen") == "Interpreter"
     assert launched_vm_mode(phoneme_app, jar, tmp_path, "vm-settings-recent-default") == "JIT"
-    assert "jit=1" in (tmp_path / "preferences").read_text(encoding="utf-8").splitlines()
+    assert cbor2.loads((tmp_path / "preferences").read_bytes())["jit"] is True
 
 
 @pytest.mark.parametrize("scope", ["global", "program", "recent"])
@@ -564,8 +608,8 @@ def test_vm_mode_save_resolves_before_and_after_publication(  # noqa: PLR0913 --
     if scope == "recent":
         descriptor = tmp_path / "game.jad"
         write_descriptor(descriptor, jar)
-        recent = json.dumps([{"path": str(descriptor), "title": "Example suite"}])
-        (tmp_path / "preferences").write_text(f"recent-documents={recent}\n", encoding="utf-8")
+        recent = [{"path": os.fsencode(descriptor), "title": "Example suite"}]
+        (tmp_path / "preferences").write_bytes(cbor2.dumps({"recent-documents": recent}))
         launched = tmp_path / "other.jar"
         write_suite(launched, suite_name="Another suite")
 
@@ -659,7 +703,7 @@ def test_game_profile_applies_before_vm_and_shares_identity_with_jad(
     descriptor = tmp_path / "suite.jad"
     write_suite(jar)
     write_descriptor(descriptor, jar)
-    (tmp_path / "preferences").write_text("canvas-size=3\n", encoding="utf-8")
+    (tmp_path / "preferences").write_bytes(cbor2.dumps({"canvas-size": 3}))
 
     def run(scenario: str, path: Path) -> list[str]:
         result = run_process(
@@ -679,8 +723,8 @@ def test_game_profile_applies_before_vm_and_shares_identity_with_jad(
     assert not run("game-profile-configure", descriptor)
     assert not (tmp_path / "rms").exists()
     (profile,) = tmp_path.glob("programs/*/preferences")
-    assert "canvas-size=640x360\n" in profile.read_text(encoding="utf-8")
-    assert "recent-documents" not in (tmp_path / "preferences").read_text(encoding="utf-8")
+    assert cbor2.loads(profile.read_bytes())["canvas-size"] == [640, 360]
+    assert "recent-documents" not in cbor2.loads((tmp_path / "preferences").read_bytes())
 
     first_launch = run("game-profile-launch", jar)
     assert "Canvas 640x360, 30, numeric=1" in first_launch
@@ -703,7 +747,7 @@ def test_java_launch_inherits_numeric_keys_and_tempo_until_explicitly_disabled(
     other = tmp_path / "other.jar"
     write_suite(jar)
     write_suite(other, suite_name="Other suite")
-    (tmp_path / "preferences").write_text("canvas-size=3\n", encoding="utf-8")
+    (tmp_path / "preferences").write_bytes(cbor2.dumps({"canvas-size": 3}))
 
     def run(scenario: str, path: Path = jar) -> list[str]:
         result = run_process(
@@ -727,10 +771,10 @@ def test_java_launch_inherits_numeric_keys_and_tempo_until_explicitly_disabled(
 
     run("game-profile-pacing-off")
     (profile,) = tmp_path.glob("programs/*/preferences")
-    assert set(profile.read_text(encoding="utf-8").splitlines()) == {
-        "numeric-keys=0",
-        "motorola-soft-keys=0",
-        "canvas-tempo=0",
+    assert cbor2.loads(profile.read_bytes()) == {
+        "numeric-keys": False,
+        "motorola-soft-keys": False,
+        "canvas-tempo": 0,
     }
     overridden = run("game-profile-launch")
     assert "Canvas 176x208, 0, numeric=0" in overridden
@@ -740,7 +784,7 @@ def test_java_launch_inherits_numeric_keys_and_tempo_until_explicitly_disabled(
     assert "Soft keys Motorola" in other_game
 
     run("game-profile-pacing-inherit")
-    assert not profile.read_text(encoding="utf-8")
+    assert cbor2.loads(profile.read_bytes()) == {}
     assert "Canvas 176x208, 30, numeric=1" in run("game-profile-launch")
 
 
@@ -760,6 +804,96 @@ def run_game_profile(executable: Path, root: Path, scenario: str, path: Path) ->
     return result.stdout.splitlines()
 
 
+def test_canvas_global_and_game_custom_restore_and_reset(
+    phoneme_app: Path, tmp_path: Path
+) -> None:
+    jar = tmp_path / "game.jar"
+    write_suite(jar)
+    run_game_profile(phoneme_app, tmp_path, "canvas-global-custom", jar)
+    assert cbor2.loads((tmp_path / "preferences").read_bytes())["canvas-size"] == [320, 480]
+    assert "Canvas 320x480, 0, numeric=0" in run_game_profile(
+        phoneme_app, tmp_path, "game-profile-launch", jar
+    )
+    run_game_profile(phoneme_app, tmp_path, "game-profile-configure", jar)
+    (profile,) = tmp_path.glob("programs/*/preferences")
+    assert cbor2.loads(profile.read_bytes())["canvas-size"] == [640, 360]
+    assert "Canvas 640x360, 30, numeric=1" in run_game_profile(
+        phoneme_app, tmp_path, "game-profile-launch", jar
+    )
+    run_game_profile(phoneme_app, tmp_path, "canvas-game-reset", jar)
+    assert "canvas-size" not in cbor2.loads(profile.read_bytes())
+    assert "Canvas 320x480, 0, numeric=0" in run_game_profile(
+        phoneme_app, tmp_path, "game-profile-launch", jar
+    )
+    run_game_profile(phoneme_app, tmp_path, "canvas-global-reset", jar)
+    assert cbor2.loads((tmp_path / "preferences").read_bytes())["canvas-size"] == 0
+    assert "Canvas Auto, 0, numeric=0" in run_game_profile(
+        phoneme_app, tmp_path, "game-profile-launch", jar
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["3", "640x360", True, False, -1, 7, [63, 64], [640, 640], [640, "360"], [True, 360], [640]],
+)
+@pytest.mark.parametrize("scope", ["global", "game"])
+def test_canvas_invalid_saved_values_inherit_default(
+    phoneme_app: Path, tmp_path: Path, invalid: object, scope: str
+) -> None:
+    jar = tmp_path / "game.jar"
+    write_suite(jar)
+    preferences = tmp_path / "preferences"
+    if scope == "game":
+        preferences.write_bytes(cbor2.dumps({"canvas-size": 3}))
+        run_game_profile(phoneme_app, tmp_path, "game-profile-configure", jar)
+        (profile,) = tmp_path.glob("programs/*/preferences")
+        profile.write_bytes(cbor2.dumps({"canvas-size": invalid}))
+        expected = "Canvas 176x208, 0, numeric=0"
+    else:
+        preferences.write_bytes(cbor2.dumps({"canvas-size": invalid}))
+        expected = "Canvas Auto, 0, numeric=0"
+    assert expected in run_game_profile(phoneme_app, tmp_path, "game-profile-launch", jar)
+
+
+def test_invalid_view_settings_shows_unsaved_and_uses_defaults(
+    phoneme_app: Path, tmp_path: Path
+) -> None:
+    (tmp_path / "preferences").write_bytes(
+        cbor2.dumps({"view-settings": {"scale": "integer", "unknown": "value"}})
+    )
+    run_game_profile(phoneme_app, tmp_path, "invalid-view-settings", tmp_path / "unused.jar")
+
+
+@pytest.mark.parametrize("scope", ["global", "game"])
+@pytest.mark.parametrize("invalid", [None, "3", True, "640x360", -1, {}, [640, 640]])
+def test_canvas_status_distinguishes_missing_and_invalid_until_edited(
+    phoneme_app: Path, tmp_path: Path, scope: str, invalid: object
+) -> None:
+    jar = tmp_path / "game.jar"
+    write_suite(jar)
+    preferences = tmp_path / "preferences"
+    if scope == "game":
+        run_game_profile(phoneme_app, tmp_path, "game-profile-configure", jar)
+        (preferences,) = tmp_path.glob("programs/*/preferences")
+    preferences.write_bytes(cbor2.dumps({} if invalid is None else {"canvas-size": invalid}))
+    result = run_process(
+        [str(phoneme_app)],
+        name=f"phoneME {scope} canvas status",
+        env=os.environ
+        | {
+            "FPLINUX_PM_TEST_SCENARIO": "canvas-check-status",
+            "FPLINUX_PM_TEST_JAR": str(jar),
+            "FPLINUX_PM_TEST_ROOT": str(tmp_path),
+            "FPLINUX_PM_TEST_CANVAS_SCOPE": scope,
+            "FPLINUX_PM_TEST_CANVAS_STATUS": "" if invalid is None else "Unsaved",
+        },
+        timeout=10,
+        check=True,
+    )
+    assert result.returncode == 0
+    assert cbor2.loads(preferences.read_bytes())["canvas-size"] == 3
+
+
 @pytest.mark.parametrize(
     "scenario", ["origin-home", "origin-recent", "restart-home", "restart-recent"]
 )
@@ -774,9 +908,7 @@ def test_internal_launch_returns_to_origin_and_can_open_another_suite(
         {"path": str(other), "title": "Other suite"},
         {"path": str(jar), "title": "Example suite"},
     ]
-    (tmp_path / "preferences").write_text(
-        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
-    )
+    write_recent_preferences(tmp_path, recent)
     result = run_process(
         [str(phoneme_app)],
         name=f"phoneME restores {scenario}",
@@ -804,9 +936,7 @@ def test_cancelling_suite_chooser_returns_to_selected_recent_entry(
         {"path": str(other), "title": "Other suite"},
         {"path": str(jar), "title": "Example suite"},
     ]
-    (tmp_path / "preferences").write_text(
-        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
-    )
+    write_recent_preferences(tmp_path, recent)
     assert "chooser cancel restores the selected Recent entry" in run_game_profile(
         phoneme_app, tmp_path, "origin-recent-cancel", jar
     )
@@ -818,9 +948,7 @@ def test_failed_suite_open_returns_to_selected_recent_entry(
     jar = tmp_path / "game.jar"
     write_suite(jar, missing_class=True)
     recent = [{"path": str(jar), "title": "Example suite"}]
-    (tmp_path / "preferences").write_text(
-        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
-    )
+    write_recent_preferences(tmp_path, recent)
     assert "invalid suite restores the selected Recent entry" in run_game_profile(
         phoneme_app, tmp_path, "origin-recent-invalid", jar
     )
@@ -832,9 +960,7 @@ def test_cancelling_loading_returns_to_selected_recent_entry(
     jar = tmp_path / "game.jar"
     write_suite(jar)
     recent = [{"path": str(jar), "title": "Example suite"}]
-    (tmp_path / "preferences").write_text(
-        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
-    )
+    write_recent_preferences(tmp_path, recent)
     assert "loading cancel restores the selected Recent entry" in run_game_profile(
         phoneme_app, tmp_path, "origin-recent-loading-cancel", jar
     )
@@ -847,9 +973,7 @@ def test_session_cancels_loading_before_vm_starts(
     jar = tmp_path / "game.jar"
     write_suite(jar)
     recent = [{"path": str(jar), "title": "Example suite"}]
-    (tmp_path / "preferences").write_text(
-        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
-    )
+    write_recent_preferences(tmp_path, recent)
     assert "session cancellation stops loading and restores Recent" in run_game_profile(
         phoneme_app, tmp_path, scenario, jar
     )
@@ -868,9 +992,7 @@ def test_self_restart_reports_open_failure_and_returns_to_recent(
     else:
         (tmp_path / "rms").write_text("not a directory", encoding="utf-8")
     recent = [{"path": str(path), "title": "Example suite"}]
-    (tmp_path / "preferences").write_text(
-        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
-    )
+    write_recent_preferences(tmp_path, recent)
     assert "restart failure reports error and restores Recent" in run_game_profile(
         phoneme_app, tmp_path, f"restart-recent-{failure}-error", path
     )
@@ -885,9 +1007,7 @@ def test_recent_self_replacement_keeps_origin_and_cancel_keeps_selection(
     write_suite(jar)
     write_suite(other, suite_name="Other suite")
     recent = [{"path": str(other), "title": "Other suite"}]
-    (tmp_path / "preferences").write_text(
-        f"recent-documents={json.dumps(recent)}\n", encoding="utf-8"
-    )
+    write_recent_preferences(tmp_path, recent)
     result = run_process(
         [str(phoneme_app)],
         name="phoneME replacement from Recent",
@@ -942,7 +1062,7 @@ def test_jad_original_size_overrides_manifest(phoneme_app: Path, tmp_path: Path)
 def test_game_auto_overrides_global_canvas_preset(phoneme_app: Path, tmp_path: Path) -> None:
     jar = tmp_path / "game.jar"
     write_suite(jar, manifest_extra="Nokia-MIDlet-Original-Display-Size: 176,208\r\n")
-    (tmp_path / "preferences").write_text("canvas-size=5\n", encoding="utf-8")
+    (tmp_path / "preferences").write_bytes(cbor2.dumps({"canvas-size": 5}))
     assert "Canvas 240x320, 0, numeric=0" in run_game_profile(
         phoneme_app, tmp_path, "game-profile-launch", jar
     )
@@ -967,10 +1087,10 @@ def test_auto_canvas_ignores_unusable_size(phoneme_app: Path, tmp_path: Path, hi
 def test_game_canvas_tempo_15_takes_effect_at_launch(phoneme_app: Path, tmp_path: Path) -> None:
     jar = tmp_path / "game.jar"
     write_suite(jar)
-    (tmp_path / "preferences").write_text("canvas-tempo=30\n", encoding="utf-8")
+    (tmp_path / "preferences").write_bytes(cbor2.dumps({"canvas-tempo": 30}))
     run_game_profile(phoneme_app, tmp_path, "game-profile-pacing-15", jar)
     (profile,) = tmp_path.glob("programs/*/preferences")
-    assert profile.read_text(encoding="utf-8") == "canvas-tempo=15\n"
+    assert cbor2.loads(profile.read_bytes()) == {"canvas-tempo": 15}
     assert "Canvas Auto, 15, numeric=0" in run_game_profile(
         phoneme_app, tmp_path, "game-profile-launch", jar
     )
@@ -1005,10 +1125,10 @@ def test_java_updates_only_effective_active_view_and_keeps_external_profile_sepa
         timeout=10,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    profiles = [
-        path.read_text(encoding="utf-8") for path in tmp_path.glob("programs/*/preferences")
-    ]
-    assert sorted(profiles) == ["", 'view-settings={"rotation":"270"}\nnumeric-keys=1\n']
+    profiles = [cbor2.loads(path.read_bytes()) for path in tmp_path.glob("programs/*/preferences")]
+    assert len(profiles) == 2
+    assert {} in profiles
+    assert {"view-settings": {"rotation": "270"}, "numeric-keys": True} in profiles
 
 
 def test_descriptor_opens_named_local_jar_and_is_saved_in_recent(
@@ -1036,7 +1156,8 @@ def test_descriptor_opens_named_local_jar_and_is_saved_in_recent(
         f"JAR {jar}",
         "first MIDlet screen accepts document; one VM started",
     ]
-    assert "properties.JAD" in (tmp_path / "preferences").read_text(encoding="utf-8")
+    recent = cbor2.loads((tmp_path / "preferences").read_bytes())["recent-documents"]
+    assert any(entry["path"] == os.fsencode(descriptor) for entry in recent)
 
 
 @pytest.mark.parametrize(

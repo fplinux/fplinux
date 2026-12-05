@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from tests import ROOT
-from tests.c_harness import c_build_directory, compile_c
+from tests.c_harness import c_build_directory, compile_c, session_wire_sources
 from tests.process import run_process
 
 if TYPE_CHECKING:
@@ -60,9 +60,11 @@ def frame_peer(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 str(ROOT / "tests/host_tool/gui/ui/ui-frame-peer-configure.c"),
                 str(ROOT / "tests/host_tool/gui/screens/ui-frame-peer.c"),
                 str(ROOT / "lib/fplinux/fplinux-ui-session.c"),
+                *session_wire_sources(),
                 str(ROOT / "lib/fplinux/fplinux-utf8.c"),
                 str(directory / "xdg-shell-protocol.c"),
                 *flags,
+                "-ltinycbor",
             ],
             name="link screenshot compositor with a controlled Wayland client",
         )

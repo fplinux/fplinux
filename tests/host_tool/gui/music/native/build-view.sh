@@ -24,7 +24,7 @@ ui_host_build_application -I"$music" "$music/music-view.c" \
 	-Wl,--wrap=fplinux_language_load -Wl,--wrap=libintl_bindtextdomain "$@"
 # pkg-config supplies argument lists for the pinned protocol libraries.
 # shellcheck disable=SC2046
-ui_host_compile -I"$common" -I"$root/include/fplinux" -I"$ui_host_inputs" \
+ui_host_compile_session_peer -I"$common" -I"$root/include/fplinux" -I"$ui_host_inputs" \
 	$(pkg-config --cflags wayland-server xkbcommon json-c) \
 	"$screens_dir/music-view-screens.c" "$common/ui-frame-peer.c" \
 	"$common/screen-frame.c" "$ui_host_ui/fplinux-ui-session.c" \

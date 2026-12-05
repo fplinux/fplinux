@@ -7,6 +7,7 @@
 #include "dbrandom.h"
 #include "dbutil.h"
 #include "fplinux-wifi-ssh.h"
+#include "fplinux-wifi-ssh-wire.h"
 #include "runopts.h"
 #include "signkey.h"
 #include "gensignkey.h"
@@ -118,21 +119,6 @@ static ssize_t read_text(int fd, char *text, size_t capacity)
 	return -1;
 }
 
-static void read_setting(int directory, const char *name, char *value,
-			 size_t capacity)
-{
-	int fd = openat(directory, name, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-	ssize_t length;
-
-	if (fd < 0)
-		dropbear_exit("Cannot open Wi-Fi SSH %s: %s", name,
-			      strerror(errno));
-	length = read_text(fd, value, capacity);
-	close(fd);
-	if (length <= 0)
-		dropbear_exit("Invalid Wi-Fi SSH %s value", name);
-}
-
 static void publish_file(int directory, const char *name, void *data,
 			 size_t length)
 {
@@ -225,34 +211,72 @@ static struct wifi_ssh_credentials account_credentials(const char *name)
 	return credentials;
 }
 
-static int read_switch(int directory, const char *name)
+static void load_policy(int directory, struct wifi_ssh_state *state)
 {
-	char value[16];
+	uint8_t data[FPLINUX_WIFI_SSH_RECORD_BYTES];
+	struct fplinux_wifi_ssh_policy policy;
+	struct stat info;
+	size_t length = 0;
+	int fd;
 
-	if (!file_exists(directory, name))
-		return 0;
-	read_setting(directory, name, value, sizeof(value));
-	if (strcmp(value, "0") && strcmp(value, "1"))
-		dropbear_exit("Invalid Wi-Fi SSH %s value", name);
-	return value[0] == '1';
+	fd = openat(directory, "policy",
+		    O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	if (fd < 0 && errno == ENOENT)
+		return;
+	if (fd < 0)
+		dropbear_exit("Cannot open Wi-Fi SSH policy: %s",
+			      strerror(errno));
+	if (fstat(fd, &info) < 0)
+		dropbear_exit("Cannot inspect Wi-Fi SSH policy: %s",
+			      strerror(errno));
+	if (!S_ISREG(info.st_mode) || info.st_uid != 0 ||
+	    (info.st_mode & 077) != 0 || info.st_size == 0)
+		dropbear_exit("Invalid Wi-Fi SSH policy file");
+	for (;;) {
+		ssize_t count = read(fd, data + length, sizeof(data) - length);
+
+		if (count < 0 && errno == EINTR)
+			continue;
+		if (count < 0)
+			dropbear_exit("Cannot read Wi-Fi SSH policy: %s",
+				      strerror(errno));
+		if (!count)
+			break;
+		length += count;
+		if (length == sizeof(data))
+			dropbear_exit("Invalid Wi-Fi SSH policy");
+	}
+	close(fd);
+	if (!fplinux_wifi_ssh_policy_decode(data, length, &policy))
+		dropbear_exit("Invalid Wi-Fi SSH policy");
+	state->enabled = policy.enabled;
+	state->auth = policy.auth;
+	state->allow_root = policy.allow_root;
+}
+
+static void save_policy(int directory, const struct wifi_ssh_state *state)
+{
+	struct fplinux_wifi_ssh_policy policy = {
+		.enabled = state->enabled,
+		.auth = state->auth,
+		.allow_root = state->allow_root,
+	};
+	uint8_t data[FPLINUX_WIFI_SSH_RECORD_BYTES];
+	size_t length;
+
+	if (!fplinux_wifi_ssh_policy_encode(&policy, data, sizeof(data),
+					    &length))
+		dropbear_exit("Cannot encode Wi-Fi SSH policy");
+	publish_file(directory, "policy", data, length);
 }
 
 static void load_state(int directory, struct wifi_ssh_state *state)
 {
-	char value[16];
-
 	state->user = account_credentials(FPLINUX_WIFI_SSH_USER);
 	state->root = account_credentials(FPLINUX_WIFI_SSH_ADMIN);
 	if (directory < 0)
 		return;
-	state->enabled = read_switch(directory, "enabled");
-	state->allow_root = read_switch(directory, "allow-root");
-	if (file_exists(directory, "auth")) {
-		read_setting(directory, "auth", value, sizeof(value));
-		state->auth = fplinux_wifi_ssh_parse_auth(value);
-		if (!state->auth)
-			dropbear_exit("Invalid Wi-Fi SSH authentication mode");
-	}
+	load_policy(directory, state);
 	if (file_exists(directory, HOST_KEY))
 		state->fingerprint = host_fingerprint();
 }
@@ -501,13 +525,13 @@ int fplinux_wifi_ssh_main(int argc, char **argv)
 					"Cannot create Wi-Fi SSH host key");
 			state.fingerprint = host_fingerprint();
 		}
-		publish_file(directory, "enabled", argv[2], 1);
+		save_policy(directory, &state);
 	} else if (auth) {
 		state.auth = auth;
-		publish_file(directory, "auth", argv[2], strlen(value));
+		save_policy(directory, &state);
 	} else if (change_root) {
 		state.allow_root = value[0] == '1';
-		publish_file(directory, "allow-root", argv[2], 1);
+		save_policy(directory, &state);
 	} else if (change_password || change_key) {
 		struct passwd *account = lookup_account(value);
 		struct wifi_ssh_credentials *credentials =
@@ -524,12 +548,29 @@ int fplinux_wifi_ssh_main(int argc, char **argv)
 	}
 	if (directory >= 0)
 		close(directory);
-	printf("enabled=%d\nauth=%s\nallow_root=%d\nhas_password=%d\nhas_key=%d\n"
-	       "root_has_password=%d\nroot_has_key=%d\nfingerprint=%s\n",
-	       state.enabled, auth_names[state.auth], state.allow_root,
-	       state.user.has_password, state.user.has_key,
-	       state.root.has_password, state.root.has_key,
-	       state.fingerprint ? state.fingerprint : "");
+	{
+		struct fplinux_wifi_ssh_snapshot snapshot = {
+			.policy = { state.enabled, state.auth,
+				    state.allow_root },
+			.has_password = state.user.has_password,
+			.has_key = state.user.has_key,
+			.root_has_password = state.root.has_password,
+			.root_has_key = state.root.has_key,
+		};
+		uint8_t data[FPLINUX_WIFI_SSH_RECORD_BYTES];
+		size_t length;
+
+		if (state.fingerprint) {
+			if (strlen(state.fingerprint) >=
+			    sizeof(snapshot.fingerprint))
+				dropbear_exit("Invalid Wi-Fi SSH fingerprint");
+			strcpy(snapshot.fingerprint, state.fingerprint);
+		}
+		if (!fplinux_wifi_ssh_snapshot_encode(&snapshot, data,
+						      sizeof(data), &length) ||
+		    atomicio(vwrite, STDOUT_FILENO, data, length) != length)
+			dropbear_exit("Cannot write Wi-Fi SSH state");
+	}
 	m_free(state.fingerprint);
 	return EXIT_SUCCESS;
 }

@@ -1,0 +1,11 @@
+; SPDX-License-Identifier: GPL-2.0-only
+; Value of the "state" preference. Accumulators are finite.
+calculator-state = [mode: 0, entry: calculator-entry]
+                 / [mode: 1, operation: "+" / "-" / "*" / "/",
+                    accumulator: float64, entry: calculator-entry]
+                 / [mode: 2, accumulator: float64]
+                 / [mode: 3] ; Division by zero.
+                 / [mode: 4] ; Overflow.
+
+; Empty input, a lone minus, or a valid editable number of up to 12 digits.
+calculator-entry = tstr .size (0..14)

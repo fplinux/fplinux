@@ -118,6 +118,10 @@ int __wrap_fsync(int fd)
 
 const char *fplinux_ui_storage_error(struct fplinux_storage_result result)
 {
+	if (scenario && !strcmp(scenario, "recent-read-error")) {
+		assert(result.error == EINVAL);
+		return "Invalid settings";
+	}
 	assert(result.error == EIO);
 	return "Storage input/output error";
 }
@@ -1308,6 +1312,55 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		exercise_game_profile(jar);
 		return 0;
 	}
+	if (!strcmp(scenario, "canvas-global-custom")) {
+		select_row(named_row("Settings"));
+		select_row(named_row("Size"));
+		choose_value(named_row("Custom"));
+		fill_size("320", "480");
+		command(FPLINUX_UI_COMMAND_OK);
+		assert(!strcmp(
+			fplinux_ui_current(ui)->details[named_row("Size")],
+			"320x480"));
+		return 0;
+	}
+	if (!strcmp(scenario, "canvas-global-reset")) {
+		select_row(named_row("Settings"));
+		select_row(named_row("Size"));
+		choose_value(named_row("Auto"));
+		assert(!strcmp(
+			fplinux_ui_current(ui)->details[named_row("Size")],
+			"Auto"));
+		return 0;
+	}
+	if (!strcmp(scenario, "invalid-view-settings")) {
+		struct fplinux_ui_view_settings view =
+			fplinux_pm_app_view_settings();
+
+		assert(view.scale == FPLINUX_RGB565_FIT &&
+		       view.rotation == FPLINUX_RGB565_ROTATE_0);
+		assert(!strcmp(fplinux_ui_current(ui)->status, "Unsaved"));
+		return 0;
+	}
+	if (!strcmp(scenario, "canvas-game-reset")) {
+		configure_game(jar, false);
+		named_screen_command("Reset");
+		return 0;
+	}
+	if (!strcmp(scenario, "canvas-check-status")) {
+		const char *scope = getenv("FPLINUX_PM_TEST_CANVAS_SCOPE");
+		const char *status = getenv("FPLINUX_PM_TEST_CANVAS_STATUS");
+
+		assert(scope && status);
+		if (!strcmp(scope, "game"))
+			configure_game(jar, false);
+		else
+			select_row(named_row("Settings"));
+		assert(!strcmp(fplinux_ui_current(ui)->status, status));
+		select_row(named_row("Size"));
+		choose_value(named_row("176x208"));
+		assert(!fplinux_ui_current(ui)->status[0]);
+		return 0;
+	}
 	if (!strcmp(scenario, "game-profile-hint-override")) {
 		configure_game(jar, false);
 		assert(!strcmp(
@@ -1660,6 +1713,14 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 	fplinux_pm_app_loaded();
 	assert(replies == 1 && reply.request_id == 17 &&
 	       reply.status == FPLINUX_UI_DOCUMENT_ACCEPTED);
+	if (!strcmp(scenario, "recent-read-error")) {
+		screen = fplinux_ui_current(ui);
+		assert(!reply.error && screen->alert &&
+		       !strcmp(screen->title, "Cannot save") &&
+		       !strcmp(screen->text, "Invalid settings"));
+		puts("document accepted; Recent read error reported");
+		return 0;
+	}
 	if (!strcmp(scenario, "origin-home") ||
 	    !strcmp(scenario, "origin-recent") ||
 	    !strcmp(scenario, "restart-home") ||
@@ -1763,7 +1824,9 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		struct fplinux_ui_prefs *disk;
 		bool unpublished =
 			!strcmp(scenario, "settings-save-unpublished");
-		const char *stored;
+		struct fplinux_ui_view_settings defaults =
+			fplinux_ui_view_settings_defaults();
+		size_t stored_length;
 
 		runtime.event(ui, &activation, runtime.context);
 		open_global_settings();
@@ -1791,13 +1854,20 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		disk = fplinux_ui_prefs_open_directory(
 			getenv("FPLINUX_PM_TEST_ROOT"));
 		assert(disk);
-		stored = fplinux_ui_prefs_get(disk, "view-settings", NULL);
-		if (unpublished)
-			assert(!stored);
-		else
-			assert(stored &&
-			       !strcmp(stored,
-				       "{\"scale\":\"integer\",\"rotation\":\"90\"}"));
+		if (unpublished) {
+			assert(!fplinux_ui_prefs_get_cbor(disk, "view-settings",
+							  &stored_length));
+			assert(errno == ENOENT);
+		} else {
+			assert(fplinux_ui_view_settings_load(&settings, disk,
+							     &defaults));
+			assert(fplinux_ui_view_settings_has_override(
+				disk, FPLINUX_UI_VIEW_SCALE));
+			assert(fplinux_ui_view_settings_has_override(
+				disk, FPLINUX_UI_VIEW_ROTATION));
+			assert(settings.scale == FPLINUX_RGB565_INTEGER &&
+			       settings.rotation == FPLINUX_RGB565_ROTATE_90);
+		}
 		fplinux_ui_prefs_close(disk);
 		assert(fplinux_ui_pop(ui));
 		screen = fplinux_ui_current(ui);
@@ -1818,10 +1888,14 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 			getenv("FPLINUX_PM_TEST_ROOT"));
 		assert(disk &&
 		       fplinux_ui_prefs_get_int(disk, "canvas-size", 0) == 3);
-		stored = fplinux_ui_prefs_get(disk, "view-settings", NULL);
-		assert(stored &&
-		       !strcmp(stored,
-			       "{\"scale\":\"integer\",\"rotation\":\"90\"}"));
+		assert(fplinux_ui_view_settings_load(&settings, disk,
+						     &defaults));
+		assert(fplinux_ui_view_settings_has_override(
+			disk, FPLINUX_UI_VIEW_SCALE));
+		assert(fplinux_ui_view_settings_has_override(
+			disk, FPLINUX_UI_VIEW_ROTATION));
+		assert(settings.scale == FPLINUX_RGB565_INTEGER &&
+		       settings.rotation == FPLINUX_RGB565_ROTATE_90);
 		fplinux_ui_prefs_close(disk);
 		command(FPLINUX_UI_COMMAND_BACK);
 		command(FPLINUX_UI_COMMAND_BACK);

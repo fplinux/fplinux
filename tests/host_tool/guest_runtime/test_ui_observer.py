@@ -45,6 +45,7 @@ def test_layout_reader_keeps_complete_frame_across_redraw(
             "-Wl,--wrap=fplinux_language_load",
             "-Wl,--wrap=libintl_bindtextdomain",
             "-ljson-c",
+            "-ltinycbor",
             "-lintl",
             "-lm",
         ],

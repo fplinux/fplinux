@@ -6,7 +6,7 @@
 
 #include <stdbool.h>
 
-/* The status socket sends one snapshot after accept, then closes. */
+/* The status socket sends one CBOR snapshot after accept, then closes. */
 struct fplinux_audio_status {
 	unsigned int media_volume;
 	unsigned int alarm_volume;

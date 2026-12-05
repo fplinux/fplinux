@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "calculator.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tinycbor/cbor.h>
 
 static size_t count_digits(const char *text)
 {
@@ -337,58 +339,163 @@ void fplinux_calculator_format(double value, char separator, char *text,
 	snprintf(text, capacity, "%s", buffer);
 }
 
-/* "<mode> <operation> <accumulator> <entry>": i, r, d or o; operation n. */
-void fplinux_calculator_save(const struct fplinux_calculator *calculator,
-			     char *text, size_t capacity)
-{
-	char mode = calculator->error == FPLINUX_CALCULATOR_DIVIDE_BY_ZERO ?
-			    'd' :
-		    calculator->error == FPLINUX_CALCULATOR_OVERFLOW ? 'o' :
-		    calculator->result				     ? 'r' :
-								       'i';
+enum calculator_saved_mode {
+	CALCULATOR_SAVED_ENTRY = 0,
+	CALCULATOR_SAVED_OPERATION = 1,
+	CALCULATOR_SAVED_RESULT = 2,
+	CALCULATOR_SAVED_DIVIDE_BY_ZERO = 3,
+	CALCULATOR_SAVED_OVERFLOW = 4,
+};
 
-	snprintf(text, capacity, "%c %c %.17g %s", mode,
-		 calculator->operation ? calculator->operation : 'n',
-		 calculator->accumulator, calculator->entry);
+static bool encode_state(CborEncoder *encoder,
+			 const struct fplinux_calculator *calculator)
+{
+	CborEncoder array;
+
+	switch (fplinux_calculator_get_state(calculator)) {
+	case FPLINUX_CALCULATOR_OPERATION:
+		if (cbor_encoder_create_array(encoder, &array, 4) ||
+		    cbor_encode_uint(&array, CALCULATOR_SAVED_OPERATION) ||
+		    cbor_encode_text_string(&array, &calculator->operation,
+					    1) ||
+		    cbor_encode_double(&array, calculator->accumulator) ||
+		    cbor_encode_text_stringz(&array, calculator->entry))
+			return false;
+		break;
+	case FPLINUX_CALCULATOR_RESULT:
+		if (cbor_encoder_create_array(encoder, &array, 2) ||
+		    cbor_encode_uint(&array, CALCULATOR_SAVED_RESULT) ||
+		    cbor_encode_double(&array, calculator->accumulator))
+			return false;
+		break;
+	case FPLINUX_CALCULATOR_ERROR:
+		if (cbor_encoder_create_array(encoder, &array, 1) ||
+		    cbor_encode_uint(
+			    &array,
+			    calculator->error ==
+					    FPLINUX_CALCULATOR_DIVIDE_BY_ZERO ?
+				    CALCULATOR_SAVED_DIVIDE_BY_ZERO :
+				    CALCULATOR_SAVED_OVERFLOW))
+			return false;
+		break;
+	default:
+		if (cbor_encoder_create_array(encoder, &array, 2) ||
+		    cbor_encode_uint(&array, CALCULATOR_SAVED_ENTRY) ||
+		    cbor_encode_text_stringz(&array, calculator->entry))
+			return false;
+		break;
+	}
+	return !cbor_encoder_close_container(encoder, &array);
+}
+
+size_t fplinux_calculator_save(const struct fplinux_calculator *calculator,
+			       uint8_t *data, size_t capacity)
+{
+	CborEncoder encoder;
+
+	cbor_encoder_init(&encoder, data, capacity, 0);
+	if (!encode_state(&encoder, calculator)) {
+		errno = ENOBUFS;
+		return 0;
+	}
+	return cbor_encoder_get_buffer_size(&encoder, data);
+}
+
+static bool read_text(CborValue *value, const char **text, size_t *length)
+{
+	return cbor_value_is_text_string(value) &&
+	       cbor_value_is_length_known(value) &&
+	       !cbor_value_begin_string_iteration(value) &&
+	       !cbor_value_get_text_string_chunk(value, text, length, value) &&
+	       !cbor_value_finish_string_iteration(value);
+}
+
+static bool read_accumulator(CborValue *value, double *number)
+{
+	return cbor_value_is_double(value) &&
+	       !cbor_value_get_double(value, number) && isfinite(*number) &&
+	       !cbor_value_advance_fixed(value);
+}
+
+static bool read_operation(CborValue *value, char *operation)
+{
+	const char *text;
+	size_t length;
+
+	if (!read_text(value, &text, &length) || length != 1 || !text[0] ||
+	    !strchr("+-*/", text[0]))
+		return false;
+	*operation = text[0];
+	return true;
+}
+
+static bool read_entry(CborValue *value, struct fplinux_calculator *calculator)
+{
+	const char *text;
+	size_t length;
+
+	if (!read_text(value, &text, &length) ||
+	    length > FPLINUX_CALCULATOR_TEXT_CHARS)
+		return false;
+
+	/* Typing the saved number again accepts only a valid entry. */
+	for (size_t index = 0; index < length; ++index) {
+		char key = text[index];
+
+		if (!key || !strchr("0123456789.-", key))
+			return false;
+		fplinux_calculator_input(calculator, key == '-' ? '#' : key);
+	}
+	return calculator->entry[length] == '\0' &&
+	       (length == 0 || !memcmp(calculator->entry, text, length));
+}
+
+static bool decode_state(CborValue *fields,
+			 struct fplinux_calculator *calculator)
+{
+	uint64_t mode;
+
+	if (!cbor_value_is_unsigned_integer(fields) ||
+	    cbor_value_get_uint64(fields, &mode) ||
+	    cbor_value_advance_fixed(fields))
+		return false;
+	switch (mode) {
+	case CALCULATOR_SAVED_ENTRY:
+		return read_entry(fields, calculator);
+	case CALCULATOR_SAVED_OPERATION:
+		return read_operation(fields, &calculator->operation) &&
+		       read_accumulator(fields, &calculator->accumulator) &&
+		       read_entry(fields, calculator);
+	case CALCULATOR_SAVED_RESULT:
+		calculator->result = true;
+		return read_accumulator(fields, &calculator->accumulator);
+	case CALCULATOR_SAVED_DIVIDE_BY_ZERO:
+		calculator->error = FPLINUX_CALCULATOR_DIVIDE_BY_ZERO;
+		return true;
+	case CALCULATOR_SAVED_OVERFLOW:
+		calculator->error = FPLINUX_CALCULATOR_OVERFLOW;
+		return true;
+	default:
+		return false;
+	}
 }
 
 bool fplinux_calculator_restore(struct fplinux_calculator *calculator,
-				const char *text)
+				const uint8_t *data, size_t length)
 {
 	struct fplinux_calculator restored = { 0 };
-	const char *entry;
-	char *end;
-	double accumulator;
-	size_t index;
+	CborParser parser;
+	CborValue array, fields;
 
-	clear(calculator);
-	if (strlen(text) < 5 || text[1] != ' ' || text[3] != ' ')
-		return false;
-	accumulator = strtod(text + 4, &end);
-	if (end == text + 4 || (*end && *end != ' ') || !isfinite(accumulator))
-		return false;
-	entry = *end ? end + 1 : end;
-	if (strlen(entry) > FPLINUX_CALCULATOR_TEXT_CHARS ||
-	    strspn(entry, "0123456789.-") != strlen(entry))
-		return false;
-	if (text[0] == 'i' && strchr("+-*/n", text[2])) {
-		restored.operation = text[2] == 'n' ? '\0' : text[2];
-		restored.accumulator = restored.operation ? accumulator : 0;
-		/* Typing the saved number again accepts only a valid entry. */
-		for (index = 0; entry[index]; index++)
-			fplinux_calculator_input(
-				&restored,
-				entry[index] == '-' ? '#' : entry[index]);
-		if (strcmp(restored.entry, entry))
-			return false;
-	} else if (strchr("rdo", text[0]) && text[2] == 'n' && !entry[0]) {
-		restored.result = text[0] == 'r';
-		restored.error = text[0] == 'd' ?
-					 FPLINUX_CALCULATOR_DIVIDE_BY_ZERO :
-				 text[0] == 'o' ? FPLINUX_CALCULATOR_OVERFLOW :
-						  FPLINUX_CALCULATOR_NO_ERROR;
-		restored.accumulator = restored.result ? accumulator : 0;
-	} else {
+	if (cbor_parser_init(data, length, 0, &parser, &array) ||
+	    !cbor_value_is_array(&array) ||
+	    !cbor_value_is_length_known(&array) ||
+	    cbor_value_enter_container(&array, &fields) ||
+	    !decode_state(&fields, &restored) || !cbor_value_at_end(&fields) ||
+	    cbor_value_leave_container(&array, &fields) ||
+	    cbor_value_get_next_byte(&array) != data + length) {
+		clear(calculator);
+		errno = EINVAL;
 		return false;
 	}
 	*calculator = restored;

@@ -34,10 +34,12 @@
 #include <sys/stat.h>
 #include <sys/timerfd.h>
 #include <sys/un.h>
+#include <tinycbor/cbor.h>
 #include <time.h>
 #include <unistd.h>
 
 #define DEVICE "default"
+#define BOARD_PROFILE "/usr/share/fplinux/audiod.cbor"
 /* 10 ms periods and a 30 ms buffer; sizes move in 10 ms steps. */
 #define PERIOD_FRAMES 480U
 #define BUFFER_FRAMES 1440U
@@ -61,6 +63,7 @@ enum {
 	OPTION_BUFFER,
 	OPTION_RATE,
 	OPTION_FIXED_SPEAKER,
+	OPTION_SWITCHABLE_SPEAKER,
 	OPTION_STATUS,
 };
 
@@ -221,6 +224,50 @@ static const char *parse_option(size_t option, const char *value, void *data)
 	      options->rate != FPLINUX_AUDIO_MIXER_RATE)))
 		return "--rate must be 44100 or 48000";
 	return NULL;
+}
+
+static bool read_board_profile(unsigned int *rate, bool *fixed_speaker)
+{
+	/* Two fields: a one-byte array header, uint16 rate and boolean. */
+	uint8_t packet[6];
+	CborParser parser;
+	CborValue root, field;
+	size_t length, count;
+	uint64_t board_rate;
+	bool board_fixed_speaker;
+	FILE *file = fopen(BOARD_PROFILE, "re");
+	bool complete;
+
+	if (!file)
+		return errno == ENOENT;
+	length = fread(packet, 1, sizeof(packet), file);
+	complete = feof(file) && !ferror(file);
+	if (fclose(file))
+		return false;
+	if (!complete ||
+	    cbor_parser_init(packet, length, 0, &parser, &root) !=
+		    CborNoError ||
+	    !cbor_value_is_array(&root) ||
+	    cbor_value_get_array_length(&root, &count) != CborNoError ||
+	    count != 2 ||
+	    cbor_value_enter_container(&root, &field) != CborNoError ||
+	    !cbor_value_is_unsigned_integer(&field) ||
+	    cbor_value_get_uint64(&field, &board_rate) != CborNoError ||
+	    (board_rate != 44100 && board_rate != FPLINUX_AUDIO_MIXER_RATE) ||
+	    cbor_value_advance_fixed(&field) != CborNoError ||
+	    !cbor_value_is_boolean(&field) ||
+	    cbor_value_get_boolean(&field, &board_fixed_speaker) !=
+		    CborNoError ||
+	    cbor_value_advance_fixed(&field) != CborNoError ||
+	    !cbor_value_at_end(&field) ||
+	    cbor_value_leave_container(&root, &field) != CborNoError ||
+	    cbor_value_get_next_byte(&root) != packet + length) {
+		errno = EINVAL;
+		return false;
+	}
+	*rate = (unsigned int)board_rate;
+	*fixed_speaker = board_fixed_speaker;
+	return true;
 }
 
 static int listen_at(const char *path, mode_t mode)
@@ -1229,6 +1276,10 @@ int main(int argc, char **argv)
 			.name = "fixed-speaker",
 			.help = "Use a speaker without an ALSA playback switch.",
 		},
+		[OPTION_SWITCHABLE_SPEAKER] = {
+			.name = "switchable-speaker",
+			.help = "Use an ALSA playback switch for the speaker.",
+		},
 		[OPTION_STATUS] = { .name = "status",
 				    .help = "Print the running service's read-only state." },
 	};
@@ -1259,6 +1310,8 @@ int main(int argc, char **argv)
 		.timer_ms = NEVER,
 	};
 	enum fplinux_cli_result parsed = fplinux_cli_parse(&cli, argc, argv);
+	unsigned int board_rate = FPLINUX_AUDIO_MIXER_RATE;
+	bool board_fixed_speaker = false;
 	int result = 1, device_error;
 
 	if (parsed != FPLINUX_CLI_READY)
@@ -1270,7 +1323,8 @@ int main(int argc, char **argv)
 		    arguments[OPTION_PERIOD].count ||
 		    arguments[OPTION_BUFFER].count ||
 		    arguments[OPTION_RATE].count ||
-		    arguments[OPTION_FIXED_SPEAKER].count)
+		    arguments[OPTION_FIXED_SPEAKER].count ||
+		    arguments[OPTION_SWITCHABLE_SPEAKER].count)
 			return fplinux_cli_error(&cli,
 						 "--status accepts only --dir");
 		return show_status(options.directory);
@@ -1279,14 +1333,25 @@ int main(int argc, char **argv)
 	    options.buffer > (FPLINUX_AUDIO_MIXER_HISTORY - 2) * options.period)
 		return fplinux_cli_error(
 			&cli, "--buffer-frames must hold 2 to 14 periods");
+	if (arguments[OPTION_FIXED_SPEAKER].count &&
+	    arguments[OPTION_SWITCHABLE_SPEAKER].count)
+		return fplinux_cli_error(&cli, "select one speaker policy");
+	if (!read_board_profile(&board_rate, &board_fixed_speaker)) {
+		fprintf(stderr, "fplinux-audiod: %s: %s\n", BOARD_PROFILE,
+			strerror(errno));
+		return 1;
+	}
 	service.device = (struct fplinux_audio_device){
 		.name = arguments[OPTION_DEVICE].count ?
 				arguments[OPTION_DEVICE].value :
 				DEVICE,
 		.period = options.period,
 		.buffer = options.buffer,
-		.rate = options.rate,
-		.fixed_speaker = arguments[OPTION_FIXED_SPEAKER].count != 0,
+		.rate = arguments[OPTION_RATE].count ? options.rate :
+						       board_rate,
+		.fixed_speaker = arguments[OPTION_FIXED_SPEAKER].count ||
+				 (!arguments[OPTION_SWITCHABLE_SPEAKER].count &&
+				  board_fixed_speaker),
 	};
 	/* The service logger reads standard output through a pipe. */
 	setvbuf(stdout, NULL, _IOLBF, 0);

@@ -31,7 +31,7 @@ ui_host_build_application -I"$common" -I"$calculator" \
 	-Wl,--wrap=fplinux_language_load -o "$work/calculator"
 
 # shellcheck disable=SC2046
-ui_host_compile_lvgl -I"$common" -I"$calculator" \
+ui_host_compile_lvgl_session_peer -I"$common" -I"$calculator" \
 	$(pkg-config --cflags wayland-server xkbcommon json-c) \
 	"$screens_dir/calculator-screens.c" "$calculator/calculator.c" \
 	"$common/ui-frame-peer.c" "$common/screen-frame.c" \

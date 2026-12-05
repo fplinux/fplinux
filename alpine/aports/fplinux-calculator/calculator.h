@@ -4,13 +4,15 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* Digits of one entered number; results keep as many significant digits. */
 #define FPLINUX_CALCULATOR_DIGIT_COUNT 12
 /* Sign, 12 digits and a separator; results are shortened to fit as well. */
 #define FPLINUX_CALCULATOR_TEXT_CHARS 14
 #define FPLINUX_CALCULATOR_TEXT_BYTES (FPLINUX_CALCULATOR_TEXT_CHARS + 1)
-#define FPLINUX_CALCULATOR_SAVE_BYTES 64
+/* Pending operation: array, mode, operator, float64 and entry. */
+#define FPLINUX_CALCULATOR_SAVE_BYTES (14 + FPLINUX_CALCULATOR_TEXT_CHARS)
 
 enum fplinux_calculator_state {
 	/* 0 is shown and there is nothing to delete. */
@@ -74,11 +76,11 @@ void fplinux_calculator_display(const struct fplinux_calculator *calculator,
  */
 void fplinux_calculator_format(double value, char separator, char *text,
 			       size_t capacity);
-/* Storage text for fplinux_calculator_restore(). */
-void fplinux_calculator_save(const struct fplinux_calculator *calculator,
-			     char *text, size_t capacity);
-/* Restores saved text; anything else clears the calculator and fails. */
+/* Returns the size of the encoded state, or zero with errno on failure. */
+size_t fplinux_calculator_save(const struct fplinux_calculator *calculator,
+			       uint8_t *data, size_t capacity);
+/* An invalid CBOR record clears the calculator and sets errno to EINVAL. */
 bool fplinux_calculator_restore(struct fplinux_calculator *calculator,
-				const char *text);
+				const uint8_t *data, size_t length);
 
 #endif

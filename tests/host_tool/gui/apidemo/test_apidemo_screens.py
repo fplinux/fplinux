@@ -7,7 +7,6 @@ It does not emulate a motor, mixer or physical sound output.
 
 from __future__ import annotations
 
-import importlib
 import json
 import os
 import shutil
@@ -18,20 +17,17 @@ from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+import cbor2
 import pytest
 
-from tests import ROOT
-from tests.c_harness import c_build_directory
+from tests.host_tool.gui.apidemo.support import KEYPAD, assert_rendered_frame
 from tests.host_tool.gui.support.list_rows import ListArea, frame_pixels, sequence_faults
 from tests.process import run_process
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
     from types import ModuleType
     from typing import Any
 
-SCREENS = ROOT / "tests/host_tool/gui/apidemo/native"
-KEYPAD = ROOT / "tests/host_tool/gui/screens/keypad.xkb"
 EXAMPLE_CAPTURES = (
     "apidemo-choice",
     "apidemo-preferences",
@@ -42,22 +38,6 @@ EXAMPLE_CAPTURES = (
     "apidemo-audio-unavailable",
     "apidemo-vibration-error",
 )
-PICKER_CAPTURES = (
-    "apidemo-picker-textbox",
-    "apidemo-picker-form-top",
-    "apidemo-picker-form-scrolled",
-    "apidemo-picker-canvas-first",
-    "apidemo-picker-canvas-second",
-)
-POPUP_CAPTURES = (
-    *PICKER_CAPTURES,
-    "apidemo-text-options",
-    "apidemo-image-link",
-    "apidemo-image-button",
-    "apidemo-links-options",
-    "apidemo-long-options",
-    "apidemo-long-options-end",
-)
 CANVAS_GEOMETRY = (
     ((128, 128), (128, 96), (0, 25, 128, 71), (60, 56, 8, 8)),
     ((128, 160), (128, 126), (0, 22, 128, 104), (60, 74, 8, 8)),
@@ -65,90 +45,6 @@ CANVAS_GEOMETRY = (
     ((240, 320), (240, 268), (0, 28, 240, 240), (120, 148, 12, 12)),
     ((320, 240), (320, 199), (0, 28, 320, 171), (154, 107, 12, 12)),
 )
-
-
-@pytest.fixture(scope="module")
-def apidemo_native(
-    tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path, ui_icon_resources: Path
-) -> Iterator[Path]:
-    """Build the real app and peer against the shared native UI inputs."""
-    with c_build_directory(tmp_path_factory, "apidemo-native") as directory:
-        run_process(
-            ["sh", str(SCREENS / "build-apidemo.sh"), str(directory), str(ui_host_inputs)],
-            name="build actual API Demos and native capture peer",
-            timeout=180,
-            check=True,
-        )
-        (directory / "icons").symlink_to(ui_icon_resources, target_is_directory=True)
-        yield directory
-
-
-@pytest.fixture
-def glyph_reader(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    """Read the actual generated resource pixels independently of the UI decoder."""
-    monkeypatch.syspath_prepend(str(ROOT / "alpine/aports/fplinux-icons"))
-    return importlib.import_module("svgraster")
-
-
-def assert_popup_geometry(
-    output: Path, picker: tuple[int, int, int, int], square_size: int
-) -> None:
-    for name in PICKER_CAPTURES:
-        frame = json.loads((output / f"{name}.json").read_text(encoding="utf-8"))
-        assert tuple(frame["picker"]) == picker
-    for name in ("apidemo-image-link", "apidemo-image-button"):
-        frame = json.loads((output / f"{name}.json").read_text(encoding="utf-8"))
-        assert len(frame["images"]) == 2
-        square, photo = frame["images"]
-        for image in (square, photo):
-            x, _, width, height = image["bounds"]
-            frame_x, _, frame_width, frame_height = image["frame"]
-            viewport_x, _, viewport_width, _ = image["viewport"]
-            assert [width, height] == image["source"]
-            assert frame_width > width > 0
-            assert frame_height > height > 0
-            assert viewport_x <= frame_x < x
-            assert frame_x + frame_width <= viewport_x + viewport_width
-        photo_width, photo_height = photo["source"]
-        assert square["source"] == [square_size, square_size]
-        assert 0 < photo_width <= 240
-        assert 0 < photo_height <= 160
-        assert photo_width > photo_height
-        assert abs(2 * photo_width - 3 * photo_height) <= 3
-
-
-def assert_menu_glyphs(  # noqa: PLR0913, PLR0917 -- capture, semantic expectations and resource reader are independent inputs.
-    output: Path,
-    name: str,
-    expected: tuple[tuple[str, str | None], ...],
-    native: Path,
-    icon_size: int,
-    reader: ModuleType,
-) -> None:
-    frame = json.loads((output / f"{name}.json").read_text(encoding="utf-8"))
-    assert [row["text"] for row in frame["menu"]] == [text for text, _ in expected]
-    for row, (_, glyph) in zip(frame["menu"], expected, strict=True):
-        if glyph is None:
-            assert not row["icon"]
-            assert row["alpha"] == ""
-            continue
-        image = reader.decode_png(
-            (native / f"icons/usr/share/fplinux/glyphs/{icon_size}/{glyph}.png").read_bytes()
-        )
-        assert row["icon"]
-        assert bytes.fromhex(row["alpha"]) == image.alpha()
-
-
-def assert_rendered_frame(
-    output: Path, name: str, width: int, height: int, rgb565_png: ModuleType
-) -> None:
-    frame = output / f"{name}.rgb565"
-    pixels = frame.read_bytes()
-    assert len(pixels) == width * height * 2, name
-    colors = struct.iter_unpack("<H", pixels)
-    first = next(colors)
-    assert any(color != first for color in colors), name
-    rgb565_png.convert(width, height, frame, output / f"{name}.png")
 
 
 def run_canvas_scenario(  # noqa: PLR0913, PLR0917 -- each argument owns a native scenario input.
@@ -172,7 +68,7 @@ def run_canvas_scenario(  # noqa: PLR0913, PLR0917 -- each argument owns a nativ
             theme,
         ],
         name=f"actual API Demos {scenario} at {screen} ({theme}, {locale})",
-        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
+        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(native / "languages")},
         timeout=45,
     )
     (output / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -542,7 +438,7 @@ def test_actual_apidemo_preferences_distinguish_memory_file_and_confirmed_save(
             "storage-failure",
         ],
         name="actual API Demos preferences under controlled write and sync failures",
-        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
+        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(apidemo_native / "languages")},
         timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -551,10 +447,8 @@ def test_actual_apidemo_preferences_distinguish_memory_file_and_confirmed_save(
         "retry confirmed the published file without replacing it\n"
     )
     preferences = tmp_path / "state/fplinux/org.fplinux.example.apidemo/preferences"
-    saved = dict(
-        line.split("=", 1) for line in preferences.read_text(encoding="utf-8").splitlines()
-    )
-    assert saved == {"locale.name": "BASE", "locale.count": "2", "locale.format-errors": "1"}
+    saved = cbor2.loads(preferences.read_bytes())
+    assert saved == {"locale.name": "BASE", "locale.count": 2, "locale.format-errors": True}
 
 
 def test_actual_apidemo_preferences_cancel_and_reset_preserve_other_values(
@@ -562,7 +456,9 @@ def test_actual_apidemo_preferences_cancel_and_reset_preserve_other_values(
 ) -> None:
     preferences = tmp_path / "state/fplinux/org.fplinux.example.apidemo/preferences"
     preferences.parent.mkdir(mode=0o700, parents=True)
-    preferences.write_text("locale.name=KEPT\nlocale.count=99\nunrelated=keep\n", encoding="utf-8")
+    preferences.write_bytes(
+        cbor2.dumps({"locale.name": "KEPT", "locale.count": 99, "unrelated": "keep"})
+    )
 
     result = run_process(
         [
@@ -577,7 +473,7 @@ def test_actual_apidemo_preferences_cancel_and_reset_preserve_other_values(
             "preferences-round-trip",
         ],
         name="actual API Demos preferences cancel, restart and key reset",
-        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
+        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(apidemo_native / "languages")},
         timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -585,10 +481,8 @@ def test_actual_apidemo_preferences_cancel_and_reset_preserve_other_values(
         "apidemo-preferences: cancel kept the existing file; count and bool survived restart; "
         "reset kept the name and count\n"
     )
-    saved = dict(
-        line.split("=", 1) for line in preferences.read_text(encoding="utf-8").splitlines()
-    )
-    assert saved == {"locale.name": "KEPT", "locale.count": "1", "unrelated": "keep"}
+    saved = cbor2.loads(preferences.read_bytes())
+    assert saved == {"locale.name": "KEPT", "locale.count": 1, "unrelated": "keep"}
 
 
 @pytest.mark.parametrize(
@@ -622,7 +516,7 @@ def test_actual_apidemo_form_preferences_fullscreen_errors_and_help(
                 "examples",
             ],
             name=f"exercise actual API Demos examples at {screen[0]}x{screen[1]} (en)",
-            env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
+            env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(apidemo_native / "languages")},
             timeout=60,
         )
         (output / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -636,11 +530,9 @@ def test_actual_apidemo_form_preferences_fullscreen_errors_and_help(
         ):
             assert behavior in result.stdout
         preferences = output / "state/fplinux/org.fplinux.example.apidemo/preferences"
-        saved = dict(
-            line.split("=", 1) for line in preferences.read_text(encoding="utf-8").splitlines()
-        )
+        saved = cbor2.loads(preferences.read_bytes())
         assert saved["locale.name"] == ""
-        assert saved["locale.count"] == "2"
+        assert saved["locale.count"] == 2
         assert preferences.stat().st_mode & 0o777 == 0o600
         assert preferences.parent.stat().st_mode & 0o777 == 0o700
         for name in EXAMPLE_CAPTURES:
@@ -657,135 +549,6 @@ def test_actual_apidemo_form_preferences_fullscreen_errors_and_help(
                 ignore=shutil.ignore_patterns("session.sock"),
             )
         shutil.rmtree(output)
-
-
-@pytest.mark.parametrize(
-    ("screen", "surface", "picker", "icon_size", "square_size"),
-    [
-        ((128, 128), (128, 96), (1, 0, 126, 96), 16, 41),
-        ((128, 160), (128, 126), (1, 15, 126, 96), 16, 48),
-        ((176, 220), (176, 177), (5, 6, 166, 164), 20, 48),
-        ((240, 320), (240, 268), (24, 44, 192, 180), 24, 48),
-        ((320, 240), (320, 199), (20, 34, 280, 130), 24, 48),
-    ],
-)
-@pytest.mark.parametrize("theme", ["light", "dark"])
-@pytest.mark.parametrize("locale", ["en", "ru"])
-def test_actual_apidemo_catalogue_and_returning_search_profiles(  # noqa: PLR0913, PLR0917 -- explicit native inputs and expected surface.
-    apidemo_native: Path,
-    tmp_path: Path,
-    screen: tuple[int, int],
-    surface: tuple[int, int],
-    picker: tuple[int, int, int, int],
-    icon_size: int,
-    square_size: int,
-    theme: str,
-    locale: str,
-    glyph_reader: ModuleType,
-    rgb565_png: ModuleType,
-) -> None:
-    """Use real app navigation, popup routes and generated action glyph pixels."""
-    result = run_process(
-        [
-            str(apidemo_native / "apidemo-screens"),
-            *map(str, screen),
-            str(apidemo_native / "apidemo"),
-            str(KEYPAD),
-            str(tmp_path / "session.sock"),
-            str(tmp_path),
-            locale,
-            "navigation",
-            theme,
-        ],
-        name=f"actual API Demos navigation at {screen} ({theme}, {locale})",
-        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
-        timeout=90,
-    )
-    (tmp_path / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
-    try:
-        assert result.returncode == 0, result.stdout + result.stderr
-        search_captures: tuple[str, ...]
-        if locale == "ru":
-            assert "Cyrillic uppercase search found translated list title" in result.stdout
-            search_captures = ("apidemo-russian-search",)
-        else:
-            assert (
-                "root and search remain available; category and result focus preserved; "
-                "query reused; virtual row 2 selected" in result.stdout
-            )
-            search_captures = ("apidemo-no-results", "apidemo-virtual-selection")
-        assert (
-            "real text, Form and both Canvas pickers; framed source images; "
-            "Options icons and original callbacks" in result.stdout
-        )
-        assert_popup_geometry(tmp_path, picker, square_size)
-        short_menu = (
-            (("Назад", "back"), ("Показать", "view"), ("Вставить пример", "add"), ("Ввод", None))
-            if locale == "ru"
-            else (("Back", "back"), ("Show", "view"), ("Insert sample", "add"), ("Input", None))
-        )
-        long_menu = (
-            (
-                ("Сохранить", "save"),
-                ("Отправить", "send"),
-                ("Изменить", "edit"),
-                ("Поиск", "search"),
-                ("Добавить", "add"),
-                ("Удалить", "delete"),
-                ("Переименовать", "edit"),
-                ("Справка", "help"),
-            )
-            if locale == "ru"
-            else (
-                ("Save", "save"),
-                ("Send", "send"),
-                ("Edit", "edit"),
-                ("Search", "search"),
-                ("Add", "add"),
-                ("Delete", "delete"),
-                ("Rename", "edit"),
-                ("Help", "help"),
-            )
-        )
-        links_menu = (
-            (
-                ("Показать фокус", "view"),
-                ("Изменить кнопку", "edit"),
-                ("Дать команду", "add"),
-            )
-            if locale == "ru"
-            else (
-                ("Show the focus", "view"),
-                ("Change the button", "edit"),
-                ("Give it a command", "add"),
-            )
-        )
-        for name, expected in (
-            ("apidemo-text-options", short_menu),
-            ("apidemo-links-options", links_menu),
-            ("apidemo-long-options", long_menu),
-            ("apidemo-long-options-end", long_menu),
-        ):
-            assert_menu_glyphs(tmp_path, name, expected, apidemo_native, icon_size, glyph_reader)
-        width, height = surface
-        for name in (
-            "apidemo-catalogue",
-            "apidemo-search",
-            "apidemo-search-results",
-            *search_captures,
-            *POPUP_CAPTURES,
-        ):
-            assert f"{name}: {width}x{height}\n" in result.stdout
-            assert_rendered_frame(tmp_path, name, width, height, rgb565_png)
-    finally:
-        log_root = os.environ.get("FPLINUX_LOG_ROOT")
-        if log_root:
-            shutil.copytree(
-                tmp_path,
-                Path(log_root) / f"apidemo-navigation-{screen[0]}x{screen[1]}-{theme}-{locale}",
-                dirs_exist_ok=True,
-                ignore=shutil.ignore_patterns("session.sock"),
-            )
 
 
 @dataclass(frozen=True)
@@ -837,7 +600,7 @@ def test_actual_apidemo_compact_menu_pixels_preserve_background_and_legends(  # 
             theme,
         ],
         name=f"actual compact Options at {geometry.screen} ({theme}, {locale})",
-        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
+        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(apidemo_native / "languages")},
         timeout=30,
     )
     (tmp_path / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -929,7 +692,7 @@ def test_actual_apidemo_lists_show_no_row_sliver_and_scroll_by_meaningful_steps(
             theme,
         ],
         name=f"actual API demo list rows at {screen} ({theme})",
-        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
+        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(apidemo_native / "languages")},
         timeout=60,
     )
     (tmp_path / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -992,7 +755,7 @@ def test_actual_apidemo_duration_and_canvas_keys(
                 scenario,
             ],
             name=f"exercise real API Demos {scenario}",
-            env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
+            env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(apidemo_native / "languages")},
             timeout=30,
         )
         (output / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -1026,7 +789,7 @@ def test_open_releases_page_resources_and_preserves_confirmation_and_preferences
             "activation",
         ],
         name="actual API Demos activation releases page resources and preserves data",
-        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
+        env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(apidemo_native / "languages")},
         timeout=45,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -1054,7 +817,7 @@ def test_actual_apidemo_numeric_canvas_field_has_no_newline_command(
                 "numeric",
             ],
             name="exercise numeric API Demos Canvas field commands",
-            env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
+            env={"FPLINUX_APIDEMO_LANGUAGE_DIR": str(apidemo_native / "languages")},
             timeout=15,
         )
         (output / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")

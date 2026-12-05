@@ -299,7 +299,10 @@ int main(int argc, char **argv)
 	press(&capture, KEY_OK);
 	wait_view(&capture, "abc", false, false);
 	assert(capture.observed.cursor == 2);
-	assert(file_matches(&capture, "note=abc\n"));
+	assert(file_matches(&capture, "\xa1\x64"
+				      "note"
+				      "\x63"
+				      "abc"));
 	save_frame(&capture, "notes-saved");
 	press(&capture, KEY_F13);
 	wait_view(&capture, "abc", false, true);
@@ -312,10 +315,16 @@ int main(int argc, char **argv)
 	assert(capture.observed.cursor == 3);
 	assert(fplinux_ui_session_send(capture.session, &visibility));
 	deadline = fplinux_ui_frame_now_ms() + 3000;
-	while (!file_matches(&capture, "note=abdc\n") &&
+	while (!file_matches(&capture, "\xa1\x64"
+				       "note"
+				       "\x64"
+				       "abdc") &&
 	       fplinux_ui_frame_now_ms() < deadline)
 		pump(&capture);
-	assert(file_matches(&capture, "note=abdc\n"));
+	assert(file_matches(&capture, "\xa1\x64"
+				      "note"
+				      "\x64"
+				      "abdc"));
 	visibility.visible = true;
 	assert(fplinux_ui_session_send(capture.session, &visibility));
 	wait_view(&capture, "abdc", false, false);

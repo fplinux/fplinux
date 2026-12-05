@@ -41,7 +41,11 @@ ui_host_compile_lvgl -I"$common" \
 	$(pkg-config --cflags wayland-server xkbcommon json-c) \
 	"$screens_dir/apidemo-screens.c" "$common/ui-frame-peer.c" \
 	"$common/screen-frame.c" "$ui_host_ui/fplinux-ui-session.c" \
+	"$ui_host_ui/fplinux-ui-session-documents.c" "$ui_host_ui/fplinux-ui-session-scene.c" \
+	"$ui_host_ui/fplinux-ui-session-settings-wire.c" "$ui_host_ui/fplinux-ui-session-tasks-wire.c" \
+	"$ui_host_ui/fplinux-ui-session-wifi.c" "$ui_host_shared/fplinux-clock-cbor.c" \
+	"$ui_host_shared/fplinux-clock-model.c" \
 	"$ui_host_ui/fplinux-utf8.c" \
 	"$ui_host_ui/fplinux-ui-profile.c" "$ui_host_inputs/xdg-shell-protocol.c" \
-	$(pkg-config --libs wayland-server xkbcommon json-c) \
+	$(pkg-config --libs wayland-server xkbcommon json-c) -ltinycbor \
 	-o "$work/apidemo-screens"

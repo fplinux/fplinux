@@ -11,6 +11,7 @@ UTF8_SOURCES = (
 )
 LANGUAGE_SOURCES = (
     "lib/fplinux/fplinux-language.c",
+    "lib/fplinux/fplinux-language.cddl",
     "include/fplinux/fplinux-language.h",
 )
 SETTINGS_VALUES_SOURCES = (
@@ -69,22 +70,28 @@ CLI_SOURCES = (
 AUDIO_PROTOCOL_SOURCES = (
     "include/fplinux/fplinux-audio-protocol.h",
     "include/fplinux/fplinux-audio-route.h",
+    "lib/fplinux-shared/fplinux-audio-cbor.h",
 )
 AUDIO_CLIENT_SOURCES = (
     "lib/fplinux/fplinux-audio-client.c",
     "include/fplinux/fplinux-audio-client-internal.h",
+    "lib/fplinux-shared/fplinux-audio-stream-wire.c",
+    "lib/fplinux-shared/fplinux-audio-stream-wire.cddl",
     *AUDIO_PROTOCOL_SOURCES,
 )
 AUDIO_CONTROL_SOURCES = (
     "lib/fplinux-shared/fplinux-audio-control.c",
+    "lib/fplinux-shared/fplinux-audio-control.cddl",
     "include/fplinux/fplinux-audio-control.h",
 )
 AUDIO_STATUS_SOURCES = (
     "lib/fplinux-shared/fplinux-audio-status.c",
+    "lib/fplinux-shared/fplinux-audio-status.cddl",
     "include/fplinux/fplinux-audio-status.h",
 )
 AUDIO_RADIO_SOURCES = (
     "lib/fplinux-shared/fplinux-audio-radio.c",
+    "lib/fplinux-shared/fplinux-audio-radio.cddl",
     "include/fplinux/fplinux-audio-radio.h",
 )
 FONT_SOURCES = (
@@ -135,12 +142,37 @@ CLOCK_SOURCES = (
     "include/fplinux/fplinux-storage.h",
     "lib/fplinux-shared/fplinux-clock-model.c",
     "include/fplinux/fplinux-clock-model.h",
-    "lib/fplinux-shared/fplinux-clock-wire.c",
     "include/fplinux/fplinux-clock-wire.h",
 )
 CLOCK_FACE_SOURCES = (
     "lib/fplinux-shared/clock-face.c",
     "include/fplinux/clock-face.h",
+)
+SESSION_CBOR_SOURCES = (
+    "lib/fplinux-shared/fplinux-clock-cbor.c",
+    "include/fplinux/fplinux-clock-cbor.h",
+    "lib/fplinux-shared/fplinux-clock-cbor.cddl",
+    "lib/fplinux/fplinux-ui-session.cddl",
+    "lib/fplinux/fplinux-ui-session-documents.c",
+    "include/fplinux/fplinux-ui-session-documents.h",
+    "lib/fplinux/fplinux-ui-session-documents.cddl",
+    "lib/fplinux/fplinux-ui-session-scene.c",
+    "include/fplinux/fplinux-ui-session-scene.h",
+    "lib/fplinux/fplinux-ui-session-scene.cddl",
+    "lib/fplinux/fplinux-ui-session-settings-wire.c",
+    "include/fplinux/fplinux-ui-session-settings-wire.h",
+    "lib/fplinux/fplinux-ui-session-settings-wire.cddl",
+    "lib/fplinux/fplinux-ui-session-tasks-wire.c",
+    "include/fplinux/fplinux-ui-session-tasks-wire.h",
+    "lib/fplinux/fplinux-ui-session-tasks-wire.cddl",
+    "lib/fplinux/fplinux-ui-session-wifi.c",
+    "include/fplinux/fplinux-ui-session-wifi.h",
+    "lib/fplinux/fplinux-ui-session-wifi.cddl",
+)
+WIFI_SSH_SOURCES = (
+    "lib/fplinux-shared/fplinux-wifi-ssh-wire.c",
+    "include/fplinux/fplinux-wifi-ssh-wire.h",
+    "lib/fplinux-shared/fplinux-wifi-ssh.cddl",
 )
 SHARED_APORT_SOURCES = {
     "fplinux-audiod": (
@@ -149,6 +181,8 @@ SHARED_APORT_SOURCES = {
         *AUDIO_STATUS_SOURCES,
         *AUDIO_RADIO_SOURCES,
         *AUDIO_PROTOCOL_SOURCES,
+        "lib/fplinux-shared/fplinux-audio-stream-wire.c",
+        "lib/fplinux-shared/fplinux-audio-stream-wire.cddl",
     ),
     "fplinux-base": (
         *CLI_SOURCES,
@@ -160,6 +194,8 @@ SHARED_APORT_SOURCES = {
         *BLUETOOTH_OPP_SOURCES,
         *BLUETOOTH_START_SOURCES,
         "include/fplinux/fplinux-bluetooth-receive.h",
+        "lib/fplinux-shared/fplinux-bluetooth-receive-wire.c",
+        "lib/fplinux-shared/fplinux-bluetooth-receive-wire.cddl",
     ),
     "fplinux-brand": (
         "alpine/aports/fplinux-icons/svgraster.py",
@@ -171,6 +207,7 @@ SHARED_APORT_SOURCES = {
     "fplinux-clocks": (*CLI_SOURCES, *UTF8_SOURCES, *CLOCK_SOURCES, *CLOCK_FACE_SOURCES),
     "fplinux-cpuclock": CLI_SOURCES,
     "fplinux-debug-tools": (*DRM_SESSION_SOURCES, *CLI_SOURCES, *GPU_OUTPUT_SOURCES),
+    "fplinux-dropbear": WIFI_SSH_SOURCES,
     "fplinux-example-apidemo": CLI_SOURCES,
     "fplinux-files": (*CLI_SOURCES, *DESKTOP_ENTRY_SOURCES, "include/fplinux/fplinux-storage.h"),
     "fplinux-fm": (
@@ -184,9 +221,21 @@ SHARED_APORT_SOURCES = {
         "LICENSES/GPL-2.0-only.txt",
     ),
     "fplinux-jpeg": CLI_SOURCES,
-    "fplinux-language-bn": ("alpine/aports/fplinux-language/bn",),
-    "fplinux-language-en": ("alpine/aports/fplinux-language/en",),
-    "fplinux-language-ru": ("alpine/aports/fplinux-language/ru",),
+    "fplinux-language-bn": (
+        "alpine/aports/fplinux-language/bn",
+        "alpine/aports/fplinux-language/build-language.py",
+        "lib/fplinux/fplinux-language.cddl",
+    ),
+    "fplinux-language-en": (
+        "alpine/aports/fplinux-language/en",
+        "alpine/aports/fplinux-language/build-language.py",
+        "lib/fplinux/fplinux-language.cddl",
+    ),
+    "fplinux-language-ru": (
+        "alpine/aports/fplinux-language/ru",
+        "alpine/aports/fplinux-language/build-language.py",
+        "lib/fplinux/fplinux-language.cddl",
+    ),
     "fplinux-launcher": (
         *UTF8_SOURCES,
         *CLOCK_SOURCES,
@@ -267,6 +316,8 @@ SHARED_APORT_SOURCES = {
     "fplinux-rotate": (*DRM_SESSION_SOURCES, *CLI_SOURCES),
     "fplinux-text-shaping": UTF8_SOURCES,
     "fplinux-session": (
+        *SESSION_CBOR_SOURCES,
+        *WIFI_SSH_SOURCES,
         *BLUEZ_ADAPTER_SOURCES,
         *BLUETOOTH_START_SOURCES,
         *UTF8_SOURCES,
@@ -275,6 +326,8 @@ SHARED_APORT_SOURCES = {
         *AUDIO_CONTROL_SOURCES,
         *AUDIO_STATUS_SOURCES,
         "include/fplinux/fplinux-bluetooth-receive.h",
+        "lib/fplinux-shared/fplinux-bluetooth-receive-wire.c",
+        "lib/fplinux-shared/fplinux-bluetooth-receive-wire.cddl",
         *DRM_SESSION_SOURCES,
         *STATUS_SCREEN_SOURCES,
         *CLI_SOURCES,
@@ -291,7 +344,9 @@ SHARED_APORT_SOURCES = {
         "lib/fplinux/fplinux-ui-session.c",
         "include/fplinux/fplinux-ui-session-internal.h",
         "lib/fplinux/fplinux-ui-prefs.c",
+        "lib/fplinux/fplinux-ui-prefs.cddl",
         "include/fplinux/fplinux-ui-prefs.h",
+        "include/fplinux/fplinux-ui-prefs-internal.h",
         "include/fplinux/fplinux-pixman-buffer.h",
         "include/fplinux/fplinux-weston-presentation.h",
     ),
@@ -332,6 +387,10 @@ SHARED_APORT_SOURCES = {
         "include/fplinux/fplinux-storage.h",
     ),
     "fplinux-ui": (
+        *SESSION_CBOR_SOURCES,
+        "lib/fplinux-shared/fplinux-clock-model.c",
+        "include/fplinux/fplinux-clock-model.h",
+        "include/fplinux/fplinux-clock-wire.h",
         *UTF8_SOURCES,
         "include/fplinux/fplinux-activity.h",
         "scripts/fplinux_activity.py",
@@ -364,8 +423,10 @@ SHARED_APORT_SOURCES = {
         "lib/fplinux/fplinux-ui-file-picker.c",
         "include/fplinux/fplinux-ui-file-picker.h",
         "lib/fplinux/fplinux-ui-recent.c",
+        "lib/fplinux/fplinux-ui-recent.cddl",
         "include/fplinux/fplinux-ui-recent.h",
         "lib/fplinux/fplinux-ui-view-settings.c",
+        "lib/fplinux/fplinux-ui-view-settings.cddl",
         "include/fplinux/fplinux-ui-view-settings.h",
         "lib/fplinux/fplinux-ui-program-settings.c",
         "include/fplinux/fplinux-ui-program-settings.h",
@@ -383,7 +444,9 @@ SHARED_APORT_SOURCES = {
         "lib/fplinux/fplinux-ui-menu.c",
         "include/fplinux/fplinux-ui-menu.h",
         "lib/fplinux/fplinux-ui-prefs.c",
+        "lib/fplinux/fplinux-ui-prefs.cddl",
         "include/fplinux/fplinux-ui-prefs.h",
+        "include/fplinux/fplinux-ui-prefs-internal.h",
         "lib/fplinux/fplinux-ui-image.c",
         "lib/fplinux/screen/fplinux-ui-screen.c",
         "lib/fplinux/screen/fplinux-ui-form.c",

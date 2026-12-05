@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import select
 import shlex
@@ -11,6 +10,7 @@ import signal
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT
@@ -25,6 +25,23 @@ if TYPE_CHECKING:
 
 APORT = ROOT / "alpine/aports/fplinux-session"
 PEERS = ROOT / "tests/host_tool/gui/preparation"
+STAGES = {
+    "waiting": 0,
+    "reading": 1,
+    "extracting": 2,
+    "ready": 3,
+    "error": 4,
+    "cancelled": 5,
+    "card-sending": 6,
+    "card-writing": 7,
+    "card-verifying": 8,
+    "card-ready": 9,
+    "identifying": 10,
+    "card-consent": 11,
+    "card-selecting": 12,
+    "card-syncing": 13,
+    "card-pending": 14,
+}
 
 
 @dataclass(frozen=True)
@@ -45,14 +62,6 @@ def preparation(
         command = directory / "preparation"
         status = directory / "status"
         renderer = directory / "preparation-render"
-        json_flags = shlex.split(
-            run_process(
-                ["pkg-config", "--cflags", "--libs", "json-c"],
-                name="read preparation JSON flags",
-                timeout=10,
-                check=True,
-            ).stdout
-        )
         drm_flags = shlex.split(
             run_process(
                 ["pkg-config", "--cflags", "libdrm"],
@@ -84,7 +93,7 @@ def preparation(
                 str(ROOT / "lib/fplinux/fplinux-ui-profile.c"),
                 str(fonts),
                 str(PEERS / "preparation-session.c"),
-                *json_flags,
+                "-ltinycbor",
             ],
             name="compile preparation with simulated DRM",
         )
@@ -94,7 +103,7 @@ def preparation(
                 *flags,
                 str(PEERS / "preparation-status-test.c"),
                 str(APORT / "preparation-status.c"),
-                *json_flags,
+                "-ltinycbor",
             ],
             name="compile preparation status reader",
         )
@@ -109,7 +118,7 @@ def preparation(
                 str(ROOT / "lib/fplinux-shared/fplinux-activity.c"),
                 str(ROOT / "lib/fplinux/fplinux-ui-profile.c"),
                 str(fonts),
-                *json_flags,
+                "-ltinycbor",
             ],
             name="compile preparation state renderer",
         )
@@ -185,9 +194,9 @@ def update(preparation: PreparationBinaries, status: Path, stage: str, *counts: 
 def test_stage_writer_needs_no_display(
     preparation: PreparationBinaries, tmp_path: Path, stage: str
 ) -> None:
-    status = tmp_path / "status.json"
+    status = tmp_path / "status.cbor"
     update(preparation, status, stage)
-    assert json.loads(status.read_bytes()) == {"stage": stage}
+    assert status.read_bytes() == cbor2.dumps([STAGES[stage]])
     assert list(tmp_path.iterdir()) == [status]
 
 
@@ -198,13 +207,9 @@ def test_stage_writer_needs_no_display(
 def test_reading_preserves_exact_byte_counts(
     preparation: PreparationBinaries, tmp_path: Path, completed: int, total: int
 ) -> None:
-    status = tmp_path / "status.json"
+    status = tmp_path / "status.cbor"
     update(preparation, status, "reading", "--completed", str(completed), "--total", str(total))
-    assert json.loads(status.read_bytes()) == {
-        "stage": "reading",
-        "completed": completed,
-        "total": total,
-    }
+    assert status.read_bytes() == cbor2.dumps([1, completed, total])
     result = run_process(
         [str(preparation.status), str(status)],
         name="read exact byte counts",
@@ -217,13 +222,9 @@ def test_reading_preserves_exact_byte_counts(
 def test_sending_can_publish_actual_byte_counts(
     preparation: PreparationBinaries, tmp_path: Path
 ) -> None:
-    status = tmp_path / "status.json"
+    status = tmp_path / "status.cbor"
     update(preparation, status, "card-sending", "--completed", "524288", "--total", "1048576")
-    assert json.loads(status.read_bytes()) == {
-        "stage": "card-sending",
-        "completed": 524288,
-        "total": 1048576,
-    }
+    assert status.read_bytes() == cbor2.dumps([6, 524288, 1048576])
     result = run_process(
         [str(preparation.status), str(status)],
         name="read measured transfer progress",
@@ -237,13 +238,13 @@ def test_sending_can_publish_actual_byte_counts(
 def test_card_stage_accepts_unmeasured_and_measured_progress(
     preparation: PreparationBinaries, tmp_path: Path, stage: str, stage_number: int
 ) -> None:
-    status = tmp_path / "status.json"
+    status = tmp_path / "status.cbor"
     for counts, expected in [
-        ((), {"stage": stage}),
-        (("--completed", "3", "--total", "4"), {"stage": stage, "completed": 3, "total": 4}),
+        ((), [stage_number]),
+        (("--completed", "3", "--total", "4"), [stage_number, 3, 4]),
     ]:
         update(preparation, status, stage, *counts)
-        assert json.loads(status.read_bytes()) == expected
+        assert status.read_bytes() == cbor2.dumps(expected)
         result = run_process(
             [str(preparation.status), str(status)],
             name="read card progress",
@@ -278,8 +279,8 @@ def test_card_stage_accepts_unmeasured_and_measured_progress(
 def test_invalid_updates_preserve_previous_status(
     preparation: PreparationBinaries, tmp_path: Path, arguments: list[str]
 ) -> None:
-    status = tmp_path / "status.json"
-    previous = b'{"stage":"waiting"}\n'
+    status = tmp_path / "status.cbor"
+    previous = b"\x81\x00"
     status.write_bytes(previous)
     result = run_process(
         [str(preparation.command), *arguments, str(status)],
@@ -293,26 +294,26 @@ def test_invalid_updates_preserve_previous_status(
 @pytest.mark.parametrize(
     "payload",
     [
-        b'{"stage":',
-        b'{"stage":"other"}',
-        b'{"stage":"ready"} false',
-        b'{"stage":"reading","completed":-1,"total":2}',
-        b'{"stage":"reading","completed":0,"total":0}',
-        b'{"stage":"reading","completed":3,"total":2}',
-        b'{"stage":"reading","completed":0.5,"total":2}',
-        b'{"stage":"reading","total":2}',
-        b'{"stage":"ready","completed":1}',
-        b'{"stage":"ready\\u0000reading"}',
-        b'{"stage":"card-writing","total":2}',
-        b'{"stage":"card-verifying","completed":3,"total":2}',
-        b'{"stage":"card-sending","completed":1}',
-        b" " * 512,
+        b"\x81",
+        cbor2.dumps([15]),
+        cbor2.dumps([3]) + b"\xf4",
+        cbor2.dumps([1, -1, 2]),
+        cbor2.dumps([1, 0, 0]),
+        cbor2.dumps([1, 3, 2]),
+        cbor2.dumps([1, 0.5, 2]),
+        cbor2.dumps([1, 2]),
+        cbor2.dumps([3, 1]),
+        cbor2.dumps(["ready"]),
+        cbor2.dumps([7, 2]),
+        cbor2.dumps([8, 3, 2]),
+        cbor2.dumps([6, 1]),
+        b"\xff" * 21,
     ],
 )
 def test_malformed_status_preserves_state(
     preparation: PreparationBinaries, tmp_path: Path, payload: bytes
 ) -> None:
-    status = tmp_path / "status.json"
+    status = tmp_path / "status.cbor"
     status.write_bytes(payload)
     result = run_process(
         [str(preparation.status), str(status)], name="read malformed status", timeout=5, check=True
@@ -337,7 +338,7 @@ def test_help_precedes_invalid_values_and_resource_access(
 def test_failed_publish_removes_temporary_file(
     preparation: PreparationBinaries, tmp_path: Path
 ) -> None:
-    status = tmp_path / "status.json"
+    status = tmp_path / "status.cbor"
     status.mkdir()
     result = run_process(
         [str(preparation.command), "--stage", "ready", str(status)],
@@ -398,7 +399,7 @@ def expected_frame(
 def test_busy_reading_terminal_and_vt(
     preparation: PreparationBinaries, tmp_path: Path, width: int, height: int
 ) -> None:
-    status = tmp_path / "status.json"
+    status = tmp_path / "status.cbor"
     output = tmp_path / "frame"
     vt = tmp_path / "vt"
     os.mkfifo(vt)
@@ -420,7 +421,7 @@ def test_busy_reading_terminal_and_vt(
         wait_for_frame(process, deadline, output, expected["reading-half"])
         for stage in ("ready", "error", "cancelled"):
             update(preparation, status, stage)
-            assert json.loads(status.read_bytes()) == {"stage": stage}
+            assert status.read_bytes() == cbor2.dumps([STAGES[stage]])
             wait_for_frame(process, deadline, output, expected[stage])
         with vt.open("wb", buffering=0) as channel:
             channel.write(b"0")
@@ -444,7 +445,7 @@ def test_busy_reading_terminal_and_vt(
 def test_card_install_display_animates_then_updates_and_stops(
     preparation: PreparationBinaries, tmp_path: Path
 ) -> None:
-    status = tmp_path / "status.json"
+    status = tmp_path / "status.cbor"
     output = tmp_path / "frame"
     vt = tmp_path / "vt"
     os.mkfifo(vt)
@@ -474,23 +475,19 @@ def test_card_install_display_animates_then_updates_and_stops(
 
         progress = ("--completed", "3221225472", "--total", "6442450944")
         update(preparation, status, "card-writing", *progress)
-        assert json.loads(status.read_bytes()) == {
-            "stage": "card-writing",
-            "completed": 3221225472,
-            "total": 6442450944,
-        }
+        assert status.read_bytes() == cbor2.dumps([7, 3221225472, 6442450944])
         wait_for_frame(process, deadline, output, expected["card-writing-half-large"])
 
         update(preparation, status, "card-verifying", *progress)
         wait_for_frame(process, deadline, output, expected["card-verifying-half-large"])
 
         update(preparation, status, "card-writing")
-        assert json.loads(status.read_bytes()) == {"stage": "card-writing"}
+        assert status.read_bytes() == cbor2.dumps([7])
         busy = next_frame(process, deadline, output)
         assert next_frame(process, deadline, output) != busy
 
         update(preparation, status, "card-ready")
-        assert json.loads(status.read_bytes()) == {"stage": "card-ready"}
+        assert status.read_bytes() == cbor2.dumps([9])
         wait_for_frame(process, deadline, output, expected["card-ready"])
         assert process.stdout is not None
         assert not select.select([process.stdout], [], [], 0.3)[0], "card-ready kept presenting"

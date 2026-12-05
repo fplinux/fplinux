@@ -36,7 +36,7 @@ bool fplinux_launcher_clock_is_ringing(
 	const struct fplinux_launcher_clock *clock);
 /* An ACTIVE update is authoritative; malformed data leaves the state unchanged. */
 bool fplinux_launcher_clock_update(struct fplinux_launcher_clock *clock,
-				   const char *data);
+				   const struct clock_ring *ring);
 /* Receives CLOCK replies; stale serials and superseded events have no effect. */
 bool fplinux_launcher_clock_receive(
 	struct fplinux_launcher_clock *clock,

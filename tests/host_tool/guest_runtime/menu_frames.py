@@ -9,6 +9,8 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import cbor2
+
 from tests import ROOT
 from tests.process import run_process
 
@@ -48,7 +50,7 @@ def capture_menu_frames(  # noqa: PLR0913 -- peer, geometry and scenario inputs 
             name=f"actual {application} menus at {width}x{height} ({locale}/{theme})",
             env=os.environ
             | {
-                "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+                "FPLINUX_NATIVE_LANGUAGE_DIR": str(native / "languages"),
                 "FPLINUX_UI_LOCALE_DIRECTORY": str(native / "locale"),
                 "FPLINUX_NATIVE_GLYPHS": str(native / "icons/usr/share/fplinux/glyphs"),
                 "FPLINUX_MRE_TEST_ENGINE": str(native / "engine-peer"),
@@ -138,8 +140,11 @@ def capture_menu_frames(  # noqa: PLR0913 -- peer, geometry and scenario inputs 
                     assert value["natural_width"] <= value["width"], (name, value)
 
 
-def preference_values(path: Path) -> dict[str, str]:
-    return dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines())
+def preference_values(path: Path) -> dict[str, object]:
+    decoded: object = cbor2.loads(path.read_bytes())
+    assert isinstance(decoded, dict)
+    assert all(isinstance(key, str) for key in decoded)
+    return {key: value for key, value in decoded.items() if isinstance(key, str)}
 
 
 def check_rotation_only_inherits_global_settings(
@@ -159,7 +164,7 @@ def check_rotation_only_inherits_global_settings(
     root = directory / f"state/fplinux/org.fplinux.{application}"
     (program,) = (root / "programs").glob("*/preferences")
     values = preference_values(program)
-    assert json.loads(values["view-settings"]) == {"rotation": "270"}
+    assert values["view-settings"] == {"rotation": "270"}
     assert ("pointer-mode" if application == "mre" else "canvas-size") not in values
 
 
@@ -168,32 +173,35 @@ def check_settings_roundtrip(
 ) -> None:
     root = directory / f"state/fplinux/org.fplinux.{application}"
     third = "pointer-mode" if application == "mre" else "canvas-size"
-    global_third = "1" if application == "mre" else "3"
+    global_third = True if application == "mre" else 3
     root.mkdir(parents=True, mode=0o700)
     preferences = root / "preferences"
     earlier_title = "Previously opened program"
-    earlier = json.dumps([{"path": "/media/card/earlier", "title": earlier_title}])
-    preferences.write_text(f"recent-documents={earlier}\n", encoding="utf-8")
-    saved_recent = ""
+    earlier = [{"path": b"/media/card/earlier", "title": earlier_title}]
+    preferences.write_bytes(cbor2.dumps({"recent-documents": earlier}))
+    saved_recent: list[object] = []
     for scenario in (
         "roundtrip-write",
         "roundtrip-reset-one",
         "roundtrip-reset",
         "roundtrip-inherit",
         "roundtrip-invalid",
+        *(("roundtrip-canvas-reopen",) if application == "phoneme" else ()),
         "roundtrip-read-error",
     ):
         if scenario == "roundtrip-invalid":
             (program,) = (root / "programs").glob("*/preferences")
-            invalid = "2" if application == "mre" else "99"
-            program.write_text(
-                f'view-settings={{"scale":"unknown","rotation":"270"}}\n{third}={invalid}\n',
-                encoding="utf-8",
+            invalid = 2 if application == "mre" else 99
+            program.write_bytes(
+                cbor2.dumps(
+                    {"view-settings": {"scale": "unknown", "rotation": "270"}, third: invalid}
+                )
             )
         if scenario == "roundtrip-read-error":
-            preferences.write_text(
-                f"view-settings=[]\n{third}={global_third}\nrecent-documents={saved_recent}\n",
-                encoding="utf-8",
+            preferences.write_bytes(
+                cbor2.dumps(
+                    {"view-settings": [], third: global_third, "recent-documents": saved_recent}
+                )
             )
         capture_menu_frames(
             native,
@@ -207,34 +215,37 @@ def check_settings_roundtrip(
         )
         global_values = preference_values(preferences)
         recent = global_values.pop("recent-documents")
+        assert isinstance(recent, list)
         if scenario == "roundtrip-write":
-            assert earlier_title in recent
+            assert any(
+                isinstance(item, dict) and item.get("title") == earlier_title for item in recent
+            )
             saved_recent = recent
         else:
             assert recent == saved_recent
         if scenario == "roundtrip-read-error":
-            assert global_values == {"view-settings": "[]", third: "0"}
+            assert global_values == {"view-settings": [], third: 0}
             continue
-        assert json.loads(global_values["view-settings"]) == {"scale": "integer", "rotation": "90"}
+        assert global_values["view-settings"] == {"scale": "integer", "rotation": "90"}
         assert global_values[third] == global_third
         programs = list((root / "programs").glob("*/preferences"))
         assert len(programs) == 1
         program_values = preference_values(programs[0])
         if scenario == "roundtrip-write":
-            assert json.loads(program_values["view-settings"]) == {
+            assert program_values["view-settings"] == {
                 "scale": "one-to-one",
                 "rotation": "270",
             }
-            assert program_values[third] == "0"
+            assert program_values[third] == 0
         elif scenario == "roundtrip-reset-one":
-            assert json.loads(program_values["view-settings"]) == {"rotation": "270"}
+            assert program_values["view-settings"] == {"rotation": "270"}
             assert third not in program_values
-        elif scenario == "roundtrip-invalid":
-            assert json.loads(program_values["view-settings"]) == {
+        elif scenario in ("roundtrip-invalid", "roundtrip-canvas-reopen"):
+            assert program_values["view-settings"] == {
                 "scale": "unknown",
                 "rotation": "270",
             }
-            assert program_values[third] == invalid
+            assert program_values[third] == (invalid if application == "mre" else 5)
         else:
             assert "view-settings" not in program_values
             assert third not in program_values
@@ -245,8 +256,8 @@ def check_settings_save_retry(
 ) -> None:
     root = directory / f"state/fplinux/org.fplinux.{application}"
     root.mkdir(parents=True, mode=0o700)
-    (root / "preferences").write_text(
-        'view-settings={"scale":"one-to-one","rotation":"270"}\n', encoding="utf-8"
+    (root / "preferences").write_bytes(
+        cbor2.dumps({"view-settings": {"scale": "one-to-one", "rotation": "270"}})
     )
     capture_menu_frames(
         native,
@@ -259,12 +270,12 @@ def check_settings_save_retry(
         scenario=f"retry-{operation}",
     )
     failed = preference_values(directory / "failed.preferences")
-    assert json.loads(failed["view-settings"]) == {
+    assert failed["view-settings"] == {
         "scale": "one-to-one" if operation == "file" else "integer",
         "rotation": "270",
     }
     saved = preference_values(root / "preferences")
-    assert json.loads(saved["view-settings"]) == {"scale": "integer", "rotation": "270"}
+    assert saved["view-settings"] == {"scale": "integer", "rotation": "270"}
 
 
 def check_settings_cross_scope(
@@ -272,8 +283,8 @@ def check_settings_cross_scope(
 ) -> None:
     root = directory / f"state/fplinux/org.fplinux.{application}"
     root.mkdir(parents=True, mode=0o700)
-    (root / "preferences").write_text(
-        'view-settings={"scale":"fit","rotation":"0"}\n', encoding="utf-8"
+    (root / "preferences").write_bytes(
+        cbor2.dumps({"view-settings": {"scale": "fit", "rotation": "0"}})
     )
     capture_menu_frames(
         native,
@@ -288,10 +299,10 @@ def check_settings_cross_scope(
     global_values = preference_values(root / "preferences")
     programs = list((root / "programs").glob("*/preferences"))
     if failed_scope == "program":
-        assert json.loads(global_values["view-settings"]) == {"scale": "fit", "rotation": "90"}
+        assert global_values["view-settings"] == {"scale": "fit", "rotation": "90"}
         assert programs == []
     else:
-        assert json.loads(global_values["view-settings"]) == {"scale": "fit", "rotation": "0"}
+        assert global_values["view-settings"] == {"scale": "fit", "rotation": "0"}
         assert len(programs) == 1
         program_values = preference_values(programs[0])
-        assert json.loads(program_values["view-settings"]) == {"rotation": "90"}
+        assert program_values["view-settings"] == {"rotation": "90"}

@@ -30,6 +30,7 @@ def test_wireless_state_requests_and_external_changes(tmp_path: Path) -> None:
             str(ROOT / "tests/host_tool/gui/session/session-wireless-test.c"),
             str(session / "session-wireless.c"),
             str(session / "session-ssh.c"),
+            str(ROOT / "lib/fplinux-shared/fplinux-wifi-ssh-wire.c"),
             "-Wl,--wrap=access",
             "-Wl,--wrap=if_nameindex",
             "-Wl,--wrap=if_freenameindex",
@@ -37,6 +38,9 @@ def test_wireless_state_requests_and_external_changes(tmp_path: Path) -> None:
             "-Wl,--wrap=ioctl",
             "-Wl,--wrap=socket",
             "-Wl,--wrap=bind",
+            "-Wl,--wrap=fplinux_session_ssh_stop",
+            "-Wl,--wrap=fplinux_session_ssh_update",
+            "-ltinycbor",
         ],
         name="compile session wireless backend peer",
     )

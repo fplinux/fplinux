@@ -100,8 +100,13 @@ def assert_centred_cells(frame: bytes, width: int, board: Board, theme: str) -> 
 @pytest.mark.parametrize("screen", [(128, 128), (128, 160), (176, 220), (240, 320), (320, 240)])
 @pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.parametrize("locale", ["en", "ru"])
-def test_actual_snake_alerts_centre_hidden_return_and_fullscreen_frames(
-    snake_native: Path, tmp_path: Path, screen: tuple[int, int], theme: str, locale: str
+def test_actual_snake_alerts_centre_hidden_return_and_fullscreen_frames(  # noqa: PLR0913, PLR0917 -- native resources and display parameters.
+    snake_native: Path,
+    installed_languages: Path,
+    tmp_path: Path,
+    screen: tuple[int, int],
+    theme: str,
+    locale: str,
 ) -> None:
     """One root survives every modal; Centre releases cannot repeat the command."""
     width, height = screen
@@ -120,7 +125,7 @@ def test_actual_snake_alerts_centre_hidden_return_and_fullscreen_frames(
             scenario,
         ],
         name=f"actual Snake screen stack at {width}x{height} ({theme}, {locale})",
-        env={"FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
+        env={"FPLINUX_NATIVE_LANGUAGE_DIR": str(installed_languages)},
         timeout=20,
     )
     (tmp_path / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -155,7 +160,7 @@ def test_actual_snake_alerts_centre_hidden_return_and_fullscreen_frames(
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
 def test_actual_snake_panel_uses_the_profile_divider_pixels(
-    snake_native: Path, tmp_path: Path, theme: str
+    snake_native: Path, installed_languages: Path, tmp_path: Path, theme: str
 ) -> None:
     """A changed existing profile value reaches the app's drawn panel boundary."""
     result = run_process(
@@ -173,7 +178,7 @@ def test_actual_snake_panel_uses_the_profile_divider_pixels(
         ],
         name=f"actual Snake panel with 3px divider ({theme})",
         env={
-            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(installed_languages),
             "FPLINUX_NATIVE_DIVIDER": "3",
         },
         timeout=15,

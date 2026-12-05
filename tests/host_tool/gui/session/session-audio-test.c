@@ -50,9 +50,9 @@ static void acknowledge(int fd, struct packet packet)
 static void output_replay(struct fplinux_session_audio *audio, int server,
 			  uint64_t now_ms)
 {
-	expect(server, PACKET("\x02\x00"));
+	expect(server, PACKET("\x82\x02\x00"));
 	expect_none(server);
-	acknowledge(server, PACKET("\x09\x00"));
+	acknowledge(server, PACKET("\x82\x09\x00"));
 	fplinux_session_audio_dispatch(audio, now_ms);
 }
 
@@ -94,7 +94,7 @@ static void expect_resync(int fd, struct resync_owner *owners, size_t count)
 	}
 	for (size_t index = 0; index < count; ++index)
 		assert(owners[index].announced && owners[index].told);
-	expect(fd, PACKET("\x07"));
+	expect(fd, PACKET("\x81\x07"));
 	expect_none(fd);
 }
 
@@ -146,43 +146,43 @@ static void exercise_bluetooth_selection(struct fplinux_session_audio *audio,
 {
 	assert(fplinux_session_audio_set_output(
 		audio, FPLINUX_AUDIO_ROUTE_HEADPHONES, 5));
-	expect(server, PACKET("\x02\x02"));
-	acknowledge(server, PACKET("\x09\x02"));
+	expect(server, PACKET("\x82\x02\x02"));
+	acknowledge(server, PACKET("\x82\x09\x02"));
 	fplinux_session_audio_dispatch(audio, 6);
 	assert(!fplinux_session_audio_set_bluetooth(audio, "00:00:00:00:00:00",
 						    6));
 	expect_none(server);
 	assert(fplinux_session_audio_set_bluetooth(audio, "02:00:00:00:00:0A",
 						   6));
-	expect(server, PACKET("\x0c"
-			      "02:00:00:00:00:0A\0"));
-	acknowledge(server, PACKET("\x09\x03"));
+	expect(server, PACKET("\x82\x0c\x71"
+			      "02:00:00:00:00:0A"));
+	acknowledge(server, PACKET("\x82\x09\x03"));
 	fplinux_session_audio_dispatch(audio, 7);
 	assert(!strcmp(audio->applied_bluetooth, "02:00:00:00:00:0A"));
 
 	assert(fplinux_session_audio_set_bluetooth(audio, "02:00:00:00:00:0B",
 						   7));
-	expect(server, PACKET("\x0c"
-			      "02:00:00:00:00:0B\0"));
-	acknowledge(server, PACKET("\x0d"));
-	acknowledge(server, PACKET("\x09\x03"));
+	expect(server, PACKET("\x82\x0c\x71"
+			      "02:00:00:00:00:0B"));
+	acknowledge(server, PACKET("\x81\x0d"));
+	acknowledge(server, PACKET("\x82\x09\x03"));
 	fplinux_session_audio_dispatch(audio, 8);
 	assert(!strcmp(audio->applied_bluetooth, "02:00:00:00:00:0B"));
 	assert(!audio->bluetooth_lost);
 	expect_none(server);
 
-	acknowledge(server, PACKET("\x0d"));
+	acknowledge(server, PACKET("\x81\x0d"));
 	fplinux_session_audio_dispatch(audio, 9);
 	assert(audio->bluetooth_lost && !audio->applied_bluetooth[0]);
-	expect(server, PACKET("\x02\x02"));
-	acknowledge(server, PACKET("\x09\x02"));
+	expect(server, PACKET("\x82\x02\x02"));
+	acknowledge(server, PACKET("\x82\x09\x02"));
 	fplinux_session_audio_dispatch(audio, 9);
 	assert(audio->applied_output == FPLINUX_AUDIO_ROUTE_HEADPHONES);
 
 	assert(fplinux_session_audio_set_output(audio, FPLINUX_AUDIO_ROUTE_AUTO,
 						9));
-	expect(server, PACKET("\x02\x00"));
-	acknowledge(server, PACKET("\x09\x00"));
+	expect(server, PACKET("\x82\x02\x00"));
+	acknowledge(server, PACKET("\x82\x09\x00"));
 	fplinux_session_audio_dispatch(audio, 9);
 }
 
@@ -246,26 +246,26 @@ static void exercise_independent_peer(const char *path)
 	int server;
 	unsigned int level;
 	struct resync_owner initial[] = {
-		{ .owner = PACKET("\x03\x64\x00\x00\x00\xe8\x03\x00\x00\x01"),
-		  .audible = PACKET("\x06\x64\x00\x00\x00\x01") },
-		{ .owner = PACKET("\x03\xc8\x00\x00\x00\xe8\x03\x00\x00\x00"),
-		  .audible = PACKET("\x06\xc8\x00\x00\x00\x00") },
-		{ .owner = PACKET("\x03\x2c\x01\x00\x00\xe8\x03\x00\x00\x00"),
-		  .audible = PACKET("\x06\x2c\x01\x00\x00\x00") },
-		{ .owner = PACKET("\x03\x90\x01\x00\x00\xe8\x03\x00\x00\x00"),
-		  .audible = PACKET("\x06\x90\x01\x00\x00\x00") },
-		{ .owner = PACKET("\x04\xf4\x01\x00\x00\x00\x00\x00\x00"),
-		  .audible = PACKET("\x06\xf4\x01\x00\x00\x01") },
+		{ .owner = PACKET("\x84\x03\x18\x64\x19\x03\xe8\xf5"),
+		  .audible = PACKET("\x83\x06\x18\x64\xf5") },
+		{ .owner = PACKET("\x84\x03\x18\xc8\x19\x03\xe8\xf4"),
+		  .audible = PACKET("\x83\x06\x18\xc8\xf4") },
+		{ .owner = PACKET("\x84\x03\x19\x01\x2c\x19\x03\xe8\xf4"),
+		  .audible = PACKET("\x83\x06\x19\x01\x2c\xf4") },
+		{ .owner = PACKET("\x84\x03\x19\x01\x90\x19\x03\xe8\xf4"),
+		  .audible = PACKET("\x83\x06\x19\x01\x90\xf4") },
+		{ .owner = PACKET("\x83\x04\x19\x01\xf4\x00"),
+		  .audible = PACKET("\x83\x06\x19\x01\xf4\xf5") },
 	};
 	struct resync_owner resumed[] = {
-		{ .owner = PACKET("\x03\x64\x00\x00\x00\xe8\x03\x00\x00\x00"),
-		  .audible = PACKET("\x06\x64\x00\x00\x00\x00") },
-		{ .owner = PACKET("\x03\x2c\x01\x00\x00\xe8\x03\x00\x00\x01"),
-		  .audible = PACKET("\x06\x2c\x01\x00\x00\x00") },
-		{ .owner = PACKET("\x03\x90\x01\x00\x00\xe8\x03\x00\x00\x00"),
-		  .audible = PACKET("\x06\x90\x01\x00\x00\x00") },
-		{ .owner = PACKET("\x04\x58\x02\x00\x00\x2a\x00\x00\x00"),
-		  .audible = PACKET("\x06\x58\x02\x00\x00\x01") },
+		{ .owner = PACKET("\x84\x03\x18\x64\x19\x03\xe8\xf4"),
+		  .audible = PACKET("\x83\x06\x18\x64\xf4") },
+		{ .owner = PACKET("\x84\x03\x19\x01\x2c\x19\x03\xe8\xf5"),
+		  .audible = PACKET("\x83\x06\x19\x01\x2c\xf4") },
+		{ .owner = PACKET("\x84\x03\x19\x01\x90\x19\x03\xe8\xf4"),
+		  .audible = PACKET("\x83\x06\x19\x01\x90\xf4") },
+		{ .owner = PACKET("\x83\x04\x19\x02\x58\x18\x2a"),
+		  .audible = PACKET("\x83\x06\x19\x02\x58\xf5") },
 	};
 
 	assert(strlen(path) < sizeof(address.sun_path));
@@ -303,8 +303,8 @@ static void exercise_independent_peer(const char *path)
 	fplinux_session_audio_eligible(&audio, 500, true, 0);
 	fplinux_session_audio_dispatch(&audio, 0);
 	server = accept_client(listener);
-	expect(server, PACKET("\x01\x01\x03"));
-	expect(server, PACKET("\x01\x02\x02"));
+	expect(server, PACKET("\x83\x01\x01\x03"));
+	expect(server, PACKET("\x83\x01\x02\x02"));
 	expect_none(server);
 	assert(fplinux_session_audio_volume_pending(
 		&audio, FPLINUX_SESSION_AUDIO_MEDIA));
@@ -315,16 +315,16 @@ static void exercise_independent_peer(const char *path)
 		&audio, FPLINUX_SESSION_AUDIO_MEDIA, 8, 1));
 	assert(fplinux_session_audio_set_volume(
 		&audio, FPLINUX_SESSION_AUDIO_MEDIA, 4, 1));
-	acknowledge(server, PACKET("\x08\x01\x03"));
+	acknowledge(server, PACKET("\x83\x08\x01\x03"));
 	fplinux_session_audio_dispatch(&audio, 1);
 	assert(fplinux_session_audio_volume_applied(
 		       &audio, FPLINUX_SESSION_AUDIO_MEDIA, &level) &&
 	       level == 3);
 	assert(fplinux_session_audio_volume_pending(
 		&audio, FPLINUX_SESSION_AUDIO_MEDIA));
-	expect(server, PACKET("\x01\x01\x04"));
+	expect(server, PACKET("\x83\x01\x01\x04"));
 	expect_none(server);
-	acknowledge(server, PACKET("\x08\x01\x04"));
+	acknowledge(server, PACKET("\x83\x08\x01\x04"));
 	fplinux_session_audio_dispatch(&audio, 2);
 	assert(fplinux_session_audio_volume_applied(
 		       &audio, FPLINUX_SESSION_AUDIO_MEDIA, &level) &&
@@ -332,7 +332,7 @@ static void exercise_independent_peer(const char *path)
 	assert(!fplinux_session_audio_volume_pending(
 		&audio, FPLINUX_SESSION_AUDIO_MEDIA));
 	expect_none(server);
-	acknowledge(server, PACKET("\x08\x02\x02"));
+	acknowledge(server, PACKET("\x83\x08\x02\x02"));
 	fplinux_session_audio_dispatch(&audio, 3);
 	assert(fplinux_session_audio_volume_applied(
 		       &audio, FPLINUX_SESSION_AUDIO_ALARM, &level) &&
@@ -341,9 +341,9 @@ static void exercise_independent_peer(const char *path)
 	expect_resync(server, initial, sizeof(initial) / sizeof(initial[0]));
 	assert(fplinux_session_audio_playback(&audio, 100, 1000) ==
 	       FPLINUX_UI_SESSION_PLAYBACK_NONE);
-	acknowledge(server, PACKET("\x0b\x64\x00\x00\x00\xe8\x03\x00\x00\x04"));
-	acknowledge(server, PACKET("\x0b\xc8\x00\x00\x00\xe9\x03\x00\x00\x04"));
-	acknowledge(server, PACKET("\x0b\xf4\x01\x00\x00\x00\x00\x00\x00\x04"));
+	acknowledge(server, PACKET("\x84\x0b\x18\x64\x19\x03\xe8\x04"));
+	acknowledge(server, PACKET("\x84\x0b\x18\xc8\x19\x03\xe9\x04"));
+	acknowledge(server, PACKET("\x84\x0b\x19\x01\xf4\x00\x04"));
 	fplinux_session_audio_dispatch(&audio, 4);
 	assert(audio.fd >= 0);
 	assert(fplinux_session_audio_playback(&audio, 100, 1000) ==
@@ -352,17 +352,17 @@ static void exercise_independent_peer(const char *path)
 	       FPLINUX_UI_SESSION_PLAYBACK_NONE);
 	assert(fplinux_session_audio_playback(&audio, 500, 0) ==
 	       FPLINUX_UI_SESSION_PLAYBACK_NONE);
-	acknowledge(server, PACKET("\x0b\x64\x00\x00\x00\xe8\x03\x00\x00\x01"));
+	acknowledge(server, PACKET("\x84\x0b\x18\x64\x19\x03\xe8\x01"));
 	fplinux_session_audio_dispatch(&audio, 4);
 	assert(fplinux_session_audio_playback(&audio, 100, 1000) ==
 	       FPLINUX_UI_SESSION_PLAYBACK_PAUSED);
 	/* Hiding the application must not silence the bounded clock helper. */
 	fplinux_session_audio_eligible(&audio, 100, false, 1);
-	expect(server, PACKET("\x06\x64\x00\x00\x00\x00"));
+	expect(server, PACKET("\x83\x06\x18\x64\xf4"));
 	fplinux_session_audio_eligible(&audio, 500, true, 1);
 	expect_none(server);
 	fplinux_session_audio_gone(&audio, 500, 2);
-	expect(server, PACKET("\x05\xf4\x01\x00\x00"));
+	expect(server, PACKET("\x82\x05\x19\x01\xf4"));
 	fplinux_session_audio_gone(&audio, 500, 2);
 	expect_none(server);
 	exercise_bluetooth_selection(&audio, server);
@@ -391,18 +391,18 @@ static void exercise_independent_peer(const char *path)
 	       errno == EAGAIN);
 	fplinux_session_audio_dispatch(&audio, 110);
 	server = accept_client(listener);
-	expect(server, PACKET("\x01\x01\x04"));
-	expect(server, PACKET("\x01\x02\x07"));
+	expect(server, PACKET("\x83\x01\x01\x04"));
+	expect(server, PACKET("\x83\x01\x02\x07"));
 	expect_none(server);
-	acknowledge(server, PACKET("\x08\x01\x04"));
-	acknowledge(server, PACKET("\x08\x02\x07"));
+	acknowledge(server, PACKET("\x83\x08\x01\x04"));
+	acknowledge(server, PACKET("\x83\x08\x02\x07"));
 	fplinux_session_audio_dispatch(&audio, 111);
 	output_replay(&audio, server, 112);
 	expect_resync(server, resumed, sizeof(resumed) / sizeof(resumed[0]));
 	assert(fplinux_session_audio_playback(&audio, 100, 1000) ==
 	       FPLINUX_UI_SESSION_PLAYBACK_NONE);
-	acknowledge(server, PACKET("\x0b\xc8\x00\x00\x00\xe8\x03\x00\x00\x04"));
-	acknowledge(server, PACKET("\x0b\x64\x00\x00\x00\xe8\x03\x00\x00\x02"));
+	acknowledge(server, PACKET("\x84\x0b\x18\xc8\x19\x03\xe8\x04"));
+	acknowledge(server, PACKET("\x84\x0b\x18\x64\x19\x03\xe8\x02"));
 	fplinux_session_audio_dispatch(&audio, 112);
 	assert(audio.fd >= 0);
 	assert(fplinux_session_audio_playback(&audio, 200, 1000) ==
@@ -411,7 +411,7 @@ static void exercise_independent_peer(const char *path)
 	       FPLINUX_UI_SESSION_PLAYBACK_HELD);
 	assert(fplinux_session_audio_set_volume(
 		&audio, FPLINUX_SESSION_AUDIO_MEDIA, 0, 120));
-	expect(server, PACKET("\x01\x01\x00"));
+	expect(server, PACKET("\x83\x01\x01\x00"));
 	assert(fplinux_session_audio_volume_pending(
 		&audio, FPLINUX_SESSION_AUDIO_MEDIA));
 	assert(fplinux_session_audio_deadline(&audio) == 1120);
@@ -422,10 +422,10 @@ static void exercise_independent_peer(const char *path)
 	close(server);
 	fplinux_session_audio_dispatch(&audio, 1220);
 	server = accept_client(listener);
-	expect(server, PACKET("\x01\x01\x00"));
-	expect(server, PACKET("\x01\x02\x07"));
-	acknowledge(server, PACKET("\x08\x01\x00"));
-	acknowledge(server, PACKET("\x08\x02\x07"));
+	expect(server, PACKET("\x83\x01\x01\x00"));
+	expect(server, PACKET("\x83\x01\x02\x07"));
+	acknowledge(server, PACKET("\x83\x08\x01\x00"));
+	acknowledge(server, PACKET("\x83\x08\x02\x07"));
 	fplinux_session_audio_dispatch(&audio, 1221);
 	assert(fplinux_session_audio_volume_applied(
 		       &audio, FPLINUX_SESSION_AUDIO_MEDIA, &level) &&

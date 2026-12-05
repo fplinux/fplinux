@@ -4,6 +4,8 @@
 
 #include "fplinux-audio-route.h"
 
+#include <stdbool.h>
+
 /*
  * The private protocol of the system audio service, fplinux-audiod. It is
  * compiled into the service, audio client and session manager. It is
@@ -18,7 +20,7 @@
  *   in fplinux-audio-control.h. audiod accepts one connection at a time
  *   and only from a peer with its own uid, root on the phone.
  * - FPLINUX_AUDIO_STREAM_SOCKET, mode 0660: the applications' streams, in
- *   fixed-size binary messages (struct fplinux_audio_message). The frames of
+ *   CBOR packets (fplinux-audio-stream-wire.cddl). The frames of
  *   each stream go through a shared ring (struct fplinux_audio_ring) whose
  *   memfd audiod creates and sends with OPENED; it never accepts a
  *   descriptor from an application.
@@ -47,8 +49,6 @@
  */
 #define FPLINUX_AUDIO_STREAM_SOCKET_ENV "FPLINUX_AUDIO_STREAM_SOCKET"
 
-#define FPLINUX_AUDIO_PROTOCOL_VERSION 1U
-
 /* Formats and limits of the shared audio client. */
 #define FPLINUX_AUDIO_RATE_MIN 8000U
 #define FPLINUX_AUDIO_RATE_MAX 48000U
@@ -64,21 +64,18 @@
 
 /*
  * Stream messages, application to audiod and back. Each packet holds one
- * struct fplinux_audio_message; fields a type does not use are 0. audiod
- * closes a connection that sends a packet of another size, an unknown type
- * or a nonzero unused field; it reads application packets without a
- * control buffer, so descriptors sent to it are discarded.
+ * definite-length CBOR array. audiod closes a connection that sends a
+ * malformed packet. Descriptors sent to audiod are discarded.
  *
- * HELLO (version): the first message of a connection. audiod checks the
+ * HELLO: the first message of a connection. audiod checks the
  *   peer's SO_PEERCRED pid and uid against the processes the manager
  *   announced; a pid not announced yet is given until
  *   FPLINUX_AUDIO_HELLO_DEADLINE_MS after the connection. An accepted HELLO
  *   has no answer. A refused one is answered with ERROR, EAGAIN at once
- *   for a process that left (GONE), EACCES for a process the manager did
- *   not announce or EPROTONOSUPPORT for another version, and audiod closes
- *   the connection.
- * OPEN (rate, channels, flags 0): asks for a stream. Answered with OPENED or
- *   ERROR: EINVAL for a format out of range or nonzero flags, EMFILE with
+ *   for a process that left (GONE), EACCES for a process the manager
+ *   did not announce, and audiod closes the connection.
+ * OPEN (rate, channels): asks for a stream. Answered with OPENED or
+ *   ERROR: EINVAL for a format out of range, EMFILE with
  *   FPLINUX_AUDIO_CLIENT_STREAMS streams of this process open, EBUSY with
  *   FPLINUX_AUDIO_APP_STREAMS application streams open in all, ENOMEM.
  *   The clock helper gets EMFILE when its one reserved stream is open.
@@ -89,7 +86,7 @@
  * ERROR (error): a positive errno answering HELLO or OPEN.
  * CLOSE (stream): ends the stream; no answer. An unknown ID is ignored.
  * KICK (stream): frames arrived in a ring marked sleeping; no answer.
- * PAUSE (stream, flags 0|1): user resume or pause, independently of focus.
+ * PAUSE (stream, paused): user pause or resume, independently of focus.
  *   Pausing preserves queued frames; CLOSE discards them. No answer.
  *
  * audiod sends only OPENED and ERROR, each answering one HELLO
@@ -108,16 +105,41 @@ enum fplinux_audio_message_type {
 	FPLINUX_AUDIO_PAUSE = 7,
 };
 
-struct fplinux_audio_message {
-	uint32_t type;
-	uint32_t version;
-	uint32_t stream;
+enum fplinux_audio_stream_direction {
+	FPLINUX_AUDIO_STREAM_REQUEST,
+	FPLINUX_AUDIO_STREAM_REPLY,
+};
+
+struct fplinux_audio_stream_format {
 	uint32_t rate;
 	uint32_t channels;
-	uint32_t flags;
-	int32_t error;
-	uint32_t reserved;
 };
+
+struct fplinux_audio_message {
+	enum fplinux_audio_message_type type;
+	union {
+		struct fplinux_audio_stream_format open;
+		struct {
+			uint32_t stream;
+			struct fplinux_audio_stream_format format;
+		} opened;
+		int error;
+		uint32_t stream;
+		struct {
+			uint32_t stream;
+			bool paused;
+		} pause;
+	};
+};
+
+/* An array header and up to four unsigned integers. */
+#define FPLINUX_AUDIO_STREAM_PACKET_BYTES (5 * 9)
+
+size_t fplinux_audio_stream_encode(const struct fplinux_audio_message *message,
+				   uint8_t *packet, size_t capacity);
+bool fplinux_audio_stream_decode(const uint8_t *packet, size_t size,
+				 enum fplinux_audio_stream_direction direction,
+				 struct fplinux_audio_message *message);
 
 #define FPLINUX_AUDIO_HELLO_DEADLINE_MS 1000
 #define FPLINUX_AUDIO_OPEN_TIMEOUT_MS 500
@@ -203,8 +225,6 @@ struct fplinux_audio_ring {
 _Static_assert(sizeof(struct fplinux_audio_ring) ==
 		       FPLINUX_AUDIO_RING_HEADER_BYTES,
 	       "the ring header has a fixed size");
-_Static_assert(sizeof(struct fplinux_audio_message) == 32,
-	       "stream messages have a fixed size");
 
 /* The frames that follow the header of a mapped ring. */
 static inline int16_t *

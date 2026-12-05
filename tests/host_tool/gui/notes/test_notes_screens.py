@@ -13,6 +13,7 @@ import struct
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT
@@ -76,8 +77,13 @@ def caret(
 @pytest.mark.parametrize("screen", [(128, 128), (128, 160), (176, 220), (240, 320), (320, 240)])
 @pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.parametrize("locale", ["en", "ru"])
-def test_actual_notes_save_retains_text_caret_and_editor_then_hiding_persists(
-    notes_native: Path, tmp_path: Path, screen: tuple[int, int], theme: str, locale: str
+def test_actual_notes_save_retains_text_caret_and_editor_then_hiding_persists(  # noqa: PLR0913, PLR0917 -- native resources and display parameters.
+    notes_native: Path,
+    installed_languages: Path,
+    tmp_path: Path,
+    screen: tuple[int, int],
+    theme: str,
+    locale: str,
 ) -> None:
     """A middle insertion after Save independently verifies the actual caret."""
     width, height = screen
@@ -94,7 +100,7 @@ def test_actual_notes_save_retains_text_caret_and_editor_then_hiding_persists(
             locale,
         ],
         name=f"actual Notes Save and caret at {width}x{height} ({theme}, {locale})",
-        env={"FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language")},
+        env={"FPLINUX_NATIVE_LANGUAGE_DIR": str(installed_languages)},
         timeout=20,
     )
     (tmp_path / "capture.log").write_text(result.stdout + result.stderr, encoding="utf-8")
@@ -122,7 +128,7 @@ def test_actual_notes_save_retains_text_caret_and_editor_then_hiding_persists(
     assert frames[1] != frames[2]
     assert frames[2] != frames[3]
     preferences = tmp_path / "state/fplinux/org.fplinux.notes/preferences"
-    assert preferences.read_bytes() == b"note=abdc\n"
+    assert cbor2.loads(preferences.read_bytes()) == {"note": "abdc"}
     caret_line, start, inside = CARETS[screen]
     # The active editor uses the same accent/accent_text pair as a focused Form field.
     field, ink = (0x3B0E, 0xFFFF) if theme == "light" else (0xAE7B, 0x09A8)

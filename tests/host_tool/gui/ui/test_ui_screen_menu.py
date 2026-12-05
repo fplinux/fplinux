@@ -50,6 +50,7 @@ def screen_menu_consumer(
             str(ROOT / "lib/fplinux/fplinux-multitap.c"),
             str(ROOT / "lib/fplinux/fplinux-language.c"),
             str(ROOT / "lib/fplinux/fplinux-utf8.c"),
+            "-ltinycbor",
             *gettext_link_flags(),
             "-Wl,--wrap=strdup",
             "-o",
@@ -62,10 +63,12 @@ def screen_menu_consumer(
     return executable
 
 
-def test_screen_commands_follow_their_items(screen_menu_consumer: Path) -> None:
+def test_screen_commands_follow_their_items(
+    screen_menu_consumer: Path, installed_languages: Path
+) -> None:
     """Commands follow items; header status keeps its geometry and screen owner."""
     run_process(
-        [str(screen_menu_consumer), str(ROOT / "tests/host_tool/input/fixtures/input-languages")],
+        [str(screen_menu_consumer), str(installed_languages)],
         name="run screen commands and hidden text editing",
         timeout=10,
         check=True,
@@ -74,13 +77,13 @@ def test_screen_commands_follow_their_items(screen_menu_consumer: Path) -> None:
 
 @pytest.mark.parametrize("scenario", ["priority", "synthetic-clear", "no-invented-back"])
 def test_options_preserves_command_priority_and_actions(
-    screen_menu_consumer: Path, scenario: str
+    screen_menu_consumer: Path, installed_languages: Path, scenario: str
 ) -> None:
     """Visible actions retain IDs; unavailable glyphs do not remove working commands."""
     run_process(
         [
             str(screen_menu_consumer),
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(installed_languages),
             scenario,
         ],
         name=f"native command allocation and callbacks: {scenario}",
@@ -93,11 +96,11 @@ def test_options_preserves_command_priority_and_actions(
     "scenario", ["input-password", "input-back", "input-constraint", "input-command-removed"]
 )
 def test_input_options_keep_the_editor_and_its_constraints(
-    screen_menu_consumer: Path, scenario: str
+    screen_menu_consumer: Path, installed_languages: Path, scenario: str
 ) -> None:
     """Input offers installed layouts and returns to the same editor and caret."""
     run_process(
-        [str(screen_menu_consumer), str(ROOT / "alpine/aports/fplinux-language"), scenario],
+        [str(screen_menu_consumer), str(installed_languages), scenario],
         name=f"editing through Input Options: {scenario}",
         timeout=10,
         check=True,

@@ -82,6 +82,7 @@ def terminal_renderer(
                 *gettext_link_flags(),
             ],
             name="link terminal renderer with a drawing recorder",
+            libraries=("tinycbor",),
         )
         yield executable, {"6x12": compact, "8x16": larger}
 

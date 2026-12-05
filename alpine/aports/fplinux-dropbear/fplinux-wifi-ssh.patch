@@ -5,7 +5,7 @@
  COMMONOBJS = $(patsubst %,$(OBJ_DIR)/%,$(_COMMONOBJS))
  
 -_SVROBJS=svr-kex.o svr-auth.o sshpty.o \
-+_SVROBJS=fplinux-wifi-ssh.o svr-kex.o svr-auth.o sshpty.o \
++_SVROBJS=fplinux-wifi-ssh.o fplinux-wifi-ssh-wire.o svr-kex.o svr-auth.o sshpty.o \
  		svr-authpasswd.o svr-authpubkey.o svr-authpubkeyoptions.o svr-session.o svr-service.o \
  		svr-chansession.o svr-runopts.o svr-agentfwd.o svr-main.o svr-x11fwd.o\
  		svr-forward.o svr-tcpfwd.o svr-streamfwd.o svr-authpam.o

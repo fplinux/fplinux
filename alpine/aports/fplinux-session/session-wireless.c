@@ -28,7 +28,6 @@
 #define FPLINUX_RADIO_SERVICE_EXECUTABLE "/usr/libexec/fplinux/radio-service"
 #endif
 
-#define WIFI_CONFIG "/var/lib/fplinux/wifi/wpa_supplicant.conf"
 #define WIFI_ACTIVE_POLL_MS 250
 #define WIFI_IDLE_POLL_MS 1000
 #define WIFI_SERVICE_RETRY_MS 2000
@@ -64,6 +63,7 @@ struct wifi_worker {
 	bool enabled;
 	struct fplinux_session_wifi_dhcp *dhcp;
 	enum fplinux_session_wifi_dhcp_state dhcp_state;
+	int cleanup_error;
 	bool association;
 	char address[16];
 	uint32_t operation;
@@ -398,13 +398,26 @@ static int drain_listener(int fd)
 	return result == 0 ? EIO : 0;
 }
 
-static void stop_address(struct wifi_worker *wifi)
+static int stop_address(struct wifi_worker *wifi, bool retry)
 {
+	int error;
+
+	if (wifi->cleanup_error && !retry)
+		return wifi->cleanup_error;
+	error = fplinux_session_wifi_dhcp_stop(wifi->dhcp);
+	if (error) {
+		wifi->cleanup_error = error;
+		wifi->dhcp_state = FPLINUX_SESSION_WIFI_DHCP_FAILED;
+		wifi->address[0] = '\0';
+		return error;
+	}
 	fplinux_session_wifi_dhcp_destroy(wifi->dhcp);
 	wifi->dhcp = NULL;
+	wifi->cleanup_error = 0;
 	wifi->association = false;
 	wifi->address[0] = '\0';
 	wifi->dhcp_state = FPLINUX_SESSION_WIFI_DHCP_WAITING;
+	return 0;
 }
 
 static struct wifi_result complete_wifi(struct wifi_worker *wifi,
@@ -419,37 +432,44 @@ static struct wifi_result complete_wifi(struct wifi_worker *wifi,
 	return reply;
 }
 
-static struct wifi_result stop_wifi(struct wifi_worker *wifi)
+static struct wifi_result stop_wifi(struct wifi_worker *wifi,
+				    int *cleanup_error)
 {
-	stop_address(wifi);
+	int error = stop_address(wifi, true);
+
+	if (error && !*cleanup_error)
+		*cleanup_error = error;
 	fplinux_session_wifi_station_destroy(wifi->station);
 	wifi->station = NULL;
 	wifi->interface_index = 0;
-	return complete_wifi(wifi, FPLINUX_UI_WIFI_NETWORK_UNAVAILABLE);
+	return complete_wifi(wifi, error ? FPLINUX_UI_WIFI_ADDRESS_FAILED :
+					   FPLINUX_UI_WIFI_NETWORK_UNAVAILABLE);
 }
 
 static void create_wifi_station(struct wifi_worker *wifi,
 				const struct wireless_interface *interface,
 				bool enabled)
 {
-	wifi->station = fplinux_session_wifi_station_create(interface->name,
-							    WIFI_CONFIG);
+	wifi->station =
+		fplinux_session_wifi_station_create(interface->name, NULL);
 	if (wifi->station) {
 		wifi->interface_index = interface->index;
 		wifi->enabled = enabled;
 	}
 }
 
-static struct wifi_result refresh_wifi(
-	struct wifi_worker *wifi, const struct wireless_interface *interface,
-	const struct fplinux_session_wireless_state *state, bool has_supplicant)
+static struct wifi_result
+refresh_wifi(struct wifi_worker *wifi,
+	     const struct wireless_interface *interface,
+	     const struct fplinux_session_wireless_state *state,
+	     bool has_supplicant, int *cleanup_error)
 {
 	struct wifi_result result = { 0 };
 
 	if (wifi->station && (!has_supplicant || !state->known ||
 			      wifi->enabled != state->enabled ||
 			      wifi->interface_index != interface->index))
-		result = stop_wifi(wifi);
+		result = stop_wifi(wifi, cleanup_error);
 	if (wifi_service_wait(wifi, state, has_supplicant) == 0)
 		request_wifi_service(wifi, state->enabled);
 	if (!wifi->station && has_supplicant && state->known) {
@@ -468,7 +488,7 @@ static int change_wifi_power(struct wifi_worker *wifi, bool enabled,
 {
 	unsigned int index;
 	bool was_enabled;
-	int error;
+	int error, cleanup_error = 0;
 
 	snapshot(state, interface);
 	if (!has_supplicant || !state->known)
@@ -488,7 +508,7 @@ static int change_wifi_power(struct wifi_worker *wifi, bool enabled,
 	}
 	if (was_enabled) {
 		if (wifi->station && wifi->interface_index != index)
-			*reply = stop_wifi(wifi);
+			*reply = stop_wifi(wifi, &cleanup_error);
 		if (!wifi->station)
 			create_wifi_station(wifi, interface, true);
 		if (wifi->station &&
@@ -497,7 +517,7 @@ static int change_wifi_power(struct wifi_worker *wifi, bool enabled,
 			return EBUSY;
 	}
 	if (wifi->station) {
-		struct wifi_result stopped = stop_wifi(wifi);
+		struct wifi_result stopped = stop_wifi(wifi, &cleanup_error);
 
 		if (stopped.ticket)
 			*reply = stopped;
@@ -513,7 +533,7 @@ static int change_wifi_power(struct wifi_worker *wifi, bool enabled,
 		    request_wifi_service(wifi, true) != EBUSY)
 			operate(true, state, interface);
 	}
-	return error;
+	return error ? error : cleanup_error;
 }
 
 static struct wifi_result request_wifi(struct wifi_worker *wifi,
@@ -547,7 +567,10 @@ static struct wifi_result request_wifi(struct wifi_worker *wifi,
 		if (!wifi->association ||
 		    wifi->dhcp_state != FPLINUX_SESSION_WIFI_DHCP_FAILED)
 			goto clear;
-		stop_address(wifi);
+		if (stop_address(wifi, true)) {
+			reply.result = FPLINUX_UI_WIFI_ADDRESS_FAILED;
+			goto clear;
+		}
 		wifi->operation = request->ticket;
 		wifi->waiting_for_address = true;
 		reply.ticket = 0;
@@ -564,8 +587,9 @@ static struct wifi_result request_wifi(struct wifi_worker *wifi,
 	} else if (reply.result == FPLINUX_UI_WIFI_APPLIED &&
 		   (request->action.action == FPLINUX_UI_WIFI_CANCEL ||
 		    action.action == FPLINUX_UI_WIFI_DISCONNECT)) {
-		stop_address(wifi);
-		complete_wifi(wifi, FPLINUX_UI_WIFI_APPLIED);
+		if (stop_address(wifi, true))
+			reply.result = FPLINUX_UI_WIFI_ADDRESS_FAILED;
+		complete_wifi(wifi, reply.result);
 	}
 clear:
 	explicit_bzero(action.key, sizeof(action.key));
@@ -576,12 +600,13 @@ static void wifi_address(struct wifi_worker *wifi, const char *interface)
 {
 	if (!wifi->association) {
 		wifi->association = true;
-		wifi->dhcp = fplinux_session_wifi_dhcp_start(interface);
-		wifi->dhcp_state = wifi->dhcp ?
+		if (!wifi->dhcp)
+			wifi->dhcp = fplinux_session_wifi_dhcp_start(interface);
+		wifi->dhcp_state = wifi->dhcp && !wifi->cleanup_error ?
 					   FPLINUX_SESSION_WIFI_DHCP_WAITING :
 					   FPLINUX_SESSION_WIFI_DHCP_FAILED;
 	}
-	if (wifi->dhcp)
+	if (wifi->dhcp && !wifi->cleanup_error)
 		wifi->dhcp_state = fplinux_session_wifi_dhcp_read(
 			wifi->dhcp, wifi->address);
 }
@@ -618,10 +643,16 @@ update_wifi(struct wifi_worker *wifi,
 		}
 	}
 	if (state->link != FPLINUX_UI_WIFI_ADDRESSING) {
-		stop_address(wifi);
+		int error = stop_address(wifi, reply.ticket != 0);
+
 		if (wifi->waiting_for_address)
 			return complete_wifi(
-				wifi, FPLINUX_UI_WIFI_NETWORK_UNAVAILABLE);
+				wifi,
+				error ? FPLINUX_UI_WIFI_ADDRESS_FAILED :
+					FPLINUX_UI_WIFI_NETWORK_UNAVAILABLE);
+		if (error && reply.ticket &&
+		    reply.result == FPLINUX_UI_WIFI_APPLIED)
+			reply.result = FPLINUX_UI_WIFI_ADDRESS_FAILED;
 		return reply;
 	}
 	wifi_address(wifi, interface->name);
@@ -633,10 +664,13 @@ update_wifi(struct wifi_worker *wifi,
 		*state = *station_state;
 		state->power = FPLINUX_UI_WIFI_ON;
 		if (result == FPLINUX_UI_WIFI_NETWORK_UNAVAILABLE) {
-			stop_address(wifi);
+			int error = stop_address(wifi, true);
+
 			state->link = FPLINUX_UI_WIFI_DISCONNECTED;
 			state->current = (struct fplinux_ui_wifi_network){ 0 };
-			return complete_wifi(wifi, result);
+			return complete_wifi(
+				wifi, error ? FPLINUX_UI_WIFI_ADDRESS_FAILED :
+					      result);
 		}
 		if (result == FPLINUX_UI_WIFI_APPLIED &&
 		    wifi->dhcp_state == FPLINUX_SESSION_WIFI_DHCP_FAILED)
@@ -684,6 +718,7 @@ static void *worker(void *context)
 				   .events = POLLIN },
 				 { .events = POLLIN } };
 	int listener_error = 0;
+	int initial_cleanup_error = 0;
 
 	fds[1].fd = open_listener();
 	if (fds[1].fd < 0) {
@@ -692,7 +727,8 @@ static void *worker(void *context)
 	} else if (wireless->radio) {
 		snapshot(&state, &interface);
 	}
-	refresh_wifi(&wifi, &interface, &state, has_supplicant);
+	refresh_wifi(&wifi, &interface, &state, has_supplicant,
+		     &initial_cleanup_error);
 	wifi_state.power = has_supplicant && state.known ?
 				   (state.enabled ? FPLINUX_UI_WIFI_ON :
 						    FPLINUX_UI_WIFI_OFF) :
@@ -712,6 +748,7 @@ static void *worker(void *context)
 		struct wifi_result updated;
 		bool stop, pending, requested;
 		int ready, error = 0;
+		int cleanup_error = 0;
 		int timeout = wifi.station && wifi.enabled ?
 				      (wifi.operation ? WIFI_ACTIVE_POLL_MS :
 							WIFI_IDLE_POLL_MS) :
@@ -809,16 +846,29 @@ static void *worker(void *context)
 							  &reply);
 			}
 		}
-		updated =
-			refresh_wifi(&wifi, &interface, &state, has_supplicant);
+		updated = refresh_wifi(&wifi, &interface, &state,
+				       has_supplicant, &cleanup_error);
 		if (updated.ticket)
 			reply = updated;
+		if (!error && cleanup_error)
+			error = cleanup_error;
+		if (!error && wifi.cleanup_error &&
+		    (pending ||
+		     (request.ticket &&
+		      request.action.action == FPLINUX_UI_WIFI_SET_POWER)))
+			error = wifi.cleanup_error;
 		if (request.ticket) {
 			reply = request.action.action ==
 						FPLINUX_UI_WIFI_SET_POWER ?
 					(struct wifi_result){
 						.ticket = request.ticket,
 						.result = power_result(error),
+					} :
+				cleanup_error ?
+					(struct wifi_result){
+						.ticket = request.ticket,
+						.result =
+							FPLINUX_UI_WIFI_ADDRESS_FAILED,
 					} :
 					request_wifi(&wifi, &request);
 			explicit_bzero(request.action.key,
@@ -856,7 +906,10 @@ static void *worker(void *context)
 	pthread_mutex_unlock(&wireless->mutex);
 	publish_ssh(wireless, &ssh.state, final_ssh_ticket,
 		    listener_error ? listener_error : ECANCELED);
-	stop_wifi(&wifi);
+	int cleanup_error = 0;
+
+	stop_wifi(&wifi, &cleanup_error);
+	fplinux_session_wifi_dhcp_destroy(wifi.dhcp);
 	if (fds[1].fd >= 0)
 		close(fds[1].fd);
 	return NULL;

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT
@@ -137,7 +138,7 @@ def test_notes_rejects_arguments_before_resource_access(
 def test_notes_saves_private_utf8_file_and_reloads(
     notes_build_directory: Path, tmp_path: Path
 ) -> None:
-    """Real prefs persist escaped note bytes; UI state-dir resolution is controlled."""
+    """Real prefs persist multiline note text; UI state-dir resolution is controlled."""
     executable = notes_build_directory / "notes-storage"
     compile_c(
         executable,
@@ -152,6 +153,7 @@ def test_notes_saves_private_utf8_file_and_reloads(
             *gettext_link_flags(),
         ],
         name="link Notes with real preferences",
+        libraries=("tinycbor",),
     )
     state_directory = tmp_path / "note-state"
     state_directory.mkdir(mode=0o700)
@@ -163,7 +165,6 @@ def test_notes_saves_private_utf8_file_and_reloads(
     )
     assert result.stdout == "notes-storage: save and reopen passed\n"
     preferences = state_directory / "preferences"
-    expected = "note=Заметка\\nКнига 📖\\rC:\\\\notes\n"  # noqa: RUF001 -- Literal Cyrillic content.
-    assert preferences.read_bytes() == expected.encode()
+    assert cbor2.loads(preferences.read_bytes()) == {"note": "Заметка\nКнига 📖\rC:\\notes"}  # noqa: RUF001
     assert preferences.stat().st_mode & 0o777 == 0o600
     assert state_directory.stat().st_mode & 0o777 == 0o700

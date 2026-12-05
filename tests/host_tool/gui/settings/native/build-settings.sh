@@ -48,7 +48,7 @@ ui_host_build_application -pthread -I"$common" -I"$settings" $(pkg-config --cfla
 
 # pkg-config emits compiler and linker arguments for the pinned peer libraries.
 # shellcheck disable=SC2046
-ui_host_compile -I"$root/tests/host_tool/gui/support" -I"$common" -I"$root/include/fplinux" -I"$ui_host_inputs" \
+ui_host_compile_session_peer -I"$root/tests/host_tool/gui/support" -I"$common" -I"$root/include/fplinux" -I"$ui_host_inputs" \
 	$(pkg-config --cflags wayland-server xkbcommon json-c dbus-1) \
 	"$screens_dir/settings-screens.c" "$common/ui-frame-peer.c" \
 	"$root/tests/host_tool/gui/support/bluez-fake.c" \

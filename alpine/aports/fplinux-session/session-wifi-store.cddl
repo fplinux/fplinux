@@ -1,0 +1,9 @@
+; SPDX-License-Identifier: GPL-2.0-only
+wifi-profiles = [globals: wifi-fields, profiles: [0*64 wifi-profile]]
+wifi-profile = [
+  id: 1..4294967295,
+  ssid: bstr .size (1..32),
+  hidden: bool,
+  fields: wifi-fields,
+]
+wifi-fields = [* [name: tstr, value: bstr]]

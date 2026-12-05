@@ -512,8 +512,11 @@ static void refresh_list(struct fplinux_settings_wifi *wifi,
 		for (size_t i = 0; i < wifi->state.saved_count; ++i)
 			add_network(wifi, list, &wifi->state.saved[i]);
 	if (!list->count)
-		add_row(wifi, list, NULL, _("No saved networks"), NULL, NULL,
-			COMMAND_CONNECT, NULL);
+		add_row(wifi, list, NULL,
+			wifi->state.saved_profiles_error ?
+				_("Could not read saved networks") :
+				_("No saved networks"),
+			NULL, NULL, COMMAND_CONNECT, NULL);
 	for (size_t i = 0; i < list->count; ++i) {
 		const struct wifi_row *row = &list->rows[i];
 		bool same;

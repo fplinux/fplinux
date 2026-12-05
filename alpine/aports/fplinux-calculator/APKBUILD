@@ -6,9 +6,9 @@ pkgdesc="Keypad calculator for the FPLinux graphical session"
 url="https://github.com/fplinux/fplinux"
 arch="armv7"
 license="GPL-2.0-only"
-depends="fplinux-ui"
+depends="fplinux-ui libtinycbor"
 makedepends_build="clang23 lld23 pkgconf gettext"
-makedepends_host="musl-dev musl-libintl linux-headers fplinux-ui-dev"
+makedepends_host="musl-dev musl-libintl linux-headers fplinux-ui-dev tinycbor-dev"
 options="!check"
 source="
 	fplinux-calculator.c
@@ -28,7 +28,7 @@ build() {
 	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror \
 		$(pkg-config --cflags fplinux-ui) \
 		fplinux-calculator.c calculator.c fplinux-cli.c \
-		$(pkg-config --libs fplinux-ui) -lm $LDFLAGS \
+		$(pkg-config --libs fplinux-ui) -ltinycbor -lm $LDFLAGS \
 		-Wl,--gc-sections -o fplinux-calculator
 	for _lang in ru bn; do
 		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
@@ -47,9 +47,9 @@ package() {
 }
 
 sha512sums="
-dd555b039eece844bde17d568f541143510ca3785c1c4c0a5597d1cd6b55bc18dd2f043dcef8c4714cc013be6600b3246742a16f102021e32a3b7d00b4771699  fplinux-calculator.c
-e21d8c874d925f77968992efae41ff96c3fad5fba6009987a1d45fc2718fd4084b0d22505255d02181397234e4832e0a7bf025d4f09334ccd965aa96c772834f  calculator.c
-e1e1894b2a7d50dfe8136b654cc2804b3e151c333d32b15aa7dddba7dbae911830ba3d56d1ca71e59b63e2f7e5e386f2d16a8dd7b45f6ece6a67803a7944c0ba  calculator.h
+7b8c574f95422d17147452907c6a2b0755479db085acd11fb7334e7cca6a48706ffe786a9fb2165354e93ad67a3f233c7b8b76f787d7676b8552d2c620d4b66a  fplinux-calculator.c
+1967cf4fa50e30efe160d9a1ca98678e4da48a0020616f784f608608def4e702557f0775a610ac1f948c1140b64fbb8e88f766f61d19cefc66afe6b31c76bcc0  calculator.c
+374f5b1abcf8164a9d29408e6d54a7540cb7f38c1b36f806b1780cb5573bdfc08f1c9ec1c6cda573a614fcb91c53a5f0e394fbb9ab299566a2bb279a4d393eb1  calculator.h
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
 87739e3611810a2db7bb550d1062c55a3a47d52205bd36d3c892413d85fe79cfa0192885d9db0d659f7f56193a9c17d73d1c3c05eed339337abee414eb1a00f2  org.fplinux.calculator.desktop

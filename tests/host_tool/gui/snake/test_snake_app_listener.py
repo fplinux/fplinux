@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT
@@ -58,13 +59,14 @@ def snake_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 *gettext_link_flags(),
             ],
             name="link Snake app listener harness",
+            libraries=("tinycbor",),
         )
         yield executable
 
 
 @pytest.fixture
 def snake_state(tmp_path: Path) -> Path:
-    (tmp_path / "preferences").write_text("last_score=17\nbest=20\n", encoding="utf-8")
+    (tmp_path / "preferences").write_bytes(cbor2.dumps({"last_score": 17, "best": 20}))
     return tmp_path
 
 
@@ -143,19 +145,19 @@ def test_score_write_failure_is_visible_and_close_retries_the_same_scores(
 @pytest.mark.parametrize(
     ("stored", "expected"),
     [
-        ("last_score=510\nbest=20\n", "last_score=0\nbest=20\n"),
-        ("last_score=17\nbest=-1\n", "last_score=17\nbest=17\n"),
+        ({"last_score": 510, "best": 20}, {"last_score": 0, "best": 20}),
+        ({"last_score": 17, "best": -1}, {"last_score": 17, "best": 17}),
     ],
 )
 def test_reopening_repairs_an_invalid_score_without_losing_the_valid_neighbor(
-    snake_app: Path, tmp_path: Path, stored: str, expected: str
+    snake_app: Path, tmp_path: Path, stored: dict[str, int], expected: dict[str, int]
 ) -> None:
     preferences = tmp_path / "preferences"
-    preferences.write_text(stored, encoding="utf-8")
+    preferences.write_bytes(cbor2.dumps(stored))
     run_scenario(snake_app, tmp_path, "scores")
-    assert preferences.read_text(encoding="utf-8") == expected
+    assert cbor2.loads(preferences.read_bytes()) == expected
     run_scenario(snake_app, tmp_path, "scores")
-    assert preferences.read_text(encoding="utf-8") == expected
+    assert cbor2.loads(preferences.read_bytes()) == expected
 
 
 @pytest.mark.parametrize("arguments", [["-h"], ["--help"], ["--unknown", "--help"]])

@@ -1512,6 +1512,10 @@ static void bluetooth_audio(struct capture *capture)
 		.setting.operation = FPLINUX_UI_SETTING_SET,
 		.reason = "unavailable",
 	};
+	const char *confirmation =
+		"Does this code match on Desk headphones?\n123456";
+	const char *unavailable = "Pairing is unavailable. Try again.";
+	uint64_t deadline;
 
 	bluez_fake_set_adapter_profiles(capture->bluez, HCI0, true, false);
 	bluez_fake_add_device(capture->bluez, SPEAKER, address,
@@ -1531,8 +1535,25 @@ static void bluetooth_audio(struct capture *capture)
 	wait_legends(capture, "Stop", "Pair", "Back");
 	bluez_fake_set_pairing_request(capture->bluez,
 				       BLUEZ_FAKE_AGENT_CONFIRMATION, 123456);
-	press(capture, KEY_OK);
-	wait_label(capture, "Does this code match on Desk headphones?\n123456");
+	/* The agent's asynchronous registration can finish after discovery. */
+	deadline = fplinux_ui_frame_now_ms() + 3000;
+	do {
+		press(capture, KEY_OK);
+		while (!has_label(capture, confirmation) &&
+		       !has_label(capture, unavailable) &&
+		       fplinux_ui_frame_now_ms() < deadline)
+			pump(capture);
+		if (has_label(capture, confirmation))
+			break;
+		assert(has_label(capture, unavailable));
+		press(capture, KEY_F14);
+		while (has_label(capture, unavailable) &&
+		       fplinux_ui_frame_now_ms() < deadline)
+			pump(capture);
+		assert(!has_label(capture, unavailable));
+		wait_legends(capture, "Stop", "Pair", "Back");
+	} while (fplinux_ui_frame_now_ms() < deadline);
+	assert(has_label(capture, confirmation));
 	press(capture, KEY_OK);
 	reply.serial = wait_headphone_request(capture, address, services[0]);
 	assert(bluez_fake_device_paired(capture->bluez, SPEAKER));
@@ -1590,7 +1611,7 @@ static void bluetooth_audio(struct capture *capture)
 	capture->audio_outputs = WIRED_OUTPUTS;
 	capture->audio_output = FPLINUX_AUDIO_ROUTE_AUTO;
 	publish_audio_outputs(capture);
-	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
+	deadline = fplinux_ui_frame_now_ms() + 3000;
 
 	while ((has_label(capture, "Desk headphones") ||
 		has_label(capture, "Bluetooth audio")) &&
@@ -1943,6 +1964,15 @@ static void wifi_screens(struct capture *capture)
 	wait_label(capture, ru ? "Нет сохранённых сетей" : "No saved networks");
 	wait_legends(capture, "", "", back);
 	assert(!has_label(capture, office.name));
+	state.saved_profiles_error = true;
+	wifi_publish(capture, &state);
+	wait_label(capture, ru ? "Не удалось прочитать сохранённые сети" :
+				 "Could not read saved networks");
+	assert(!has_label(capture,
+			  ru ? "Нет сохранённых сетей" : "No saved networks"));
+	state.saved_profiles_error = false;
+	wifi_publish(capture, &state);
+	wait_label(capture, ru ? "Нет сохранённых сетей" : "No saved networks");
 	press(capture, KEY_F14);
 	wait_legends(capture, "", open_row, back);
 	press(capture, KEY_UP);

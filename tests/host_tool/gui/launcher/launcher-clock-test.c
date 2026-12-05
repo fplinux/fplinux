@@ -272,7 +272,7 @@ static void changed(void *context)
 	fplinux_launcher_clock_render(context);
 }
 
-static void ring_data(char *data, size_t capacity, uint64_t event_id,
+static void ring_data(struct clock_ring *out, uint64_t event_id,
 		      enum clock_event_kind kind)
 {
 	struct clock_ring ring = {
@@ -290,16 +290,16 @@ static void ring_data(char *data, size_t capacity, uint64_t event_id,
 
 	if (!event_id)
 		memset(&ring.event, 0, sizeof(ring.event));
-	assert(clock_wire_ring_encode(&ring, data, capacity) == CLOCK_OK);
+	*out = ring;
 }
 
 static void update_ring(struct fplinux_launcher_clock *clock, uint64_t event_id,
 			enum clock_event_kind kind)
 {
-	char data[CLOCK_WIRE_CAPACITY];
+	struct clock_ring ring;
 
-	ring_data(data, sizeof(data), event_id, kind);
-	assert(fplinux_launcher_clock_update(clock, data));
+	ring_data(&ring, event_id, kind);
+	assert(fplinux_launcher_clock_update(clock, &ring));
 	fplinux_launcher_clock_render(clock);
 }
 
@@ -308,13 +308,14 @@ static void reply(struct fplinux_launcher_clock *clock, uint32_t serial,
 		  const char *reason)
 {
 	struct fplinux_ui_session_message message = {
-		.type = FPLINUX_UI_SESSION_CLOCK,
+		.type = FPLINUX_UI_SESSION_CLOCK_REPLY,
 		.serial = serial,
 	};
 
-	snprintf(message.reason, sizeof(message.reason), "%s", reason);
-	ring_data(message.clock_data, sizeof(message.clock_data), event_id,
-		  kind);
+	message.clock_reply.operation = CLOCK_REQUEST_DISMISS;
+	message.clock_reply.kind = FPLINUX_UI_CLOCK_RING;
+	message.clock_reply.status = reason[0] ? CLOCK_INVALID : CLOCK_OK;
+	ring_data(&message.clock_reply.ring, event_id, kind);
 	assert(fplinux_launcher_clock_receive(clock, &message));
 }
 
@@ -347,15 +348,12 @@ assert_ring_request(const struct fplinux_ui_session_message *message,
 		    enum clock_request_op op, uint64_t event_id,
 		    unsigned int minutes)
 {
-	struct clock_request request;
+	const struct clock_request *request = &message->clock_request;
 
-	assert(clock_wire_request_decode(message->clock_data,
-					 strlen(message->clock_data),
-					 &request) == CLOCK_OK);
-	assert(request.op == op);
+	assert(request->op == op);
 	assert(!message->name[0]);
-	assert(request.event_id == event_id);
-	assert(request.minutes == minutes);
+	assert(request->event_id == event_id);
+	assert(request->minutes == minutes);
 }
 
 /* A reply within the threshold: the ring leaves in one step, never busy. */
@@ -520,15 +518,15 @@ static void test_errors(struct fplinux_ui *ui,
 	assert(!waiting(ui) && !fplinux_launcher_clock_is_waiting(clock));
 	assert_failed_ring(ui, alert);
 	assert(!ui->busy_alerts);
-	assert(!fplinux_launcher_clock_update(clock, "{\"op\":\"invalid\"}"));
+	assert(!fplinux_launcher_clock_update(clock, NULL));
 	assert(fplinux_launcher_clock_is_ringing(clock));
-	/* A malformed reply after the threshold. */
+	/* An unavailable reply after the threshold. */
 	alert_response(ui, FPLINUX_UI_COMMAND_STOP);
 	pass_threshold(ui);
 	struct fplinux_ui_session_message bad = {
-		.type = FPLINUX_UI_SESSION_CLOCK,
+		.type = FPLINUX_UI_SESSION_CLOCK_REPLY,
 		.serial = ui->sent[1].serial,
-		.clock_data = "{\"op\":\"invalid\"}",
+		.clock_reply.kind = FPLINUX_UI_CLOCK_UNAVAILABLE,
 	};
 
 	assert(fplinux_launcher_clock_receive(clock, &bad));
@@ -596,7 +594,8 @@ int main(int argc, char **argv)
 		test_visibility(&ui, &clock);
 	else
 		assert(false);
-	assert(fplinux_launcher_clock_update(&clock, ""));
+	assert(fplinux_launcher_clock_update(&clock,
+					     &(struct clock_ring){ 0 }));
 	fplinux_launcher_clock_render(&clock);
 	assert(ui.depth == 1 && !waiting(&ui));
 	puts("launcher-clock: scenario passed");

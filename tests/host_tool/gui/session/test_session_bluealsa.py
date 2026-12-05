@@ -32,6 +32,7 @@ def test_bluealsa_playback_pcm_availability_tracks_the_owner(tmp_path: Path) -> 
             str(ROOT / "lib/fplinux-shared/fplinux-audio-control.c"),
             str(ROOT / "tests/host_tool/gui/session/session-bluealsa-test.c"),
             *libs,
+            "-ltinycbor",
         ],
         name="compile Session PCM monitor and private BlueALSA peer",
     )

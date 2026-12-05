@@ -33,6 +33,7 @@ def text_model(tmp_path_factory: pytest.TempPathFactory) -> Path:
             str(ROOT / "lib/fplinux/fplinux-multitap.c"),
             str(ROOT / "lib/fplinux/fplinux-language.c"),
             str(ROOT / "lib/fplinux/fplinux-utf8.c"),
+            "-ltinycbor",
             "-o",
             str(executable),
         ],
@@ -43,22 +44,26 @@ def text_model(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return executable
 
 
-def test_text_model_modes_editing_and_deadlines(text_model: Path) -> None:
+def test_text_model_modes_editing_and_deadlines(
+    text_model: Path, installed_languages: Path
+) -> None:
     """Text, caret, language/case modes and held-key deadlines follow input."""
     run_process(
-        [str(text_model), str(ROOT / "tests/host_tool/input/fixtures/input-languages")],
+        [str(text_model), str(installed_languages)],
         name="run text editing model",
         timeout=10,
         check=True,
     )
 
 
-def test_phone_controls_distinguish_taps_holds_and_cancellation(text_model: Path) -> None:
+def test_phone_controls_distinguish_taps_holds_and_cancellation(
+    text_model: Path, installed_languages: Path
+) -> None:
     """Case, language and numbers share gestures without a transient picker."""
     run_process(
         [
             str(text_model),
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(installed_languages),
             "control-gestures",
         ],
         name="run shared phone control gestures",
@@ -67,12 +72,14 @@ def test_phone_controls_distinguish_taps_holds_and_cancellation(text_model: Path
     )
 
 
-def test_explicit_input_selection_preserves_pending_text_and_constraints(text_model: Path) -> None:
+def test_explicit_input_selection_preserves_pending_text_and_constraints(
+    text_model: Path, installed_languages: Path
+) -> None:
     """Mode and layout actions commit once and preserve case, caret and masking."""
     run_process(
         [
             str(text_model),
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(installed_languages),
             "input-selection",
         ],
         name="run explicit input selection",
@@ -82,10 +89,12 @@ def test_explicit_input_selection_preserves_pending_text_and_constraints(text_mo
 
 
 @pytest.mark.parametrize("scenario", ["overdue-digit-release", "overdue-phone-zero-release"])
-def test_normal_release_resolves_overdue_hold_before_tick(text_model: Path, scenario: str) -> None:
+def test_normal_release_resolves_overdue_hold_before_tick(
+    text_model: Path, installed_languages: Path, scenario: str
+) -> None:
     """A queued release preserves the held digit or phone prefix exactly once."""
     run_process(
-        [str(text_model), str(ROOT / "tests/host_tool/input/fixtures/input-languages"), scenario],
+        [str(text_model), str(installed_languages), scenario],
         name=f"run text model {scenario}",
         timeout=10,
         check=True,

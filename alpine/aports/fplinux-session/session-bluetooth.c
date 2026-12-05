@@ -119,19 +119,17 @@ run_worker(const struct fplinux_session_bluetooth *bluetooth, int control)
 	_exit(127);
 }
 
-static bool send_decision(int fd, uint32_t id, uint32_t previous_id,
-			  bool accept)
+static bool send_command(int fd,
+			 enum fplinux_bluetooth_receive_command_type type,
+			 uint32_t id, uint32_t previous_id, bool accept)
 {
-	struct fplinux_bluetooth_receive_decision decision = {
+	struct fplinux_bluetooth_receive_command command = {
+		.type = type,
 		.id = id,
 		.previous_id = previous_id,
 		.accept = accept,
 	};
-	ssize_t size;
-	do {
-		size = send(fd, &decision, sizeof(decision), MSG_NOSIGNAL);
-	} while (size < 0 && errno == EINTR);
-	return size == sizeof(decision);
+	return fplinux_bluetooth_command_send(fd, &command);
 }
 
 static pid_t reap_worker(pid_t worker, int *status, int options)
@@ -150,7 +148,8 @@ static bool start_worker(struct fplinux_session_bluetooth *bluetooth)
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK,
 		       0, pair) < 0)
 		return false;
-	if (!send_decision(pair[0], 0, bluetooth->last_id, true) ||
+	if (!send_command(pair[0], FPLINUX_BLUETOOTH_RECEIVE_POLICY, 0,
+			  bluetooth->last_id, true) ||
 	    !watch(bluetooth, pair[0], CONTROL) ||
 	    !watch_listener(bluetooth, false))
 		goto fail;
@@ -251,13 +250,8 @@ static bool receive_worker_event(struct fplinux_session_bluetooth *bluetooth,
 {
 	if (bluetooth->control < 0)
 		return false;
-	ssize_t size;
-
-	do {
-		size = recv(bluetooth->control, event, sizeof(*event),
-			    MSG_TRUNC);
-	} while (size < 0 && errno == EINTR);
-	if (size == sizeof(*event)) {
+	int result = fplinux_bluetooth_event_receive(bluetooth->control, event);
+	if (result == 1) {
 		if (event->state == FPLINUX_SESSION_BLUETOOTH_OFFER)
 			bluetooth->last_id = event->id;
 		switch (event->state) {
@@ -276,7 +270,7 @@ static bool receive_worker_event(struct fplinux_session_bluetooth *bluetooth,
 		}
 		return true;
 	}
-	if (size < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+	if (result < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
 		return false;
 	close(bluetooth->control);
 	bluetooth->control = -1;
@@ -362,7 +356,8 @@ bool fplinux_session_bluetooth_decide(
 	struct fplinux_session_bluetooth *bluetooth, uint32_t id, bool accept)
 {
 	return id != 0 && bluetooth != NULL && bluetooth->control >= 0 &&
-	       send_decision(bluetooth->control, id, 0, accept);
+	       send_command(bluetooth->control,
+			    FPLINUX_BLUETOOTH_RECEIVE_DECISION, id, 0, accept);
 }
 
 bool fplinux_session_bluetooth_configure(
@@ -375,7 +370,8 @@ bool fplinux_session_bluetooth_configure(
 	if (bluetooth->automatic_receive == automatic_receive)
 		return true;
 	if (bluetooth->control >= 0 &&
-	    !send_decision(bluetooth->control, 0, 0, automatic_receive) &&
+	    !send_command(bluetooth->control, FPLINUX_BLUETOOTH_RECEIVE_POLICY,
+			  0, 0, automatic_receive) &&
 	    errno != EPIPE && errno != ECONNRESET)
 		return false;
 	bluetooth->automatic_receive = automatic_receive;

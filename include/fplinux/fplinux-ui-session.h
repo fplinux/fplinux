@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include "fplinux-audio-route.h"
+#include "fplinux-clock-wire.h"
 #include "fplinux-storage.h"
 #include "fplinux-system-levels.h"
 #include "fplinux-ui-document.h"
@@ -40,7 +41,7 @@
 #define FPLINUX_UI_STANDBY_CLOCK_BUSY "standby-clock-busy"
 #define FPLINUX_UI_STANDBY_CAPTURE_BUSY "standby-capture-busy"
 
-/* Each packet is one JSON object on a Unix SOCK_SEQPACKET connection. */
+/* Each packet is one CBOR array on a Unix SOCK_SEQPACKET connection. */
 enum fplinux_ui_session_message_type {
 	FPLINUX_UI_SESSION_HELLO,
 	FPLINUX_UI_SESSION_READY,
@@ -98,6 +99,7 @@ enum fplinux_ui_session_message_type {
 	FPLINUX_UI_SESSION_STANDBY,
 	FPLINUX_UI_SESSION_FILE_JOB,
 	FPLINUX_UI_SESSION_STANDBY_PREPARE,
+	FPLINUX_UI_SESSION_CLOCK_REPLY,
 };
 
 enum fplinux_ui_ssh_auth {
@@ -248,6 +250,7 @@ struct fplinux_ui_wifi_state {
 	enum fplinux_ui_wifi_link link;
 	bool open_supported;
 	bool power_timed_out;
+	bool saved_profiles_error;
 	struct fplinux_ui_wifi_network current;
 	char address[16];
 	size_t available_count;
@@ -444,6 +447,21 @@ struct fplinux_ui_session_clock_presentation {
 	uint64_t missed_total;
 };
 
+enum fplinux_ui_clock_reply_kind {
+	FPLINUX_UI_CLOCK_SNAPSHOT,
+	FPLINUX_UI_CLOCK_RING,
+	FPLINUX_UI_CLOCK_UNAVAILABLE,
+};
+
+struct fplinux_ui_session_clock_reply {
+	enum clock_request_op operation;
+	enum fplinux_ui_clock_reply_kind kind;
+	enum clock_status status;
+	struct clock_result result;
+	struct clock_model snapshot;
+	struct clock_ring ring;
+};
+
 /* The complete system status bar snapshot carried by ACTIVE. */
 struct fplinux_ui_status_bar {
 	int battery; /* 0..100, or -1 when unknown. */
@@ -476,7 +494,7 @@ struct fplinux_ui_status_bar {
  * manager-owned Tasks subview covers it. ACTIVE.enabled remains launch
  * progress. LAUNCH may
  * attach one descriptor containing tightly packed RGB565 pixels bounded by
- * FRAME_MAX_WIDTH/HEIGHT/PIXELS. SCM_RIGHTS transfers it outside the JSON object.
+ * FRAME_MAX_WIDTH/HEIGHT/PIXELS. SCM_RIGHTS transfers it outside the CBOR array.
  * CANCEL ends startup or BUSY without an application-crashed notice.
  *
  * HOME backgrounds the foreground application and shows Home. EXIT requests
@@ -592,8 +610,9 @@ struct fplinux_ui_session_message {
 	bool has_tasks;
 	unsigned int task_count;
 	struct fplinux_ui_session_task tasks[FPLINUX_UI_SESSION_TASK_MAX];
-	/* CLOCK or ACTIVE: original bytes of the object owned by Clock. */
-	char clock_data[FPLINUX_UI_SESSION_CLOCK_BYTES];
+	struct clock_request clock_request;
+	struct fplinux_ui_session_clock_reply clock_reply;
+	struct clock_ring clock_ring;
 	/* ACTIVE: stable Home state; countdowns use CLOCK_MONOTONIC locally. */
 	struct fplinux_ui_session_clock_presentation clock_presentation;
 	/* ACTIVE: the current system-owned incoming Bluetooth offer or transfer. */

@@ -1,0 +1,3 @@
+; SPDX-License-Identifier: GPL-2.0-only
+; /usr/share/fplinux/audiod.cbor overrides the board's audio defaults.
+audio-board-profile = [rate-hz: 44100 / 48000, fixed-speaker: bool]

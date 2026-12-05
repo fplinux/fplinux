@@ -27,6 +27,7 @@
 #include "fplinux-audio-control.h"
 #include "fplinux-audio-status.h"
 #include "fplinux-brightness-client.h"
+#include "fplinux-clock-cbor.h"
 #include "fplinux-desktop-entry.h"
 #include "fplinux-keypad-light.h"
 #include "fplinux-keypad.h"
@@ -1011,7 +1012,6 @@ status_bar_snapshot(const struct fplinux_session *session,
 static void send_active(struct fplinux_session *session)
 {
 	struct fplinux_ui_session_message message;
-	struct clock_ring ring;
 	struct process *app = session->app;
 	bool named = app_announced(session);
 	uint64_t event_id = 0;
@@ -1024,10 +1024,8 @@ static void send_active(struct fplinux_session *session)
 	message.display = session->power.display;
 	message.locked = session->power.locked;
 	message.theme = session->settings.theme;
-	clock_wire_ring_from_model(&session->clock.model, &ring);
-	if (clock_wire_ring_encode(&ring, message.clock_data,
-				   sizeof(message.clock_data)) == CLOCK_OK)
-		event_id = ring.event.id;
+	clock_cbor_ring_from_model(&session->clock.model, &message.clock_ring);
+	event_id = message.clock_ring.event.id;
 	fplinux_session_clock_presentation(&session->clock,
 					   &message.clock_presentation);
 	status_bar_snapshot(session, &message.clock_presentation,
@@ -4247,38 +4245,29 @@ static bool quick_setting(enum fplinux_ui_setting_kind kind)
 
 static void clock_reply(struct fplinux_session *session,
 			struct process *process, uint32_t serial,
-			const char *operation,
+			enum clock_request_op operation,
 			const struct clock_result *result)
 {
 	struct fplinux_ui_session_message response = {
-		.type = FPLINUX_UI_SESSION_CLOCK,
+		.type = FPLINUX_UI_SESSION_CLOCK_REPLY,
 		.serial = serial,
 	};
 
-	if (operation)
-		fplinux_session_copy_value(response.name, sizeof(response.name),
-					   operation);
+	response.clock_reply.operation = operation;
 	if (!session->clock_ready) {
-		fplinux_session_copy_value(response.reason,
-					   sizeof(response.reason),
-					   "clock-unavailable");
+		response.clock_reply.kind = FPLINUX_UI_CLOCK_UNAVAILABLE;
 		fplinux_ui_session_send(process->control_fd, &response);
 		return;
 	}
-	if (result->status != CLOCK_OK)
-		fplinux_session_copy_value(
-			response.reason, sizeof(response.reason),
-			clock_model_status_name(result->status));
 	if (process == &session->launcher) {
-		struct clock_ring ring;
-
-		clock_wire_ring_from_model(&session->clock.model, &ring);
-		clock_wire_ring_encode(&ring, response.clock_data,
-				       sizeof(response.clock_data));
+		response.clock_reply.kind = FPLINUX_UI_CLOCK_RING;
+		response.clock_reply.status = result->status;
+		clock_cbor_ring_from_model(&session->clock.model,
+					   &response.clock_reply.ring);
 	} else {
-		clock_wire_snapshot_encode(&session->clock.model, result,
-					   response.clock_data,
-					   sizeof(response.clock_data));
+		response.clock_reply.kind = FPLINUX_UI_CLOCK_SNAPSHOT;
+		response.clock_reply.snapshot = session->clock.model;
+		response.clock_reply.result = *result;
 	}
 	fplinux_ui_session_send(process->control_fd, &response);
 }
@@ -4287,11 +4276,10 @@ static bool handle_clock(struct fplinux_session *session,
 			 struct process *process,
 			 const struct fplinux_ui_session_message *message)
 {
-	struct clock_request request;
+	struct clock_request request = message->clock_request;
 	struct clock_result result = {
 		.storage = session->clock.storage,
 	};
-	const char *operation = NULL;
 
 	if (process != &session->launcher) {
 		if (strcmp(process->policy.app_id, FPLINUX_SESSION_CLOCK))
@@ -4302,12 +4290,7 @@ static bool handle_clock(struct fplinux_session *session,
 	}
 	if (process->policy.closing || process->leaving)
 		return true;
-	result.status = clock_wire_request_decode(
-		message->clock_data, strlen(message->clock_data), &request);
-	if (result.status == CLOCK_OK)
-		operation = clock_wire_request_name(request.op);
-	if (message->name[0] || !message->serial)
-		result.status = CLOCK_INVALID;
+	result.status = CLOCK_OK;
 	if (result.status == CLOCK_OK && process == &session->launcher &&
 	    request.op != CLOCK_REQUEST_DISMISS &&
 	    request.op != CLOCK_REQUEST_SNOOZE)
@@ -4315,7 +4298,7 @@ static bool handle_clock(struct fplinux_session *session,
 	if (result.status == CLOCK_OK && session->clock_ready) {
 		if (request.op != CLOCK_REQUEST_SNAPSHOT &&
 		    process->clock_serial == message->serial) {
-			if (clock_wire_request_equal(&process->clock_request,
+			if (clock_cbor_request_equal(&process->clock_request,
 						     &request))
 				result = fplinux_session_clock_retry(
 					&session->clock,
@@ -4333,7 +4316,7 @@ static bool handle_clock(struct fplinux_session *session,
 			}
 		}
 	}
-	clock_reply(session, process, message->serial, operation, &result);
+	clock_reply(session, process, message->serial, request.op, &result);
 	clock_power(session, fplinux_session_now_ms(session));
 	send_active(session);
 	changed(session);

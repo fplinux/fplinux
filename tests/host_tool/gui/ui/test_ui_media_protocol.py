@@ -7,15 +7,15 @@ import shlex
 from pathlib import Path
 
 from tests import ROOT
-from tests.c_harness import compile_c
+from tests.c_harness import compile_c, session_wire_sources
 from tests.process import run_process
 
 
 def test_ui_media_capabilities_and_vibration_packets(tmp_path: Path) -> None:
     """Capabilities, duration bounds and malformed packets preserve the media contract."""
     flags = run_process(
-        ["pkg-config", "--cflags", "--libs", "json-c"],
-        name="resolve media protocol JSON dependency",
+        ["pkg-config", "--cflags", "--libs", "tinycbor"],
+        name="resolve media protocol CBOR dependency",
         timeout=10,
         check=True,
     )
@@ -31,6 +31,7 @@ def test_ui_media_capabilities_and_vibration_packets(tmp_path: Path) -> None:
             str(ROOT / "include/fplinux"),
             str(Path(__file__).with_name("ui-media-protocol-test.c")),
             str(ROOT / "lib/fplinux/fplinux-ui-session.c"),
+            *session_wire_sources(),
             str(ROOT / "lib/fplinux/fplinux-utf8.c"),
             *shlex.split(flags.stdout),
         ],

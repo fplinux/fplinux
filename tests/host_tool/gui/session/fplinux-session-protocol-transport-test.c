@@ -27,6 +27,44 @@ ssize_t __wrap_recvmsg(int fd, struct msghdr *message, int flags)
 	return __real_recvmsg(fd, message, flags);
 }
 
+static void check_saturated_send_disconnects(void)
+{
+	static const uint8_t ready_wire[] = { 0x81, 0x01 };
+	struct fplinux_ui_session_message ready = {
+		.type = FPLINUX_UI_SESSION_READY,
+	};
+	struct fplinux_ui_session_message invalid = {
+		.type = FPLINUX_UI_SESSION_STANDBY,
+	};
+	uint8_t packet[8];
+	int pair[2], buffer_size = 4096;
+	unsigned int sent = 0, drained = 0;
+	ssize_t bytes;
+
+	assert(socketpair(AF_UNIX,
+			  SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0,
+			  pair) == 0);
+	assert(setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &buffer_size,
+			  sizeof(buffer_size)) == 0);
+	assert(!fplinux_ui_session_send(pair[0], &invalid) && errno == EINVAL);
+	assert(fplinux_ui_session_send(pair[0], &ready));
+	assert(recv(pair[1], packet, sizeof(packet), 0) == sizeof(ready_wire));
+	assert(!memcmp(packet, ready_wire, sizeof(ready_wire)));
+
+	while (sent < 100000 && fplinux_ui_session_send(pair[0], &ready))
+		++sent;
+	assert(sent && sent < 100000 &&
+	       (errno == EAGAIN || errno == EWOULDBLOCK));
+	while ((bytes = recv(pair[1], packet, sizeof(packet), 0)) > 0) {
+		assert(bytes == sizeof(ready_wire));
+		assert(!memcmp(packet, ready_wire, sizeof(ready_wire)));
+		++drained;
+	}
+	assert(bytes == 0 && drained == sent);
+	assert(close(pair[0]) == 0);
+	assert(close(pair[1]) == 0);
+}
+
 int main(void)
 {
 	const uint16_t pixels[] = { 0x1234, 0xffff, 0, 0xabcd };
@@ -66,5 +104,6 @@ int main(void)
 	assert(errno == EAGAIN || errno == EWOULDBLOCK);
 	assert(close(pair[0]) == 0);
 	assert(close(pair[1]) == 0);
+	check_saturated_send_disconnects();
 	return 0;
 }

@@ -607,6 +607,9 @@ msgstr "Сохранённые сети"
 msgid "No saved networks"
 msgstr "Нет сохранённых сетей"
 
+msgid "Could not read saved networks"
+msgstr "Не удалось прочитать сохранённые сети"
+
 msgid "Scanning…"
 msgstr "Поиск…"
 

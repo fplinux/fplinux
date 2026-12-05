@@ -16,6 +16,7 @@ from pathlib import Path
 from select import select
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT
@@ -30,7 +31,10 @@ HERE = ROOT / "tests/host_tool/gui/showcase"
 
 @pytest.fixture(scope="module")
 def showcase_native(
-    tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path, ui_icon_resources: Path
+    tmp_path_factory: pytest.TempPathFactory,
+    ui_host_inputs: Path,
+    ui_icon_resources: Path,
+    installed_languages: Path,
 ) -> Iterator[Path]:
     with c_build_directory(tmp_path_factory, "showcase-native") as directory:
         run_process(
@@ -40,6 +44,7 @@ def showcase_native(
             check=True,
         )
         (directory / "icons").symlink_to(ui_icon_resources, target_is_directory=True)
+        (directory / "languages").symlink_to(installed_languages, target_is_directory=True)
         yield directory
 
 
@@ -173,11 +178,11 @@ def test_single_saved_configuration_reopens_setup_without_scene_effects_or_resul
     run_native(showcase_native, tmp_path, (128, 160), scenario="persist-settings")
     preferences = tmp_path / "state/fplinux/org.fplinux.showcase/preferences"
     assert preferences.is_file()
-    assert dict(line.split("=", 1) for line in preferences.read_text().splitlines()) == {
-        "renderer": "1",
-        "fullscreen": "0",
-        "cycles": "0",
-        "effects": "7",
+    assert cbor2.loads(preferences.read_bytes()) == {
+        "renderer": 1,
+        "fullscreen": False,
+        "cycles": 0,
+        "effects": 7,
     }
     run_native(showcase_native, tmp_path, (128, 160), scenario="restored-settings")
 
@@ -193,12 +198,12 @@ def test_invalid_preferences_use_field_defaults_without_rewriting_on_open(
 ) -> None:
     preferences = tmp_path / "state/fplinux/org.fplinux.showcase/preferences"
     preferences.parent.mkdir(parents=True, mode=0o700)
-    stored = "renderer=1\nfullscreen=2\ncycles=4\neffects=8\n"
-    preferences.write_text(stored, encoding="utf-8")
+    stored = cbor2.dumps({"renderer": 1, "fullscreen": 2, "cycles": 4, "effects": 8})
+    preferences.write_bytes(stored)
 
     run_native(showcase_native, tmp_path, (128, 160), scenario="invalid-effects")
 
-    assert preferences.read_text(encoding="utf-8") == stored
+    assert preferences.read_bytes() == stored
 
 
 def test_reset_removes_the_configuration_and_preserves_other_keys(
@@ -206,13 +211,15 @@ def test_reset_removes_the_configuration_and_preserves_other_keys(
 ) -> None:
     preferences = tmp_path / "state/fplinux/org.fplinux.showcase/preferences"
     preferences.parent.mkdir(parents=True, mode=0o700)
-    preferences.write_text(
-        "renderer=1\nfullscreen=0\ncycles=10\neffects=0\nother=kept\n", encoding="utf-8"
+    preferences.write_bytes(
+        cbor2.dumps(
+            {"renderer": 1, "fullscreen": False, "cycles": 10, "effects": 0, "other": "kept"}
+        )
     )
 
     run_native(showcase_native, tmp_path, (128, 160), scenario="reset-settings")
 
-    assert preferences.read_text(encoding="utf-8") == "other=kept\n"
+    assert cbor2.loads(preferences.read_bytes()) == {"other": "kept"}
     run_native(showcase_native, tmp_path, (128, 160), scenario="default-settings")
 
 
@@ -245,7 +252,7 @@ def run_native(  # noqa: PLR0913 -- independent display, language and scenario c
         ],
         name=f"actual Showcase {scenario} at {width}x{height} ({theme}, {locale})",
         env={
-            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(directory / "languages"),
             "FPLINUX_SHOWCASE_OS_RELEASE": str(work / "os-release"),
             "FPLINUX_SHOWCASE_MODEL": str(work / "model"),
             "XDG_STATE_HOME": str(work / "state"),

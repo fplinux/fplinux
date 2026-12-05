@@ -12,6 +12,15 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+static void send_packet(int fd, const struct fplinux_audio_message *message)
+{
+	uint8_t packet[FPLINUX_AUDIO_STREAM_PACKET_BYTES];
+	size_t size =
+		fplinux_audio_stream_encode(message, packet, sizeof(packet));
+
+	assert(size && send(fd, packet, size, 0) == (ssize_t)size);
+}
+
 int main(int argc, char **argv)
 {
 	struct sockaddr_un address = { .sun_family = AF_UNIX };
@@ -36,7 +45,8 @@ int main(int argc, char **argv)
 				struct cmsghdr header;
 				char bytes[CMSG_SPACE(sizeof(int))];
 			} control;
-			struct iovec iov = { &message, sizeof(message) };
+			uint8_t packet[FPLINUX_AUDIO_STREAM_PACKET_BYTES];
+			struct iovec iov = { packet, sizeof(packet) };
 			struct msghdr received = {
 				.msg_iov = &iov,
 				.msg_iovlen = 1,
@@ -44,24 +54,24 @@ int main(int argc, char **argv)
 				.msg_controllen = sizeof(control),
 			};
 			int mapping;
+			ssize_t bytes;
 
 			message = (struct fplinux_audio_message){
 				.type = FPLINUX_AUDIO_HELLO,
-				.version = 1,
 			};
-			assert(send(fd, &message, sizeof(message), 0) ==
-			       (ssize_t)sizeof(message));
+			send_packet(fd, &message);
 			message = (struct fplinux_audio_message){
 				.type = FPLINUX_AUDIO_OPEN,
-				.rate = 48000,
-				.channels = 1,
+				.open = { .rate = 48000, .channels = 1 },
 			};
-			assert(send(fd, &message, sizeof(message), 0) ==
-			       (ssize_t)sizeof(message));
-			assert(recvmsg(fd, &received, 0) ==
-			       (ssize_t)sizeof(message));
+			send_packet(fd, &message);
+			bytes = recvmsg(fd, &received, 0);
+			assert(bytes > 0 &&
+			       fplinux_audio_stream_decode(
+				       packet, bytes,
+				       FPLINUX_AUDIO_STREAM_REPLY, &message));
 			assert(message.type == FPLINUX_AUDIO_OPENED);
-			id = message.stream;
+			id = message.opened.stream;
 			memcpy(&mapping, CMSG_DATA(CMSG_FIRSTHDR(&received)),
 			       sizeof(mapping));
 			ring = mmap(NULL, 32832, PROT_READ | PROT_WRITE,
@@ -82,16 +92,13 @@ int main(int argc, char **argv)
 			message = (struct fplinux_audio_message){
 				.type = FPLINUX_AUDIO_KICK, .stream = id
 			};
-			assert(send(fd, &message, sizeof(message), 0) ==
-			       (ssize_t)sizeof(message));
+			send_packet(fd, &message);
 		} else if (sscanf(command, "PAUSE %u", &value) == 1) {
 			message = (struct fplinux_audio_message){
 				.type = FPLINUX_AUDIO_PAUSE,
-				.stream = id,
-				.flags = value,
+				.pause = { .stream = id, .paused = value != 0 },
 			};
-			assert(send(fd, &message, sizeof(message), 0) ==
-			       (ssize_t)sizeof(message));
+			send_packet(fd, &message);
 		} else if (!strcmp(command, "STATE\n")) {
 			printf("%u %u %u %u\n", atomic_load(&ring->read),
 			       atomic_load(&ring->heard),

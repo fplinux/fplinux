@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT, audio_wire
@@ -45,14 +46,22 @@ def programs(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
             str(ROOT / "lib/fplinux-shared/fplinux-audio-control.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-audio-radio.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-audio-status.c"),
+            str(ROOT / "lib/fplinux-shared/fplinux-audio-stream-wire.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-cli.c"),
             str(HERE / "audio-device-peer.c"),
+            "-ltinycbor",
         ],
         name="compile production audio daemon with paced device peer",
     )
     compile_c(
         peer,
-        [*flags, *includes, str(HERE / "audio-stream-peer.c")],
+        [
+            *flags,
+            *includes,
+            str(HERE / "audio-stream-peer.c"),
+            str(ROOT / "lib/fplinux-shared/fplinux-audio-stream-wire.c"),
+            "-ltinycbor",
+        ],
         name="compile real-process audio stream peer",
     )
     return daemon, peer
@@ -431,7 +440,7 @@ def test_headphone_loss_pauses_media_before_speaker_fallback_and_alarm_still_pla
     service.wait_read(media, 480)
     service.change_jack(b"U")
     paused = service.wait_state(media, state=1, reason=5)
-    service.expect_reply(b"\x0e\x00")
+    service.expect_reply(cbor2.dumps([14, False]))
     service.wait_device_events("PCM OPEN", "PCM CLOSE", "ROUTE SPEAKER")
     clock = service.stream(clock=True)
     service.control(audio_wire.eligible(clock.pid, enabled=True))
@@ -483,7 +492,7 @@ def test_selected_missing_headphones_hold_new_media_until_connection_while_alarm
     service.wait_read(clock, 2400)
     assert media.state()[0] == 0
     service.change_jack(b"I")
-    service.expect_reply(b"\x0e\x01")
+    service.expect_reply(cbor2.dumps([14, True]))
     service.wait_read(media, 12000)
     with service.socket("status.sock") as diagnostic:
         state = audio_wire.status(diagnostic)
@@ -521,26 +530,45 @@ def test_status_cli_reads_running_state_without_opening_devices_or_replacing_man
     service.volume("MEDIA", 6)
 
 
-STATUS_PACKET = bytes.fromhex(
-    "01 07 02 44 ac 00 00 01 02 00 01 01 01 01 00 01 00 01 ff ff ff ff ff ff ff ff 13 00 00 00"
-)
+STATUS_FIELDS = [
+    1,
+    7,
+    2,
+    44100,
+    1,
+    2,
+    False,
+    True,
+    True,
+    True,
+    True,
+    False,
+    True,
+    False,
+    True,
+    2**64 - 1,
+    19,
+]
+STATUS_PACKET = cbor2.dumps(STATUS_FIELDS)
 
 
 @pytest.mark.parametrize(
     ("packet", "expected"),
     [
         (STATUS_PACKET, (1, 2)),
-        (STATUS_PACKET[:7] + b"\x03\x03" + STATUS_PACKET[9:], (3, 3)),
+        (cbor2.dumps([*STATUS_FIELDS[:4], 3, 3, *STATUS_FIELDS[6:]]), (3, 3)),
         (None, errno.ETIMEDOUT),
         (b"", errno.EPROTO),
         (STATUS_PACKET[:-1], errno.EPROTO),
-        (STATUS_PACKET + bytes(32), errno.EPROTO),
-        (b"\x02" + STATUS_PACKET[1:], errno.EPROTO),
-        (b"\x01\x0b" + STATUS_PACKET[2:], errno.EPROTO),
-        (STATUS_PACKET[:3] + bytes(4) + STATUS_PACKET[7:], errno.EPROTO),
-        (STATUS_PACKET[:8] + b"\x04" + STATUS_PACKET[9:], errno.EPROTO),
-        (STATUS_PACKET[:9] + b"\x02" + STATUS_PACKET[10:], errno.EPROTO),
-        (STATUS_PACKET[:-1] + b"\x80", errno.EPROTO),
+        (STATUS_PACKET + b"\x00", errno.EPROTO),
+        (STATUS_PACKET + bytes(100), errno.EPROTO),
+        (cbor2.dumps([*STATUS_FIELDS, False]), errno.EPROTO),
+        (cbor2.dumps([2, *STATUS_FIELDS[1:]]), errno.EPROTO),
+        (cbor2.dumps([1, 11, *STATUS_FIELDS[2:]]), errno.EPROTO),
+        (cbor2.dumps([*STATUS_FIELDS[:3], 0, *STATUS_FIELDS[4:]]), errno.EPROTO),
+        (cbor2.dumps([*STATUS_FIELDS[:5], 4, *STATUS_FIELDS[6:]]), errno.EPROTO),
+        (cbor2.dumps([*STATUS_FIELDS[:6], 0, *STATUS_FIELDS[7:]]), errno.EPROTO),
+        (cbor2.dumps([*STATUS_FIELDS[:-1], 2**31]), errno.EPROTO),
     ],
     ids=[
         "valid",
@@ -548,7 +576,9 @@ STATUS_PACKET = bytes.fromhex(
         "timeout",
         "closed",
         "short",
-        "truncated",
+        "trailing-item",
+        "oversize",
+        "extra-field",
         "wrong-type",
         "level",
         "rate",

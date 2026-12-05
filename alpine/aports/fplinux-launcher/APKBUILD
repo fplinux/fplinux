@@ -8,7 +8,7 @@ arch="armv7"
 license="GPL-2.0-only"
 depends="fplinux-ui fplinux-icons fplinux-brand"
 makedepends_build="clang23 lld23 pkgconf gettext"
-makedepends_host="musl-dev musl-libintl linux-headers gcc fplinux-ui-dev json-c-dev"
+makedepends_host="musl-dev musl-libintl linux-headers gcc fplinux-ui-dev"
 options="!check"
 source="
 	fplinux-launcher.c
@@ -34,7 +34,6 @@ source="
 	fplinux-clock-model.h
 	clock-face.c
 	clock-face.h
-	fplinux-clock-wire.c
 	fplinux-clock-wire.h
 	fplinux-storage.h
 	fplinux-utf8.c
@@ -62,13 +61,13 @@ build() {
 	export PKG_CONFIG_SYSROOT_DIR="$CBUILDROOT"
 	export PKG_CONFIG_LIBDIR="$CBUILDROOT/usr/lib/pkgconfig:$CBUILDROOT/usr/share/pkgconfig"
 	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror \
-		-I"$srcdir" $(pkg-config --cflags fplinux-ui json-c) \
+		-I"$srcdir" $(pkg-config --cflags fplinux-ui) \
 		fplinux-launcher.c launcher-catalogue.c launcher-icons.c launcher-layout.c \
 		launcher-power.c launcher-text.c launcher-tasks.c launcher-launch.c launcher-clock.c \
 		launcher-quick-settings.c \
-		fplinux-clock-model.c fplinux-clock-wire.c clock-face.c fplinux-cli.c fplinux-utf8.c \
+		fplinux-clock-model.c clock-face.c fplinux-cli.c fplinux-utf8.c \
 		fplinux-ui-profile.c fplinux-desktop-entry.c $LDFLAGS \
-		$(pkg-config --libs fplinux-ui json-c) -lm -o fplinux-launcher
+		$(pkg-config --libs fplinux-ui) -lm -o fplinux-launcher
 	for _lang in ru bn; do
 		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
 	done
@@ -90,11 +89,11 @@ package() {
 }
 
 sha512sums="
-684285e152853a5b74bf0a1e8e51d343354355c594272afc5d0277deb86ee87c684f2e69c5a07cee87f0ed6ba9d30deae6eb7778f50dffc469ac903e5add6afe  fplinux-launcher.c
+f462bd40513f555ab16bea4bb3467d6454a377a92fac25520c72c24624c70f15d1a9ec0a92a58bb6d15bc45ddf401fb9ea155149d6c48fb147e9e8cd6579e7a6  fplinux-launcher.c
 56752ab84292d7b3531250a8b64fc1f8337d9768f932be9330f5131cad488f387669d9651aae60f8747556233903f7e569f74a43bfc6ff45eabdbe1b75ea6618  launcher-catalogue.c
 e35a72fabc0ddc423e04d2031bde99ecd86b79f8d010df35a925010cacb7a9006858147aede27dbcf6392ab67aa2f6b87baa9057a6db6b5ceb134e401a68df2c  launcher-catalogue.h
-d4830962be02f629e8a475e411a19e9cb3a4c112d7d9cf8badf00bc0b42d24786f1fc4dcca159ca5c149b9b149a2252b85576ba4df5ba6c5689b01ca26a0713c  launcher-clock.c
-40d061e4a78fedd9c68bcc266d51b30c4589587d327ba51a12f661880d1e1f37ac978ff08893fbf15b4995660f116daa4855628286deae828e4e54e179192124  launcher-clock.h
+0e733df16a855823ca42fca894dd2d053cb96066a79681f9beba6526c8b26bc528e4e94c8455268484a1fb8804f5ab95fddd872d3878aaef02231da37f686a30  launcher-clock.c
+d74d5b3b5753b81d68adbc49cc7bf1ba6580c8367730ef75ec6ae58d48bd7d2b8ec1f66df84379b42dd312fe1ce01eb26649626c264b367f2d8f2f88fa59901a  launcher-clock.h
 2b2c901309c562a19828d23e2697477947eaf1b64bd41a015e049bc4a724a3b28b779fad80d544917e9f8c9aa65e52953069ac5ef5163feaaa936dc6e2ff2636  launcher-icons.c
 7090e4b1c74886b29e977b688242e80a08bc597d96faf2fbbd142f559516d610d56f10b1b2bc6c81c227a574da8ef7cc61e6b664a70da1136bd4c35a4a2a04b7  launcher-icons.h
 18199ac2147da210438027e5005007d79ec264b69873ad4f19c1b985f8fe1c74a123f551489ad78706942b54b279d698ce057618c066b998c33ffe4013ee0b59  launcher-layout.c
@@ -113,8 +112,7 @@ bd553749286ea47a372bf2ec79b610f31c5c044ac45c2af44d07fc910d397e65019533703dbf546d
 eaa30b6f75ba81bc9c4a457f12053b22a427c0b8afef79b27cb5e83502034de2694755468635f74df5fdfff521f526d2e20e94ef1f5e25acb443807d564252cf  fplinux-clock-model.h
 067e588ea737db5dca2b65467b3f7d18b93ebe34c120c52515aebbfbc8c403af6a0b5fdacdb38609ecb182c7ddb0310f55a9686b00b5be871cbcc420ec54084b  clock-face.c
 738d0eb41d91534be9d784bd86b5f7c1fbb3f7c8ccf275ee903db48cfb0586972db4307776f483d3e9a21940ee121411efda64b472dce34df65be535f39f3445  clock-face.h
-cc5c3dd06850dc09b0bc1f7ada772c9c77faf6185101ccc2f90eec5ffc5e8fb9ebfc2ad5a4477f0050c4b310874613e09912e729103f8d0cbadb6b46d31f23f4  fplinux-clock-wire.c
-afa662a1ef11c0a85c98c6dcddc47b500b2e2b5aad01f927029bf1701e56dc03247ce7f36d9624f59a4dcf8d23f84de171ae326cce25d86c49b96101f107a866  fplinux-clock-wire.h
+07ff5b1a31dc186ce955dd54facbca7fa1232c2920e95cf89ce0bd635a00a2790e43d8f67b9efd89d1349618373a6919f5774f7363eb0cec38fa986b9c6dc92f  fplinux-clock-wire.h
 c2a1a77ae236231200f2b037f320a513380957aaf44396c9b6fa889e1a6d249324e2b270cef183593134d55d5a3fef36ddce2485d6e759512f4888058d52839b  fplinux-storage.h
 0ded6f822b59d68de21ce64d03e892f27e2f190366ff39f154b88a73b0c7c3627c2787ddf37817ad85cc8206a20243b3f3c13b039d3d06955392a6b5a70e1bcd  fplinux-utf8.c
 8143f656608c63e42016da2003174d6fb2ac043daaad07e63e006bf3dc76544e76e820ae52a9c50f5559d58757c44aeded2b1cd4b01b4665938a7e88b4bc1d43  fplinux-utf8.h
@@ -125,7 +123,7 @@ c2a1a77ae236231200f2b037f320a513380957aaf44396c9b6fa889e1a6d249324e2b270cef18359
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
 f306b2d14c6f47dc3c3c63ff7cd17e90bb6fec9f8b1a6f4cdf5a0fd7d12ce911653ba8bcf9f62153a10bfbbe1e5afc9a386400281b8a03f48428ea6166d1577b  fplinux-desktop-entry.c
 946193dbcfbd8ad088f89542ce7bdbda8ccf01ab50a41e86c1851086bfdbc620389bc8485f4c5c95e5923939a191ee1a2dc773284099f09c2c1572791a811402  fplinux-desktop-entry.h
-5c46a2dae81c3b4575180da83ed0ad54fb5ca84a17a88a253e3e7c113daced09cce8d8e586d55beb092f3bf9baa1770e34bbb3e8dc82ddec62175d2b40152ab7  fplinux-ui-session.h
+75ec158c50a3e8a6c3ac70f8a6c357f819417848a08112f4c1d29ca88f2ddb607670732f693454df54291ee900da293965b525c305ecd6f73ba44724fde043d8  fplinux-ui-session.h
 2c0d70040a37dd0dd19cc53c7a89a5b28ae17366b499643c60195e1bbbf38f2200461f010222928c3619d693fad85c67b7efc93feedd2be2b46d06098b1bd12f  fplinux-system-levels.h
 d2771ecaa03340522c62316bdfee8b8c7b9d601a74f8897f290b2c4e84625128a535606b3565fb40a26455b734eaf9ba8f1b0808fad42e7574a5d6f1ba0ffb09  fplinux-ui-document.h
 e3dc7972ad5068f253e8d25b40da0cb542750318bfe77b63b2eb37cac2f1717f0168c23c63000956dc5d09be3d0b5954b1509c9d6f864381dde2aade75b39ffa  fplinux-volumes.h

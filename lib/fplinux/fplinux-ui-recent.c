@@ -1,12 +1,12 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #define _GNU_SOURCE
 #include "fplinux-ui-recent.h"
-#include "fplinux-ui-prefs.h"
+#include "fplinux-ui-prefs-internal.h"
 
 #include <errno.h>
-#include <json-c/json.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tinycbor/cbor.h>
 
 #define RECENT_KEY "recent-documents"
 
@@ -68,141 +68,173 @@ bool fplinux_ui_recent_record(struct fplinux_ui_recent *recent,
 	return true;
 }
 
-static const char *string_field(struct json_object *object, const char *name)
+static bool read_entry(const CborValue *item,
+		       struct fplinux_ui_recent_entry *entry)
 {
-	struct json_object *field;
-	const char *value;
+	CborValue path, title;
+	uint8_t *bytes;
+	char *text;
+	size_t count, length;
+	CborError error;
 
-	if (!json_object_object_get_ex(object, name, &field) ||
-	    !json_object_is_type(field, json_type_string))
-		return NULL;
-	value = json_object_get_string(field);
-	if (strlen(value) != (size_t)json_object_get_string_len(field))
-		return NULL;
-	return value;
+	if (!cbor_value_is_map(item) ||
+	    cbor_value_get_map_length(item, &count) || count < 1 || count > 2 ||
+	    cbor_value_map_find_value(item, "path", &path) ||
+	    !cbor_value_is_byte_string(&path) ||
+	    cbor_value_map_find_value(item, "title", &title) ||
+	    (count == 2 ? !cbor_value_is_text_string(&title) :
+			  cbor_value_is_valid(&title))) {
+		errno = EINVAL;
+		return false;
+	}
+	error = cbor_value_dup_byte_string(&path, &bytes, &length, NULL);
+	if (error) {
+		errno = error == CborErrorOutOfMemory ? ENOMEM : EINVAL;
+		return false;
+	}
+	entry->path = (char *)bytes;
+	if (!length || entry->path[0] != '/' ||
+	    memchr(entry->path, '\0', length)) {
+		errno = EINVAL;
+		return false;
+	}
+	if (count == 2) {
+		error = cbor_value_dup_text_string(&title, &text, &length,
+						   NULL);
+		if (error) {
+			errno = error == CborErrorOutOfMemory ? ENOMEM : EINVAL;
+			return false;
+		}
+		entry->title = text;
+	}
+	return true;
 }
 
 bool fplinux_ui_recent_load(struct fplinux_ui_recent *recent,
 			    const struct fplinux_ui_prefs *prefs)
 {
 	struct fplinux_ui_recent loaded = { 0 };
-	struct json_tokener *tokener;
-	struct json_object *array;
-	const char *text;
-	size_t count;
+	CborParser parser;
+	CborValue array, item;
+	const uint8_t *data;
+	size_t length, count;
 	int error;
 
 	if (!recent || !prefs) {
 		errno = EINVAL;
 		return false;
 	}
-	text = fplinux_ui_prefs_get(prefs, RECENT_KEY, NULL);
-	if (!text) {
+	data = fplinux_ui_prefs_get_cbor(prefs, RECENT_KEY, &length);
+	if (!data) {
+		if (errno != ENOENT)
+			return false;
 		fplinux_ui_recent_cleanup(recent);
 		return true;
 	}
-	tokener = json_tokener_new();
-	if (!tokener)
+	if (cbor_parser_init(data, length, 0, &parser, &array) ||
+	    !cbor_value_is_array(&array) ||
+	    cbor_value_get_array_length(&array, &count) ||
+	    count > FPLINUX_UI_RECENT_MAX ||
+	    cbor_value_enter_container(&array, &item)) {
+		errno = EINVAL;
 		return false;
-	json_tokener_set_flags(tokener, JSON_TOKENER_STRICT);
-	array = json_tokener_parse_ex(tokener, text, -1);
-	if (json_tokener_get_error(tokener) != json_tokener_success || !array ||
-	    !json_object_is_type(array, json_type_array)) {
-		error = EINVAL;
-		goto fail;
 	}
-	count = json_object_array_length(array);
-	if (count > FPLINUX_UI_RECENT_MAX) {
-		error = EINVAL;
-		goto fail;
-	}
-	for (size_t i = count; i > 0; --i) {
-		struct json_object *item =
-			json_object_array_get_idx(array, i - 1);
-		struct json_object *field;
-		const char *path, *title = NULL;
+	while (!cbor_value_at_end(&item)) {
+		size_t index = loaded.count++;
+		struct fplinux_ui_recent_entry *entry = &loaded.items[index];
 
-		if (!json_object_is_type(item, json_type_object) ||
-		    !(path = string_field(item, "path"))) {
-			error = EINVAL;
-			goto fail;
-		}
-		if (json_object_object_get_ex(item, "title", &field) &&
-		    !(title = string_field(item, "title"))) {
-			error = EINVAL;
-			goto fail;
-		}
-		if (!fplinux_ui_recent_record(&loaded, path, title)) {
+		if (!read_entry(&item, entry)) {
 			error = errno;
 			goto fail;
 		}
+		/* Keep the most recent entry for each normalized path. */
+		for (size_t i = 0; i < index; ++i) {
+			if (!strcmp(loaded.items[i].path, entry->path)) {
+				fplinux_ui_recent_remove(&loaded, index);
+				break;
+			}
+		}
+		if (cbor_value_advance(&item)) {
+			error = EINVAL;
+			goto fail;
+		}
 	}
-	json_object_put(array);
-	json_tokener_free(tokener);
 	fplinux_ui_recent_cleanup(recent);
 	*recent = loaded;
 	return true;
 fail:
-	json_object_put(array);
-	json_tokener_free(tokener);
 	fplinux_ui_recent_cleanup(&loaded);
 	errno = error;
 	return false;
 }
 
+static bool encode_entry(CborEncoder *array,
+			 const struct fplinux_ui_recent_entry *entry)
+{
+	CborEncoder map;
+
+	if (cbor_encoder_create_map(array, &map, entry->title ? 2 : 1) ||
+	    cbor_encode_text_stringz(&map, "path") ||
+	    cbor_encode_byte_string(&map, (const uint8_t *)entry->path,
+				    strlen(entry->path)))
+		return false;
+	if (entry->title && (cbor_encode_text_stringz(&map, "title") ||
+			     cbor_encode_text_stringz(&map, entry->title)))
+		return false;
+	return !cbor_encoder_close_container(array, &map);
+}
+
 bool fplinux_ui_recent_store(const struct fplinux_ui_recent *recent,
 			     struct fplinux_ui_prefs *prefs)
 {
-	struct json_object *array;
+	const size_t limit = FPLINUX_UI_PREFS_CBOR_MAX_BYTES;
+	size_t capacity = 1;
+	CborEncoder encoder, array;
+	uint8_t *data;
 	bool result = false;
 
 	if (!recent || !prefs || recent->count > FPLINUX_UI_RECENT_MAX) {
 		errno = EINVAL;
 		return false;
 	}
-	array = json_object_new_array();
-	if (!array)
-		return false;
 	for (size_t i = 0; i < recent->count; ++i) {
 		const struct fplinux_ui_recent_entry *entry = &recent->items[i];
-		struct json_object *item = json_object_new_object();
-		struct json_object *path =
-			entry->path ? json_object_new_string(entry->path) :
-				      NULL;
-		struct json_object *title =
-			entry->title ? json_object_new_string(entry->title) :
-				       NULL;
+		size_t path, title = 0;
 
-		if (!item || !path || (entry->title && !title)) {
-			json_object_put(item);
-			json_object_put(path);
-			json_object_put(title);
-			errno = ENOMEM;
-			goto done;
+		if (!entry->path || entry->path[0] != '/') {
+			errno = EINVAL;
+			return false;
 		}
-		if (json_object_object_add(item, "path", path) < 0) {
-			json_object_put(path);
-			json_object_put(title);
-			json_object_put(item);
-			errno = ENOMEM;
-			goto done;
+		path = strnlen(entry->path, limit + 1);
+		if (entry->title)
+			title = strnlen(entry->title, limit + 1);
+		if (path + title > limit) {
+			errno = E2BIG;
+			return false;
 		}
-		if (title && json_object_object_add(item, "title", title) < 0) {
-			json_object_put(title);
-			json_object_put(item);
-			errno = ENOMEM;
-			goto done;
-		}
-		if (json_object_array_add(array, item) < 0) {
-			json_object_put(item);
-			errno = ENOMEM;
-			goto done;
-		}
+		/* Map header, both field names and up to two string headers. */
+		capacity += 18 + path + title;
 	}
-	result = fplinux_ui_prefs_set(
-		prefs, RECENT_KEY,
-		json_object_to_json_string_ext(array, JSON_C_TO_STRING_PLAIN));
+	if (capacity > limit)
+		capacity = limit;
+	data = malloc(capacity);
+	if (!data)
+		return false;
+	cbor_encoder_init(&encoder, data, capacity, 0);
+	if (cbor_encoder_create_array(&encoder, &array, recent->count))
+		goto too_large;
+	for (size_t i = 0; i < recent->count; ++i)
+		if (!encode_entry(&array, &recent->items[i]))
+			goto too_large;
+	if (cbor_encoder_close_container(&encoder, &array))
+		goto too_large;
+	result = fplinux_ui_prefs_set_cbor(
+		prefs, RECENT_KEY, data,
+		cbor_encoder_get_buffer_size(&encoder, data));
+	goto done;
+too_large:
+	errno = E2BIG;
 done:
-	json_object_put(array);
+	free(data);
 	return result;
 }

@@ -86,11 +86,13 @@ static void fail(struct calculator_app *app, const char *operation)
 
 static bool save_state(struct calculator_app *app)
 {
-	char text[FPLINUX_CALCULATOR_SAVE_BYTES];
+	uint8_t data[FPLINUX_CALCULATOR_SAVE_BYTES];
 	struct fplinux_storage_result result;
+	size_t length;
 
-	fplinux_calculator_save(&app->calculator, text, sizeof(text));
-	if (!fplinux_ui_prefs_set(app->prefs, "state", text)) {
+	length = fplinux_calculator_save(&app->calculator, data, sizeof(data));
+	if (!length ||
+	    !fplinux_ui_prefs_set_cbor(app->prefs, "state", data, length)) {
 		result.state = FPLINUX_STORAGE_UNPUBLISHED;
 		result.error = errno;
 	} else {
@@ -708,6 +710,8 @@ int main(int argc, char **argv)
 	struct calculator_app app = {
 		.saved = { .state = FPLINUX_STORAGE_DURABLE },
 	};
+	const uint8_t *state;
+	size_t length;
 	int result;
 
 	result = fplinux_cli_parse(&cli, argc, argv);
@@ -718,8 +722,14 @@ int main(int argc, char **argv)
 		perror("fplinux-calculator: preferences");
 		return 1;
 	}
-	fplinux_calculator_restore(
-		&app.calculator, fplinux_ui_prefs_get(app.prefs, "state", ""));
+	state = fplinux_ui_prefs_get_cbor(app.prefs, "state", &length);
+	if ((!state && errno != ENOENT) ||
+	    (state &&
+	     !fplinux_calculator_restore(&app.calculator, state, length))) {
+		perror("fplinux-calculator: restore state");
+		fplinux_ui_prefs_close(app.prefs);
+		return 1;
+	}
 	app.ui = fplinux_ui_open(APP_ID, handle_event, &app);
 	if (!app.ui) {
 		perror("fplinux-calculator: open UI");

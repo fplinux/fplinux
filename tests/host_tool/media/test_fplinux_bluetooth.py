@@ -35,6 +35,27 @@ CONNECTED = "connected 01:23:45:67:89:AB via bnep0; configure IP, DHCP and NAT s
 BUS_CONFIG = ROOT / "tests/host_tool/media/fixtures/private-bus.conf.in"
 
 
+def test_bluetooth_receive_wire(tmp_path: Path) -> None:
+    """Check fixed CBOR examples and malformed packets over a message socket."""
+    executable = tmp_path / "bluetooth-wire-test"
+    compile_c(
+        executable,
+        [
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            f"-I{SHARED_INCLUDE}",
+            str(SERVICE_SOURCE.with_name("fplinux-bluetooth-wire-test.c")),
+            str(ROOT / "lib/fplinux-shared/fplinux-bluetooth-receive-wire.c"),
+            "-ltinycbor",
+        ],
+        name="compile Bluetooth receive wire test",
+        check=True,
+    )
+    run_process([str(executable)], name="test Bluetooth receive wire", timeout=10, check=True)
+
+
 @dataclass(frozen=True)
 class BluetoothTools:
     """The compiled client and controlled service peer."""
@@ -81,6 +102,7 @@ def bluetooth_tools(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Blueto
                     str(ROOT / "lib/fplinux-shared/fplinux-bluetooth-opp.c"),
                     str(CLIENT_SOURCE.with_name("fplinux-bluetooth-pan.c")),
                     str(CLIENT_SOURCE.with_name("fplinux-bluetooth-receive.c")),
+                    str(ROOT / "lib/fplinux-shared/fplinux-bluetooth-receive-wire.c"),
                     str(ROOT / "lib/fplinux-shared/fplinux-bluetooth-common.c"),
                     str(ROOT / "lib/fplinux-shared/fplinux-bluetooth-start.c"),
                     str(ROOT / "lib/fplinux-shared/fplinux-bluez-adapter.c"),
@@ -110,6 +132,7 @@ def bluetooth_tools(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Blueto
                     f"-I{SESSION_APORT}",
                     f'-DFPLINUX_BLUETOOTH_RECEIVE_EXECUTABLE="{tools.client}"',
                     str(SESSION_APORT / "session-bluetooth.c"),
+                    str(ROOT / "lib/fplinux-shared/fplinux-bluetooth-receive-wire.c"),
                 ],
             ),
         ):
@@ -127,6 +150,7 @@ def bluetooth_tools(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Blueto
                     str(source),
                     *extra_sources,
                     *libraries,
+                    "-ltinycbor",
                 ],
                 name=name,
                 check=True,

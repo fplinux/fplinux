@@ -1,0 +1,8 @@
+; SPDX-License-Identifier: LGPL-2.1-or-later
+; Value of "recent-documents" in preferences, most recent first.
+recent-documents = [0*10 recent-document]
+recent-document = {
+  path: bstr,
+  ? title: tstr,
+}
+; path is an absolute filesystem path and excludes zero bytes.

@@ -1,0 +1,21 @@
+; SPDX-License-Identifier: LGPL-2.1-or-later
+; Installed at /usr/share/fplinux/languages/<code>.
+language = {
+  "name": language-text,
+  ? "lang": language-text,
+  ? "system": bool,
+  ? "input": bool,
+  ? "decimal": "." / "," / "",
+  ? "date.long": language-text,
+  ? "date.short": language-text,
+  ? "input.indicator": [3*3 language-text],
+  ? "weekday": [7*7 language-text],
+  ? "month": [12*12 language-text],
+  ? "month.genitive": [12*12 language-text],
+  ? "multitap": [10*10 language-text],
+}
+
+; Text excludes C0, DEL and C1 controls. Name is nonempty.
+; System languages supply a locale, decimal, date patterns and nonempty names.
+; Input languages supply nonempty sentence, lower and upper indicators.
+language-text = tstr .size (0..63)

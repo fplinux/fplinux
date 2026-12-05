@@ -6,6 +6,7 @@ from __future__ import annotations
 import shutil
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT
@@ -20,37 +21,28 @@ CORE = ROOT / "lib/fplinux/fplinux-multitap.c"
 LANGUAGE = ROOT / "lib/fplinux/fplinux-language.c"
 HARNESS = ROOT / "tests/host_tool/input/fplinux-multitap-core.c"
 INCLUDE = ROOT / "include/fplinux"
-LANGUAGES = ROOT / "tests/host_tool/input/fixtures/input-languages"
-
-
-def language_file(base: bytes, **overrides: bytes) -> bytes:
-    """Return the English fixture with whole key=value lines replaced."""
-    lines = []
-    for line in base.splitlines():
-        key = line.split(b"=", 1)[0].decode()
-        lines.append(overrides.pop(key.replace(".", "_"), line))
-    lines.extend(overrides.values())
-    return b"\n".join(lines) + b"\n"
 
 
 @pytest.fixture
-def languages(tmp_path: Path) -> Path:
+def languages(tmp_path: Path, installed_languages: Path) -> Path:
     """Install en and ru plus one valid and four excluded test languages."""
     for code in ("en", "ru"):
-        shutil.copy(LANGUAGES / code, tmp_path / code)
-    english = (LANGUAGES / "en").read_bytes()
+        shutil.copyfile(installed_languages / code, tmp_path / code)
+    english = (installed_languages / "en").read_bytes()
+    base = cbor2.loads(english)
+    assert isinstance(base, dict)
+    keys = base["multitap"]
+    indicators = base["input.indicator"]
     files = {
-        "xx": language_file(
-            english,
-            name=b"name=Test",
-            multitap_2="multitap.2=ß€😀2".encode(),
-            multitap_3=b"multitap.3=3ab",
+        "xx": cbor2.dumps(
+            {**base, "name": "Test", "multitap": [*keys[:2], "ß€😀2", "3ab", *keys[4:]]}
         ),
-        "sy": language_file(english, name=b"name=System only", input=b"input=no"),
-        "ww": language_file(english, input_indicator_upper=b"input.indicator.upper="),
-        "yy": language_file(english, multitap_4=b"multitap.4=gh\xffi4"),
-        "zz": language_file(english, multitap_5=b"multitap.5=jkl"),
+        "sy": cbor2.dumps({**base, "name": "System only", "input": False}),
+        "ww": cbor2.dumps({**base, "input.indicator": [*indicators[:2], ""]}),
+        "yy": english.replace(b"\x64ghi4", b"\x64g\xffi4"),
+        "zz": cbor2.dumps({**base, "multitap": [*keys[:5], "jkl", *keys[6:]]}),
     }
+    assert files["yy"] != english
     for code, contents in files.items():
         (tmp_path / code).write_bytes(contents)
     return tmp_path
@@ -78,6 +70,7 @@ class MultiTapCoreTests:
                     str(CORE),
                     str(LANGUAGE),
                     str(ROOT / "lib/fplinux/fplinux-utf8.c"),
+                    "-ltinycbor",
                 ],
                 name="compile multi-tap harness",
                 check=True,

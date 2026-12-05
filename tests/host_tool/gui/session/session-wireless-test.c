@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
+#include "session-ssh.h"
 #include "session-wifi-dhcp.h"
 #include "session-wifi-station.h"
 #include "session-wireless.h"
@@ -49,6 +50,11 @@ struct fplinux_session_wifi_dhcp {
 static struct fplinux_session_wifi_station station;
 static struct fplinux_session_wifi_dhcp dhcp;
 static atomic_int station_acquisitions;
+static atomic_int dhcp_stop_error;
+static atomic_int dhcp_starts;
+static atomic_int async_disconnect;
+static atomic_int ssh_stops;
+static atomic_int ssh_without_address;
 static bool saved_profile_removed;
 
 int __real_access(const char *path, int mode);
@@ -73,7 +79,7 @@ int __wrap_access(const char *path, int mode)
 struct fplinux_session_wifi_station *
 fplinux_session_wifi_station_create(const char *ifname, const char *config_path)
 {
-	(void)config_path;
+	require(config_path == NULL, "station uses its default profile path");
 	require(!strcmp(ifname, "test0"),
 		"station receives the chosen interface");
 	if (!saved_profile_removed) {
@@ -125,7 +131,16 @@ bool fplinux_session_wifi_station_request(
 	const struct fplinux_ui_wifi_request *request, uint32_t serial,
 	enum fplinux_ui_wifi_result *result)
 {
-	(void)result;
+	if (request->action == FPLINUX_UI_WIFI_DISCONNECT) {
+		peer->state.link = FPLINUX_UI_WIFI_DISCONNECTED;
+		peer->state.current = (struct fplinux_ui_wifi_network){ 0 };
+		if (!atomic_load(&async_disconnect)) {
+			*result = FPLINUX_UI_WIFI_APPLIED;
+			return true;
+		}
+		peer->ticket = serial;
+		return false;
+	}
 	peer->ticket = serial;
 	if (request->action == FPLINUX_UI_WIFI_SCAN) {
 		peer->state.scan = FPLINUX_UI_WIFI_SCAN_READY;
@@ -177,6 +192,7 @@ struct fplinux_session_wifi_dhcp *
 fplinux_session_wifi_dhcp_start(const char *interface)
 {
 	(void)interface;
+	atomic_fetch_add(&dhcp_starts, 1);
 	dhcp.active = true;
 	return &dhcp;
 }
@@ -190,10 +206,35 @@ fplinux_session_wifi_dhcp_read(struct fplinux_session_wifi_dhcp *lease,
 	return FPLINUX_SESSION_WIFI_DHCP_BOUND;
 }
 
+int fplinux_session_wifi_dhcp_stop(struct fplinux_session_wifi_dhcp *lease)
+{
+	return lease ? atomic_load(&dhcp_stop_error) : 0;
+}
+
 void fplinux_session_wifi_dhcp_destroy(struct fplinux_session_wifi_dhcp *lease)
 {
 	if (lease)
 		lease->active = false;
+}
+
+void __real_fplinux_session_ssh_stop(struct fplinux_session_ssh *ssh);
+void __real_fplinux_session_ssh_update(struct fplinux_session_ssh *ssh,
+				       unsigned int interface, const char *name,
+				       const char *address, uint64_t now);
+
+void __wrap_fplinux_session_ssh_stop(struct fplinux_session_ssh *ssh)
+{
+	atomic_fetch_add(&ssh_stops, 1);
+	__real_fplinux_session_ssh_stop(ssh);
+}
+
+void __wrap_fplinux_session_ssh_update(struct fplinux_session_ssh *ssh,
+				       unsigned int interface, const char *name,
+				       const char *address, uint64_t now)
+{
+	if (!*address)
+		atomic_fetch_add(&ssh_without_address, 1);
+	__real_fplinux_session_ssh_update(ssh, interface, name, address, now);
 }
 
 int __wrap_socket(int domain, int type, int protocol)
@@ -450,6 +491,113 @@ static void scan_after_join(struct fplinux_session_wireless *wireless)
 		"refresh retains the existing connection");
 }
 
+static void expect_wifi_result(struct fplinux_session_wireless *wireless,
+			       uint32_t expected_ticket,
+			       enum fplinux_ui_wifi_result expected)
+{
+	struct fplinux_ui_wifi_network connected;
+	enum fplinux_ui_wifi_result result;
+	uint32_t ticket;
+
+	for (int attempt = 0; attempt < 10; ++attempt) {
+		if (fplinux_session_wireless_take_wifi_result(
+			    wireless, &ticket, &result, &connected)) {
+			require(ticket == expected_ticket && result == expected,
+				"Wi-Fi operation reports the expected result");
+			return;
+		}
+		wait_notification(wireless);
+	}
+	require(false, "Wi-Fi operation completes");
+}
+
+static void connect_and_retry_cleanup(struct fplinux_session_wireless *wireless,
+				      uint32_t ticket)
+{
+	const struct fplinux_ui_wifi_request connect = {
+		.action = FPLINUX_UI_WIFI_CONNECT_HIDDEN,
+		.security = FPLINUX_UI_WIFI_WPA2,
+		.ssid = "Test AP",
+		.key = "test-password",
+	};
+	const struct fplinux_ui_wifi_request retry = {
+		.action = FPLINUX_UI_WIFI_RETRY_ADDRESS,
+	};
+	int starts = atomic_load(&dhcp_starts);
+
+	require(fplinux_session_wireless_wifi_request(wireless, &connect,
+						      ticket) == 0,
+		"connection after failed cleanup is accepted");
+	expect_wifi_result(wireless, ticket, FPLINUX_UI_WIFI_ADDRESS_FAILED);
+	require(atomic_load(&dhcp_starts) == starts,
+		"unreleased DHCP state is not replaced by a new lease");
+	require(fplinux_session_wireless_wifi_request(wireless, &retry,
+						      ticket + 1) == 0,
+		"address retry is accepted");
+	expect_wifi_result(wireless, ticket + 1,
+			   FPLINUX_UI_WIFI_ADDRESS_FAILED);
+	require(atomic_load(&dhcp_starts) == starts,
+		"a failed cleanup retry does not start another lease");
+	atomic_store(&dhcp_stop_error, 0);
+	require(fplinux_session_wireless_wifi_request(wireless, &retry,
+						      ticket + 2) == 0,
+		"address retry remains available after cleanup fails");
+	expect_wifi_result(wireless, ticket + 2, FPLINUX_UI_WIFI_APPLIED);
+	require(atomic_load(&dhcp_starts) == starts + 1,
+		"address retry cleans the old lease before starting another");
+}
+
+static void
+disconnect_cleanup_failure(struct fplinux_session_wireless *wireless,
+			   bool asynchronous, uint32_t ticket)
+{
+	const struct fplinux_ui_wifi_request disconnect = {
+		.action = FPLINUX_UI_WIFI_DISCONNECT,
+	};
+
+	atomic_store(&async_disconnect, asynchronous);
+	atomic_store(&dhcp_stop_error, EIO);
+	require(fplinux_session_wireless_wifi_request(wireless, &disconnect,
+						      ticket) == 0,
+		"disconnect is accepted");
+	expect_wifi_result(wireless, ticket, FPLINUX_UI_WIFI_ADDRESS_FAILED);
+	connect_and_retry_cleanup(wireless, ticket + 1);
+	atomic_store(&async_disconnect, 0);
+}
+
+static bool radio_running(void);
+
+static void power_cleanup_failure(struct fplinux_session_wireless *wireless)
+{
+	int updates = atomic_load(&ssh_without_address);
+
+	atomic_store(&dhcp_stop_error, EIO);
+	require(fplinux_session_wireless_request(wireless, false) == 0 &&
+			finish(wireless) == EIO,
+		"power off reports DHCP cleanup failure");
+	expect_state(wireless, true, true, false, 0);
+	require(!radio_running(), "power off still stops the radio service");
+	require(atomic_load(&ssh_without_address) > updates,
+		"SSH receives the disconnected state despite DHCP failure");
+	require(fplinux_session_wireless_request(wireless, true) == 0 &&
+			finish(wireless) == EIO,
+		"later power wake does not lose the cleanup failure");
+	expect_state(wireless, true, true, true, 0);
+	connect_and_retry_cleanup(wireless, 310);
+}
+
+static void refresh_cleanup_failure(struct fplinux_session_wireless *wireless)
+{
+	atomic_store(&dhcp_stop_error, EIO);
+	atomic_store(&network.up, 0);
+	expect_change(wireless, true, true, false, 0);
+	require(fplinux_session_wireless_request(wireless, true) == 0 &&
+			finish(wireless) == EIO,
+		"external link change retains cleanup failure across wake");
+	expect_state(wireless, true, true, true, 0);
+	connect_and_retry_cleanup(wireless, 320);
+}
+
 static void touch(const char *path)
 {
 	FILE *file = fopen(path, "we");
@@ -649,6 +797,10 @@ int main(int argc, char **argv)
 	preserve_manual_radio(wireless);
 	exercise_radio_service(wireless);
 	scan_after_join(wireless);
+	disconnect_cleanup_failure(wireless, false, 300);
+	disconnect_cleanup_failure(wireless, true, 303);
+	power_cleanup_failure(wireless);
+	refresh_cleanup_failure(wireless);
 	touch("fail-stop");
 	atomic_store(&network.up, 0);
 	expect_change(wireless, true, true, false, 0);
@@ -735,6 +887,19 @@ int main(int argc, char **argv)
 	expect_state(wireless, false, false, false, 0);
 	fplinux_session_wireless_destroy(wireless);
 	require(!radio_running(), "interface removal releases the service");
+	atomic_store(&network.interfaces, 1);
+	atomic_store(&network.up, 1);
+	wireless = fplinux_session_wireless_create(true);
+	require(wireless != NULL, "create wireless backend for shutdown");
+	wait_notification(wireless);
+	scan_after_join(wireless);
+	atomic_store(&dhcp_stop_error, EIO);
+	int stops = atomic_load(&ssh_stops);
+
+	fplinux_session_wireless_destroy(wireless);
+	require(atomic_load(&ssh_stops) == stops + 1,
+		"SSH stops independently of failed DHCP cleanup");
+	atomic_store(&dhcp_stop_error, 0);
 	close(events[0]);
 	close(events[1]);
 	puts("session wireless: OK");

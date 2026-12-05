@@ -98,7 +98,7 @@ class LauncherGeometry:
 
 @pytest.fixture(scope="module")
 def launcher_native(
-    tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path
+    tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path, installed_languages: Path
 ) -> Iterator[Path]:
     """Link the actual app with the common runtime and a resource-tree boundary."""
     with c_build_directory(tmp_path_factory, "launcher-native") as directory:
@@ -108,6 +108,7 @@ def launcher_native(
             timeout=180,
             check=True,
         )
+        (directory / "languages").symlink_to(installed_languages, target_is_directory=True)
         yield directory
 
 
@@ -411,7 +412,7 @@ def capture_standby(  # noqa: PLR0913 -- independent native boundary inputs.
         name=f"actual Launcher standby at {screen} in {theme}/{locale}",
         env={
             "FPLINUX_UI_LOCALE_DIRECTORY": str(launcher_native / "locale"),
-            "FPLINUX_LAUNCHER_LANGUAGE_DIRECTORY": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_LAUNCHER_LANGUAGE_DIRECTORY": str(launcher_native / "languages"),
         },
         timeout=30,
     )
@@ -819,7 +820,7 @@ def capture_status_bar(  # noqa: PLR0913, PLR0917 -- independent native boundary
         | {
             "FPLINUX_NATIVE_GLYPHS": str(glyphs / "usr/share/fplinux/glyphs"),
             "FPLINUX_UI_LOCALE_DIRECTORY": str(launcher_native / "locale"),
-            "FPLINUX_LAUNCHER_LANGUAGE_DIRECTORY": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_LAUNCHER_LANGUAGE_DIRECTORY": str(launcher_native / "languages"),
         },
         timeout=30,
     )
@@ -1142,7 +1143,7 @@ def test_actual_tasks_playback_states_use_current_locale(  # noqa: PLR0913, PLR0
         env={
             "FPLINUX_NATIVE_GLYPHS": str(ui_icon_resources / "usr/share/fplinux/glyphs"),
             "FPLINUX_UI_LOCALE_DIRECTORY": str(launcher_native / "locale"),
-            "FPLINUX_LAUNCHER_LANGUAGE_DIRECTORY": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_LAUNCHER_LANGUAGE_DIRECTORY": str(launcher_native / "languages"),
         },
         timeout=30,
     )

@@ -609,6 +609,9 @@ msgstr "সংরক্ষিত নেটওয়ার্ক"
 msgid "No saved networks"
 msgstr "কোনো নেটওয়ার্ক সংরক্ষিত নেই"
 
+msgid "Could not read saved networks"
+msgstr "সংরক্ষিত নেটওয়ার্ক পড়া যায়নি"
+
 msgid "Scanning…"
 msgstr "নেটওয়ার্ক খোঁজা হচ্ছে…"
 

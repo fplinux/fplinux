@@ -1,14 +1,13 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "fplinux-ui-view-settings.h"
+#include "fplinux-ui-prefs-internal.h"
 #include "fplinux-ui-screen-model.h"
 #include "fplinux-ui-screen.h"
 
 #include <errno.h>
-#include <json-c/json.h>
 #include <libintl.h>
 #include <stdint.h>
-#include <stdio.h>
-#include <string.h>
+#include <tinycbor/cbor.h>
 
 #define VIEW_KEY "view-settings"
 
@@ -27,43 +26,71 @@ struct fplinux_ui_view_settings fplinux_ui_view_settings_defaults(void)
 						  FPLINUX_RGB565_ROTATE_0 };
 }
 
-static int read_field(struct json_object *object, const char *name,
-		      const char *const *values, int fallback)
+static int read_field(const CborValue *field, const char *const *values,
+		      int fallback)
 {
-	struct json_object *field;
-	const char *text;
+	if (!cbor_value_is_text_string(field))
+		return fallback;
+	for (int i = 0; i < 3; ++i) {
+		bool matches;
 
-	if (!json_object_object_get_ex(object, name, &field) ||
-	    !json_object_is_type(field, json_type_string))
-		return fallback;
-	text = json_object_get_string(field);
-	if (strlen(text) != (size_t)json_object_get_string_len(field))
-		return fallback;
-	for (int i = 0; i < 3; ++i)
-		if (!strcmp(text, values[i]))
+		if (!cbor_value_text_string_equals(field, values[i],
+						   &matches) &&
+		    matches)
 			return i;
+	}
 	return fallback;
 }
 
-static struct json_object *parse_settings(const char *text)
+static bool parse_settings(const struct fplinux_ui_prefs *prefs, int *scale,
+			   int *rotation)
 {
-	struct json_tokener *tokener = json_tokener_new();
-	struct json_object *object;
-	enum json_tokener_error error;
+	CborParser parser;
+	CborValue map, item;
+	const uint8_t *data;
+	size_t length;
+	int parsed_scale = *scale, parsed_rotation = *rotation;
+	bool seen_scale = false, seen_rotation = false;
 
-	if (!tokener)
-		return NULL;
-	json_tokener_set_flags(tokener, JSON_TOKENER_STRICT);
-	object = json_tokener_parse_ex(tokener, text, -1);
-	error = json_tokener_get_error(tokener);
-	json_tokener_free(tokener);
-	if (error != json_tokener_success || !object ||
-	    !json_object_is_type(object, json_type_object)) {
-		json_object_put(object);
-		errno = error == json_tokener_error_memory ? ENOMEM : EINVAL;
-		return NULL;
+	data = fplinux_ui_prefs_get_cbor(prefs, VIEW_KEY, &length);
+	if (!data)
+		return errno == ENOENT;
+	if (cbor_parser_init(data, length, 0, &parser, &map) ||
+	    !cbor_value_is_map(&map) || cbor_value_enter_container(&map, &item))
+		goto invalid;
+	while (!cbor_value_at_end(&item)) {
+		bool is_scale = false, is_rotation = false;
+
+		if (!cbor_value_is_text_string(&item) ||
+		    cbor_value_text_string_equals(&item, "scale", &is_scale) ||
+		    cbor_value_text_string_equals(&item, "rotation",
+						  &is_rotation) ||
+		    (!is_scale && !is_rotation) || (is_scale && seen_scale) ||
+		    (is_rotation && seen_rotation) ||
+		    cbor_value_advance(&item) || cbor_value_at_end(&item))
+			goto invalid;
+		if (is_scale) {
+			seen_scale = true;
+			parsed_scale =
+				read_field(&item, scale_values, parsed_scale);
+		} else {
+			seen_rotation = true;
+			parsed_rotation = read_field(&item, rotation_values,
+						     parsed_rotation);
+		}
+		if (cbor_value_advance(&item))
+			goto invalid;
 	}
-	return object;
+	if (cbor_value_leave_container(&map, &item) ||
+	    cbor_value_get_next_byte(&map) != data + length)
+		goto invalid;
+	*scale = parsed_scale;
+	*rotation = parsed_rotation;
+	return true;
+
+invalid:
+	errno = EINVAL;
+	return false;
 }
 
 bool fplinux_ui_view_settings_load(
@@ -71,67 +98,64 @@ bool fplinux_ui_view_settings_load(
 	const struct fplinux_ui_prefs *prefs,
 	const struct fplinux_ui_view_settings *defaults)
 {
-	struct json_object *object;
-	const char *text;
+	int scale, rotation;
 
 	if (!settings || !prefs || !valid(defaults)) {
 		errno = EINVAL;
 		return false;
 	}
 	*settings = *defaults;
-	text = fplinux_ui_prefs_get(prefs, VIEW_KEY, NULL);
-	if (!text)
-		return true;
-	object = parse_settings(text);
-	if (!object)
+	scale = defaults->scale;
+	rotation = defaults->rotation;
+	if (!parse_settings(prefs, &scale, &rotation))
 		return false;
-	settings->scale =
-		read_field(object, "scale", scale_values, settings->scale);
-	settings->rotation = read_field(object, "rotation", rotation_values,
-					settings->rotation);
-	json_object_put(object);
+	settings->scale = scale;
+	settings->rotation = rotation;
 	return true;
 }
 
 bool fplinux_ui_view_settings_has_override(const struct fplinux_ui_prefs *prefs,
 					   enum fplinux_ui_view_setting setting)
 {
-	const char *text = fplinux_ui_prefs_get(prefs, VIEW_KEY, NULL);
+	int scale = -1, rotation = -1;
 	int saved = errno;
-	int value = -1;
-	struct json_object *object = text ? parse_settings(text) : NULL;
+	bool parsed = parse_settings(prefs, &scale, &rotation);
 
-	if (object) {
-		if (setting == FPLINUX_UI_VIEW_SCALE)
-			value = read_field(object, "scale", scale_values, -1);
-		else if (setting == FPLINUX_UI_VIEW_ROTATION)
-			value = read_field(object, "rotation", rotation_values,
-					   -1);
-		json_object_put(object);
-	}
 	errno = saved;
-	return value >= 0;
+	if (!parsed)
+		return false;
+	if (setting == FPLINUX_UI_VIEW_SCALE)
+		return scale >= 0;
+	if (setting == FPLINUX_UI_VIEW_ROTATION)
+		return rotation >= 0;
+	return false;
 }
 
 /* A negative index omits the field so it continues to inherit. */
 static bool store_fields(struct fplinux_ui_prefs *prefs, int scale,
 			 int rotation)
 {
-	char value[80];
+	CborEncoder encoder, map;
+	uint8_t data[32];
 
 	if (scale < 0 && rotation < 0)
 		return fplinux_ui_prefs_remove(prefs, VIEW_KEY);
-	if (scale < 0)
-		snprintf(value, sizeof(value), "{\"rotation\":\"%s\"}",
-			 rotation_values[rotation]);
-	else if (rotation < 0)
-		snprintf(value, sizeof(value), "{\"scale\":\"%s\"}",
-			 scale_values[scale]);
-	else
-		snprintf(value, sizeof(value),
-			 "{\"scale\":\"%s\",\"rotation\":\"%s\"}",
-			 scale_values[scale], rotation_values[rotation]);
-	return fplinux_ui_prefs_set(prefs, VIEW_KEY, value);
+	cbor_encoder_init(&encoder, data, sizeof(data), 0);
+	if (cbor_encoder_create_map(&encoder, &map,
+				    (scale >= 0) + (rotation >= 0)) ||
+	    (scale >= 0 &&
+	     (cbor_encode_text_stringz(&map, "scale") ||
+	      cbor_encode_text_stringz(&map, scale_values[scale]))) ||
+	    (rotation >= 0 &&
+	     (cbor_encode_text_stringz(&map, "rotation") ||
+	      cbor_encode_text_stringz(&map, rotation_values[rotation]))) ||
+	    cbor_encoder_close_container(&encoder, &map)) {
+		errno = E2BIG;
+		return false;
+	}
+	return fplinux_ui_prefs_set_cbor(prefs, VIEW_KEY, data,
+					 cbor_encoder_get_buffer_size(&encoder,
+								      data));
 }
 
 bool fplinux_ui_view_settings_store(
@@ -148,32 +172,19 @@ bool fplinux_ui_view_settings_store(
 static bool store_one(struct fplinux_ui_prefs *prefs,
 		      enum fplinux_ui_view_setting setting, int value)
 {
-	struct json_object *object = NULL;
-	const char *text;
 	int scale = -1, rotation = -1;
 
 	if (!prefs || (unsigned int)setting > FPLINUX_UI_VIEW_ROTATION) {
 		errno = EINVAL;
 		return false;
 	}
-	text = fplinux_ui_prefs_get(prefs, VIEW_KEY, NULL);
-	if (text) {
-		object = parse_settings(text);
-		/* Allow an edit to replace invalid data. */
-		if (!object && errno != EINVAL)
-			return false;
-	}
-	if (setting == FPLINUX_UI_VIEW_SCALE) {
+	/* Allow an edit to replace an invalid view-settings entry. */
+	if (!parse_settings(prefs, &scale, &rotation) && errno != EINVAL)
+		return false;
+	if (setting == FPLINUX_UI_VIEW_SCALE)
 		scale = value;
-		if (object)
-			rotation = read_field(object, "rotation",
-					      rotation_values, -1);
-	} else {
+	else
 		rotation = value;
-		if (object)
-			scale = read_field(object, "scale", scale_values, -1);
-	}
-	json_object_put(object);
 	return store_fields(prefs, scale, rotation);
 }
 

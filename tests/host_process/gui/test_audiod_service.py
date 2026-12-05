@@ -21,6 +21,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import audio_wire
@@ -33,7 +34,6 @@ if TYPE_CHECKING:
 ROOT = Path(__file__).resolve().parents[3]
 APORT = ROOT / "alpine/aports/fplinux-audiod"
 FIXTURE = Path(__file__).parent / "fixtures/audiod"
-MESSAGE = struct.Struct("=IIIIIIiI")
 HELLO, OPEN, OPENED, ERROR, CLOSE, KICK = range(1, 7)
 PAUSE = 7
 WRITE, READ, HEARD, STATE, SLEEPING = 16, 20, 24, 28, 32
@@ -286,29 +286,27 @@ class AudioService:
 
     @staticmethod
     def send(client: socket.socket, kind: int, **fields: int) -> None:
-        """Send one fixed-size stream request with unused fields zeroed."""
-        client.send(
-            MESSAGE.pack(
-                kind,
-                fields.get("version", 0),
-                fields.get("stream", 0),
-                fields.get("rate", 0),
-                fields.get("channels", 0),
-                fields.get("flags", 0),
-                fields.get("error", 0),
-                0,
-            )
-        )
+        """Send one stream request with that operation's fields."""
+        if kind == HELLO:
+            client.send(b"\x81\x01")
+        elif kind == OPEN:
+            client.send(cbor2.dumps([kind, fields["rate"], fields["channels"]]))
+        elif kind == PAUSE:
+            client.send(cbor2.dumps([kind, fields["stream"], bool(fields["paused"])]))
+        else:
+            assert kind in (CLOSE, KICK)
+            client.send(cbor2.dumps([kind, fields["stream"]]))
 
     @staticmethod
     def receive(client: socket.socket) -> tuple[tuple[int, ...], list[int]]:
         """Receive a reply and transfer any attached descriptor to the caller."""
-        data, descriptors, _, _ = socket.recv_fds(client, MESSAGE.size, 1)
-        return (MESSAGE.unpack(data) if data else ()), descriptors
+        data, descriptors, flags, _ = socket.recv_fds(client, 64, 1)
+        assert not (flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC))
+        return (tuple(cbor2.loads(data)) if data else ()), descriptors
 
     def hello(self, client: socket.socket) -> None:
         """Send the supported stream handshake."""
-        self.send(client, HELLO, version=1)
+        self.send(client, HELLO)
 
     def open_stream(
         self, client: socket.socket, rate: int = 48000, channels: int = 1
@@ -317,24 +315,26 @@ class AudioService:
         self.send(client, OPEN, rate=rate, channels=channels)
         message, descriptors = self.receive(client)
         assert message[0] == OPENED, message
+        assert message[2:] == (rate, channels)
         assert len(descriptors) == 1
         ring = Ring(descriptors[0])
         self.rings.append(ring)
-        return message[2], ring
+        return message[1], ring
 
     def refused(self, client: socket.socket, kind: int, **fields: int) -> int:
         """Send a rejected request and return its reported errno."""
         self.send(client, kind, **fields)
         message, descriptors = self.receive(client)
         assert descriptors == []
+        assert len(message) == 2
         assert message[0] == ERROR, message
-        return message[6]
+        return message[1]
 
     @staticmethod
     def closed(client: socket.socket) -> bool:
         """Observe the peer's orderly close or connection reset."""
         try:
-            return client.recv(MESSAGE.size) == b""
+            return client.recv(64) == b""
         except ConnectionResetError:
             return True
 
@@ -385,9 +385,13 @@ def audiod_executable(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path
                 str(ROOT / "lib/fplinux-shared/fplinux-audio-control.c"),
                 str(ROOT / "lib/fplinux-shared/fplinux-audio-radio.c"),
                 str(ROOT / "lib/fplinux-shared/fplinux-audio-status.c"),
+                str(ROOT / "lib/fplinux-shared/fplinux-audio-stream-wire.c"),
                 str(ROOT / "lib/fplinux-shared/fplinux-cli.c"),
                 str(FIXTURE / "boundary.c"),
+                str(FIXTURE / "board-profile.c"),
+                "-Wl,--wrap=fopen",
                 "-pthread",
+                "-ltinycbor",
             ],
             name="compile production audio daemon with fake ALSA",
         )
@@ -422,6 +426,7 @@ def test_session_client_replays_after_queue_pressure_and_output_refusal(
             str(ROOT / "tests/host_tool/gui/session/session-audio-test.c"),
             str(session / "session-audio.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-audio-control.c"),
+            "-ltinycbor",
         ],
         name="compile the production Session client for audiod",
     )
@@ -464,7 +469,7 @@ def test_activity_tracks_real_queued_playback_pause_focus_and_close(audiod: Audi
         assert not select.select([control], [], [], 0.05)[0]
         audiod.write(media, stream, ring, 0, 9600)
         audiod.expect_activity(control, pid, "playing")
-        audiod.send(media, PAUSE, stream=stream, flags=1)
+        audiod.send(media, PAUSE, stream=stream, paused=1)
         audiod.expect_activity(control, pid, "paused")
         hold_pcm.touch()
         audiod.wait(lambda: audiod.count("pcm hold") == 1, "PCM did not acknowledge the hold")
@@ -480,7 +485,7 @@ def test_activity_tracks_real_queued_playback_pause_focus_and_close(audiod: Audi
         assert ring.field(READ) == media_read < 14400
         assert (clock_ring.field(WRITE), clock_ring.field(READ)) == (9600, 0)
 
-        audiod.send(media, PAUSE, stream=stream, flags=0)
+        audiod.send(media, PAUSE, stream=stream, paused=0)
         assert audiod.activity(control.recv(256)) == (pid, os.geteuid(), "held")
         assert (ring.field(STATE), ring.field(READ)) == (PAUSED, media_read)
         assert (clock_ring.field(READ), clock_ring.field(HEARD)) == (0, 0)
@@ -547,7 +552,7 @@ def test_sockets_have_manager_and_application_permissions(audiod: AudioService) 
     audiod.run(exercise)
 
 
-def test_hello_rejects_unannounced_pid_wrong_uid_and_version(audiod: AudioService) -> None:
+def test_hello_rejects_unannounced_pid_and_wrong_uid(audiod: AudioService) -> None:
     def exercise() -> None:
         control = audiod.manager()
         (stranger,), _ = audiod.connect()
@@ -556,20 +561,14 @@ def test_hello_rejects_unannounced_pid_wrong_uid_and_version(audiod: AudioServic
         audiod.send(stranger, OPEN, rate=48000, channels=1)
         message, descriptors = audiod.receive(stranger)
         assert descriptors == []
-        assert message[0] == ERROR
-        assert message[6] == errno.EACCES
+        assert message == (ERROR, errno.EACCES)
         assert 0.9 <= time.monotonic() - started < 1.8
         assert audiod.closed(stranger)
 
         (impostor,), pid = audiod.connect()
         control.send(audio_wire.app(pid, os.geteuid() + 1))
-        assert audiod.refused(impostor, HELLO, version=1) == errno.EACCES
+        assert audiod.refused(impostor, HELLO) == errno.EACCES
         assert audiod.closed(impostor)
-
-        (old,), pid = audiod.connect()
-        audiod.announce(control, pid)
-        assert audiod.refused(old, HELLO, version=2) == errno.EPROTONOSUPPORT
-        assert audiod.closed(old)
 
     audiod.run(exercise)
 
@@ -596,8 +595,8 @@ def test_hello_waits_for_manager_announcement_and_starts_paused(
         control.send(command)
         message, descriptors = audiod.receive(client)
         assert message[0] == OPENED
-        assert message[2] != 0
-        assert message[3:5] == (22050, 2)
+        assert message[1] != 0
+        assert message[2:] == (22050, 2)
         ring = Ring(descriptors[0])
         audiod.rings.append(ring)
         assert (ring.magic, ring.rate, ring.channels, ring.capacity) == (
@@ -702,12 +701,15 @@ def test_invalid_volume_packets_leave_both_levels_unchanged(audiod: AudioService
         control = audiod.manager()
         audiod.set_volume(control, "MEDIA", 0)
         for command in (
-            b"\x01\x01",
-            b"\x01\x01\x07\x00",
-            b"\x01\x01\x07" + bytes(32),
-            b"\x01\x03\x07",
-            b"\x01\x02\x0b",
-            b"\x08\x01\x07",
+            cbor2.dumps([1, 1]),
+            cbor2.dumps([1, 1, 7, 0]),
+            cbor2.dumps([1, 1, 7]) + b"\x00",
+            cbor2.dumps([1, 1, 7]) + bytes(64),
+            cbor2.dumps([1, 3, 7]),
+            cbor2.dumps([1, 2, 11]),
+            cbor2.dumps([1, 1, -1]),
+            cbor2.dumps([1, 1, True]),
+            cbor2.dumps([8, 1, 7]),
         ):
             control.send(command)
         control.send(audio_wire.set_output(0))
@@ -731,7 +733,8 @@ def test_slow_bluetooth_open_keeps_volume_and_local_alarm_responsive(
             audio_wire.set_output(3),
             audio_wire.set_bluetooth("00:00:00:00:00:00"),
             audio_wire.set_bluetooth("02:aa:bb:cc:dd:fg"),
-            audio_wire.set_bluetooth("02:aa:bb:cc:dd:ff")[:-1] + b"x",
+            audio_wire.set_bluetooth("02:aa:bb:cc:dd:f\0"),
+            audio_wire.set_bluetooth("02:aa:bb:cc:dd:ff")[:-1] + b"\xff",
         ):
             control.send(malformed)
         audiod.set_volume(control, "ALARM", 10)
@@ -776,7 +779,7 @@ def test_bluetooth_peer_changes_and_disconnect_require_explicit_media_resume(
         audiod.radio_ready.touch()
         with connect_unix_seqpacket(audiod.work / "radio.sock") as radio:
             radio.send(audio_wire.radio_play(999))
-            assert radio.recv(32) == struct.pack("<BI", 4, errno.EBUSY)
+            assert radio.recv(32) == b"\x82\x04\x10"
         assert audiod.count("radio tune") == 0
 
         audiod.set_volume(control, "MEDIA", 0)
@@ -799,7 +802,7 @@ def test_bluetooth_peer_changes_and_disconnect_require_explicit_media_resume(
             "bluetooth open bluealsa:DEV=F2:56:34:12:78:90,PROFILE=a2dp,CODEC=SBC",
         }
         first_samples = first.stat().st_size
-        audiod.send(client, PAUSE, stream=stream, flags=0)
+        audiod.send(client, PAUSE, stream=stream, paused=0)
         audiod.wait(lambda: 12000 in audiod.played_left(second), "Explicit Play missed new peer")
         assert first.stat().st_size == first_samples
 
@@ -811,7 +814,7 @@ def test_bluetooth_peer_changes_and_disconnect_require_explicit_media_resume(
         assert audiod.status()["pcm"] == 0
         assert not audiod.played.exists()
         ring.append(14400, 2400, level=12000)
-        audiod.send(client, PAUSE, stream=stream, flags=0)
+        audiod.send(client, PAUSE, stream=stream, paused=0)
         audiod.wait(lambda: 12000 in audiod.played_left(), "Explicit Play did not resume locally")
 
     audiod.run(
@@ -986,7 +989,7 @@ def test_gone_rejects_late_hello_until_same_live_process_is_announced(
         late = peer.connect()
         audiod.sockets.append(late)
         started = time.monotonic()
-        assert audiod.refused(late, HELLO, version=1) == errno.EAGAIN
+        assert audiod.refused(late, HELLO) == errno.EAGAIN
         assert time.monotonic() - started < 0.5
         assert audiod.closed(late)
         audiod.announce(control, peer.pid)
@@ -1100,7 +1103,6 @@ def test_clock_reserved_ring_survives_full_app_pool_and_app_pause_then_gone(
         # Same uid, a clock-looking app ID and a client flag grant no role.
         control.send(audio_wire.app(third[1], os.geteuid()))
         control.send(audio_wire.eligible(third[1], enabled=True))
-        assert audiod.refused(third[0], OPEN, rate=48000, channels=1, flags=1) == errno.EINVAL
         assert audiod.refused(third[0], OPEN, rate=48000, channels=1) == errno.EBUSY
         (clock,), clock_pid = audiod.connect()
         audiod.announce(control, clock_pid, clock=True, eligible=False)
@@ -1153,7 +1155,7 @@ def test_clock_hello_rejects_wrong_uid_and_second_clock_process(audiod: AudioSer
         control = audiod.manager()
         (wrong,), wrong_pid = audiod.connect()
         control.send(audio_wire.clock(wrong_pid, os.geteuid() + 1))
-        assert audiod.refused(wrong, HELLO, version=1) == errno.EACCES
+        assert audiod.refused(wrong, HELLO) == errno.EACCES
         assert audiod.closed(wrong)
         control.send(audio_wire.gone(wrong_pid))
         (clock,), pid = audiod.connect()
@@ -1162,7 +1164,7 @@ def test_clock_hello_rejects_wrong_uid_and_second_clock_process(audiod: AudioSer
         _, ring = audiod.open_stream(clock)
         (second,), second_pid = audiod.connect()
         audiod.announce(control, second_pid, clock=True)
-        assert audiod.refused(second, HELLO, version=1) == errno.EACCES
+        assert audiod.refused(second, HELLO) == errno.EACCES
         assert audiod.closed(second)
         assert ring.field(STATE) == PLAYING
 
@@ -1170,23 +1172,36 @@ def test_clock_hello_rejects_wrong_uid_and_second_clock_process(audiod: AudioSer
 
 
 @pytest.mark.parametrize(
-    ("rate", "channels", "flags"),
-    [(7999, 1, 0), (48001, 1, 0), (8000, 0, 0), (8000, 3, 0), (8000, 1, 1)],
+    ("rate", "channels"),
+    [(7999, 1), (48001, 1), (8000, 0), (8000, 3)],
 )
 def test_open_rejects_unsupported_format_without_losing_connection(
-    audiod: AudioService, rate: int, channels: int, flags: int
+    audiod: AudioService, rate: int, channels: int
 ) -> None:
     def exercise() -> None:
         _, client, _, _, _ = audiod.playing_stream()
-        assert (
-            audiod.refused(client, OPEN, rate=rate, channels=channels, flags=flags) == errno.EINVAL
-        )
+        assert audiod.refused(client, OPEN, rate=rate, channels=channels) == errno.EINVAL
         audiod.open_stream(client)
 
     audiod.run(exercise)
 
 
-def test_malformed_stream_packet_hangs_up_only_its_connection(audiod: AudioService) -> None:
+@pytest.mark.parametrize(
+    "packet",
+    [
+        pytest.param(b"\x82\x07\x01", id="missing-pause-state"),
+        pytest.param(b"\x83\x07\x01\x01", id="nonbool-pause-state"),
+        pytest.param(b"\x83\x07\x01\xf5\x00", id="trailing-byte"),
+        pytest.param(b"\x84\x02\x19\xbb\x80\x01\x00", id="extra-open-field"),
+        pytest.param(b"\x82\x04\x01", id="reply-instead-of-request"),
+        pytest.param(b"\x9f\x05\x01\xff", id="indefinite-array"),
+        pytest.param(b"\x82\x05\x1b\x00\x00\x00\x01\x00\x00\x00\x01", id="wide-stream-id"),
+        pytest.param(b"\x82\x05\x01" + bytes(64), id="oversize-packet"),
+    ],
+)
+def test_malformed_stream_packet_hangs_up_only_its_connection(
+    audiod: AudioService, packet: bytes
+) -> None:
     def exercise() -> None:
         control = audiod.manager()
         (client, other), pid = audiod.connect(2)
@@ -1195,11 +1210,25 @@ def test_malformed_stream_packet_hangs_up_only_its_connection(audiod: AudioServi
         audiod.hello(other)
         _, ring = audiod.open_stream(client)
         _, other_ring = audiod.open_stream(other)
-        client.send(b"\0" * (MESSAGE.size - 1))
+        client.send(packet)
         assert audiod.closed(client)
         assert ring.field(STATE) == ENDED
         assert other_ring.field(STATE) == PLAYING
         audiod.open_stream(other)
+
+    audiod.run(exercise)
+
+
+@pytest.mark.parametrize("packet", [b"\x82\x01\x01", b"\x83\x02\x19\xbb\x80\x01"])
+def test_stream_requires_payload_free_hello_before_open(
+    audiod: AudioService, packet: bytes
+) -> None:
+    def exercise() -> None:
+        control = audiod.manager()
+        (client,), pid = audiod.connect()
+        audiod.announce(control, pid)
+        client.send(packet)
+        assert audiod.closed(client)
 
     audiod.run(exercise)
 
@@ -1230,22 +1259,22 @@ def test_fm_rejects_invalid_packets_and_reports_device_error_before_releasing(
     def exercise() -> None:
         path = audiod.work / "radio.sock"
         for packet in (
-            b"\x02\xe7",
-            b"\x02\xe7\x03\x00",
-            b"\x02\xe7\x03" + bytes(32),
-            b"\x02\x6a\x03",
-            b"\x03",
+            b"\x82\x02\x19\x03",
+            b"\x82\x02\x19\x03\xe7\x00",
+            b"\x82\x02\x19\x03\xe7" + bytes(32),
+            b"\x82\x02\x19\x03\x6a",
+            b"\x81\x03",
         ):
             with connect_unix_seqpacket(path) as radio:
                 radio.send(packet)
                 assert radio.recv(32) == b""
         with connect_unix_seqpacket(path) as radio:
-            radio.send(b"\x02\xe7\x03")
-            assert radio.recv(32) == b"\x04\x02\x00\x00\x00"
+            radio.send(b"\x82\x02\x19\x03\xe7")
+            assert radio.recv(32) == b"\x82\x04\x02"
             assert radio.recv(32) == b""
         with connect_unix_seqpacket(path) as scan:
-            scan.send(b"\x01")
-            assert scan.recv(32) == b"\x03"
+            scan.send(b"\x81\x01")
+            assert scan.recv(32) == b"\x81\x03"
             with connect_unix_seqpacket(path) as competing:
                 assert competing.recv(32) == b""
 
@@ -1267,6 +1296,7 @@ def test_fm_frontend_reports_refusal_and_releases_playback_lease(
             str(ROOT / "alpine/aports/fplinux-fm/fplinux-fm.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-audio-radio.c"),
             str(ROOT / "lib/fplinux-shared/fplinux-cli.c"),
+            "-ltinycbor",
             str(FIXTURE / "fm-socket-path.c"),
             "-Wl,--wrap=connect",
         ],
@@ -1471,6 +1501,68 @@ def test_qin_fixed_speaker_uses_master_maximum_and_restores_original(
         FPLINUX_AUDIOD_FAKE_QIN="1",
     )
     assert audiod.card_events()[-1][1] == "master final 3"
+
+
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ((), (44100, 1)),
+        (("--rate", "48000", "--switchable-speaker"), (48000, 0)),
+    ],
+)
+def test_board_profile_and_command_overrides(
+    audiod: AudioService, tmp_path: Path, options: tuple[str, ...], expected: tuple[int, int]
+) -> None:
+    profile = tmp_path / "audiod.cbor"
+    profile.write_bytes(b"\x82\x19\xac\x44\xf5")
+
+    def exercise() -> None:
+        state = audiod.status()
+        assert (state["rate"], state["speaker"]) == expected
+
+    audiod.run(
+        exercise,
+        options=options,
+        FPLINUX_AUDIOD_TEST_PROFILE=str(profile),
+        FPLINUX_AUDIOD_FAKE_NO_PROFILE="1",
+    )
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        b"\x82\x19\xac\x44\xf5\x00",
+        b"\x82\x19\xac\x44\x01",
+        b"\x82\x19\xac\x44",
+    ],
+)
+def test_invalid_board_profile_prevents_start(
+    audiod: AudioService, tmp_path: Path, contents: bytes
+) -> None:
+    profile = tmp_path / "audiod.cbor"
+    profile.write_bytes(contents)
+    result = subprocess.run(
+        [str(audiod.executable), "--dir", str(audiod.work)],
+        env={"PATH": os.defpath, "FPLINUX_AUDIOD_TEST_PROFILE": str(profile)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "/usr/share/fplinux/audiod.cbor" in result.stderr
+    assert not list(audiod.work.iterdir())
+
+
+def test_missing_board_profile_uses_generic_defaults(audiod: AudioService, tmp_path: Path) -> None:
+    def exercise() -> None:
+        state = audiod.status()
+        assert (state["rate"], state["speaker"]) == (48000, 0)
+
+    audiod.run(
+        exercise,
+        FPLINUX_AUDIOD_TEST_PROFILE=str(tmp_path / "missing.cbor"),
+        FPLINUX_AUDIOD_FAKE_NO_PROFILE="1",
+    )
 
 
 def test_missing_speaker_profile_keeps_generic_headphone_pcm(

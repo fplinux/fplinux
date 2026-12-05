@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import shlex
 from typing import TYPE_CHECKING
 
 import pytest
@@ -25,12 +24,6 @@ CLOCKS = ROOT / "alpine/aports/fplinux-clocks"
 @pytest.fixture(scope="module")
 def launcher_clock(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     """Link the real ring owner and codecs; replace widgets and IPC only."""
-    flags = run_process(
-        ["pkg-config", "--cflags", "--libs", "json-c"],
-        name="resolve launcher clock JSON dependency",
-        timeout=10,
-        check=True,
-    )
     with c_build_directory(tmp_path_factory, "launcher-clock") as directory:
         lvgl = directory / "lvgl"
         lvgl.mkdir()
@@ -57,8 +50,6 @@ def launcher_clock(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 str(APORT / "launcher-clock.c"),
                 str(ROOT / "lib/fplinux-shared/fplinux-clock-model.c"),
                 str(ROOT / "lib/fplinux/fplinux-utf8.c"),
-                str(ROOT / "lib/fplinux-shared/fplinux-clock-wire.c"),
-                *shlex.split(flags.stdout),
                 *gettext_link_flags(),
             ],
             name="compile production launcher ring callbacks",

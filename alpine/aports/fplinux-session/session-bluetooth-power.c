@@ -333,7 +333,7 @@ static void drive_request(struct fplinux_session_bluetooth_power *power,
 			finish(power, ETIMEDOUT, REQUEST_NONE);
 		break;
 	case REQUEST_LATE_CONNECTIONS:
-		if (power_confirmed(power) &&
+		if (!pending && power_confirmed(power) &&
 		    fplinux_bluez_adapter_connectable(power->adapter))
 			finish(power, 0, REQUEST_NONE);
 		break;

@@ -38,6 +38,7 @@ def test_settings_values_and_date_only_save_preserves_running_clock(tmp_path: Pa
             str(ROOT / "lib/fplinux-shared/fplinux-settings-values.c"),
             str(ROOT / "lib/fplinux/fplinux-language.c"),
             str(ROOT / "lib/fplinux/fplinux-utf8.c"),
+            "-ltinycbor",
         ],
         name="compile Settings core harness",
     )

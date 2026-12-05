@@ -27,6 +27,7 @@ def test_settings_time_language_and_file_policy(tmp_path: Path) -> None:
             str(ROOT / "lib/fplinux-shared/fplinux-settings-values.c"),
             str(ROOT / "lib/fplinux/fplinux-language.c"),
             str(ROOT / "lib/fplinux/fplinux-utf8.c"),
+            "-ltinycbor",
             "-o",
             str(executable),
         ],

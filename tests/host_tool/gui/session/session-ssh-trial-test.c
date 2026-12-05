@@ -34,10 +34,16 @@ int main(int argc, char **argv)
 	int file;
 
 	if (argc > 1 && !strcmp(argv[1], "state")) {
-		printf("enabled=1\nauth=key\nallow_root=0\nhas_password=0\n"
-		       "has_key=1\nroot_has_password=0\nroot_has_key=0\n"
-		       "fingerprint=SHA256:test\n");
-		return 0;
+		static const unsigned char state[] = {
+			0x86, 0x83, 0xf5, 0x02, 0xf4, 0xf4, 0xf5,
+			0xf4, 0xf4, 0x6b, 'S',	'H',  'A',  '2',
+			'5',  '6',  ':',  't',	'e',  's',  't',
+		};
+
+		return write(STDOUT_FILENO, state, sizeof(state)) ==
+				       sizeof(state) ?
+			       0 :
+			       1;
 	}
 	if (argc > 1 && !strcmp(argv[1], "serve")) {
 		require(write(STDOUT_FILENO, "1", 1) == 1, "listener ready");

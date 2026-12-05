@@ -46,8 +46,26 @@ ui_host_compile() {
 	cc -std=c11 -Wall -Wextra -Werror "$@"
 }
 
+ui_host_compile_session_peer() {
+	ui_host_compile "$@" \
+		"$ui_host_ui/fplinux-ui-session-documents.c" \
+		"$ui_host_ui/fplinux-ui-session-scene.c" \
+		"$ui_host_ui/fplinux-ui-session-settings-wire.c" \
+		"$ui_host_ui/fplinux-ui-session-tasks-wire.c" \
+		"$ui_host_ui/fplinux-ui-session-wifi.c" \
+		"$ui_host_shared/fplinux-clock-cbor.c" \
+		"$ui_host_shared/fplinux-clock-model.c" -ltinycbor
+}
+
 ui_host_compile_lvgl() {
 	ui_host_compile -I"$ui_host_root/include" -I"$ui_host_root/include/fplinux" \
+		-I"$ui_host_inputs" -isystem "$ui_host_inputs/lvgl-headers" \
+		-DLV_KCONFIG_IGNORE -DLV_LVGL_H_INCLUDE_SYSTEM \
+		-DLV_CONF_PATH="\"$ui_host_root/alpine/aports/fplinux-lvgl/lv_conf.h\"" "$@"
+}
+
+ui_host_compile_lvgl_session_peer() {
+	ui_host_compile_session_peer -I"$ui_host_root/include" -I"$ui_host_root/include/fplinux" \
 		-I"$ui_host_inputs" -isystem "$ui_host_inputs/lvgl-headers" \
 		-DLV_KCONFIG_IGNORE -DLV_LVGL_H_INCLUDE_SYSTEM \
 		-DLV_CONF_PATH="\"$ui_host_root/alpine/aports/fplinux-lvgl/lv_conf.h\"" "$@"
@@ -60,6 +78,13 @@ ui_host_build_application() {
 		$(pkg-config --cflags wayland-client xkbcommon json-c) \
 		"$ui_host_ui/fplinux-ui.c" "$ui_host_ui/fplinux-ui-marquee.c" \
 		"$ui_host_ui/fplinux-ui-session.c" \
+		"$ui_host_ui/fplinux-ui-session-documents.c" \
+		"$ui_host_ui/fplinux-ui-session-scene.c" \
+		"$ui_host_ui/fplinux-ui-session-settings-wire.c" \
+		"$ui_host_ui/fplinux-ui-session-tasks-wire.c" \
+		"$ui_host_ui/fplinux-ui-session-wifi.c" \
+		"$ui_host_shared/fplinux-clock-cbor.c" \
+		"$ui_host_shared/fplinux-clock-model.c" \
 		"$ui_host_ui/fplinux-ui-style.c" \
 		"$ui_host_ui/fplinux-ui-frame.c" \
 		"$ui_host_ui/fplinux-rgb565.c" \
@@ -69,6 +94,7 @@ ui_host_build_application() {
 		"$ui_host_ui/fplinux-ui-view-settings.c" \
 		"$ui_host_ui/fplinux-ui-program-settings.c" \
 		"$ui_host_ui/fplinux-audio-client.c" \
+		"$ui_host_shared/fplinux-audio-stream-wire.c" \
 		"$ui_host_ui/fplinux-ui-text.c" "$ui_host_ui/fplinux-ui-text-model.c" \
 		"$ui_host_ui/fplinux-ui-symbol-picker.c" "$ui_host_ui/fplinux-text-input.c" \
 		"$ui_host_ui/fplinux-ui-menu.c" "$ui_host_ui/fplinux-ui-image.c" \
@@ -81,7 +107,7 @@ ui_host_build_application() {
 		"$@" \
 		"$ui_host_inputs/xdg-shell-protocol.c" "$ui_host_inputs/fonts"/*.c \
 		"$ui_host_inputs/liblvgl.a" \
-		$(pkg-config --libs wayland-client xkbcommon json-c) -lintl -lm -pthread
+		$(pkg-config --libs wayland-client xkbcommon json-c) -lintl -lm -pthread -ltinycbor
 }
 
 if [ "${0##*/}" = ui-host-build.sh ]; then

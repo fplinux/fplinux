@@ -199,6 +199,22 @@ static void write_file(const char *contents, size_t length)
 	assert(!fclose(file));
 }
 
+static void assert_saved_value(const char *value)
+{
+	char buffer[32];
+	static const char prefix[] = "\xa1\x65"
+				     "value";
+	size_t length = strlen(value);
+	size_t offset = sizeof(prefix) - 1;
+
+	assert(length < 24);
+	assert(read_file(buffer, sizeof(buffer)) ==
+	       (long)(offset + 1 + length));
+	assert(!memcmp(buffer, prefix, offset));
+	assert((unsigned char)buffer[offset] == 0x60U + length);
+	assert(!memcmp(buffer + offset + 1, value, length));
+}
+
 static ino_t file_inode(void)
 {
 	char path[PATH_MAX];
@@ -290,12 +306,32 @@ static void test_existing_directory_is_private(void)
 
 static void test_round_trip(void)
 {
-	static const char expected[] = "text=line one\\nline two\\r\\nend\n"
-				       "path=C:\\\\dir\\\\\n"
-				       "name=Привет, мир\n"
-				       "equation=a=b\n"
-				       "empty=\n"
-				       "count=-17\n";
+	static const char expected[] = "\xa7"
+				       "\x64"
+				       "text"
+				       "\x76"
+				       "line one\nline two\r\nend"
+				       "\x64"
+				       "path"
+				       "\x67"
+				       "C:\\dir\\"
+				       "\x64"
+				       "name"
+				       "\x74"
+				       "Привет, мир"
+				       "\x68"
+				       "equation"
+				       "\x63"
+				       "a=b"
+				       "\x65"
+				       "empty"
+				       "\x60"
+				       "\x65"
+				       "count"
+				       "\x30"
+				       "\x67"
+				       "visible"
+				       "\xf5";
 	char path[PATH_MAX];
 	char buffer[512];
 	struct fplinux_ui_prefs *prefs;
@@ -312,6 +348,7 @@ static void test_round_trip(void)
 	assert(fplinux_ui_prefs_set(prefs, "equation", "a=b"));
 	assert(fplinux_ui_prefs_set(prefs, "empty", ""));
 	assert(fplinux_ui_prefs_set_int(prefs, "count", -17));
+	assert(fplinux_ui_prefs_set_bool(prefs, "visible", true));
 	/* Setting another key keeps an earlier returned value valid. */
 	before = fplinux_ui_prefs_get(prefs, "name", NULL);
 	assert(fplinux_ui_prefs_set(prefs, "later", "1"));
@@ -320,8 +357,8 @@ static void test_round_trip(void)
 	assert_durable(prefs);
 	fplinux_ui_prefs_close(prefs);
 
-	assert(read_file(buffer, sizeof(buffer)) == (long)strlen(expected));
-	assert(!strcmp(buffer, expected));
+	assert(read_file(buffer, sizeof(buffer)) == (long)sizeof(expected) - 1);
+	assert(!memcmp(buffer, expected, sizeof(expected) - 1));
 	file_path(path, sizeof(path), "preferences");
 	assert(!stat(path, &status));
 	assert((status.st_mode & 0777) == 0600);
@@ -337,6 +374,7 @@ static void test_round_trip(void)
 	assert(!strcmp(fplinux_ui_prefs_get(prefs, "equation", NULL), "a=b"));
 	assert(!strcmp(fplinux_ui_prefs_get(prefs, "empty", "x"), ""));
 	assert(fplinux_ui_prefs_get_int(prefs, "count", 0) == -17);
+	assert(fplinux_ui_prefs_get_bool(prefs, "visible", false));
 	assert(!fplinux_ui_prefs_get(prefs, "later", NULL));
 	fplinux_ui_prefs_close(prefs);
 }
@@ -402,7 +440,7 @@ static void test_values(void)
 	errno = 0;
 	assert(!fplinux_ui_prefs_set(prefs, "large", large));
 	assert(errno == E2BIG);
-	/* The largest value, escaped to twice its size, survives a save. */
+	/* The largest text value can contain line feeds. */
 	memset(large, '\n', 65535);
 	large[65535] = '\0';
 	assert(fplinux_ui_prefs_set(prefs, "large", large));
@@ -464,11 +502,10 @@ static void test_unchanged_and_atomic(void)
 	remove_file();
 	prefs = open_preferences();
 	assert(prefs);
-	assert(fplinux_ui_prefs_set(prefs, "a", "1"));
+	assert(fplinux_ui_prefs_set_int(prefs, "a", 1));
 	assert_durable(prefs);
 	inode = file_inode();
 	assert_durable(prefs);
-	assert(fplinux_ui_prefs_set(prefs, "a", "1"));
 	assert(fplinux_ui_prefs_set_int(prefs, "a", 1));
 	assert(fplinux_ui_prefs_remove(prefs, "absent"));
 	assert_durable(prefs);
@@ -500,48 +537,63 @@ static void test_unchanged_and_atomic(void)
 	fplinux_ui_prefs_close(prefs);
 }
 
-static void test_malformed_lines(void)
+static void test_malformed_preferences_preserved(void)
 {
-	static const char contents[] = "good=1\n"
-				       "no equals sign\n"
-				       "bad key=2\n"
-				       "=empty key\n"
-				       "escape=\\q\n"
-				       "trailing=abc\\\n"
-				       "utf=\xff\n"
-				       "\n"
-				       "dup=1\n"
-				       "dup=2\n"
-				       "nul=a\0b\n"
-				       "last=x";
-	struct fplinux_ui_prefs *prefs;
-	char buffer[256];
+	static const struct {
+		const char *data;
+		size_t length;
+	} cases[] = {
+		{ "", 0 },
+		{ "value=old\n", 10 },
+		{ "\x80", 1 }, /* root array */
+		{ "\xa1\x61"
+		  "a"
+		  "\x62"
+		  "x",
+		  5 }, /* truncated text */
+		{ "\xa1\x61"
+		  "a"
+		  "\x62"
+		  "x\0",
+		  6 }, /* NUL in text */
+		{ "\xa1\x61"
+		  "a"
+		  "\x81\x61\xff",
+		  6 }, /* nested invalid UTF-8 */
+		{ "\xa1\x61"
+		  " "
+		  "\xf4",
+		  4 }, /* invalid key */
+		{ "\xa1\x01\xf4", 3 }, /* non-text key */
+		{ "\xa2\x61"
+		  "a"
+		  "\x01\x61"
+		  "a"
+		  "\x02",
+		  7 }, /* duplicate key */
+		{ "\xa1\x61"
+		  "a"
+		  "\x1b\x80\0\0\0\0\0\0\0",
+		  12 }, /* int64 overflow */
+		{ "\xa0\xf4", 2 }, /* trailing value */
+	};
+	char buffer[32];
 
-	write_file(contents, sizeof(contents) - 1);
-	prefs = open_preferences();
-	assert(prefs);
-	assert(!strcmp(fplinux_ui_prefs_get(prefs, "good", ""), "1"));
-	assert(!strcmp(fplinux_ui_prefs_get(prefs, "dup", ""), "2"));
-	assert(!strcmp(fplinux_ui_prefs_get(prefs, "last", ""), "x"));
-	assert(!fplinux_ui_prefs_get(prefs, "escape", NULL));
-	assert(!fplinux_ui_prefs_get(prefs, "trailing", NULL));
-	assert(!fplinux_ui_prefs_get(prefs, "utf", NULL));
-	assert(!fplinux_ui_prefs_get(prefs, "nul", NULL));
-	/* Loading is not a change; the next real save drops the bad lines. */
-	assert_durable(prefs);
-	assert(read_file(buffer, sizeof(buffer)) ==
-	       (long)(sizeof(contents) - 1));
-	assert(fplinux_ui_prefs_set(prefs, "good", "3"));
-	assert_durable(prefs);
-	fplinux_ui_prefs_close(prefs);
-	assert(read_file(buffer, sizeof(buffer)) > 0);
-	assert(!strcmp(buffer, "good=3\ndup=2\nlast=x\n"));
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+		write_file(cases[i].data, cases[i].length);
+		errno = 0;
+		assert(!open_preferences());
+		assert(errno == EINVAL);
+		assert(read_file(buffer, sizeof(buffer)) ==
+		       (long)cases[i].length);
+		assert(!memcmp(buffer, cases[i].data, cases[i].length));
+		assert_no_temporary();
+	}
 }
 
 /* Failed synchronization is reported and retains the change for a retry. */
 static void test_sync_failure(void)
 {
-	char buffer[32];
 	struct fplinux_ui_prefs *prefs;
 
 	remove_file();
@@ -554,15 +606,13 @@ static void test_sync_failure(void)
 	errno = 0;
 	assert_save_error(prefs, FPLINUX_STORAGE_UNPUBLISHED, EIO);
 	assert(errno == EIO);
-	assert(read_file(buffer, sizeof(buffer)) > 0);
-	assert(!strcmp(buffer, "value=old\n"));
+	assert_saved_value("old");
 	assert_no_temporary();
 	sync_failure = SYNC_DIRECTORY_FAILS;
 	errno = 0;
 	assert_save_error(prefs, FPLINUX_STORAGE_PUBLISHED_UNSYNCED, EIO);
 	assert(errno == EIO);
-	assert(read_file(buffer, sizeof(buffer)) > 0);
-	assert(!strcmp(buffer, "value=new\n"));
+	assert_saved_value("new");
 	assert_no_temporary();
 	/* A failed directory sync must still be retried after publication. */
 	errno = 0;
@@ -603,7 +653,6 @@ static struct fplinux_ui_prefs *prepare_saved_preferences(void)
 static void test_read_without_metadata_writes(enum io_failure failure)
 {
 	struct fplinux_ui_prefs *prefs = prepare_saved_preferences();
-	char buffer[32];
 	char path[PATH_MAX];
 	struct stat status;
 
@@ -620,8 +669,7 @@ static void test_read_without_metadata_writes(enum io_failure failure)
 	io_failure = IO_SUCCEEDS;
 	assert(!stat(path, &status));
 	assert((status.st_mode & 0777) == 0500);
-	assert(read_file(buffer, sizeof(buffer)) > 0);
-	assert(!strcmp(buffer, "value=old\n"));
+	assert_saved_value("old");
 	assert(!chmod(path, 0700));
 }
 
@@ -664,7 +712,6 @@ static void test_missing_directory_is_lazy(void)
 static void test_read_error_preserves_file(int error)
 {
 	struct fplinux_ui_prefs *prefs = prepare_saved_preferences();
-	char buffer[32];
 
 	fplinux_ui_prefs_close(prefs);
 	io_failure = IO_READ_FAILS;
@@ -673,8 +720,7 @@ static void test_read_error_preserves_file(int error)
 	assert(!open_preferences());
 	assert(errno == error);
 	io_failure = IO_SUCCEEDS;
-	assert(read_file(buffer, sizeof(buffer)) > 0);
-	assert(!strcmp(buffer, "value=old\n"));
+	assert_saved_value("old");
 	assert_no_temporary();
 }
 
@@ -682,7 +728,6 @@ static void test_unpublished_failure(enum io_failure failure, int error,
 				     enum sync_failure sync)
 {
 	struct fplinux_ui_prefs *prefs = prepare_saved_preferences();
-	char buffer[32];
 
 	assert(fplinux_ui_prefs_set(prefs, "value", "new"));
 	io_failure = failure;
@@ -693,13 +738,11 @@ static void test_unpublished_failure(enum io_failure failure, int error,
 	assert(errno == error);
 	io_failure = IO_SUCCEEDS;
 	sync_failure = SYNC_SUCCEEDS;
-	assert(read_file(buffer, sizeof(buffer)) > 0);
-	assert(!strcmp(buffer, "value=old\n"));
+	assert_saved_value("old");
 	assert(!strcmp(fplinux_ui_prefs_get(prefs, "value", ""), "new"));
 	assert_no_temporary();
 	assert_durable(prefs);
-	assert(read_file(buffer, sizeof(buffer)) > 0);
-	assert(!strcmp(buffer, "value=new\n"));
+	assert_saved_value("new");
 	assert_no_temporary();
 	fplinux_ui_prefs_close(prefs);
 }
@@ -707,7 +750,6 @@ static void test_unpublished_failure(enum io_failure failure, int error,
 static void test_directory_sync_retry_keeps_publication(void)
 {
 	struct fplinux_ui_prefs *prefs = prepare_saved_preferences();
-	char buffer[32];
 	ino_t published;
 
 	assert(fplinux_ui_prefs_set(prefs, "value", "new"));
@@ -715,8 +757,7 @@ static void test_directory_sync_retry_keeps_publication(void)
 	errno = 0;
 	assert_save_error(prefs, FPLINUX_STORAGE_PUBLISHED_UNSYNCED, EIO);
 	assert(errno == EIO);
-	assert(read_file(buffer, sizeof(buffer)) > 0);
-	assert(!strcmp(buffer, "value=new\n"));
+	assert_saved_value("new");
 	published = file_inode();
 	errno = 0;
 	assert_save_error(prefs, FPLINUX_STORAGE_PUBLISHED_UNSYNCED, EIO);
@@ -735,7 +776,6 @@ static void test_new_directory_sync_retains_parent_retry(void)
 	struct fplinux_ui_prefs *prefs;
 	struct stat status;
 	char state[PATH_MAX];
-	char buffer[32];
 	ino_t published;
 	int written;
 
@@ -749,8 +789,7 @@ static void test_new_directory_sync_retains_parent_retry(void)
 	assert(fplinux_ui_prefs_set(prefs, "value", "new"));
 	sync_failure = SYNC_SELECTED_DIRECTORY_FAILS;
 	assert_save_error(prefs, FPLINUX_STORAGE_PUBLISHED_UNSYNCED, EIO);
-	assert(read_file(buffer, sizeof(buffer)) > 0);
-	assert(!strcmp(buffer, "value=new\n"));
+	assert_saved_value("new");
 	published = file_inode();
 	assert_save_error(prefs, FPLINUX_STORAGE_PUBLISHED_UNSYNCED, EIO);
 	assert(file_inode() == published);
@@ -765,7 +804,6 @@ static void test_new_directory_sync_retains_parent_retry(void)
 static void test_pending_sync_saves_latest_values(void)
 {
 	struct fplinux_ui_prefs *prefs = prepare_saved_preferences();
-	char buffer[32];
 	ino_t published;
 
 	assert(fplinux_ui_prefs_set(prefs, "value", "published"));
@@ -781,12 +819,10 @@ static void test_pending_sync_saves_latest_values(void)
 	assert_save_error(prefs, FPLINUX_STORAGE_UNPUBLISHED, EACCES);
 	io_failure = IO_SUCCEEDS;
 	assert(file_inode() == published);
-	assert(read_file(buffer, sizeof(buffer)) > 0);
-	assert(!strcmp(buffer, "value=published\n"));
+	assert_saved_value("published");
 	assert(!strcmp(fplinux_ui_prefs_get(prefs, "value", ""), "latest"));
 	assert_save_error(prefs, FPLINUX_STORAGE_PUBLISHED_UNSYNCED, EIO);
-	assert(read_file(buffer, sizeof(buffer)) > 0);
-	assert(!strcmp(buffer, "value=latest\n"));
+	assert_saved_value("latest");
 	assert(file_inode() != published);
 	published = file_inode();
 	sync_failure = SYNC_SUCCEEDS;
@@ -850,7 +886,6 @@ static void test_preference_candidates_keep_pending_sync(void)
 {
 	struct fplinux_ui_prefs *prefs = prepare_saved_preferences();
 	struct fplinux_ui_prefs *candidate;
-	char buffer[32];
 	ino_t original, published;
 
 	original = file_inode();
@@ -861,8 +896,7 @@ static void test_preference_candidates_keep_pending_sync(void)
 	fplinux_ui_prefs_close(candidate);
 	assert_durable(prefs);
 	assert(file_inode() == original);
-	assert(read_file(buffer, sizeof(buffer)) > 0);
-	assert(!strcmp(buffer, "value=old\n"));
+	assert_saved_value("old");
 
 	assert(fplinux_ui_prefs_set(prefs, "value", "new"));
 	sync_failure = SYNC_DIRECTORY_FAILS;
@@ -876,8 +910,7 @@ static void test_preference_candidates_keep_pending_sync(void)
 	sync_failure = SYNC_SUCCEEDS;
 	assert_durable(candidate);
 	assert(file_inode() == published);
-	assert(read_file(buffer, sizeof(buffer)) > 0);
-	assert(!strcmp(buffer, "value=new\n"));
+	assert_saved_value("new");
 	assert_no_temporary();
 	fplinux_ui_prefs_close(candidate);
 }
@@ -939,7 +972,7 @@ int main(int argc, char **argv)
 	test_integers();
 	test_unchanged_and_atomic();
 	test_sync_failure();
-	test_malformed_lines();
+	test_malformed_preferences_preserved();
 	test_unreadable_file();
 	puts("fplinux-ui-prefs: OK");
 	return 0;

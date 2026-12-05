@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT
@@ -21,11 +22,12 @@ if TYPE_CHECKING:
 
 APORT = ROOT / "alpine/aports/fplinux-terminal"
 PEERS = ROOT / "tests/host_tool/gui/terminal"
-LANGUAGES = ROOT / "tests/host_tool/input/fixtures/input-languages"
 
 
 @pytest.fixture(scope="module")
-def terminal_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+def terminal_app(
+    tmp_path_factory: pytest.TempPathFactory, installed_languages: Path
+) -> Iterator[Path]:
     """Link the application separately; replace its UI, drawing and PTY boundaries."""
     with c_build_directory(tmp_path_factory, "terminal-app") as directory:
         application = directory / "terminal-app.o"
@@ -42,7 +44,7 @@ def terminal_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
             str(ROOT / "include/fplinux"),
             "-I",
             str(APORT),
-            f'-DFPLINUX_TERMINAL_TEST_LANGUAGE_DIRECTORY="{LANGUAGES}"',
+            f'-DFPLINUX_TERMINAL_TEST_LANGUAGE_DIRECTORY="{installed_languages}"',
         ]
         compile_c(
             application,
@@ -76,6 +78,7 @@ def terminal_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 *gettext_link_flags(),
             ],
             name="link Terminal application callback harness",
+            libraries=("tinycbor",),
         )
         yield executable
 
@@ -200,7 +203,7 @@ def test_terminal_explicit_font_preference_wins_over_the_profile_default(
 ) -> None:
     width, height = size
     columns, rows = grid
-    (tmp_path / "preferences").write_text(f"font_size={choice}\n", encoding="utf-8")
+    (tmp_path / "preferences").write_bytes(cbor2.dumps({"font_size": choice}))
     _run_application(
         terminal_app,
         "font-default",
@@ -212,7 +215,7 @@ def test_terminal_explicit_font_preference_wins_over_the_profile_default(
 def test_terminal_unknown_font_preference_uses_the_profile_default(
     terminal_app: Path, tmp_path: Path
 ) -> None:
-    (tmp_path / "preferences").write_text("font_size=unknown\n", encoding="utf-8")
+    (tmp_path / "preferences").write_bytes(cbor2.dumps({"font_size": "unknown"}))
     _run_application(
         terminal_app, "font-default", "240", "268", "30", "15", state_directory=tmp_path
     )
@@ -222,7 +225,7 @@ def test_terminal_live_font_change_preserves_screen_input_and_saved_choice(
     terminal_app: Path, tmp_path: Path
 ) -> None:
     _run_application(terminal_app, "font-change", state_directory=tmp_path)
-    assert (tmp_path / "preferences").read_text(encoding="utf-8") == "font_size=8x16\n"
+    assert cbor2.loads((tmp_path / "preferences").read_bytes()) == {"font_size": "8x16"}
     _run_application(
         terminal_app, "font-default", "128", "128", "16", "6", state_directory=tmp_path
     )
@@ -249,7 +252,7 @@ def test_terminal_published_font_without_sync_keeps_live_choice_and_reports_unce
         state_directory=tmp_path,
         expected_error=f"terminal: save font size: {os.strerror(errno.EIO)}\n",
     )
-    assert (tmp_path / "preferences").read_text(encoding="utf-8") == "font_size=8x16\n"
+    assert cbor2.loads((tmp_path / "preferences").read_bytes()) == {"font_size": "8x16"}
 
 
 def test_terminal_starts_with_defaults_when_new_preferences_cannot_be_written(

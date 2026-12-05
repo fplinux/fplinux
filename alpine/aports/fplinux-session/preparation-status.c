@@ -2,14 +2,15 @@
 #define _GNU_SOURCE
 #include "preparation.h"
 
-#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <json-c/json.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tinycbor/cbor.h>
 #include <unistd.h>
+
+#define PREPARATION_STATUS_BYTES 20
 
 static const char *const stage_names[] = {
 	[FPLINUX_PREPARATION_WAITING] = "waiting",
@@ -66,76 +67,55 @@ bool fplinux_preparation_has_counts(enum fplinux_preparation_stage stage)
 	       stage == FPLINUX_PREPARATION_CARD_VERIFYING;
 }
 
-static bool read_count(struct json_object *object, const char *name,
-		       uint64_t *value)
+static bool read_count(CborValue *field, uint64_t *value)
 {
-	struct json_object *field;
-	const char *text;
-
-	if (!json_object_object_get_ex(object, name, &field) ||
-	    !json_object_is_type(field, json_type_int))
-		return false;
-	text = json_object_get_string(field);
-	if (!text || text[0] == '-')
-		return false;
-	*value = json_object_get_uint64(field);
-	return true;
+	return cbor_value_is_unsigned_integer(field) &&
+	       cbor_value_get_uint64(field, value) == CborNoError &&
+	       cbor_value_advance_fixed(field) == CborNoError;
 }
 
-static bool parse_status(const char *text, size_t size,
+static bool parse_status(const uint8_t *packet, size_t size,
 			 struct fplinux_preparation_status *status)
 {
 	struct fplinux_preparation_status parsed = { 0 };
-	struct json_tokener *tokener = json_tokener_new();
-	struct json_object *object = NULL;
-	struct json_object *stage;
-	size_t end;
-	bool valid = false;
+	CborParser parser;
+	CborValue root, fields;
+	uint64_t stage;
+	size_t count;
 
-	if (!tokener)
-		return false;
-	json_tokener_set_flags(tokener, JSON_TOKENER_STRICT);
-	object = json_tokener_parse_ex(tokener, text, (int)size);
-	end = json_tokener_get_parse_end(tokener);
-	if (json_tokener_get_error(tokener) != json_tokener_success ||
-	    !json_object_is_type(object, json_type_object))
-		goto done;
-	while (end < size && isspace((unsigned char)text[end]))
-		++end;
-	if (end != size ||
-	    !json_object_object_get_ex(object, "stage", &stage) ||
-	    !json_object_is_type(stage, json_type_string) ||
-	    strlen(json_object_get_string(stage)) !=
-		    (size_t)json_object_get_string_len(stage) ||
-	    !fplinux_preparation_parse_stage(json_object_get_string(stage),
-					     &parsed.stage))
-		goto done;
-	if (parsed.stage == FPLINUX_PREPARATION_READING ||
-	    (fplinux_preparation_has_counts(parsed.stage) &&
-	     (json_object_object_get_ex(object, "completed", &stage) ||
-	      json_object_object_get_ex(object, "total", &stage)))) {
-		if (!read_count(object, "completed", &parsed.completed) ||
-		    !read_count(object, "total", &parsed.total) ||
-		    !parsed.total || parsed.completed > parsed.total)
-			goto done;
-	} else if (json_object_object_get_ex(object, "completed", &stage) ||
-		   json_object_object_get_ex(object, "total", &stage)) {
-		goto done;
+	if (cbor_parser_init(packet, size, 0, &parser, &root) != CborNoError ||
+	    !cbor_value_is_array(&root) ||
+	    cbor_value_get_array_length(&root, &count) != CborNoError ||
+	    (count != 1 && count != 3) ||
+	    cbor_value_enter_container(&root, &fields) != CborNoError ||
+	    !read_count(&fields, &stage) ||
+	    stage >= sizeof(stage_names) / sizeof(stage_names[0]))
+		goto invalid;
+	parsed.stage = (enum fplinux_preparation_stage)stage;
+	if (count == 3) {
+		if (!fplinux_preparation_has_counts(parsed.stage) ||
+		    !read_count(&fields, &parsed.completed) ||
+		    !read_count(&fields, &parsed.total) || !parsed.total ||
+		    parsed.completed > parsed.total)
+			goto invalid;
+	} else if (parsed.stage == FPLINUX_PREPARATION_READING) {
+		goto invalid;
 	}
+	if (!cbor_value_at_end(&fields) ||
+	    cbor_value_leave_container(&root, &fields) != CborNoError ||
+	    cbor_value_get_next_byte(&root) != packet + size)
+		goto invalid;
 	*status = parsed;
-	valid = true;
-done:
-	json_object_put(object);
-	json_tokener_free(tokener);
-	if (!valid)
-		errno = EINVAL;
-	return valid;
+	return true;
+invalid:
+	errno = EINVAL;
+	return false;
 }
 
 bool fplinux_preparation_read(const char *path,
 			      struct fplinux_preparation_status *status)
 {
-	char text[512];
+	uint8_t text[PREPARATION_STATUS_BYTES + 1];
 	size_t used = 0;
 	ssize_t count;
 	int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -174,8 +154,10 @@ done:
 bool fplinux_preparation_write(const char *path,
 			       const struct fplinux_preparation_status *status)
 {
-	struct json_object *object = json_object_new_object();
-	const char *text;
+	uint8_t text[PREPARATION_STATUS_BYTES];
+	CborEncoder encoder, fields;
+	bool counted = fplinux_preparation_has_counts(status->stage) &&
+		       status->total;
 	char *temporary = NULL;
 	size_t size;
 	size_t written = 0;
@@ -183,22 +165,23 @@ bool fplinux_preparation_write(const char *path,
 	int saved_errno;
 	bool success = false;
 
-	if (!object)
+	cbor_encoder_init(&encoder, text, sizeof(text), 0);
+	if ((unsigned int)status->stage >=
+		    sizeof(stage_names) / sizeof(stage_names[0]) ||
+	    (status->stage == FPLINUX_PREPARATION_READING && !counted) ||
+	    (counted && status->completed > status->total) ||
+	    cbor_encoder_create_array(&encoder, &fields, counted ? 3 : 1) !=
+		    CborNoError ||
+	    cbor_encode_uint(&fields, status->stage) != CborNoError ||
+	    (counted &&
+	     (cbor_encode_uint(&fields, status->completed) != CborNoError ||
+	      cbor_encode_uint(&fields, status->total) != CborNoError)) ||
+	    cbor_encoder_close_container_checked(&encoder, &fields) !=
+		    CborNoError) {
+		errno = EINVAL;
 		return false;
-	json_object_object_add(
-		object, "stage",
-		json_object_new_string(stage_names[status->stage]));
-	if (fplinux_preparation_has_counts(status->stage) && status->total) {
-		json_object_object_add(
-			object, "completed",
-			json_object_new_uint64(status->completed));
-		json_object_object_add(object, "total",
-				       json_object_new_uint64(status->total));
 	}
-	text = json_object_to_json_string_ext(object, JSON_C_TO_STRING_PLAIN);
-	if (!text)
-		goto done;
-	size = strlen(text);
+	size = cbor_encoder_get_buffer_size(&encoder, text);
 	temporary = malloc(strlen(path) + sizeof(".XXXXXX"));
 	if (!temporary)
 		goto done;
@@ -233,7 +216,6 @@ done:
 	if (temporary && !success)
 		unlink(temporary);
 	free(temporary);
-	json_object_put(object);
 	errno = saved_errno;
 	return success;
 }

@@ -1185,7 +1185,7 @@ static void task_overlay(struct capture *capture)
 	puts("launcher-tasks: Home opens Tasks; Cancel keeps app; Close and Open target exact instances");
 }
 
-static void ring_data(char *data, size_t capacity, uint64_t event_id)
+static void ring_data(struct clock_ring *out, uint64_t event_id)
 {
 	struct clock_ring ring = { .snooze_minutes = 5 };
 
@@ -1202,7 +1202,7 @@ static void ring_data(char *data, size_t capacity, uint64_t event_id)
 		snprintf(ring.event.label, sizeof(ring.event.label), "Ring %u",
 			 (unsigned int)event_id);
 	}
-	assert(clock_wire_ring_encode(&ring, data, capacity) == CLOCK_OK);
+	*out = ring;
 }
 
 /* The manager names the ringing event in ACTIVE; its ACK means drawn. */
@@ -1223,7 +1223,7 @@ static void ring_active(struct capture *capture, uint64_t event_id)
 	active.theme = !strcmp(capture->theme, "dark") ?
 			       FPLINUX_UI_SESSION_THEME_DARK :
 			       FPLINUX_UI_SESSION_THEME_LIGHT;
-	ring_data(active.clock_data, sizeof(active.clock_data), event_id);
+	ring_data(&active.clock_ring, event_id);
 	assert(fplinux_ui_session_send(capture->session, &active));
 	while (capture->active_ack != active.serial &&
 	       fplinux_ui_frame_now_ms() < deadline)
@@ -1234,8 +1234,6 @@ static void ring_active(struct capture *capture, uint64_t event_id)
 
 static uint32_t stop_ring(struct capture *capture, uint64_t event_id)
 {
-	struct clock_request request;
-	const char *json = capture->clock_request.clock_data;
 	uint64_t deadline = fplinux_ui_frame_now_ms() + 3000;
 
 	press(capture, KEY_F14);
@@ -1244,11 +1242,9 @@ static uint32_t stop_ring(struct capture *capture, uint64_t event_id)
 		pump(capture);
 	assert(capture->has_clock_request);
 	capture->has_clock_request = false;
-	assert(!capture->clock_request.name[0]);
-	assert(clock_wire_request_decode(json, strlen(json), &request) ==
-	       CLOCK_OK);
-	assert(request.op == CLOCK_REQUEST_DISMISS);
-	assert(request.event_id == event_id);
+	assert(capture->clock_request.clock_request.op ==
+	       CLOCK_REQUEST_DISMISS);
+	assert(capture->clock_request.clock_request.event_id == event_id);
 	return capture->clock_request.serial;
 }
 
@@ -1256,13 +1252,14 @@ static void clock_reply(struct capture *capture, uint32_t serial,
 			uint64_t event_id, const char *reason)
 {
 	struct fplinux_ui_session_message reply = {
-		.type = FPLINUX_UI_SESSION_CLOCK,
+		.type = FPLINUX_UI_SESSION_CLOCK_REPLY,
 		.serial = serial,
-		.name = "dismiss",
 	};
 
-	snprintf(reply.reason, sizeof(reply.reason), "%s", reason);
-	ring_data(reply.clock_data, sizeof(reply.clock_data), event_id);
+	reply.clock_reply.operation = CLOCK_REQUEST_DISMISS;
+	reply.clock_reply.kind = FPLINUX_UI_CLOCK_RING;
+	reply.clock_reply.status = reason[0] ? CLOCK_INVALID : CLOCK_OK;
+	ring_data(&reply.clock_reply.ring, event_id);
 	assert(fplinux_ui_session_send(capture->session, &reply));
 }
 
@@ -2283,7 +2280,7 @@ static void quick_standby(struct capture *capture)
 	open_sleep(capture);
 	serial = request_sleep(capture);
 	prepare_sleep(capture, serial);
-	ring_data(active.clock_data, sizeof(active.clock_data), 1);
+	ring_data(&active.clock_ring, 1);
 	active_frame(capture, &active);
 	wait_legends(capture, "Snooze", "", "Stop");
 	sleep_error(capture, serial, "standby-failed");

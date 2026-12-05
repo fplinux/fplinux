@@ -1,0 +1,28 @@
+; SPDX-License-Identifier: LGPL-2.1-or-later
+; One definite-length payload array per document or storage message.
+
+open-file = [serial: document-request-id, path: document-path, origin: document-origin]
+; For DOCUMENT the serial names the handler's launch generation. Activation is OPEN.
+document = [serial: document-request-id, path: document-path, origin: document-origin]
+document-choices = [serial: document-request-id, choices: [1*32 document-candidate]]
+document-candidate = [app-id: app-id, title: tstr .size (1..127), icon: tstr .size (0..127)]
+document-choice = [serial: document-request-id, app-id: app-id / ""] ; empty cancels
+
+storage-request = [serial: document-request-id, operation: 0..2, volume-id: volume-id]
+; Refresh (0) requires ID zero. Connect (1) and Eject (2) require a positive opaque ID.
+storage-result = [serial: document-request-id, errno: 0..2147483647,
+                  home-persistent: bool, volumes: [0*4 storage-volume]]
+; Errno is zero on success and positive on failure. The snapshot is always present.
+; Volume IDs within a snapshot are unique. Only mounted volumes carry a mount ID and path.
+; Only protected volumes have nonzero protection.
+storage-volume = [id: document-request-id, mount-id: volume-id, state: 0..3,
+                  protection: 0..4, read-only: bool, shared-system-files: bool,
+                  label: tstr .size (1..95), path: document-path / h'']
+
+document-request-id = 1..4294967295
+volume-id = 0..4294967295
+app-id = tstr .regexp "[a-zA-Z0-9._\\-]{1,127}"
+; Path bytes begin with '/' and exclude NUL. Text excludes C0 controls and DEL.
+document-path = bstr .size (1..4095)
+; OPEN_FILE, DOCUMENT and BLUETOOTH_SEND paths must additionally be valid UTF-8.
+document-origin = 0..4294967295

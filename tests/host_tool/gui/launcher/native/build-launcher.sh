@@ -24,7 +24,7 @@ msgfmt --check --output-file="$work/locale/ru/LC_MESSAGES/fplinux-ui.mo" "$root/
 # pkg-config emits compiler and linker arguments for the pinned libraries.
 # shellcheck disable=SC2046
 ui_host_build_application -I"$common" -I"$launcher" \
-	"$launcher"/*.c "$ui_host_shared/fplinux-clock-model.c" "$ui_host_shared/fplinux-clock-wire.c" \
+	"$launcher"/*.c \
 	"$ui_host_shared/clock-face.c" \
 	"$ui_host_shared/fplinux-desktop-entry.c" \
 	"$root/tests/host_tool/gui/launcher/native/launcher-resources.c" \
@@ -43,9 +43,12 @@ ui_host_compile -I"$root/tests/host_tool/gui/support" -I"$common" -I"$root/inclu
 	$(pkg-config --cflags wayland-server xkbcommon json-c) \
 	"$root/tests/host_tool/gui/launcher/native/launcher-screens.c" "$common/ui-frame-peer.c" \
 	"$common/screen-frame.c" "$ui_host_ui/fplinux-ui-session.c" \
-	"$ui_host_ui/fplinux-utf8.c" "$ui_host_shared/fplinux-clock-model.c" "$ui_host_shared/fplinux-clock-wire.c" \
+	"$ui_host_ui/fplinux-ui-session-documents.c" "$ui_host_ui/fplinux-ui-session-scene.c" \
+	"$ui_host_ui/fplinux-ui-session-settings-wire.c" "$ui_host_ui/fplinux-ui-session-tasks-wire.c" \
+	"$ui_host_ui/fplinux-ui-session-wifi.c" "$ui_host_shared/fplinux-clock-cbor.c" \
+	"$ui_host_ui/fplinux-utf8.c" "$ui_host_shared/fplinux-clock-model.c" \
 	"$ui_host_inputs/xdg-shell-protocol.c" \
-	$(pkg-config --libs wayland-server xkbcommon json-c) \
+	$(pkg-config --libs wayland-server xkbcommon json-c) -ltinycbor \
 	-o "$work/launcher-screens"
 
 session=$root/alpine/aports/fplinux-session
@@ -56,6 +59,7 @@ ui_host_compile -pthread -I"$common" -I"$screens_dir" -I"$session" \
 	$(pkg-config --cflags wayland-server xkbcommon json-c dbus-1) \
 	"$screens_dir/launcher-session-volume.c" "$common/ui-frame-peer.c" \
 	"$session/session-core.c" "$session/session-child.c" "$session/session-bluetooth.c" \
+	"$ui_host_shared/fplinux-bluetooth-receive-wire.c" \
 	"$session/session-bluealsa.c" \
 	"$session/session-bluetooth-power.c" "$ui_host_shared/fplinux-bluez-adapter.c" \
 	"$ui_host_shared/fplinux-bluetooth-start.c" \
@@ -66,15 +70,21 @@ ui_host_compile -pthread -I"$common" -I"$screens_dir" -I"$session" \
 	"$session/session-battery.c" "$session/session-clock.c" \
 	"$session/session-wireless.c" \
 	"$session/session-ssh.c" \
+	"$ui_host_shared/fplinux-wifi-ssh-wire.c" \
 	"$session/session-wifi-station.c" "$session/session-wifi-dhcp.c" \
+	"$session/session-wifi-store.c" \
+	"$session/session-wifi-dhcp-records.c" \
 	"$ui_host_shared/fplinux-settings-values.c" \
-	"$ui_host_shared/fplinux-clock-model.c" "$ui_host_shared/fplinux-clock-wire.c" \
+	"$ui_host_shared/fplinux-clock-model.c" \
 	"$ui_host_shared/fplinux-brightness-client.c" "$ui_host_shared/fplinux-brightness-wire.c" \
 	"$ui_host_shared/fplinux-keypad-light.c" \
 	"$ui_host_shared/fplinux-desktop-entry.c" "$ui_host_ui/fplinux-ui-prefs.c" \
 	"$ui_host_ui/fplinux-ui-profile.c" "$ui_host_ui/fplinux-ui-session.c" \
+	"$ui_host_ui/fplinux-ui-session-documents.c" "$ui_host_ui/fplinux-ui-session-scene.c" \
+	"$ui_host_ui/fplinux-ui-session-settings-wire.c" "$ui_host_ui/fplinux-ui-session-tasks-wire.c" \
+	"$ui_host_ui/fplinux-ui-session-wifi.c" "$ui_host_shared/fplinux-clock-cbor.c" \
 	"$ui_host_ui/fplinux-language.c" "$ui_host_ui/fplinux-utf8.c" \
 	"$ui_host_inputs/xdg-shell-protocol.c" \
 	-Wl,--wrap=fplinux_session_wireless_create \
-	$(pkg-config --libs wayland-server xkbcommon json-c dbus-1) -lintl \
+	$(pkg-config --libs wayland-server xkbcommon json-c dbus-1) -lintl -ltinycbor \
 	-o "$work/launcher-session-volume"

@@ -8,7 +8,7 @@
 /*
  * Language definitions from /usr/share/fplinux/languages/<code>: the system
  * language name and LANG, number and date formats, and the multi-tap input
- * map. Files use key=value lines with the preferences escapes. The language
+ * map. Files contain CBOR documents. The language
  * definition is shared by the UI runtime and the session manager.
  */
 #define FPLINUX_LANGUAGE_DIRECTORY "/usr/share/fplinux/languages"

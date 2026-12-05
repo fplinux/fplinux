@@ -9,12 +9,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <tinycbor/cbor.h>
 #include <unistd.h>
 
 #include "session-power.h"
 #include "fplinux-settings-values.h"
 
 #define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
+#define SETTINGS_FILE_BYTES 1024
 
 static const char *const setting_names[] = {
 	[FPLINUX_SESSION_SETTING_BRIGHTNESS] = "brightness",
@@ -445,46 +447,95 @@ bool fplinux_session_settings_format(
 bool fplinux_session_settings_load(struct fplinux_session_settings *settings,
 				   const char *languages, const char *path)
 {
-	char line[FPLINUX_UI_SESSION_TEXT_BYTES + FPLINUX_UI_SESSION_NAME_BYTES];
-	bool truncated = false;
+	uint8_t data[SETTINGS_FILE_BYTES + 1];
+	char key[FPLINUX_UI_SESSION_NAME_BYTES];
+	char value[FPLINUX_UI_SESSION_TEXT_BYTES];
+	struct fplinux_session_settings loaded;
+	CborParser parser;
+	CborValue root, item;
+	unsigned int seen = 0;
+	size_t count, length;
 	FILE *file;
 
 	fplinux_session_settings_defaults(settings, languages);
 	file = fopen(path, "re");
 	if (!file)
 		return errno == ENOENT;
-	while (fgets(line, sizeof(line), file)) {
-		size_t length = strlen(line);
-		bool complete = length && line[length - 1] == '\n';
-		bool skip = truncated;
-		enum fplinux_session_setting setting;
-		char *value;
-
-		/* The tail of an overlong line is not a line of its own. */
-		truncated = !complete && !feof(file);
-		if (skip || truncated)
-			continue;
-		line[strcspn(line, "\n")] = '\0';
-		value = strchr(line, '=');
-		if (!value)
-			continue;
-		*value++ = '\0';
-		setting = fplinux_session_setting_find(line);
-		if (setting != FPLINUX_SESSION_SETTING_TIME)
-			fplinux_session_settings_parse(settings, languages,
-						       setting, value);
-	}
+	length = fread(data, 1, sizeof(data), file);
 	if (ferror(file)) {
 		fclose(file);
-		fplinux_session_settings_defaults(settings, languages);
 		errno = EIO;
 		return false;
 	}
 	fclose(file);
+	loaded = *settings;
+	if (length > SETTINGS_FILE_BYTES ||
+	    cbor_parser_init(data, length, 0, &parser, &root) != CborNoError ||
+	    !cbor_value_is_map(&root) ||
+	    cbor_value_get_map_length(&root, &count) != CborNoError ||
+	    count > ARRAY_SIZE(setting_names) - 1 ||
+	    cbor_value_enter_container(&root, &item) != CborNoError)
+		goto invalid;
+	while (!cbor_value_at_end(&item)) {
+		enum fplinux_session_setting setting;
+		size_t size = sizeof(key), string_length;
+
+		if (!cbor_value_is_text_string(&item) ||
+		    cbor_value_get_string_length(&item, &string_length) !=
+			    CborNoError ||
+		    string_length >= size ||
+		    cbor_value_copy_text_string(&item, key, &size, &item) !=
+			    CborNoError ||
+		    memchr(key, '\0', string_length))
+			goto invalid;
+		setting = fplinux_session_setting_find(key);
+		if (setting == FPLINUX_SESSION_SETTING_UNKNOWN ||
+		    setting == FPLINUX_SESSION_SETTING_TIME ||
+		    (seen & (1U << setting)) || cbor_value_at_end(&item))
+			goto invalid;
+		size = sizeof(value);
+		if (!cbor_value_is_text_string(&item) ||
+		    cbor_value_get_string_length(&item, &string_length) !=
+			    CborNoError ||
+		    string_length >= size ||
+		    cbor_value_copy_text_string(&item, value, &size, &item) !=
+			    CborNoError ||
+		    memchr(value, '\0', string_length))
+			goto invalid;
+		if (!fplinux_session_settings_parse(&loaded, languages, setting,
+						    value)) {
+			if (setting != FPLINUX_SESSION_SETTING_LOCALE &&
+			    setting != FPLINUX_SESSION_SETTING_INPUT_LOCALE)
+				goto invalid;
+			if (string_length < 2 || string_length > 3)
+				goto invalid;
+			for (size_t i = 0; i < string_length; ++i)
+				if (value[i] < 'a' || value[i] > 'z')
+					goto invalid;
+		}
+		seen |= 1U << setting;
+	}
+	if (cbor_value_leave_container(&root, &item) != CborNoError ||
+	    cbor_value_get_next_byte(&root) != data + length)
+		goto invalid;
+	for (unsigned int i = 0; i < ARRAY_SIZE(setting_names); ++i) {
+		if (i == FPLINUX_SESSION_SETTING_TIME ||
+		    i == FPLINUX_SESSION_SETTING_BRIGHTNESS ||
+		    i == FPLINUX_SESSION_SETTING_VOLUME ||
+		    i == FPLINUX_SESSION_SETTING_ALARM_VOLUME ||
+		    i == FPLINUX_SESSION_SETTING_AUTOSLEEP)
+			continue;
+		if (!(seen & (1U << i)))
+			goto invalid;
+	}
+	*settings = loaded;
 	return true;
+invalid:
+	errno = EINVAL;
+	return false;
 }
 
-static bool write_all(int fd, const char *text, size_t length)
+static bool write_all(int fd, const uint8_t *text, size_t length)
 {
 	while (length) {
 		ssize_t written = write(fd, text, length);
@@ -541,65 +592,65 @@ fplinux_session_settings_save(const struct fplinux_session_settings *settings,
 		.state = FPLINUX_STORAGE_UNPUBLISHED,
 	};
 	char temporary[PATH_MAX];
-	char text[256 + sizeof(settings->midi_soundfont)];
-	char screen_off[16];
-	char auto_lock[16];
-	char autosleep[16];
-	char theme[16];
-	int length;
+	uint8_t data[SETTINGS_FILE_BYTES];
+	char value[FPLINUX_UI_SESSION_TEXT_BYTES];
+	CborEncoder encoder, map;
+	size_t length, count = 0;
 	int error;
 	int fd;
 
-	if (!fplinux_session_settings_format(settings,
-					     FPLINUX_SESSION_SETTING_SCREEN_OFF,
-					     screen_off, sizeof(screen_off)) ||
-	    !fplinux_session_settings_format(settings,
-					     FPLINUX_SESSION_SETTING_AUTO_LOCK,
-					     auto_lock, sizeof(auto_lock)) ||
-	    !fplinux_session_settings_format(settings,
-					     FPLINUX_SESSION_SETTING_AUTOSLEEP,
-					     autosleep, sizeof(autosleep)) ||
-	    !fplinux_session_settings_format(settings,
-					     FPLINUX_SESSION_SETTING_THEME,
-					     theme, sizeof(theme))) {
+	if ((unsigned int)settings->theme >= ARRAY_SIZE(theme_names) ||
+	    (settings->has_autosleep && (unsigned int)settings->autosleep >=
+						ARRAY_SIZE(autosleep_names))) {
 		errno = EINVAL;
 		goto failed;
 	}
-	length = snprintf(
-		text, sizeof(text),
-		"screen_off_seconds=%s\nauto_lock_seconds=%s\nautosleep=%s\n"
-		"locale=%s\ninput_locale=%s\ntheme=%s\n%s%s%s",
-		screen_off, auto_lock, autosleep, settings->locale,
-		settings->input_locale, theme,
-		settings->wifi_enabled ? "wifi_enabled=1\n" : "",
-		settings->bluetooth_enabled ? "bluetooth_enabled=1\n" : "",
-		settings->bluetooth_receive_disabled ? "bluetooth_receive=0\n" :
-						       "");
-	if (strcmp(settings->audio_output, "AUTO") && length >= 0 &&
-	    (size_t)length < sizeof(text))
-		length += snprintf(text + length, sizeof(text) - length,
-				   "audio_output=%s\n", settings->audio_output);
-	if (settings->has_brightness && length >= 0 &&
-	    (size_t)length < sizeof(text))
-		length += snprintf(text + length, sizeof(text) - length,
-				   "brightness=%u\n", settings->brightness);
-	if (settings->has_volume && length >= 0 &&
-	    (size_t)length < sizeof(text))
-		length += snprintf(text + length, sizeof(text) - length,
-				   "volume=%u\n", settings->volume);
-	if (settings->has_alarm_volume && length >= 0 &&
-	    (size_t)length < sizeof(text))
-		length += snprintf(text + length, sizeof(text) - length,
-				   "alarm_volume=%u\n", settings->alarm_volume);
-	if (strcmp(settings->midi_soundfont,
-		   FPLINUX_SESSION_SOUNDFONT_DEFAULT) &&
-	    length >= 0 && (size_t)length < sizeof(text))
-		length += snprintf(text + length, sizeof(text) - length,
-				   "midi_soundfont=%s\n",
-				   settings->midi_soundfont);
-	if (length < 0 || (size_t)length >= sizeof(text) ||
-	    snprintf(temporary, sizeof(temporary), "%s.XXXXXX", path) >=
-		    (int)sizeof(temporary)) {
+	for (unsigned int i = 0; i < ARRAY_SIZE(setting_names); ++i) {
+		if (i == FPLINUX_SESSION_SETTING_TIME ||
+		    (i == FPLINUX_SESSION_SETTING_BRIGHTNESS &&
+		     !settings->has_brightness) ||
+		    (i == FPLINUX_SESSION_SETTING_VOLUME &&
+		     !settings->has_volume) ||
+		    (i == FPLINUX_SESSION_SETTING_ALARM_VOLUME &&
+		     !settings->has_alarm_volume) ||
+		    (i == FPLINUX_SESSION_SETTING_AUTOSLEEP &&
+		     !settings->has_autosleep))
+			continue;
+		++count;
+	}
+	cbor_encoder_init(&encoder, data, sizeof(data), 0);
+	if (cbor_encoder_create_map(&encoder, &map, count) != CborNoError) {
+		errno = EINVAL;
+		goto failed;
+	}
+	for (unsigned int i = 0; i < ARRAY_SIZE(setting_names); ++i) {
+		if (i == FPLINUX_SESSION_SETTING_TIME ||
+		    (i == FPLINUX_SESSION_SETTING_BRIGHTNESS &&
+		     !settings->has_brightness) ||
+		    (i == FPLINUX_SESSION_SETTING_VOLUME &&
+		     !settings->has_volume) ||
+		    (i == FPLINUX_SESSION_SETTING_ALARM_VOLUME &&
+		     !settings->has_alarm_volume) ||
+		    (i == FPLINUX_SESSION_SETTING_AUTOSLEEP &&
+		     !settings->has_autosleep))
+			continue;
+		if (!fplinux_session_settings_format(settings, i, value,
+						     sizeof(value)) ||
+		    cbor_encode_text_stringz(&map, setting_names[i]) !=
+			    CborNoError ||
+		    cbor_encode_text_stringz(&map, value) != CborNoError) {
+			errno = EINVAL;
+			goto failed;
+		}
+	}
+	if (cbor_encoder_close_container_checked(&encoder, &map) !=
+	    CborNoError) {
+		errno = EINVAL;
+		goto failed;
+	}
+	length = cbor_encoder_get_buffer_size(&encoder, data);
+	if (snprintf(temporary, sizeof(temporary), "%s.XXXXXX", path) >=
+	    (int)sizeof(temporary)) {
 		errno = ENAMETOOLONG;
 		goto failed;
 	}
@@ -607,7 +658,7 @@ fplinux_session_settings_save(const struct fplinux_session_settings *settings,
 	if (fd < 0)
 		goto failed;
 	/* mkostemp creates 0600 and the session umask is 0007. */
-	if (!write_all(fd, text, (size_t)length) || fchmod(fd, 0644) < 0 ||
+	if (!write_all(fd, data, length) || fchmod(fd, 0644) < 0 ||
 	    fsync(fd) < 0) {
 		error = errno;
 		close(fd);

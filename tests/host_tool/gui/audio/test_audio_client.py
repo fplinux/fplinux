@@ -29,6 +29,8 @@ def audio_client(tmp_path_factory: pytest.TempPathFactory) -> Path:
             f"-I{ROOT / 'include/fplinux'}",
             str(ROOT / "tests/host_tool/gui/audio/audio-client-test.c"),
             str(ROOT / "lib/fplinux/fplinux-audio-client.c"),
+            str(ROOT / "lib/fplinux-shared/fplinux-audio-stream-wire.c"),
+            "-ltinycbor",
         ],
         name="compile shared audio client with a real socket peer",
     )
@@ -37,7 +39,18 @@ def audio_client(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.mark.parametrize(
     "scenario",
-    ["ring", "pause-state", "limits", "disconnect", "error", "malformed", "late-answer"],
+    [
+        "ring",
+        "pause-state",
+        "limits",
+        "disconnect",
+        "error",
+        "malformed",
+        "malformed-reply",
+        "missing-fd",
+        "extra-fd",
+        "late-answer",
+    ],
 )
 def test_audio_client_stream_contract(audio_client: Path, tmp_path: Path, scenario: str) -> None:
     result = run_process(

@@ -26,6 +26,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+mkdir "$work/languages"
+for code in en ru bn; do
+	python3 "$root/alpine/aports/fplinux-language/build-language.py" \
+		"$root/alpine/aports/fplinux-language/$code" "$work/languages/$code"
+done
+
 # Start one session: WIDTH HEIGHT LOCALE THEME RUN-DIRECTORY [--idle].
 run_terminal() {
 	run_width=$1
@@ -39,7 +45,7 @@ run_terminal() {
 		"$common/keypad.xkb" "$run_directory.sock" "$run_directory" \
 		"$root/alpine/aports/fplinux-base/issue" \
 		"$root/alpine/aports/fplinux-base/hostname" \
-		"$root/alpine/aports/fplinux-language" "$run_theme" "$run_locale" "$build/locale" "$@"
+		"$work/languages" "$run_theme" "$run_locale" "$build/locale" "$@"
 }
 
 # Capture one task: WIDTH HEIGHT LOCALE THEME [OUTPUT-SUFFIX].

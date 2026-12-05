@@ -7,6 +7,7 @@
 #include "ui-frame-peer.h"
 
 #include <assert.h>
+#include <tinycbor/cbor.h>
 #include <errno.h>
 #include <linux/input-event-codes.h>
 #include <stdio.h>
@@ -299,21 +300,30 @@ static void expect_saved(struct capture *capture, const char *keys,
 			 const char *expected)
 {
 	struct fplinux_calculator calculator;
-	char path[512], saved[128], displayed[32];
+	char path[512], displayed[32];
+	uint8_t data[256];
+	const uint8_t *saved;
+	CborParser parser;
+	CborValue map, value;
 	FILE *file;
 	size_t length;
 
 	assert(snprintf(path, sizeof(path),
 			"%s/state/fplinux/org.fplinux.calculator/preferences",
 			capture->directory) < (int)sizeof(path));
-	file = fopen(path, "r");
-	assert(file && fgets(saved, sizeof(saved), file));
+	file = fopen(path, "rb");
+	assert(file);
+	length = fread(data, 1, sizeof(data), file);
+	assert(!ferror(file));
 	assert(!fclose(file));
-	assert(!strncmp(saved, "state=", 6));
-	length = strlen(saved);
-	assert(length && saved[length - 1] == '\n');
-	saved[length - 1] = '\0';
-	assert(fplinux_calculator_restore(&calculator, saved + 6));
+	assert(!cbor_parser_init(data, length, 0, &parser, &map));
+	assert(cbor_value_is_map(&map));
+	assert(!cbor_value_map_find_value(&map, "state", &value));
+	assert(cbor_value_is_array(&value));
+	saved = cbor_value_get_next_byte(&value);
+	assert(!cbor_value_advance(&value));
+	length = cbor_value_get_next_byte(&value) - saved;
+	assert(fplinux_calculator_restore(&calculator, saved, length));
 	for (; *keys; keys++)
 		fplinux_calculator_input(&calculator, *keys);
 	fplinux_calculator_display(&calculator, '.', displayed,
@@ -720,7 +730,9 @@ static void feedback_states(struct capture *capture, char **argv)
 	};
 	struct fplinux_calculator seed = { .accumulator = 1e308,
 					   .operation = '*' };
-	char saved[FPLINUX_CALCULATOR_SAVE_BYTES];
+	uint8_t saved[FPLINUX_CALCULATOR_SAVE_BYTES];
+	uint8_t encoded[256];
+	CborEncoder encoder, map;
 	char path[512];
 	FILE *preferences;
 
@@ -752,12 +764,20 @@ static void feedback_states(struct capture *capture, char **argv)
 	press(capture, 1, KEY_F14, "12345678901");
 	press(capture, 1, KEY_NUMERIC_3, "123456789013");
 	close_and_reap(capture);
-	fplinux_calculator_save(&seed, saved, sizeof(saved));
+	size_t saved_length =
+		fplinux_calculator_save(&seed, saved, sizeof(saved));
+	assert(saved_length);
 	assert(snprintf(path, sizeof(path),
 			"%s/state/fplinux/org.fplinux.calculator/preferences",
 			argv[6]) < (int)sizeof(path));
-	preferences = fopen(path, "w");
-	assert(preferences && fprintf(preferences, "state=%s\n", saved) > 0 &&
+	cbor_encoder_init(&encoder, encoded, sizeof(encoded), 0);
+	assert(!cbor_encoder_create_map(&encoder, &map, 1));
+	assert(!cbor_encode_text_stringz(&map, "state"));
+	assert(!cbor_encode_raw(&map, saved, saved_length));
+	size_t length = cbor_encoder_get_buffer_size(&map, encoded);
+	preferences = fopen(path, "wb");
+	assert(preferences &&
+	       fwrite(encoded, 1, length, preferences) == length &&
 	       !fclose(preferences));
 	start(capture, argv, "1e308", translated("Options", "Опции"), "",
 	      translated("Clear", "Стереть"));

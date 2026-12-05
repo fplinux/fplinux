@@ -28,7 +28,6 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <json-c/json.h>
 #include <linux/input-event-codes.h>
 #include <poll.h>
 #include <signal.h>
@@ -3766,22 +3765,24 @@ static void check_ack(struct fplinux_ui_frame_peer *compositor, int session,
 	} else if (!strcmp(scenario, "applied-theme") ||
 		   !strcmp(scenario, "applied-locale") ||
 		   !strcmp(scenario, "unapplied-theme")) {
-		char packet[512];
 		bool locale = !strcmp(scenario, "applied-locale");
 
-		snprintf(
-			packet, sizeof(packet),
-			"{\"type\":\"ERROR\",\"setting\":{\"kind\":\"%s\",\"op\":\"%s\",\"%s\":\"%s\"},"
-			"\"reason\":\"%s\",\"serial\":73,\"applied\":%s,"
-			"\"storage_state\":\"unpublished\",\"storage_error\":28}",
-			locale ? "locale" : "theme",
-			!strcmp(scenario, "unapplied-theme") ? "set" : "result",
-			locale ? "locale" : "theme", locale ? "ru" : "dark",
-			scenario,
-			!strcmp(scenario, "unapplied-theme") ? "false" :
-							       "true");
-		assert(send(session, packet, strlen(packet), 0) ==
-		       (ssize_t)strlen(packet));
+		update.type = FPLINUX_UI_SESSION_ERROR;
+		update.applied = strcmp(scenario, "unapplied-theme") != 0;
+		update.setting.operation = update.applied ?
+						   FPLINUX_UI_SETTING_RESULT :
+						   FPLINUX_UI_SETTING_SET;
+		update.storage_state = FPLINUX_STORAGE_UNPUBLISHED;
+		update.storage_error = 28;
+		snprintf(update.reason, sizeof(update.reason), "%s", scenario);
+		if (locale) {
+			update.setting.kind = FPLINUX_UI_SETTING_LOCALE;
+			strcpy(update.setting.value.locale, "ru");
+		} else {
+			update.setting.kind = FPLINUX_UI_SETTING_THEME;
+			update.setting.value.theme =
+				FPLINUX_UI_SESSION_THEME_DARK;
+		}
 		colour = 0xffe0;
 	} else {
 		assert(!strcmp(scenario, "setting") ||
@@ -3797,10 +3798,7 @@ static void check_ack(struct fplinux_ui_frame_peer *compositor, int session,
 				FPLINUX_UI_SESSION_THEME_DARK;
 		}
 	}
-	if (strcmp(scenario, "applied-theme") &&
-	    strcmp(scenario, "applied-locale") &&
-	    strcmp(scenario, "unapplied-theme"))
-		assert(fplinux_ui_session_send(session, &update));
+	assert(fplinux_ui_session_send(session, &update));
 	wait_input(compositor, control, 'a');
 	if (document_wait) {
 		ack = wait_message(compositor, session,
@@ -4068,29 +4066,19 @@ static void check_marquee(struct fplinux_ui_frame_peer *compositor, int session,
 static void assert_vibration_packet(struct fplinux_ui_frame_peer *compositor,
 				    int session, bool stop)
 {
-	const unsigned int expected[] = { 0, 200, 150, 100, 150 };
-	char packet[4096];
-	struct json_object *object, *type, *pattern, *repeat;
+	static const unsigned char start[] = { 0x83, 0x18, 0x1a, 0x85, 0x00,
+					       0x18, 0xc8, 0x18, 0x96, 0x18,
+					       0x64, 0x18, 0x96, 0xf5 };
+	static const unsigned char finish[] = { 0x83, 0x18, 0x1a, 0x80, 0xf4 };
+	const unsigned char *expected = stop ? finish : start;
+	size_t expected_length = stop ? sizeof(finish) : sizeof(start);
+	unsigned char packet[4096];
 	ssize_t length;
 
 	fplinux_ui_frame_wait_readable(compositor, session);
-	length = recv(session, packet, sizeof(packet) - 1, 0);
-	assert(length > 0 && (size_t)length < sizeof(packet) - 1);
-	packet[length] = '\0';
-	object = json_tokener_parse(packet);
-	assert(object);
-	assert(json_object_object_get_ex(object, "type", &type));
-	assert(!strcmp(json_object_get_string(type), "VIBRATE"));
-	assert(json_object_object_get_ex(object, "pattern", &pattern));
-	assert(json_object_is_type(pattern, json_type_array));
-	assert(json_object_array_length(pattern) == (stop ? 0U : 5U));
-	for (size_t i = 0; !stop && i < 5; ++i)
-		assert(json_object_get_int64(json_object_array_get_idx(
-			       pattern, i)) == expected[i]);
-	assert(json_object_object_get_ex(object, "repeat", &repeat));
-	assert(json_object_is_type(repeat, json_type_boolean));
-	assert(json_object_get_boolean(repeat) == !stop);
-	json_object_put(object);
+	length = recv(session, packet, sizeof(packet), MSG_TRUNC);
+	assert(length == (ssize_t)expected_length);
+	assert(!memcmp(packet, expected, expected_length));
 }
 
 static void check_media_lifecycle(struct fplinux_ui_frame_peer *compositor,
@@ -4352,17 +4340,18 @@ struct media_audio_peer {
 };
 
 static void wait_audio_packet(struct fplinux_ui_frame_peer *compositor, int fd,
-			      uint32_t packet[8])
+			      void *packet, size_t size)
 {
 	fplinux_ui_frame_wait_readable(compositor, fd);
-	assert(recv(fd, packet, 32, 0) == 32);
+	assert(recv(fd, packet, size, MSG_TRUNC) == (ssize_t)size);
 }
 
 static void answer_audio_open(struct fplinux_ui_frame_peer *compositor,
 			      struct media_audio_peer *peer)
 {
-	uint32_t request[8];
-	uint32_t answer[] = { 3, 0, 41 + peer->opened, 8000, 1, 0, 0, 0 };
+	uint8_t request[6];
+	uint8_t answer[] = { 0x84, 3,	 0x18, 41 + peer->opened,
+			     0x19, 0x1f, 0x40, 1 };
 	int fd = memfd_create("ui-media-peer", MFD_CLOEXEC | MFD_ALLOW_SEALING);
 	struct fplinux_audio_ring *ring;
 	union {
@@ -4378,9 +4367,8 @@ static void answer_audio_open(struct fplinux_ui_frame_peer *compositor,
 	};
 	struct cmsghdr *rights = CMSG_FIRSTHDR(&header);
 
-	wait_audio_packet(compositor, peer->fd, request);
-	assert(!memcmp(request, (uint32_t[8]){ 2, 0, 0, 8000, 1, 0, 0, 0 },
-		       sizeof(request)));
+	wait_audio_packet(compositor, peer->fd, request, sizeof(request));
+	assert(!memcmp(request, "\x83\x02\x19\x1f\x40\x01", sizeof(request)));
 	/* A mono 8 kHz stream has a 64-byte header and 2048 sample frames. */
 	assert(fd >= 0 && ftruncate(fd, 4160) == 0);
 	ring = mmap(NULL, 4160, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -4407,7 +4395,7 @@ static void check_media_audio(struct fplinux_ui_frame_peer *compositor,
 			      struct media_audio_peer *peer, bool hang_up,
 			      bool background)
 {
-	uint32_t hello[8];
+	uint8_t hello[2];
 	unsigned int count = hang_up ? 1 : 2;
 	unsigned int before = compositor->commits;
 
@@ -4424,9 +4412,8 @@ static void check_media_audio(struct fplinux_ui_frame_peer *compositor,
 
 	assert(write(control, "o", 1) == 1);
 	peer->fd = fplinux_ui_frame_accept_session(compositor, listener);
-	wait_audio_packet(compositor, peer->fd, hello);
-	assert(!memcmp(hello, (uint32_t[8]){ 1, 1, 0, 0, 0, 0, 0, 0 },
-		       sizeof(hello)));
+	wait_audio_packet(compositor, peer->fd, hello, sizeof(hello));
+	assert(!memcmp(hello, "\x81\x01", sizeof(hello)));
 	for (unsigned int i = 0; i < count; ++i) {
 		const int16_t expected[] = { -1200, 200, 3300 };
 		const int16_t *samples;
@@ -4476,19 +4463,17 @@ static void close_media_audio(struct fplinux_ui_frame_peer *compositor,
 			      struct media_audio_peer *peer)
 {
 	if (peer->fd >= 0) {
-		uint32_t closed[8];
+		uint8_t closed[4];
 		bool seen[2] = { false, false };
 
 		/* Both streams were left open for fplinux_ui_close() to own. */
 		for (unsigned int i = 0; i < 2; ++i) {
-			wait_audio_packet(compositor, peer->fd, closed);
-			assert(closed[2] == 41 || closed[2] == 42);
-			assert(!seen[closed[2] - 41]);
-			seen[closed[2] - 41] = true;
-			assert(!memcmp(closed,
-				       (uint32_t[8]){ 5, 0, closed[2], 0, 0, 0,
-						      0, 0 },
-				       sizeof(closed)));
+			wait_audio_packet(compositor, peer->fd, closed,
+					  sizeof(closed));
+			assert(!memcmp(closed, "\x82\x05\x18", 3));
+			assert(closed[3] == 41 || closed[3] == 42);
+			assert(!seen[closed[3] - 41]);
+			seen[closed[3] - 41] = true;
 		}
 		assert(recv(peer->fd, closed, sizeof(closed), 0) == 0);
 		assert(close(peer->fd) == 0);
@@ -4500,13 +4485,15 @@ static void close_media_audio(struct fplinux_ui_frame_peer *compositor,
 static void check_prepare_close(struct fplinux_ui_frame_peer *compositor,
 				int session, pid_t child)
 {
-	const char *packet = "{\"type\":\"PREPARE_CLOSE\",\"serial\":19,"
-			     "\"reason\":\"user-close\"}";
+	struct fplinux_ui_session_message request = {
+		.type = FPLINUX_UI_SESSION_PREPARE_CLOSE,
+		.serial = 19,
+		.reason = "user-close",
+	};
 	struct fplinux_ui_session_message reply;
 	int status;
 
-	assert(send(session, packet, strlen(packet), 0) ==
-	       (ssize_t)strlen(packet));
+	assert(fplinux_ui_session_send(session, &request));
 	fplinux_ui_frame_wait_readable(compositor, session);
 	assert(fplinux_ui_session_receive(session, &reply) == 1);
 	assert(reply.serial == 19 &&

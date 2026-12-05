@@ -1,0 +1,42 @@
+; SPDX-License-Identifier: LGPL-2.1-or-later
+; Definite-length SOCK_SEQPACKET records. Include the domain schemas.
+; A LAUNCH preview is carried in exactly one SCM_RIGHTS descriptor.
+session-message =
+    [0, session-text] / [1] / [2, launch] / [3, session-text]
+  / [4, bool, session-text, session-text, session-text] / [5] / [6, session-serial]
+  / [7, 0..4, 0..2, session-text, bool]
+  / config / active / error / setting / system-levels
+  / [10, session-text] / [12, bool] / [13, bool] / [15, session-name]
+  / [16, 0..2] / [17, session-positive-serial] / [18] / [19, bool, session-text]
+  / [20, 0..2] / [21, tasks]
+  / [22, app-id, session-positive-serial] / [23, app-id, session-positive-serial]
+  / [24, session-positive-serial] / [25, session-positive-serial, clock-request]
+  / [26, [0*64 0..60000], bool]
+  / [27, session-positive-serial, session-text]
+  / [28, session-positive-serial, 1..3] / [29, session-positive-serial]
+  / [30, session-positive-serial, 0..1] / [31, session-positive-serial]
+  / [32, open-file] / [33, document-choices] / [34, document-choice]
+  / [35, document] / [36, session-positive-serial, 0..4, session-errno]
+  / [37, storage-request] / [38, storage-result]
+  / [40, session-positive-serial, 0..3, 0..10, bool]
+  / [41, wifi-request] / [42, wifi-state] / [43, wifi-result] / [44, wifi-status]
+  / [45, bool] / [46, session-positive-serial, 1..7]
+  / [47, [session-positive-serial, document-path, 0]]
+  / [48] / [49, session-positive-serial, bool]
+  / [50, session-serial, bool, bool, bool, 0..2, session-errno, uint]
+  / [51, session-positive-serial, 0..5, 0..2, bool, bool, tstr .size (0..255)]
+  / [52, session-serial, 0..2, session-errno, session-errno,
+     bool, bool, bool, bool, bool, bool, bool, bool, bool,
+     tstr .size (0..15), tstr .size (0..63)]
+  / [53, session-positive-serial] / [54, bool] / [55, session-positive-serial]
+  / [56, session-positive-serial, 0..24, 0, clock-snapshot]
+  / [56, session-positive-serial, 5 / 6, 1, 0..10, clock-ring]
+  / [56, session-positive-serial, 0..24, 2]
+
+; SSH request_error requires a nonzero serial. SSH_REQUEST requires a
+; credential value exactly for password/key updates; only those may set root.
+session-serial = 0..4294967295
+session-positive-serial = 1..4294967295
+session-errno = 0..2147483647
+session-text = tstr .size (0..127)
+session-name = tstr .size (0..31)

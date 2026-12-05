@@ -26,9 +26,11 @@ def caret_consumer(
     tmp_path_factory: pytest.TempPathFactory,
     lvgl_library: tuple[Path, Path],
     ui_activity_masks: Path,
+    installed_languages: Path,
 ) -> Path:
     """Link the production widgets and editing model with the real renderer."""
     directory = tmp_path_factory.mktemp("ui-caret")
+    (directory / "languages").symlink_to(installed_languages, target_is_directory=True)
     face = directory / "caret.ttf"
     latin = (
         " /0123456789AHVxFirstSecondThirdFourthFifthSixthLast"
@@ -107,6 +109,7 @@ def caret_consumer(
             "-lm",
         ],
         name="link production text and screen widgets with LVGL",
+        libraries=("tinycbor",),
     )
     return executable
 
@@ -131,7 +134,7 @@ def test_native_caret_pixels_and_lifecycle(caret_consumer: Path, scenario: str) 
         [
             str(caret_consumer),
             scenario,
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name=f"render native caret: {scenario}",
         timeout=10,
@@ -155,7 +158,7 @@ def test_modal_header_and_scrollbar_meet_frame_at_both_ends(
         [
             str(caret_consumer),
             f"modal-edges-{kind}-{theme}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             *map(str, screen),
         ],
         name=f"native {theme} {kind} edges at {screen[0]}x{screen[1]}",
@@ -170,7 +173,7 @@ def test_alert_title_is_single_line_and_tracks_visibility_changes(caret_consumer
         [
             str(caret_consumer),
             "alert-title-lifecycle",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             "128",
             "160",
         ],
@@ -193,7 +196,7 @@ def test_alert_activity_pixels_and_timer_follow_visibility_and_progress(
         [
             str(caret_consumer),
             "alert-activity-pixels",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             *map(str, screen),
         ],
         name=f"native activity lifecycle at {screen[0]}x{screen[1]}",
@@ -208,7 +211,7 @@ def test_stacked_titles_keep_the_active_screen_as_marquee_owner(caret_consumer: 
         [
             str(caret_consumer),
             "stacked-title-ownership",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             "128",
             "160",
         ],
@@ -232,7 +235,7 @@ def test_popup_choice_pixels_meet_the_frame_at_both_scroll_ends(
         [
             str(caret_consumer),
             f"choice-edge-{kind}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             *map(str, screen),
         ],
         name=f"native popup choice {kind} edges at {screen[0]}x{screen[1]}",
@@ -255,7 +258,7 @@ def test_native_scrolling_never_stops_or_steps_a_sliver_from_either_end(
         [
             str(caret_consumer),
             f"scroll-edges-{kind}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             *map(str, screen),
         ],
         name=f"walk a native {kind} at {screen[0]}x{screen[1]} end to end",
@@ -270,7 +273,7 @@ def test_native_form_pages_keep_focus_in_visible_content(caret_consumer: Path) -
         [
             str(caret_consumer),
             "form-pages",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name="page the native form and blur a hidden choice",
         timeout=10,
@@ -292,7 +295,7 @@ def test_native_form_controls_show_focus_and_follow_navigation(
         [
             str(caret_consumer),
             f"form-focus-{theme}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             *map(str, screen),
         ],
         name=f"render {theme} Form control focus at {screen[0]}x{screen[1]}",
@@ -314,7 +317,7 @@ def test_native_form_reading_keeps_end_lines_whole_and_pages_cover_content(
         [
             str(caret_consumer),
             "form-reading-edges",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             *map(str, screen),
         ],
         name=f"walk Form reading edges at {screen[0]}x{screen[1]}",
@@ -336,7 +339,7 @@ def test_native_form_reading_covers_images_at_both_edges(
         [
             str(caret_consumer),
             "form-image-reading-edges",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             *map(str, screen),
         ],
         name=f"walk Form image edges at {screen[0]}x{screen[1]}",
@@ -353,7 +356,7 @@ def test_native_viewport_releases_scrollbar_space_when_text_fits(
         [
             str(caret_consumer),
             "conditional-scrollbar",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name="resize real wrapped text through fit, overflow and fit again",
         timeout=10,
@@ -373,7 +376,7 @@ def test_native_menu_rows_end_on_single_dividers_and_focus_wraps_through_actions
         [
             str(caret_consumer),
             "menu-dividers",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             str(width),
             str(height),
         ],
@@ -389,7 +392,7 @@ def test_native_menu_restore_reveals_command_after_reordering(caret_consumer: Pa
         [
             str(caret_consumer),
             "menu-position",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name="restore native menu focus after command reordering",
         timeout=10,
@@ -417,7 +420,7 @@ def test_native_list_form_menu_text_and_alert_share_scrollbar_channel_and_thumb(
         [
             str(caret_consumer),
             "scrollbars",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             str(width),
             str(height),
         ],
@@ -457,7 +460,7 @@ def test_native_scrolling_content_keeps_margins_and_space_for_its_thumb(
         [
             str(caret_consumer),
             "content-insets",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             str(geometry.width),
             str(geometry.height),
             str(geometry.margin),
@@ -484,7 +487,7 @@ def test_native_form_widget_reflows_without_losing_its_geometry_or_pixels(
         [
             str(caret_consumer),
             f"{widget}-reflow",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             str(width),
             str(height),
         ],
@@ -500,7 +503,7 @@ def test_alert_delivers_all_application_command_ids(caret_consumer: Path) -> Non
         [
             str(caret_consumer),
             "alert-command-ids",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name="deliver alert application command IDs through native widgets",
         timeout=10,
@@ -514,7 +517,7 @@ def test_native_alert_style_matches_custom_alert_semantics(caret_consumer: Path)
         [
             str(caret_consumer),
             "alert-style",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name="render native alert kinds with independent theme colours",
         timeout=10,
@@ -528,7 +531,7 @@ def test_hiding_edited_date_restores_saved_native_label(caret_consumer: Path) ->
         [
             str(caret_consumer),
             "hidden-date",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name="hide and restore the native edited date item",
         timeout=10,
@@ -542,7 +545,7 @@ def test_alert_message_updates_native_label_box_and_scroll(caret_consumer: Path)
         [
             str(caret_consumer),
             "alert-text",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name="update the native busy alert message and box",
         timeout=10,
@@ -559,7 +562,7 @@ def test_exclusive_first_row_and_refill_keep_one_mark(
         [
             str(caret_consumer),
             f"exclusive-{operation}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name=f"fill a native exclusive list by {operation}",
         timeout=10,
@@ -576,7 +579,7 @@ def test_form_choices_own_input_text_and_preserve_selection(
         [
             str(caret_consumer),
             f"choice-{kind}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name=f"retain text and selection in a native {kind} form choice",
         timeout=10,
@@ -593,7 +596,7 @@ def test_options_keeps_text_box_suspended_across_visibility(
         [
             str(caret_consumer),
             f"menu-{editing}-visibility",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name=f"restore a native text box under Options after held {editing}",
         timeout=10,
@@ -609,7 +612,7 @@ def test_options_releases_the_previous_form_field_on_focus_change(
         [
             str(caret_consumer),
             "form-menu-focus",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name="close native form Options after its field loses focus",
         timeout=10,
@@ -625,7 +628,7 @@ def test_menu_restores_only_focused_canvas_field_after_visibility(
         [
             str(caret_consumer),
             "canvas-menu-visibility",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name="restore native Canvas text-field focus after a covered visibility change",
         timeout=10,
@@ -691,7 +694,7 @@ def test_native_menu_sizes_to_labels_and_whole_rows_above_its_origin(
         [
             str(caret_consumer),
             "menu-title-insets" if titled else "menu-insets",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             str(geometry.width),
             str(geometry.height),
             str(geometry.margin),
@@ -753,7 +756,7 @@ def test_native_menu_measures_full_text_and_only_decoded_icon_columns(
         [
             str(caret_consumer),
             f"menu-width-{scenario}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             str(width),
             str(height),
             str(expected),
@@ -807,7 +810,7 @@ def test_native_long_menu_keeps_the_title_band_or_fills_the_surface_below_its_ed
         [
             str(caret_consumer),
             "menu-band",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             str(menu.width),
             str(menu.height),
             str(menu.surface),
@@ -832,7 +835,7 @@ def test_native_menu_resize_restores_natural_width_and_reveals_last_row(
         [
             str(caret_consumer),
             "menu-resize",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name="resize a compact native menu with its last command selected",
         timeout=10,
@@ -849,7 +852,7 @@ def test_popup_choice_uses_natural_height_up_to_available_surface(
         [
             str(caret_consumer),
             f"choice-height-{scenario}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name=f"native popup choice height near capacity: {scenario}",
         timeout=10,
@@ -865,7 +868,7 @@ def test_list_icon_roles_preserve_colour_glyph_recolour_and_selected_tile_ring(
         [
             str(caret_consumer),
             f"list-icons-{presentation}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name=f"native {presentation} list icon role pixels and row changes",
         timeout=10,
@@ -881,7 +884,7 @@ def test_screen_key_filter_precedes_commands_and_native_element_routing(
         [
             str(caret_consumer),
             f"key-filter-{kind}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name=f"native {kind} screen key filter routing",
         timeout=10,
@@ -897,7 +900,7 @@ def test_screen_filter_retains_key_ownership_across_screen_changes(
         [
             str(caret_consumer),
             f"filter-{transition}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name=f"native screen filter key ownership after {transition}",
         timeout=10,
@@ -912,7 +915,7 @@ def test_list_focus_listener_distinguishes_navigation_from_marked_values(
         [
             str(caret_consumer),
             "list-focus-listener",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name="native List focus listener preserves marked-value and programmatic semantics",
         timeout=10,
@@ -943,7 +946,7 @@ def test_native_symbols_center_in_surface_independent_of_field(
         [
             str(caret_consumer),
             f"symbols-{context}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             *(str(value) for value in (*lcd, surface_height, *bounds)),
         ],
         name=f"native {context} Symbols in {lcd[0]}x{surface_height} surface",
@@ -961,7 +964,7 @@ def test_native_form_image_keeps_shape_through_appearance_and_command_changes(
         [
             str(caret_consumer),
             f"form-image-{shape}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name=f"native {shape} Form image through appearance and command changes",
         timeout=10,
@@ -977,7 +980,7 @@ def test_native_framed_form_image_fits_the_actual_scrolling_viewport(
         [
             str(caret_consumer),
             "form-image-overflow",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name="native framed image inside an overflowing Form viewport",
         timeout=10,
@@ -998,7 +1001,7 @@ def test_native_form_image_resizes_below_its_measured_caption(
         [
             str(caret_consumer),
             f"form-image-caption-{format_name}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
             str(width),
             str(height),
         ],
@@ -1014,7 +1017,7 @@ def test_native_read_only_text_pages_and_resizes_on_whole_lines(caret_consumer: 
         [
             str(caret_consumer),
             "read-only-whole-lines",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name="native read-only whole-line scrolling and resize",
         timeout=10,
@@ -1031,7 +1034,7 @@ def test_native_options_resolves_semantic_glyphs_and_renders_the_selected_resour
         [
             str(caret_consumer),
             f"command-glyph-{scenario}",
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(caret_consumer.parent / "languages"),
         ],
         name=f"native Options glyph resolution and pixels: {scenario}",
         timeout=10,

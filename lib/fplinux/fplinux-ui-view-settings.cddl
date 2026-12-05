@@ -1,0 +1,15 @@
+; SPDX-License-Identifier: LGPL-2.1-or-later
+; Input in the same format: unrecognized field values also inherit.
+; record-item and its bounds are defined by fplinux-ui-prefs.cddl; concatenate
+; this file first when validating the input rule.
+; Keys must be unique; unknown keys and non-map entries are errors.
+view-settings-input = {
+  ? scale: record-item,
+  ? rotation: record-item,
+}
+
+; Values written by the application. Absent fields inherit.
+view-settings-written = {
+  ? scale: "fit" / "one-to-one" / "integer",
+  ? rotation: "0" / "90" / "270",
+}

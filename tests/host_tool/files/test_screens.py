@@ -49,7 +49,10 @@ def populated_home(listed_home: Path) -> Path:
 
 @pytest.fixture(scope="module")
 def files_native(
-    tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path, ui_icon_resources: Path
+    tmp_path_factory: pytest.TempPathFactory,
+    ui_host_inputs: Path,
+    ui_icon_resources: Path,
+    installed_languages: Path,
 ) -> Iterator[Path]:
     with c_build_directory(tmp_path_factory, "files-native") as directory:
         run_process(
@@ -59,6 +62,7 @@ def files_native(
             check=True,
         )
         (directory / "icons").symlink_to(ui_icon_resources, target_is_directory=True)
+        (directory / "languages").symlink_to(installed_languages, target_is_directory=True)
         yield directory
 
 
@@ -91,7 +95,7 @@ def run_scenario(  # noqa: PLR0913 -- process selection, display settings and di
         name=name,
         env={
             **os.environ,
-            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(files_native / "languages"),
         },
         timeout=25,
     )
@@ -223,7 +227,7 @@ def test_files_stop_and_close_waits_for_worker_cleanup(
         name="actual Files asynchronous Stop and close",
         env={
             **os.environ,
-            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(files_native / "languages"),
         },
         timeout=15,
     )
@@ -259,7 +263,7 @@ def test_files_repeated_conflict_reuses_draft_and_cancel_releases_open_protectio
         name="actual Files repeated conflict, retained draft and cancelled destination",
         env={
             **os.environ,
-            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(files_native / "languages"),
         },
         timeout=20,
     )
@@ -587,7 +591,7 @@ def test_shared_picker_filters_navigates_and_returns_selection_or_cancel(
         name=f"actual shared picker: {scenario}",
         env={
             **os.environ,
-            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(files_native / "languages"),
         },
         timeout=20,
     )

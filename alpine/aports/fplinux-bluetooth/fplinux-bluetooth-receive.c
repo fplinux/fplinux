@@ -106,12 +106,8 @@ static void send_event(struct worker *worker,
 {
 	if (worker->stopped)
 		return;
-	ssize_t bytes;
-	do {
-		bytes = send(FPLINUX_BLUETOOTH_RECEIVE_CONTROL_FD, event,
-			     sizeof(*event), MSG_NOSIGNAL);
-	} while (bytes < 0 && errno == EINTR);
-	if (bytes != sizeof(*event))
+	if (!fplinux_bluetooth_event_send(FPLINUX_BLUETOOTH_RECEIVE_CONTROL_FD,
+					  event))
 		worker->stopped = true;
 }
 
@@ -126,12 +122,12 @@ static bool cancelled(void *data)
 	struct worker *worker = data;
 	if (*worker->interrupted != 0 || worker->stopped)
 		return true;
-	struct fplinux_bluetooth_receive_decision decision;
-	ssize_t bytes;
-	while ((bytes = recv(FPLINUX_BLUETOOTH_RECEIVE_CONTROL_FD, &decision,
-			     sizeof(decision), MSG_TRUNC)) ==
-	       sizeof(decision)) {
-		if (!decision.id) {
+	struct fplinux_bluetooth_receive_command decision;
+	int result;
+	while ((result = fplinux_bluetooth_command_receive(
+			FPLINUX_BLUETOOTH_RECEIVE_CONTROL_FD, &decision)) ==
+	       1) {
+		if (decision.type == FPLINUX_BLUETOOTH_RECEIVE_POLICY) {
 			if (decision.previous_id)
 				worker->next_id = decision.previous_id;
 			worker->receive_enabled = decision.accept;
@@ -150,7 +146,7 @@ static bool cancelled(void *data)
 			 worker->consent == FPLINUX_BLUETOOTH_OPP_ACCEPT)
 			worker->offer_cancelled = true;
 	}
-	if (bytes >= 0 ||
+	if (result >= 0 ||
 	    (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
 		worker->stopped = true;
 	return retiring(worker);
@@ -231,6 +227,8 @@ static bool peer_allowed(const char *local, const char *remote, char *name,
 	if (!label[0] || !dbus_validate_utf8(label, NULL))
 		label = remote;
 	snprintf(name, name_size, "%s", label);
+	if (!dbus_validate_utf8(name, NULL))
+		snprintf(name, name_size, "%s", remote);
 	return true;
 }
 

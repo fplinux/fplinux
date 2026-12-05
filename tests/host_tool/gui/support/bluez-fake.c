@@ -810,6 +810,25 @@ void bluez_fake_answer(struct bluez_fake *fake, enum bluez_fake_answer answer,
 	fake->delay_ms = delay_ms;
 }
 
+void bluez_fake_timeout_silent(struct bluez_fake *fake)
+{
+	for (size_t i = 0; i < REQUEST_COUNT; ++i) {
+		struct held_request *held = &fake->held[i];
+		DBusMessage *reply;
+
+		if (!held->message || held->answer != BLUEZ_FAKE_SILENT)
+			continue;
+		reply = dbus_message_new_error(held->message,
+					       DBUS_ERROR_NO_REPLY,
+					       "Operation timed out");
+		send_message(fake, reply);
+		dbus_message_unref(held->message);
+		held->message = NULL;
+		return;
+	}
+	assert(false);
+}
+
 unsigned int bluez_fake_requests(const struct bluez_fake *fake)
 {
 	return fake->requests;

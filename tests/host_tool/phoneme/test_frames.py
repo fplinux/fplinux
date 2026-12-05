@@ -26,7 +26,10 @@ if TYPE_CHECKING:
 
 @pytest.fixture(scope="module")
 def phoneme_native(
-    tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path, ui_icon_resources: Path
+    tmp_path_factory: pytest.TempPathFactory,
+    ui_host_inputs: Path,
+    ui_icon_resources: Path,
+    installed_languages: Path,
 ) -> Iterator[Path]:
     with c_build_directory(tmp_path_factory, "phoneme-native") as directory:
         run_process(
@@ -42,6 +45,7 @@ def phoneme_native(
             check=True,
         )
         (directory / "icons").symlink_to(ui_icon_resources, target_is_directory=True)
+        (directory / "languages").symlink_to(installed_languages, target_is_directory=True)
         yield directory
 
 

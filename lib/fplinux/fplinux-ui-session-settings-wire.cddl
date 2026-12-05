@@ -1,0 +1,55 @@
+; SPDX-License-Identifier: LGPL-2.1-or-later
+session-settings-message = config / error / setting / system-levels
+
+config = [8, [
+  mode: 0..2,
+  app-id: tstr .size (0..127),
+  selected-id: tstr .size (0..127),
+  title: tstr .size (0..127),
+  screen-width: int32,
+  screen-height: int32,
+  theme: 0..1,
+  locale: tstr .size (0..7),
+  input-locale: "" / (tstr .regexp "[a-z]{2,3}"),
+  audio: bool,
+  background-audio: bool,
+  vibration: bool,
+  standby: bool,
+  audio-available: bool,
+  light-effects: 0..3,
+]]
+; Background audio requires audio.
+
+error = [11, [serial, reason, storage, typed-detail / generic-error]]
+setting = [14, [serial, reason, storage, typed-detail]]
+serial = 0..4294967295
+reason = tstr .size (0..127)
+storage = [applied: bool, state: 0..2, error: 0..2147483647]
+; Published unsynced (1) requires applied and a positive error.
+; Durable (2) requires applied and zero error.
+; Applied requires a typed result; a SETTING result must be applied.
+
+generic-error = [name: tstr .size (0..31), value: tstr .size (0..127)]
+; The name must not name a known setting.
+
+typed-detail = [kind: 1..25, operation: 0..7, setting-value]
+             / [26, 7, unknown-key: tstr .size (0..31)]
+setting-value = null / int32 / bool / (tstr .size (0..127)) / local-time
+local-time = [year: 0..9999, month: 0..99, day: 0..99,
+              hour: 0..99, minute: 0..99, second: 0..99]
+; The kind and operation select the value type and range.
+; Get (0), cancel (3), commit (5) and invalid (7) use null for known kinds.
+; Step (4) is -1 or 1. Audio route is 0..3; audio outputs use a bitmask
+; with the auto bit (bit 0) set. Locale is 1..7 bytes. Soundfont IDs
+; are nonempty. A Bluetooth address can be empty only in a result (6).
+; Autosleep is 0..2; autosleep-modes contains only bits 1 and 2.
+
+system-levels = [39, [media: level, alarm: level, brightness: level]]
+level = [availability: 0..2, minimum: uint16, maximum: uint16,
+         value: uint16, pending: bool]
+; Minimum is below maximum. Ready (1) has a value within the range.
+; Unknown (0) and unavailable (2) use zero; unavailable cannot be pending.
+
+uint16 = 0..65535
+int32 = -2147483648..2147483647
+; All arrays and strings have definite lengths. Text excludes C0 and DEL.

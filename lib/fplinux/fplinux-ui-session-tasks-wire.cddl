@@ -1,0 +1,13 @@
+; SPDX-License-Identifier: LGPL-2.1-or-later
+; One definite-length payload array per Tasks or Launch message.
+
+tasks = [snapshot: null / [0*4 task]]
+; Null is a query. Snapshots include the empty list and require unique IDs and tokens.
+task = [app-id: tstr .regexp "[a-zA-Z0-9._\\-]{1,127}", title: tstr .size (1..127),
+        lifecycle: 0..2, playback: 0..4, token: 1..4294967295]
+
+launch = [app-id: tstr .size (0..127), frame: null / launch-frame]
+launch-frame = [width: 1..320, height: 1..320]
+; Text excludes C0 controls and DEL.
+; The pixel count may not exceed 76800. A frame requires exactly one SCM_RIGHTS
+; descriptor containing tightly packed RGB565 pixels. Null requires no descriptor.

@@ -46,6 +46,7 @@ def terminal_input(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 *gettext_link_flags(),
             ],
             name="link terminal input and GUI command model",
+            libraries=("tinycbor",),
         )
         yield executable
 
@@ -66,13 +67,13 @@ def terminal_input(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     ],
 )
 def test_terminal_input_keeps_pty_bytes_deadlines_and_gui_commands(
-    terminal_input: Path, scenario: str
+    terminal_input: Path, installed_languages: Path, scenario: str
 ) -> None:
     result = run_process(
         [
             str(terminal_input),
             scenario,
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(installed_languages),
         ],
         name=f"run terminal {scenario} input contract",
         timeout=10,
@@ -82,7 +83,7 @@ def test_terminal_input_keeps_pty_bytes_deadlines_and_gui_commands(
 
 
 def test_terminal_catalogue_translates_commands_and_background_shell_help(
-    terminal_input: Path, tmp_path: Path
+    terminal_input: Path, installed_languages: Path, tmp_path: Path
 ) -> None:
     catalogue = tmp_path / "ru/LC_MESSAGES/fplinux-terminal.mo"
     catalogue.parent.mkdir(parents=True)
@@ -109,7 +110,7 @@ def test_terminal_catalogue_translates_commands_and_background_shell_help(
             str(terminal_input),
             "help",
             str(tmp_path),
-            str(ROOT / "tests/host_tool/input/fixtures/input-languages"),
+            str(installed_languages),
         ],
         name="translate production Terminal exit help",
         timeout=10,

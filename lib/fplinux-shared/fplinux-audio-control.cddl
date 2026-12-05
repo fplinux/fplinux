@@ -1,0 +1,31 @@
+; SPDX-License-Identifier: LGPL-2.1-or-later
+; Each packet contains one definite-length array.
+
+audio-control = to-service / to-manager
+
+to-service =
+  [1, class: audio-class, level: volume] /
+  [2, route: local-route] /
+  [3, pid: pid, uid: uid, background: bool] /
+  [4, pid: pid, uid: uid] /
+  [5, pid: pid] /
+  [6, pid: pid, eligible: bool] /
+  [7] /
+  [12, address: bluetooth-address]
+
+to-manager =
+  [8, class: audio-class, level: volume] /
+  [9, route: audio-route] /
+  [10, error: 1..4095] /
+  [11, pid: pid, uid: uid, activity: 0..4] /
+  [13] /
+  [14, plugged: bool]
+
+audio-class = 1 / 2  ; Media, Alarm
+volume = 0..10
+local-route = 0..2  ; Auto, Speaker, Headphones
+audio-route = local-route / 3  ; Bluetooth
+pid = 1..2147483647
+uid = 0..4294967294
+; A nonzero 6-byte address as colon-separated ASCII hex pairs.
+bluetooth-address = tstr .size 17

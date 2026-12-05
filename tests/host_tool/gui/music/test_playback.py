@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT
@@ -140,7 +141,9 @@ def test_music_resume_follows_successful_queue_selection(
     state = tmp_path / "state"
     preferences = state / "fplinux/org.fplinux.music/preferences"
     preferences.parent.mkdir(mode=0o700, parents=True)
-    preferences.write_text(f"source={tracks}\ntrack=a.wav\nfolder=1\nposition_ms=1250\n")
+    preferences.write_bytes(
+        cbor2.dumps({"source": str(tracks), "track": "a.wav", "folder": True, "position_ms": 1250})
+    )
     keypad = ROOT / "tests/host_tool/gui/screens/keypad.xkb"
     with TemporaryDirectory(prefix="fpmusic-") as temporary:
         run_process(
@@ -157,13 +160,13 @@ def test_music_resume_follows_successful_queue_selection(
             timeout=12,
             check=True,
         )
-    saved = dict(line.split("=", 1) for line in preferences.read_text().splitlines())
+    saved = cbor2.loads(preferences.read_bytes())
     assert saved == {
         "source": str(tracks),
         "track": track,
-        "folder": "1",
-        "position_ms": position,
-        "repeat": "0",
+        "folder": True,
+        "position_ms": int(position),
+        "repeat": 0,
     }
 
 
@@ -204,9 +207,16 @@ def test_music_restores_a_file_when_the_stored_folder_flag_is_invalid(
     state = tmp_path / "state"
     preferences = state / "fplinux/org.fplinux.music/preferences"
     preferences.parent.mkdir(mode=0o700, parents=True)
-    preferences.write_text(
-        f"source={track}\ntrack=resume.wav\nfolder=-1\nposition_ms=1250\nrepeat=0\n",
-        encoding="utf-8",
+    preferences.write_bytes(
+        cbor2.dumps(
+            {
+                "source": str(track),
+                "track": "resume.wav",
+                "folder": -1,
+                "position_ms": 1250,
+                "repeat": 0,
+            }
+        )
     )
     keypad = ROOT / "tests/host_tool/gui/screens/keypad.xkb"
     with TemporaryDirectory(prefix="fpmusic-") as temporary:
@@ -225,14 +235,12 @@ def test_music_restores_a_file_when_the_stored_folder_flag_is_invalid(
             timeout=12,
             check=True,
         )
-    assert dict(
-        line.split("=", 1) for line in preferences.read_text(encoding="utf-8").splitlines()
-    ) == {
+    assert cbor2.loads(preferences.read_bytes()) == {
         "source": str(track),
         "track": "resume.wav",
-        "folder": "0",
-        "position_ms": "1250",
-        "repeat": "0",
+        "folder": False,
+        "position_ms": 1250,
+        "repeat": 0,
     }
 
 
@@ -246,7 +254,9 @@ def test_music_back_keeps_the_resumed_stream_playing(
     state = tmp_path / "state"
     preferences = state / "fplinux/org.fplinux.music/preferences"
     preferences.parent.mkdir(mode=0o700, parents=True)
-    preferences.write_text(f"source={track}\ntrack=resume.wav\nfolder=0\n", encoding="utf-8")
+    preferences.write_bytes(
+        cbor2.dumps({"source": str(track), "track": "resume.wav", "folder": False})
+    )
     keypad = ROOT / "tests/host_tool/gui/screens/keypad.xkb"
     with TemporaryDirectory(prefix="fpmusic-") as temporary:
         run_process(

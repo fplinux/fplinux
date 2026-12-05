@@ -188,14 +188,17 @@ global:
 	fplinux_ui_prefs_copy;
 	fplinux_ui_prefs_get;
 	fplinux_ui_prefs_get_bool;
+	fplinux_ui_prefs_get_cbor;
 	fplinux_ui_prefs_get_int;
 	fplinux_ui_prefs_get_int_range;
+	fplinux_ui_prefs_get_int_strict;
 	fplinux_ui_prefs_open;
 	fplinux_ui_prefs_open_directory;
 	fplinux_ui_prefs_remove;
 	fplinux_ui_prefs_save;
 	fplinux_ui_prefs_set;
 	fplinux_ui_prefs_set_bool;
+	fplinux_ui_prefs_set_cbor;
 	fplinux_ui_prefs_set_int;
 	fplinux_ui_push;
 	fplinux_ui_navigate;

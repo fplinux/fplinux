@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT
@@ -79,6 +79,28 @@ def test_actual_mre_settings_survive_reopen_and_reset_to_global_values(
     check_settings_roundtrip(mre_native, tmp_path, "mre", document)
 
 
+@pytest.mark.parametrize(
+    "view",
+    [
+        cbor2.dumps({"scale": "fit", "unknown": "value"}),
+        b"\xa2\x65scale\x63fit\x65scale\x67integer",
+    ],
+    ids=["unknown-key", "duplicate-key"],
+)
+def test_mre_invalid_global_view_settings_show_unsaved(
+    mre_native: Path, tmp_path: Path, view: bytes
+) -> None:
+    document = tmp_path / "first.vxp"
+    document.write_bytes(b"A execution-peer fixture")
+    prefs = tmp_path / "state/fplinux/org.fplinux.mre"
+    prefs.mkdir(parents=True, mode=0o700)
+    (prefs / "preferences").write_bytes(b"\xa1\x6dview-settings" + view)
+    capture_menu_frames(
+        mre_native, tmp_path, (240, 320), "en", "light", application="mre", document=document
+    )
+    assert "|Unsaved|" in (tmp_path / "home.labels").read_text(encoding="utf-8")
+
+
 def test_actual_mre_rotation_only_inherits_changed_global_settings_on_reopen(
     mre_native: Path, tmp_path: Path
 ) -> None:
@@ -107,7 +129,10 @@ def test_actual_mre_success_in_other_scope_keeps_failed_scope_unsaved(
 
 @pytest.fixture(scope="module")
 def mre_native(
-    tmp_path_factory: pytest.TempPathFactory, ui_host_inputs: Path, ui_icon_resources: Path
+    tmp_path_factory: pytest.TempPathFactory,
+    ui_host_inputs: Path,
+    ui_icon_resources: Path,
+    installed_languages: Path,
 ) -> Iterator[Path]:
     with c_build_directory(tmp_path_factory, "mre-native") as directory:
         run_process(
@@ -123,6 +148,7 @@ def mre_native(
             check=True,
         )
         (directory / "icons").symlink_to(ui_icon_resources, target_is_directory=True)
+        (directory / "languages").symlink_to(installed_languages, target_is_directory=True)
         yield directory
 
 
@@ -166,7 +192,7 @@ def test_actual_mre_first_frame_home_replace_cancel_and_close(
         name=f"actual MRE lifecycle at {screen[0]}x{screen[1]} ({locale})",
         env={
             **os.environ,
-            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(mre_native / "languages"),
             "FPLINUX_UI_LOCALE_DIRECTORY": str(mre_native / "locale"),
             "FPLINUX_MRE_TEST_ENGINE": str(mre_native / "engine-peer"),
             "FPLINUX_MRE_ENGINE_RECORD": str(record),
@@ -184,19 +210,70 @@ def test_actual_mre_first_frame_home_replace_cancel_and_close(
     records = [line.split() for line in record.read_text().splitlines()]
     started = [(kind, program, pid) for kind, program, pid in records if kind == "S"]
     assert [program for _, program, _ in started] == ["A", "B"]
-    preferences = (tmp_path / "state/fplinux/org.fplinux.mre/preferences").read_text()
-    recent_line = next(
-        line for line in preferences.splitlines() if line.startswith("recent-documents=")
+    preferences = cbor2.loads(
+        (tmp_path / "state/fplinux/org.fplinux.mre/preferences").read_bytes()
     )
-    recent = json.loads(recent_line.partition("=")[2].replace("\\\\", "\\"))
+    recent = preferences["recent-documents"]
     assert [entry["path"] for entry in recent] == [
-        str(tmp_path / "second.vxp"),
-        str(tmp_path / "first.vxp"),
+        os.fsencode(tmp_path / "second.vxp"),
+        os.fsencode(tmp_path / "first.vxp"),
     ]
     first_pid = started[0][2]
     assert ["Q", "A", first_pid] in records
     assert all(pid == first_pid for kind, program, pid in records if program == "A")
     assert sum(kind == "K" and program == "A" for kind, program, _ in records) == 2
+
+
+@pytest.mark.parametrize("recent", ["missing", "existing", "invalid"])
+def test_mre_open_updates_recent_only_when_readable(
+    mre_native: Path, tmp_path: Path, recent: str
+) -> None:
+    document = tmp_path / "first.vxp"
+    document.write_bytes(b"A execution-peer fixture")
+    prefs = tmp_path / "state/fplinux/org.fplinux.mre"
+    prefs.mkdir(parents=True, mode=0o700)
+    path = prefs / "preferences"
+    previous = [{"path": b"/earlier.vxp", "title": "Earlier"}]
+    values: dict[str, object] = {"scale": "fit"}
+    if recent != "missing":
+        values["recent-documents"] = previous if recent == "existing" else "invalid"
+    original = cbor2.dumps(values)
+    path.write_bytes(original)
+    result = run_process(
+        [
+            str(mre_native / "mre-screens"),
+            str(mre_native / "mre"),
+            str(KEYPAD),
+            str(tmp_path / "session.sock"),
+            str(tmp_path),
+            "240",
+            "320",
+            "en",
+            "recent-open-error" if recent == "invalid" else "recent-open",
+        ],
+        name=f"MRE opens with {recent} Recent",
+        env=os.environ
+        | {
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(mre_native / "languages"),
+            "FPLINUX_UI_LOCALE_DIRECTORY": str(mre_native / "locale"),
+            "FPLINUX_MRE_TEST_ENGINE": str(mre_native / "engine-peer"),
+            "FPLINUX_MRE_ENGINE_RECORD": str(tmp_path / "engine.log"),
+            "FPLINUX_APP_FRAME_RECORD": str(tmp_path / "frames.log"),
+            "XDG_STATE_HOME": str(tmp_path / "state"),
+        },
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    if recent == "invalid":
+        assert path.read_bytes() == original
+    else:
+        stored = cbor2.loads(path.read_bytes())
+        assert stored["scale"] == "fit"
+        assert [entry["path"] for entry in stored["recent-documents"]] == (
+            [os.fsencode(document), b"/earlier.vxp"]
+            if recent == "existing"
+            else [os.fsencode(document)]
+        )
 
 
 @pytest.mark.parametrize("screen", [(128, 128), (240, 320)])
@@ -286,7 +363,9 @@ def test_mre_rotated_view_maps_direction_to_guest_key(mre_native: Path, tmp_path
     (tmp_path / "first.vxp").write_bytes(b"A execution-peer fixture")
     prefs = tmp_path / "state/fplinux/org.fplinux.mre"
     prefs.mkdir(parents=True, mode=0o700)
-    (prefs / "preferences").write_text('view-settings={"scale":"fit","rotation":"90"}\n')
+    (prefs / "preferences").write_bytes(
+        cbor2.dumps({"view-settings": {"scale": "fit", "rotation": "90"}})
+    )
     keys = tmp_path / "keys.log"
     result = run_process(
         [
@@ -303,7 +382,7 @@ def test_mre_rotated_view_maps_direction_to_guest_key(mre_native: Path, tmp_path
         name="MRE rotated view maps a physical Up press and release",
         env={
             **os.environ,
-            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(mre_native / "languages"),
             "FPLINUX_UI_LOCALE_DIRECTORY": str(mre_native / "locale"),
             "FPLINUX_MRE_TEST_ENGINE": str(mre_native / "engine-peer"),
             "FPLINUX_MRE_ENGINE_RECORD": str(tmp_path / "engine.log"),
@@ -324,8 +403,10 @@ def test_mre_pointer_survives_home_and_releases_held_pen(
     (tmp_path / "first.vxp").write_bytes(b"T execution-peer fixture")
     prefs = tmp_path / "state/fplinux/org.fplinux.mre"
     prefs.mkdir(parents=True, mode=0o700)
-    (prefs / "preferences").write_text(
-        f'view-settings={{"scale":"fit","rotation":"{rotation}"}}\npointer-mode=1\n'
+    (prefs / "preferences").write_bytes(
+        cbor2.dumps(
+            {"view-settings": {"scale": "fit", "rotation": str(rotation)}, "pointer-mode": True}
+        )
     )
     keys = tmp_path / "keys.log"
     result = run_process(
@@ -343,7 +424,7 @@ def test_mre_pointer_survives_home_and_releases_held_pen(
         name=f"MRE pointer survives Home with rotation {rotation}",
         env={
             **os.environ,
-            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(mre_native / "languages"),
             "FPLINUX_UI_LOCALE_DIRECTORY": str(mre_native / "locale"),
             "FPLINUX_MRE_TEST_ENGINE": str(mre_native / "engine-peer"),
             "FPLINUX_MRE_ENGINE_RECORD": str(tmp_path / "engine.log"),
@@ -373,8 +454,8 @@ def test_mre_temporary_pointer_mode_survives_scale_and_masked_global_change(
     program = prefs / "programs" / identity
     prefs.mkdir(parents=True, mode=0o700)
     program.mkdir(parents=True, mode=0o700)
-    (prefs / "preferences").write_text("pointer-mode=1\n", encoding="utf-8")
-    (program / "preferences").write_text("pointer-mode=0\n", encoding="utf-8")
+    (prefs / "preferences").write_bytes(cbor2.dumps({"pointer-mode": True}))
+    (program / "preferences").write_bytes(cbor2.dumps({"pointer-mode": False}))
     keys = tmp_path / "keys.log"
     result = run_process(
         [
@@ -391,7 +472,7 @@ def test_mre_temporary_pointer_mode_survives_scale_and_masked_global_change(
         name="MRE guest input across temporary, masked and inherited pointer settings",
         env={
             **os.environ,
-            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(mre_native / "languages"),
             "FPLINUX_UI_LOCALE_DIRECTORY": str(mre_native / "locale"),
             "FPLINUX_MRE_TEST_ENGINE": str(mre_native / "engine-peer"),
             "FPLINUX_MRE_ENGINE_RECORD": str(tmp_path / "engine.log"),
@@ -405,10 +486,10 @@ def test_mre_temporary_pointer_mode_survives_scale_and_masked_global_change(
     key = ["KEY\t2\t-5", "KEY\t1\t-5"]
     pen = ["PEN\t1\t120\t160", "PEN\t2\t120\t160"]
     assert keys.read_text(encoding="utf-8").splitlines() == key + pen * 3 + key
-    assert preference_values(prefs / "preferences")["pointer-mode"] == "0"
+    assert preference_values(prefs / "preferences")["pointer-mode"] is False
     program_values = preference_values(program / "preferences")
     assert "pointer-mode" not in program_values
-    assert json.loads(program_values["view-settings"]) == {"scale": "integer"}
+    assert program_values["view-settings"] == {"scale": "integer"}
 
 
 def test_mre_recent_remove_only_available_for_existing_entry(
@@ -437,7 +518,7 @@ def test_mre_recent_remove_only_available_for_existing_entry(
         name="MRE Recent hides Remove when empty and after removing its last entry",
         env={
             **os.environ,
-            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(mre_native / "languages"),
             "FPLINUX_UI_LOCALE_DIRECTORY": str(mre_native / "locale"),
             "FPLINUX_MRE_TEST_ENGINE": str(mre_native / "engine-peer"),
             "FPLINUX_MRE_ENGINE_RECORD": str(tmp_path / "engine.log"),
@@ -449,11 +530,8 @@ def test_mre_recent_remove_only_available_for_existing_entry(
     assert result.returncode == 0, result.stdout + result.stderr
     assert program.read_bytes() == b"A execution-peer fixture"
     assert guest_data.read_bytes() == b"saved game"
-    preferences = (state_root / "preferences").read_text()
-    recent_line = next(
-        line for line in preferences.splitlines() if line.startswith("recent-documents=")
-    )
-    assert json.loads(recent_line.partition("=")[2].replace("\\\\", "\\")) == []
+    preferences = cbor2.loads((state_root / "preferences").read_bytes())
+    assert preferences["recent-documents"] == []
 
 
 def run_first_modal(
@@ -485,7 +563,7 @@ def run_first_modal(
         name=f"actual MRE {scenario} first surface at {screen[0]}x{screen[1]} ({locale})",
         env={
             **os.environ,
-            "FPLINUX_NATIVE_LANGUAGE_DIR": str(ROOT / "alpine/aports/fplinux-language"),
+            "FPLINUX_NATIVE_LANGUAGE_DIR": str(mre_native / "languages"),
             "FPLINUX_UI_LOCALE_DIRECTORY": str(mre_native / "locale"),
             "FPLINUX_MRE_TEST_ENGINE": str(mre_native / "engine-peer"),
             "FPLINUX_MRE_ENGINE_RECORD": str(record),

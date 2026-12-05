@@ -1,0 +1,51 @@
+; SPDX-License-Identifier: GPL-2.0-only
+active = [9, launcher-scene]
+
+launcher-scene = [
+  serial: 0..4294967295,
+  token: 0..4294967295,
+  display: 0..2,
+  theme: 0..1,
+  view: 0..2,
+  catalogue: 0..2,
+  locked: bool,
+  launch_pending: bool,
+  tasks_view: bool,
+  launch_app: tstr .size (0..127),
+  active_app: tstr .size (0..127),
+  selected_app: tstr .size (0..127),
+  title: tstr .size (0..127),
+  left: tstr .size (0..127),
+  centre: tstr .size (0..127),
+  right: tstr .size (0..127),
+  reason: tstr .size (0..127),
+  notice: tstr .size (0..31),
+  locale: tstr .size (0..3),
+  input_locale: tstr .size (0..3),
+  status: status-bar,
+  clocks: clock-presentation,
+  bluetooth: bluetooth-prompt,
+  ring: clock-ring / null,
+]
+
+status-bar = [battery: -1..100, charging: bool, wifi: bool, alarm: bool, background_audio: bool]
+clock-presentation = [
+  analog: bool,
+  alarm_utc: uint,
+  snooze_deadline_ms: uint,
+  alarm_label: tstr .size (0..128),
+  timer_deadline_ms: uint,
+  timer_remaining_ms: uint,
+  missed_total: uint,
+]
+
+bluetooth-prompt = [
+  phase: 0..4,
+  offer: 0..4294967295,
+  transferred: uint,
+  total: uint,
+  has_total: bool,
+  can_open: bool,
+  peer: bstr .size (0..255),
+  filename: bstr .size (0..255),
+]

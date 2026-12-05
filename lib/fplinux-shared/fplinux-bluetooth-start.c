@@ -56,7 +56,7 @@ int fplinux_bluetooth_open_start(bool *on_demand)
 	}
 	for (;;) {
 		struct dirent *entry;
-		bool candidate_on_demand;
+		bool candidate_on_demand = false;
 		int candidate;
 
 		errno = 0;
