@@ -1,5 +1,3 @@
-Request USB download mode through the SC2720 watchdog.
-
 diff --git a/drivers/spi/spi-sprd-adi.c b/drivers/spi/spi-sprd-adi.c
 index 3caa38c..263c484 100644
 --- a/drivers/spi/spi-sprd-adi.c

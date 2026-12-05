@@ -180,7 +180,8 @@ int ums9117_audio_profile_parse(const char *machine_compatible, const u8 *bytes,
 		return -EINVAL;
 	data = (const struct ums9117_audio_profile_data *)bytes;
 	if (memcmp(data->magic, ums9117_audio_profile_magic,
-		   UMS9117_AUDIO_PROFILE_MAGIC_SIZE) || data->outputs != outputs)
+		   UMS9117_AUDIO_PROFILE_MAGIC_SIZE) ||
+	    data->outputs != outputs)
 		return -EINVAL;
 	compatible_length = strlen(machine_compatible);
 	if (compatible_length >= sizeof(compatible))
@@ -223,7 +224,8 @@ int ums9117_audio_profile_parse(const char *machine_compatible, const u8 *bytes,
 		next += UMS9117_AUDIO_PROFILE_LEVEL_COUNT;
 	}
 	if (outputs & UMS9117_SC2720_OUTPUT_HEADPHONES) {
-		ret = parse_dac_processing(next, &profile->headphone_processing);
+		ret = parse_dac_processing(next,
+					   &profile->headphone_processing);
 		if (ret)
 			return ret;
 		next += UMS9117_AUDIO_PROFILE_ROUTE_PROCESSING_BYTES;

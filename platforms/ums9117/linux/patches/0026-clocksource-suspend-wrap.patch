@@ -1,6 +1,3 @@
-Calculate elapsed sleep with the clocksource mask so a short interval
-can cross the rollover of a finite-width hardware clock.
-
 --- a/kernel/time/clocksource.c
 +++ b/kernel/time/clocksource.c
 @@ -949,8 +949,7 @@

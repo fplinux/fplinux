@@ -1012,12 +1012,11 @@ static int open_pa(struct ums9117_sc2720_codec *codec)
 				 SC2720_DAS_OFFSET_EN, SC2720_DAS_OFFSET_EN);
 	if (ret)
 		return ret;
-	ret = regmap_update_bits(codec->regmap, SC2720_ANA_CDC4,
-				 SC2720_PA_GAIN_MASK,
-				 FIELD_PREP(SC2720_PA_GAIN_MASK,
-					    FIELD_GET(UMS9117_SC2720_PA_LEVEL_MASK,
-						      pa_word) *
-						    SC2720_PA_GAIN_STEP));
+	ret = regmap_update_bits(
+		codec->regmap, SC2720_ANA_CDC4, SC2720_PA_GAIN_MASK,
+		FIELD_PREP(SC2720_PA_GAIN_MASK,
+			   FIELD_GET(UMS9117_SC2720_PA_LEVEL_MASK, pa_word) *
+				   SC2720_PA_GAIN_STEP));
 	if (ret)
 		return ret;
 	ret = regmap_update_bits(codec->regmap, SC2720_ANA_PMU3,
@@ -1091,8 +1090,7 @@ static int apply_outputs(struct ums9117_sc2720_codec *codec)
 			  (codec->outputs & UMS9117_SC2720_OUTPUT_HEADPHONES);
 	bool speaker = codec->speaker_enable &&
 		       (codec->outputs & UMS9117_SC2720_OUTPUT_SPEAKER) &&
-		       !codec->speaker_muted &&
-		       codec->speaker_playback_active;
+		       !codec->speaker_muted && codec->speaker_playback_active;
 	bool pa = !codec->headphone_fed_speaker && pa_wanted(codec) &&
 		  (!codec->speaker_enable || codec->speaker_playback_active);
 	int ret;
@@ -1178,7 +1176,8 @@ int ums9117_sc2720_codec_set_vibration(struct ums9117_sc2720_codec *codec,
 	int restore_ret;
 	int ret;
 
-	if (vibration && !(codec->allowed_outputs & UMS9117_SC2720_OUTPUT_SPEAKER))
+	if (vibration &&
+	    !(codec->allowed_outputs & UMS9117_SC2720_OUTPUT_SPEAKER))
 		return -EOPNOTSUPP;
 	if (codec->vibration == vibration)
 		return 0;
@@ -1764,8 +1763,8 @@ struct ums9117_sc2720_codec *ums9117_sc2720_codec_create(struct device *dev,
 		return ERR_PTR(-ENOMEM);
 	codec->dev = dev;
 	codec->allowed_outputs = outputs;
-	codec->headphone_fed_speaker = device_property_read_bool(
-		dev, "fplinux,headphone-fed-speaker");
+	codec->headphone_fed_speaker =
+		device_property_read_bool(dev, "fplinux,headphone-fed-speaker");
 	if (codec->headphone_fed_speaker &&
 	    outputs != UMS9117_SC2720_OUTPUT_MASK)
 		return ERR_PTR(-EINVAL);

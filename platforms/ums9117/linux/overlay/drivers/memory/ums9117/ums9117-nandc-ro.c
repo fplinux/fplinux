@@ -1813,13 +1813,12 @@ static ssize_t geometry_show(struct device *dev, struct device_attribute *attr,
 		goto out_unlock;
 	}
 	chip = nandc->chip ? nandc->chip : &unknown_chip;
-	if (!nandc->chip) {
+	if (!nandc->chip)
 		source = "unknown";
-	} else if (nandc->parallel_nand) {
+	else if (nandc->parallel_nand)
 		source = "parallel";
-	} else {
+	else
 		source = "table";
-	}
 	ret = sysfs_emit(buf,
 			 "id_bytes=%02x%02x\n"
 			 "chip=%s\n"

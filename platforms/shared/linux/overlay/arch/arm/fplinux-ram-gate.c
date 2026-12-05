@@ -5,6 +5,25 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 
+static struct property *__init fplinux_disabled_property(void)
+{
+	struct property *status;
+
+	status = kzalloc_obj(*status, GFP_KERNEL);
+	if (!status)
+		return NULL;
+	status->name = kstrdup("status", GFP_KERNEL);
+	status->value = kstrdup("disabled", GFP_KERNEL);
+	status->length = sizeof("disabled");
+	if (!status->name || !status->value) {
+		kfree(status->name);
+		kfree(status->value);
+		kfree(status);
+		return NULL;
+	}
+	return status;
+}
+
 /*
  * Run before OF platform population and therefore before buses, including
  * the PMIC MFD, create devices from their children.
@@ -52,13 +71,8 @@ static int __init fplinux_ram_gate(void)
 			  ((features & required) == required))
 			continue;
 
-		status = kzalloc(sizeof(*status), GFP_KERNEL);
+		status = fplinux_disabled_property();
 		if (!status)
-			panic("FPLinux: cannot disable %pOF", node);
-		status->name = kstrdup("status", GFP_KERNEL);
-		status->value = kstrdup("disabled", GFP_KERNEL);
-		status->length = sizeof("disabled");
-		if (!status->name || !status->value)
 			panic("FPLinux: cannot disable %pOF", node);
 		ret = of_update_property(node, status);
 		if (ret || of_device_is_available(node))

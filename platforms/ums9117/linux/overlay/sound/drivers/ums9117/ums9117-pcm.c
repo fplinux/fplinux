@@ -257,8 +257,8 @@ static int ums9117_headphone_volume_put(struct snd_kcontrol *kcontrol,
 	long right = value->value.integer.value[1];
 	int ret;
 
-	if (left < 0 || left > UMS9117_AUDIO_PROFILE_LEVEL_COUNT ||
-	    right < 0 || right > UMS9117_AUDIO_PROFILE_LEVEL_COUNT)
+	if (left < 0 || left > UMS9117_AUDIO_PROFILE_LEVEL_COUNT || right < 0 ||
+	    right > UMS9117_AUDIO_PROFILE_LEVEL_COUNT)
 		return -EINVAL;
 	mutex_lock(&audio->lock);
 	ret = ums9117_pcm_set_profile_volume_locked(audio, left, right);
@@ -435,8 +435,8 @@ static int ums9117_pcm_apply_output_levels_locked(struct ums9117_pcm *audio)
 	ret = ums9117_pcm_apply_processing_locked(audio);
 	if (ret)
 		return ret;
-	ret = ums9117_pcm_set_codec_volume_locked(
-		audio, audio->volume_left, audio->volume_right);
+	ret = ums9117_pcm_set_codec_volume_locked(audio, audio->volume_left,
+						  audio->volume_right);
 	if (ret < 0)
 		return ret;
 	if (outputs & UMS9117_SC2720_OUTPUT_SPEAKER) {
@@ -1981,7 +1981,7 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 		return dev_err_probe(&pdev->dev, -EINVAL,
 				     "invalid audio outputs\n");
 	audio->outputs = audio->allowed_outputs &
-				 UMS9117_SC2720_OUTPUT_HEADPHONES ?
+					 UMS9117_SC2720_OUTPUT_HEADPHONES ?
 				 UMS9117_SC2720_OUTPUT_HEADPHONES :
 				 UMS9117_SC2720_OUTPUT_SPEAKER;
 	if (audio->speaker_vibration &&
@@ -1994,8 +1994,9 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 		&pdev->dev, "fplinux,headphone-fed-speaker");
 	if (audio->speaker_from_headphones &&
 	    audio->allowed_outputs != UMS9117_SC2720_OUTPUT_MASK)
-		return dev_err_probe(&pdev->dev, -EINVAL,
-				     "headphone-fed speaker requires both outputs\n");
+		return dev_err_probe(
+			&pdev->dev, -EINVAL,
+			"headphone-fed speaker requires both outputs\n");
 	if (audio->speaker_from_headphones && audio->speaker_vibration)
 		return dev_err_probe(&pdev->dev, -EINVAL,
 				     "headphone-fed speaker cannot vibrate\n");
@@ -2011,11 +2012,12 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 	audio->digital = ums9117_audio_create(pdev);
 	if (IS_ERR(audio->digital))
 		return PTR_ERR(audio->digital);
-	audio->codec = ums9117_sc2720_codec_create(&pdev->dev,
-						   audio->allowed_outputs);
+	audio->codec =
+		ums9117_sc2720_codec_create(&pdev->dev, audio->allowed_outputs);
 	if (IS_ERR(audio->codec))
 		return PTR_ERR(audio->codec);
-	audio->speaker_supported = ums9117_sc2720_codec_has_speaker(audio->codec);
+	audio->speaker_supported =
+		ums9117_sc2720_codec_has_speaker(audio->codec);
 	if (audio->speaker_vibration)
 		ums9117_audio_set_vibrate_tone(audio->digital,
 					       &audio->profile.vibrate_tone);
@@ -2034,14 +2036,14 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 		return ret;
 	audio->card = card;
 	if (audio->allowed_outputs & UMS9117_SC2720_OUTPUT_HEADPHONES) {
-		ret = snd_ctl_add(card, snd_ctl_new1(
-						&ums9117_headphone_volume_control,
-						audio));
+		ret = snd_ctl_add(
+			card,
+			snd_ctl_new1(&ums9117_headphone_volume_control, audio));
 		if (ret)
 			return snd_card_free_on_error(&pdev->dev, ret);
-		ret = snd_ctl_add(card, snd_ctl_new1(
-						&ums9117_headphone_switch_control,
-						audio));
+		ret = snd_ctl_add(
+			card,
+			snd_ctl_new1(&ums9117_headphone_switch_control, audio));
 		if (ret)
 			return snd_card_free_on_error(&pdev->dev, ret);
 	}
@@ -2068,10 +2070,12 @@ static int ums9117_pcm_probe(struct platform_device *pdev)
 		if (ret)
 			return snd_card_free_on_error(&pdev->dev, ret);
 	}
-	ret = snd_ctl_add(card, snd_ctl_new1(&ums9117_eq_switch_control, audio));
+	ret = snd_ctl_add(card,
+			  snd_ctl_new1(&ums9117_eq_switch_control, audio));
 	if (ret)
 		return snd_card_free_on_error(&pdev->dev, ret);
-	ret = snd_ctl_add(card, snd_ctl_new1(&ums9117_alc_switch_control, audio));
+	ret = snd_ctl_add(card,
+			  snd_ctl_new1(&ums9117_alc_switch_control, audio));
 	if (ret)
 		return snd_card_free_on_error(&pdev->dev, ret);
 	if (audio->capture_supported) {

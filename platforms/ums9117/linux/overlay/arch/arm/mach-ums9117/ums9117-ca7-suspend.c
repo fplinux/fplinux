@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <linux/align.h>
 #include <linux/bits.h>
+#include <linux/cacheflush.h>
 #include <linux/errno.h>
 #include <linux/init.h>
 #include <linux/io.h>
@@ -14,10 +15,11 @@
 #include <linux/wordpart.h>
 
 #include <asm/barrier.h>
-#include <asm/cacheflush.h>
 #include <asm/memory.h>
 #include <asm/outercache.h>
 #include <asm/suspend.h>
+
+#include "ums9117-ca7-resume.h"
 
 #define UMS9117_RESUME_SRAM_PHYS 0x00000000
 #define UMS9117_RESUME_SRAM_BYTES SZ_256
@@ -53,11 +55,6 @@
 #define UMS9117_AON_INTC_IRQ_ENABLE 0x08
 #define UMS9117_AON_INTC_IRQ_DISABLE 0x0c
 #define UMS9117_AON_INTC_PMIC_IRQ BIT(18)
-
-extern const u8 ums9117_ca7_resume_start[];
-extern const u8 ums9117_ca7_resume_data[];
-extern const u8 ums9117_ca7_resume_end[];
-extern void cpu_resume_arm(void);
 
 static void __iomem *ums9117_resume_sram;
 static void __iomem *ums9117_pmu;
