@@ -4,9 +4,11 @@ pkgver=1.0.0
 pkgrel=0
 pkgdesc="ConfigFS USB gadget for FPLinux"
 url="https://github.com/fplinux/fplinux"
-arch="noarch"
+arch="armv7"
 license="GPL-2.0-only"
-depends="fplinux-busybox fplinux-base openrc"
+depends="fplinux-busybox fplinux-base libtinycbor openrc"
+makedepends_build="clang23 lld23"
+makedepends_host="musl-dev tinycbor-dev"
 subpackages="$pkgname-openrc"
 options="!check"
 source="fplinux-usb-gadget
@@ -14,9 +16,19 @@ source="fplinux-usb-gadget
 	fplinux-usb-transport.sh
 	fplinux-usb-gadget.initd
 	fplinux-usb-dhcp.initd
+	usb-session-record.c
+	usb-session-record.cddl
 	"
+builddir="$srcdir"
+
+build() {
+	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror \
+		usb-session-record.c $LDFLAGS -ltinycbor -o usb-session-record
+}
 
 package() {
+	install -Dm755 "$builddir/usb-session-record" \
+		"$pkgdir/usr/libexec/fplinux/usb-session-record"
 	install -Dm755 "$srcdir/fplinux-usb-gadget" \
 		"$pkgdir/usr/libexec/fplinux/usb-gadget"
 	install -Dm644 "$srcdir/fplinux-usb-network-policy.sh" \
@@ -40,9 +52,11 @@ openrc() {
 }
 
 sha512sums="
-2b09deab7b23a6250120d47292cdd4f9ad3d851dd5baac97e61501e36c199ec66298451ef0de69ae11bbdeaba32f68f85a68f15dd8df56c82f93eb3bc6a99372  fplinux-usb-gadget
+b50030915810eac23de975effd0f2191ae0ecf3c192ab4519b2f65c3cb70d3840f938e634d3f8d0212766d6ab0554bde59d2826e7fb2c8b60fc8869abd8a8d96  fplinux-usb-gadget
 f716a24c2090d9da65d94ff2d0c454e7b40330098b02c391c69d88ff9a41888c28c3ecebd01b115975c8816a31622aa5fb1deb3f601b4e1a47eb03b5889da8c5  fplinux-usb-network-policy.sh
 e95c55061e6bb30fbe2506af5a170822579b370359771d66a9eb322cfee17ca7b2c8ac324f0d8ab85cd3a0f69366f2fa2b8f0aff8c1421511d486f7b3d5bb0d1  fplinux-usb-transport.sh
 7e5a2376a220b21f809447366644965d7c4e69a910f6d4677207cdf2b8d7b9db587087cf783d8dcd4861bf27534e956cd270e90884a955fa761aa3946e64dfce  fplinux-usb-gadget.initd
 3486f3773b7ff7c5a0fd29331092a7beed2bfcb24fd17e02dd638ddf2cbe067e8e8e1dfbaf6e4fa900b293554bdf7b786ca6a02aee1a524f32be21556363a872  fplinux-usb-dhcp.initd
+7483d8d19b832852f55f1e09136268d9bb6e162debe58829850afcc1df4997bcb8b2f8f5718fb8283166f555e69c3dff28b830e2bc4d5b68acf0d0d576e33ee0  usb-session-record.c
+d5c984c2490e149c8e3dc12e316b6f424b109b56e7ec21ee5b42ea257636f014c3da07cd89b5adcb4c53d86e6bccd13a4b47e98f444b0a795e480f9e326b8c75  usb-session-record.cddl
 "

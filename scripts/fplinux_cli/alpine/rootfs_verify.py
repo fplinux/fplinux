@@ -206,6 +206,7 @@ def _verify_alpine_rootfs(  # noqa: PLR0913 -- rootfs verification inputs have d
         owners.update(
             {
                 "/usr/libexec/fplinux/usb-gadget": "fplinux-usb-gadget",
+                "/usr/libexec/fplinux/usb-session-record": "fplinux-usb-gadget",
                 "/etc/init.d/fplinux-usb-gadget": "fplinux-usb-gadget-openrc",
                 "/etc/init.d/fplinux-usb-dhcp": "fplinux-usb-gadget-openrc",
             }

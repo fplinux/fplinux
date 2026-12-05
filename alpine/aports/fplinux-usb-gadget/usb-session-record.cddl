@@ -1,0 +1,10 @@
+; SPDX-License-Identifier: GPL-2.0-only
+usb-session-record = [
+  usb-serial: tstr .regexp "[0-9a-f]{32}",
+  phone-address: tstr .regexp "[0-9.]{7,15}",
+  host-address: tstr .regexp "[0-9.]{7,15}",
+  netmask: tstr .regexp "[0-9.]{15}",
+  broadcast: tstr .regexp "[0-9.]{7,15}",
+  device-mac: tstr .regexp "[0-9a-f:]{17}",
+  host-mac: tstr .regexp "[0-9a-f:]{17}",
+]

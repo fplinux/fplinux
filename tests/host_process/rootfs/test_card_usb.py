@@ -30,10 +30,111 @@ NETWORK = (
     b"device_mac=02:00:00:00:00:01\n"
     b"host_mac=02:00:00:00:00:02\n"
 )
+SESSION_RECORD = (
+    b"\x87\x78\x20"
+    b"630dcd2966c4336691125448bbb25b4f"
+    b"\x6b"
+    b"172.19.45.6"
+    b"\x6b"
+    b"172.19.45.5"
+    b"\x6f"
+    b"255.255.255.252"
+    b"\x6b"
+    b"172.19.45.7"
+    b"\x71"
+    b"02:00:00:00:00:01"
+    b"\x71"
+    b"02:00:00:00:00:02"
+)
+
+
+@pytest.fixture(scope="module")
+def session_record_tool(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    output = tmp_path_factory.mktemp("usb-session-record") / "usb-session-record"
+    result = run_process(
+        [
+            "cc",
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            str(GADGET / "usb-session-record.c"),
+            "-ltinycbor",
+            "-o",
+            str(output),
+        ],
+        name="compile USB session record",
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    return output
+
+
+@pytest.mark.parametrize(
+    "encoded_address",
+    [b"\x78\x21" + b"1" * 33, b"\x6b172.19.45.\xff"],
+    ids=["unterminated-33-byte-field", "invalid-utf8"],
+)
+def test_session_record_reader_rejects_invalid_address_encoding(
+    session_record_tool: Path, tmp_path: Path, encoded_address: bytes
+) -> None:
+    record = tmp_path / "session.cbor"
+    record.write_bytes(SESSION_RECORD.replace(b"\x6b172.19.45.6", encoded_address))
+    result = run_process([str(session_record_tool), "read", str(record)], name="read", timeout=5)
+    assert result.returncode == 1
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        b"\x78\x20" + b"630dcd2966c4336691125448bbb25b4f",
+        b"\x6b172.19.45.6",
+        b"\x6b172.19.45.5",
+        b"\x6f255.255.255.252",
+        b"\x6b172.19.45.7",
+        b"\x7102:00:00:00:00:01",
+        b"\x7102:00:00:00:00:02",
+    ],
+    ids=["serial", "phone", "host", "netmask", "broadcast", "device-mac", "host-mac"],
+)
+def test_session_record_reader_rejects_wrong_type_in_each_field(
+    session_record_tool: Path, tmp_path: Path, field: bytes
+) -> None:
+    record = tmp_path / "session.cbor"
+    record.write_bytes(SESSION_RECORD.replace(field, b"\x01"))
+    result = run_process([str(session_record_tool), "read", str(record)], name="read", timeout=5)
+    assert result.returncode == 1
+    assert result.stdout == ""
+
+
+@pytest.mark.parametrize("address", ["1" * 33, "172.19.45.é"])
+def test_session_record_writer_rejects_invalid_address_encoding(
+    session_record_tool: Path, tmp_path: Path, address: str
+) -> None:
+    record = tmp_path / "session.cbor"
+    result = run_process(
+        [
+            str(session_record_tool),
+            "write",
+            str(record),
+            "630dcd2966c4336691125448bbb25b4f",
+            address,
+            "172.19.45.5",
+            "255.255.255.252",
+            "172.19.45.7",
+            "02:00:00:00:00:01",
+            "02:00:00:00:00:02",
+        ],
+        name="write",
+        timeout=5,
+    )
+    assert result.returncode == 1
+    assert not record.exists()
 
 
 @pytest.fixture
-def card_root(tmp_path: Path) -> Path:
+def card_root(tmp_path: Path, session_record_tool: Path) -> Path:
     """Install the real entry points with replacements for the device and daemon boundaries."""
     for directory in (
         "bin",
@@ -55,6 +156,8 @@ def card_root(tmp_path: Path) -> Path:
         (tmp_path / directory).mkdir(parents=True)
     shutil.copy2("/bin/busybox", tmp_path / "libexec/busybox")
     shutil.copy2("/lib/ld-musl-x86_64.so.1", tmp_path / "lib/ld-musl-x86_64.so.1")
+    shutil.copy2("/usr/lib/libtinycbor.so.0", tmp_path / "lib/libtinycbor.so.0")
+    shutil.copy2(session_record_tool, tmp_path / "usr/libexec/fplinux/usb-session-record")
     for applet in (
         "awk",
         "cat",
@@ -162,6 +265,7 @@ def test_boot_configures_only_the_selected_usb_network(
         session = card_root / "proc/device-tree/fplinux-session"
         session.mkdir()
         (session / "fplinux,session-id").write_bytes(bytes(range(32)))
+        (session / "fplinux,ssh-client-key").write_bytes(PUBLIC_KEY)
         network = NETWORK + f"transport={transport}\n".encode("ascii")
         (session / "fplinux,usb-session").write_bytes(network.ljust(256, b"\0"))
 
@@ -186,6 +290,13 @@ def test_boot_configures_only_the_selected_usb_network(
     dhcp = (card_root / "run/fplinux-udhcpd.conf").read_text().splitlines()
     assert dhcp[:3] == ["start 172.19.45.5", "end 172.19.45.5", "interface usb0"]
     assert "option router" not in "\n".join(dhcp)
+    session = card_root / "run/fplinux-usb-session.cbor"
+    assert session.read_bytes() == SESSION_RECORD
+    assert session.stat().st_mode & 0o777 == 0o600
+    assert not (card_root / "run/fplinux-usb-session.conf").exists()
+    ssh = run_entry(card_root, "/usr/libexec/fplinux/ssh-server")
+    assert ssh.returncode == 0, ssh.stderr
+    assert "172.19.45.6:22" in (card_root / "run/dropbear").read_text().splitlines()
 
 
 @pytest.mark.parametrize("boot", ["ram", "card"])
@@ -206,7 +317,7 @@ def test_boot_rejects_network_record_without_transport(card_root: Path, boot: st
 
 def test_trial_card_ssh_starts_only_after_shared_mounts_are_released(card_root: Path) -> None:
     provision_card(card_root)
-    (card_root / "run/fplinux-usb-session.conf").write_text("phone_address=172.19.45.6\n")
+    (card_root / "run/fplinux-usb-session.cbor").write_bytes(SESSION_RECORD)
     trial = card_root / "run/fplinux-card-trial"
     trial.mkdir()
     process = subprocess.Popen(
@@ -239,7 +350,7 @@ def test_installed_card_ssh_reuses_the_host_key_and_requires_the_installed_clien
     card_root: Path,
 ) -> None:
     access = provision_card(card_root)
-    (card_root / "run/fplinux-usb-session.conf").write_text("phone_address=172.19.45.6\n")
+    (card_root / "run/fplinux-usb-session.cbor").write_bytes(SESSION_RECORD)
     (card_root / "run/random-pending").touch()
 
     result = run_entry(card_root, "/usr/libexec/fplinux/ssh-server")
@@ -280,7 +391,7 @@ def test_pc_assisted_ssh_uses_transient_host_key_and_device_tree_client(card_roo
     session_client_key = PUBLIC_KEY[:-1] + b"g"
     (session / "fplinux,session-id").write_bytes(b"a" * 32)
     (session / "fplinux,ssh-client-key").write_bytes(session_client_key)
-    (card_root / "run/fplinux-usb-session.conf").write_text("phone_address=172.19.45.6\n")
+    (card_root / "run/fplinux-usb-session.cbor").write_bytes(SESSION_RECORD)
 
     result = run_entry(card_root, "/usr/libexec/fplinux/ssh-server")
 
@@ -293,6 +404,18 @@ def test_pc_assisted_ssh_uses_transient_host_key_and_device_tree_client(card_roo
         2
     ] == session_client_key
     assert (access / "host-key").read_bytes() == b"installed host key\n"
+
+
+@pytest.mark.parametrize("record", [b"", b"\x44\xac\x13\x2d\x06", SESSION_RECORD + b"\0"])
+def test_ssh_rejects_invalid_usb_session_record(card_root: Path, record: bytes) -> None:
+    provision_card(card_root)
+    (card_root / "run/fplinux-usb-session.cbor").write_bytes(record)
+
+    result = run_entry(card_root, "/usr/libexec/fplinux/ssh-server")
+
+    assert result.returncode != 0
+    assert "invalid USB session configuration" in result.stderr
+    assert not (card_root / "run/dropbear").exists()
 
 
 @pytest.mark.parametrize("insecure_key", [False, True], ids=["not-installed", "insecure-host-key"])

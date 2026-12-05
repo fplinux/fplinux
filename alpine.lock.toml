@@ -70,6 +70,7 @@ fplinux-session-preparation = ["json-c-0.18-r1.apk"]
 fplinux-settings = ["dbus-libs-1.16.2-r2.apk"]
 fplinux-uclient = ["ca-certificates-bundle-20261020-r0.apk"]
 fplinux-ui = ["json-c-0.18-r1.apk"]
+fplinux-usb-gadget = ["libtinycbor-7.0-r0.apk"]
 fplinux-wayland = ["libffi-3.8.2-r0.apk"]
 fplinux-wifi = [
   "dbus-1.16.2-r2.apk",

@@ -9,7 +9,7 @@ set -eu
 
 session_node=/proc/device-tree/fplinux-session
 session_id_property=$session_node/fplinux,session-id
-runtime_session=/run/fplinux-usb-session.conf
+runtime_session=/run/fplinux-usb-session.cbor
 state_dir=/run/fplinux-ssh
 decoded_key=$state_dir/.client-key.$$
 host_key_tmp=$state_dir/.dropbear_ed25519_host_key.$$
@@ -86,9 +86,8 @@ key_prefix=$(dd if="$decoded_key" bs=1 count=19 2>/dev/null | od -An -tx1 -v | t
 	fail "invalid Ed25519 public key"
 
 [ -f "$runtime_session" ] || fail "missing USB session configuration"
-[ "$(grep -c '^phone_address=' "$runtime_session")" -eq 1 ] ||
+phone_address=$(/usr/libexec/fplinux/usb-session-record read "$runtime_session") ||
 	fail "invalid USB session configuration"
-phone_address=$(sed -n 's/^phone_address=//p' "$runtime_session")
 case "$phone_address" in
 '' | *[!0-9.]*) fail "invalid USB phone address" ;;
 esac

@@ -13,12 +13,12 @@ set -eu
 session_node=/proc/device-tree/fplinux-session
 gadget=/sys/kernel/config/usb_gadget/fplinux
 configuration=$gadget/configs/c.1
-runtime_session=/run/fplinux-usb-session.conf
+runtime_session=/run/fplinux-usb-session.cbor
 runtime_dhcp=/run/fplinux-udhcpd.conf
 log=/run/fplinux-usb-gadget.log
 session_ascii=/run/.fplinux-usb-session.$$
 session_prefix=/run/.fplinux-usb-session-prefix.$$
-session_runtime_tmp=/run/.fplinux-usb-session.conf.$$
+session_runtime_tmp=/run/.fplinux-usb-session.cbor.$$
 dhcp_runtime_tmp=/run/.fplinux-udhcpd.conf.$$
 stage=entry
 created=0
@@ -231,15 +231,9 @@ parse_usb_session() {
 
 write_runtime_configs() {
 	umask 077
-	{
-		printf 'usb_serial=%s\n' "$usb_serial"
-		printf 'phone_address=%s\n' "$phone_address"
-		printf 'host_address=%s\n' "$host_address"
-		printf 'netmask=%s\n' "$netmask"
-		printf 'broadcast=%s\n' "$broadcast"
-		printf 'device_mac=%s\n' "$device_mac"
-		printf 'host_mac=%s\n' "$host_mac"
-	} >"$session_runtime_tmp"
+	/usr/libexec/fplinux/usb-session-record write "$session_runtime_tmp" \
+		"$usb_serial" "$phone_address" "$host_address" "$netmask" \
+		"$broadcast" "$device_mac" "$host_mac"
 	{
 		printf 'start %s\n' "$host_address"
 		printf 'end %s\n' "$host_address"
@@ -252,7 +246,7 @@ write_runtime_configs() {
 		printf 'option broadcast %s\n' "$broadcast"
 		printf 'option lease 3600\n'
 	} >"$dhcp_runtime_tmp"
-	chmod 0600 "$session_runtime_tmp" "$dhcp_runtime_tmp"
+	chmod 0600 "$dhcp_runtime_tmp"
 	runtime_created=1
 	mv -f -- "$session_runtime_tmp" "$runtime_session"
 	mv -f -- "$dhcp_runtime_tmp" "$runtime_dhcp"
