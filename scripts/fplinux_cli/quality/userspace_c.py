@@ -3,21 +3,29 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shlex
+import signal
+import subprocess
+import sys
 import tarfile
 import tempfile
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
 from fplinux_cli.alpine import registration
-from fplinux_cli.common import ROOT, fail
+from fplinux_cli.common import ROOT, display_text, fail
 from fplinux_cli.quality import source_commands
 from fplinux_cli.quality.scopes import is_project_c_source
+from fplinux_cli.reporting.process import exit_status
+from fplinux_cli.reporting.run import current_stage
 
 APORT_ROOT = ("alpine", "aports")
 PACKAGE_EMBEDDED_C_MARKER = "fplinux-check: package-embedded"
 APORT_C_SUFFIXES = frozenset({".c"})
 _PACKAGE_CONFIG_TIMEOUT = 30
+_ANALYZER_TIMEOUT = 15 * 60
 _QUALITY_INCLUDE = "/opt/quality/include"
 _UI_RUNTIME_SOURCE = "lib/fplinux/fplinux-ui.c"
 _UI_SCREEN_SOURCE = "lib/fplinux/screen/fplinux-ui-screen.c"
@@ -197,6 +205,113 @@ def generate_ui_protocol_header(output: Path) -> None:
     source_commands.run(["wayland-scanner", "client-header", str(protocol), str(output)])
 
 
+async def _analyze_one(command: list[str]) -> int | None:
+    """Analyze one source with its own deadline and process group."""
+    creation = asyncio.create_task(
+        asyncio.create_subprocess_exec(
+            *command,
+            cwd=ROOT,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+        )
+    )
+    cancelled = False
+    try:
+        process = await asyncio.shield(creation)
+    except asyncio.CancelledError:
+        process = await creation
+        cancelled = True
+    communication = asyncio.create_task(process.communicate())
+    timed_out = False
+    try:
+        if cancelled:
+            raise asyncio.CancelledError
+        try:
+            async with asyncio.timeout(_ANALYZER_TIMEOUT):
+                await asyncio.shield(communication)
+        except TimeoutError:
+            timed_out = True
+    finally:
+        if not communication.done():
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+        stdout, stderr = await communication
+        _report_analyzer_output(command, stdout, stderr)
+        if timed_out and (stage := current_stage()) is not None:
+            stage.write(f"fplinux: {_timeout_message(command)}\n".encode())
+    return None if timed_out else process.returncode
+
+
+async def _analyze_commands(
+    commands: list[list[str]], failures: list[tuple[int, int | None]], jobs: int
+) -> None:
+    remaining = iter(enumerate(commands))
+
+    async def worker() -> None:
+        for index, command in remaining:
+            if failures:
+                break
+            returncode = await _analyze_one(command)
+            if returncode != 0:
+                failures.append((index, returncode))
+
+    workers = [asyncio.create_task(worker()) for _ in range(jobs)]
+    try:
+        await asyncio.gather(*workers)
+    finally:
+        for task in workers:
+            if not task.done() and not task.cancelling():
+                task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+
+
+def _report_analyzer_output(command: list[str], stdout: bytes, stderr: bytes) -> None:
+    stage = current_stage()
+    display = shlex.join([display_text(argument) for argument in command])
+    for data, stream in (
+        (f"+ {display}\n".encode(), sys.stdout),
+        (stdout, sys.stdout),
+        (stderr, sys.stderr),
+    ):
+        if stage is not None:
+            stage.write(data)
+        if stage is None or stage.reporter.verbose or stage.passthrough:
+            buffer = getattr(stream, "buffer", None)
+            if buffer is None:
+                stream.write(data.decode(errors="replace"))
+                stream.flush()
+            else:
+                buffer.write(data)
+                buffer.flush()
+
+
+def _timeout_message(command: list[str]) -> str:
+    display = shlex.join([display_text(argument) for argument in command])
+    return f"command timed out after {_ANALYZER_TIMEOUT:g}s: {display}"
+
+
+def _run_analyzers(commands: list[list[str]], jobs: int) -> None:
+    """Run bounded analyzers and select failures in source order."""
+    failures: list[tuple[int, int | None]] = []
+    stage = current_stage()
+    asyncio.run(_analyze_commands(commands, failures, jobs))
+    if failures:
+        index, returncode = min(failures, key=lambda failure: failure[0])
+        command = commands[index]
+        if stage is None:
+            for other_index, other_returncode in failures:
+                if other_returncode is None and other_index != index:
+                    print(f"fplinux: {_timeout_message(commands[other_index])}", file=sys.stderr)
+        if returncode is None:
+            if stage is None:
+                fail(_timeout_message(command))
+            raise subprocess.TimeoutExpired(command, _ANALYZER_TIMEOUT)
+        if stage is not None:
+            raise SystemExit(exit_status(returncode))
+        raise subprocess.CalledProcessError(returncode, command)
+
+
 def run_userspace_analysis(output: Path, sources: list[str]) -> None:
     """Run Clang Static Analyzer for every discovered userspace C source."""
     if output.is_symlink() or (output.exists() and not output.is_dir()):
@@ -252,27 +367,31 @@ def run_userspace_analysis(output: Path, sources: list[str]) -> None:
         "-fno-ident",
         "-c",
     ]
-    analyzer = [
-        "scan-build",
-        "--status-bugs",
-        "--use-cc=clang",
-        "-o",
-        str(output / "reports"),
-        "clang",
-    ]
+    commands: list[list[str]] = []
+    # Two analyzers leave room for Clang and the rest of the 2 GiB source container.
+    jobs = min(2, os.process_cpu_count() or 1)
     for index, source in enumerate(sources):
         flags = [*common_flags, *userspace_c_include_flags(source)]
         if source in {_UI_RUNTIME_SOURCE, _UI_SCREEN_SOURCE, activity, indicator}:
             flags.extend(("-I", str(output)))
-        source_commands.run(
+        report_dir = output / "reports" / f"{index:02d}-{Path(source).stem}"
+        report_dir.mkdir(parents=True, exist_ok=True)
+        commands.append(
             [
-                *analyzer,
+                "scan-build",
+                "--status-bugs",
+                "--use-cc=clang",
+                "-o",
+                str(report_dir),
+                "clang",
                 *flags,
                 source,
                 "-o",
                 str(output / f"{index:02d}-{Path(source).stem}.o"),
             ]
         )
+    if commands:
+        _run_analyzers(commands, jobs)
 
 
 def check_userspace_c(sources: list[str]) -> None:
