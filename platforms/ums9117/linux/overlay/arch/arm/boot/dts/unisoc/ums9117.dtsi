@@ -10,6 +10,11 @@
 	#size-cells = <1>;
 	interrupt-parent = <&gic>;
 
+	fplinux-session {
+		fplinux,autosleep-power-source = "sc2720-charger";
+		fplinux,standby-wakeup-driver = "ums9117-keypad";
+	};
+
 	aliases {
 		i2c0 = &i2c0;
 		spi0 = &adi;

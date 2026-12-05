@@ -69,6 +69,7 @@ struct launch_surface {
 
 struct phone_shell {
 	char power_key_wakeups_path[PATH_MAX];
+	char autosleep_supply[NAME_MAX + 1];
 	struct weston_compositor *compositor;
 	struct weston_desktop *desktop;
 	struct fplinux_session *manager;
@@ -1383,14 +1384,52 @@ static bool wakeup_enabled(const char *path)
 	return enabled;
 }
 
+static bool read_platform_selector(const char *property, char *name,
+				   size_t size)
+{
+	char path[PATH_MAX];
+	FILE *file;
+	size_t length;
+	bool complete;
+
+	if (snprintf(path, sizeof(path), "/proc/device-tree/fplinux-session/%s",
+		     property) >= (int)sizeof(path))
+		return false;
+	file = fopen(path, "re");
+	if (!file)
+		return false;
+	length = fread(name, 1, size, file);
+	complete = length < size ? feof(file) : fgetc(file) == EOF;
+	complete = complete && !ferror(file);
+
+	fclose(file);
+	if (!complete || length < 2 || name[length - 1] != '\0' ||
+	    strlen(name) != length - 1)
+		return false;
+	for (size_t i = 0; i < length - 1; ++i) {
+		char c = name[i];
+
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		      (c >= '0' && c <= '9') || c == '_' || c == '-'))
+			return false;
+	}
+	return true;
+}
+
 static bool standby_key_enabled(struct phone_shell *shell)
 {
 	glob_t keypads = { 0 };
+	char driver[NAME_MAX + 1];
+	char pattern[PATH_MAX];
 	bool enabled = false;
 
-	/* This driver's wakeup switch arms the PMIC power-key interrupt. */
-	if (glob("/sys/bus/platform/drivers/ums9117-keypad/*/power", 0, NULL,
-		 &keypads) == 0) {
+	if (!read_platform_selector("fplinux,standby-wakeup-driver", driver,
+				    sizeof(driver)) ||
+	    snprintf(pattern, sizeof(pattern),
+		     "/sys/bus/platform/drivers/%s/*/power",
+		     driver) >= (int)sizeof(pattern))
+		return false;
+	if (glob(pattern, 0, NULL, &keypads) == 0) {
 		for (size_t i = 0; i < keypads.gl_pathc && !enabled; ++i) {
 			const char *directory = keypads.gl_pathv[i];
 			char path[PATH_MAX];
@@ -1411,12 +1450,18 @@ static bool standby_key_enabled(struct phone_shell *shell)
 	return enabled;
 }
 
-static const char *autosleep_supply(void)
+static const char *autosleep_supply(struct phone_shell *shell)
 {
-	/* This charger's online attribute reports physical VBUS. */
-	if (access("/sys/class/power_supply/sc2720-charger/online", R_OK) < 0)
+	char path[PATH_MAX];
+
+	if (!read_platform_selector("fplinux,autosleep-power-source",
+				    shell->autosleep_supply,
+				    sizeof(shell->autosleep_supply)) ||
+	    snprintf(path, sizeof(path), "/sys/class/power_supply/%s/online",
+		     shell->autosleep_supply) >= (int)sizeof(path) ||
+	    access(path, R_OK) < 0)
 		return NULL;
-	return "sc2720-charger";
+	return shell->autosleep_supply;
 }
 
 WL_EXPORT int wet_shell_init(struct weston_compositor *compositor, int *argc,
@@ -1512,7 +1557,7 @@ WL_EXPORT int wet_shell_init(struct weston_compositor *compositor, int *argc,
 		.power_supply_dir = "/sys/class/power_supply",
 		.rtc_path = "/dev/rtc0",
 		.standby_path = standby ? "/sys/power/state" : NULL,
-		.autosleep_supply = autosleep_supply(),
+		.autosleep_supply = autosleep_supply(shell),
 		.usb_carrier_path = "/sys/class/net/usb0/carrier",
 		.usb_suspended_path = "/sys/class/net/usb0/device/suspended",
 		.wakeup_count_path = "/sys/power/wakeup_count",

@@ -52,6 +52,20 @@ properties:
     enum: [0, 1]
     description: User or card boot (0), or internal reader (1).
 
+  fplinux,standby-wakeup-driver:
+    $ref: /schemas/types.yaml#/definitions/string
+    items:
+      - pattern: "^[a-zA-Z0-9_-]{1,255}$"
+    description: |
+      Platform driver whose enabled wakeup switch arms the physical power key.
+
+  fplinux,autosleep-power-source:
+    $ref: /schemas/types.yaml#/definitions/string
+    items:
+      - pattern: "^[a-zA-Z0-9_-]{1,255}$"
+    description: |
+      Power supply whose online attribute reports physical VBUS presence.
+
 required:
   - compatible
   - fplinux,features

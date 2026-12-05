@@ -385,6 +385,30 @@ def test_compiled_board_includes_bluetooth_firmware_projection(tmp_path: Path) -
     )
 
 
+@pytest.mark.parametrize("profile", [None, "microsd-uboot"], ids=["ram", "card"])
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        (
+            "nokia-ta1618",
+            {
+                "fplinux,standby-wakeup-driver": b"ums9117-keypad\0",
+                "fplinux,autosleep-power-source": b"sc2720-charger\0",
+            },
+        ),
+        ("xiaomi-qin-1s-plus", {}),
+    ],
+)
+def test_session_power_selectors_follow_platform_in_each_boot_tree(
+    tmp_path: Path, target: str, profile: str | None, expected: dict[str, bytes]
+) -> None:
+    dtb = _compile_target_dtb(tmp_path, target, profile=profile)
+    session = exact_path_properties(dtb, "/fplinux-session")["/fplinux-session"]
+    selectors = ("fplinux,standby-wakeup-driver", "fplinux,autosleep-power-source")
+    assert {name: session[name] for name in selectors if name in session} == expected
+    assert "fplinux,autosleep-supply" not in session
+
+
 @pytest.mark.parametrize(
     ("target", "radio"),
     [
@@ -572,11 +596,14 @@ def test_qin_ram_tree_marks_audio_and_radio_but_keeps_amp_reset_owner(
     assert nodes["/i2c@70700000/amplifier@59"]["reset-gpios"]
 
 
-@pytest.mark.parametrize("target", ["nokia-ta1618", "xiaomi-qin-1s-plus"])
-def test_ram_session_binding_accepts_feature_mask_and_rejects_unknown_bits(
+@pytest.mark.parametrize(
+    "target",
+    ["nokia-ta1618", "xiaomi-qin-1s-plus", "bq-2830l-tank-connect-max", "inoi-244-modern-4g"],
+)
+def test_ram_session_binding_validates_features_and_power_selectors(
     tmp_path: Path, target: str
 ) -> None:
-    """Validate each platform's projected binding against its compiled RAM tree."""
+    """Validate projected bindings against compiled RAM trees and selector boundaries."""
     dtb = _compile_target_dtb(tmp_path, target)
     config = targets.load_target(target)
     platform = platforms.load_platform(config["platform"])
@@ -623,6 +650,45 @@ def test_ram_session_binding_accepts_feature_mask_and_rejects_unknown_bits(
             assert "fplinux,features" in diagnostics
         else:
             assert diagnostics == ""
+
+    run_process(
+        ["fdtput", "-t", "u", str(dtb), "/fplinux-session", "fplinux,features", "0"],
+        name="restore valid RAM session mode",
+        timeout=15,
+        check=True,
+    )
+    for name in ("fplinux,standby-wakeup-driver", "fplinux,autosleep-power-source"):
+        for selector, valid in (
+            ("keypad-0", True),
+            ("x" * 255, True),
+            ("x" * 256, False),
+            ("", False),
+            ("bad/name", False),
+            ("bad*", False),
+        ):
+            run_process(
+                ["fdtput", "-t", "s", str(dtb), "/fplinux-session", name, selector],
+                name="set RAM session selector",
+                timeout=15,
+                check=True,
+            )
+            result = run_process(
+                ["dt-validate", "-s", str(schema), "-l", "fplinux,ram-session", str(dtb)],
+                name="validate RAM session selector",
+                timeout=30,
+                check=True,
+            )
+            diagnostics = result.stdout + result.stderr
+            if valid:
+                assert diagnostics == ""
+            else:
+                assert name in diagnostics
+        run_process(
+            ["fdtput", "-t", "s", str(dtb), "/fplinux-session", name, "keypad-0"],
+            name="restore valid RAM session selector",
+            timeout=15,
+            check=True,
+        )
 
 
 @pytest.mark.parametrize(
