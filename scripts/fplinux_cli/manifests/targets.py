@@ -23,6 +23,7 @@ from fplinux_cli.manifests.identity import (
     validate_target_identity,
 )
 from fplinux_cli.manifests.linux import (
+    linux_adapter_audio_policy,
     linux_adapter_nand_policy,
     linux_storage_policy,
     load_linux_adapter,
@@ -251,9 +252,7 @@ def load_target(
             "target audio-profile",
         )
         try:
-            config["audio_policy"] = audio_policy_from_profile(
-                audio_profile, require_outputs=platform_name == "ums9117"
-            )
+            config["audio_policy"] = linux_adapter_audio_policy(linux_adapter, audio_profile)
         except AudioPolicyError as error:
             fail(str(error))
         device_data_groups["audio-profile"] = firmware_array(

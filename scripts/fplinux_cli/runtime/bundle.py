@@ -353,13 +353,6 @@ def load_runtime_manifest(path: Path) -> dict[str, Any]:
         fail("runtime must select one physical phone-data reader")
 
     root["device_data"] = validate_device_data(root["device_data"])
-    if (
-        root["device_data"] is not None
-        and root["identity"]["platform"]["name"] == "ums9117"
-        and "audio-profile" in root["device_data"]["groups"]
-        and not root["device_data"]["audio_policy"]["outputs"]
-    ):
-        fail("runtime UMS9117 audio-profile requires declared outputs")
     if root["device_data"] is not None and root["nand"] is None and root["emmc"] is None:
         fail("runtime preparation requires a declared physical reader")
     if boots_system_card(root) and root["device_data"] is not None:

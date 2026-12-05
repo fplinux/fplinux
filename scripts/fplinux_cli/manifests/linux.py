@@ -6,7 +6,7 @@ from __future__ import annotations
 import tomllib
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from fplinux_cli.common import fail, load_toml
 from fplinux_cli.manifests.audio import AudioPolicyError, audio_policy_from_profile
@@ -33,7 +33,7 @@ from fplinux_cli.manifests.values import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Mapping
+    from collections.abc import Callable, Iterator, Mapping
     from pathlib import Path
     from types import ModuleType
 
@@ -78,6 +78,14 @@ def linux_adapter_nand_policy(
     if adapter is not None and hasattr(adapter, "linux_nand_policy"):
         return adapter.linux_nand_policy(nand, linux)
     return None
+
+
+def linux_adapter_audio_policy(adapter: ModuleType | None, profile: object) -> dict[str, Any]:
+    """Normalize audio using the platform's policy when it declares one."""
+    if adapter is not None and hasattr(adapter, "audio_policy"):
+        platform_policy = cast("Callable[[object], dict[str, Any]]", adapter.audio_policy)
+        return platform_policy(profile)
+    return audio_policy_from_profile(profile)
 
 
 def wcn_firmware_declaration(value: object) -> list[dict[str, Any]]:
@@ -371,10 +379,7 @@ def discover_linux_targets(
         if adapter is not None and hasattr(adapter, "peer_linux_inputs"):
             adapter.peer_linux_inputs(raw, config)
         try:
-            config["audio_policy"] = audio_policy_from_profile(
-                raw.get("audio_profile"),
-                require_outputs=platform_name == "ums9117" and "audio_profile" in raw,
-            )
+            config["audio_policy"] = linux_adapter_audio_policy(adapter, raw.get("audio_profile"))
         except AudioPolicyError as error:
             fail(str(error))
         targets.append(

@@ -16,7 +16,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from fplinux_cli.runtime.bundle import boots_system_card
+from fplinux_cli.runtime.bundle import boots_system_card, load_module
 from fplinux_cli.runtime.ssh import session as ssh_session
 from fplinux_cli.runtime.ssh import transport as ssh_transport
 
@@ -59,19 +59,31 @@ def runtime_dependencies(groups: Collection[str], *, fitted: bool) -> dict[str, 
                 f"platforms/ums9117/host/device_data/{module}.py" for module in platform_modules
             )
     return {
-        "runtime": (),
+        "runtime": ("platforms/ums9117/build/linux.py",) if "audio-profile" in groups else (),
         "preparation": tuple(modules),
     }
 
 
 def validate_runtime_reader(runtime: dict[str, Any]) -> None:
     """Only the NAND reader is supported by this platform."""
+    from fplinux_cli.manifests.audio import AudioPolicyError  # noqa: PLC0415
+
     if runtime["emmc"] is not None:
         fail("this platform does not support the runtime eMMC reader")
     if runtime["nand"] is not None:
         try:
             validate_nand_ecc(runtime["nand"], name="runtime NAND")
         except ValueError as error:
+            fail(str(error))
+    descriptor = runtime["device_data"]
+    if descriptor is not None and "audio-profile" in descriptor["groups"]:
+        linux = load_module(
+            Path(__file__).resolve().parents[1] / "build/linux.py",
+            "fplinux_platform_audio_policy",
+        )
+        try:
+            linux.audio_policy(descriptor["audio_policy"])
+        except AudioPolicyError as error:
             fail(str(error))
 
 

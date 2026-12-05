@@ -191,32 +191,6 @@ def test_runtime_rejects_nand_preparation_without_its_selected_corrector(
         load_manifest(runtime_manifest_path, manifest)
 
 
-def test_runtime_rejects_ums_audio_without_outputs(
-    runtime_manifest_path: Path, parallel_nand: dict[str, Any]
-) -> None:
-    manifest = runtime_manifest()
-    manifest["nand"] = parallel_nand
-    manifest["device_data"] = {
-        "parser": None,
-        "originals_parser": None,
-        "ecc_module": None,
-        "groups": {"audio-profile": [{"source": "audio.bin", "destination": "audio.bin"}]},
-        "required_groups": ["audio-profile"],
-        "audio_policy": {
-            "speaker_vibration": False,
-            "speaker_from_headphones": False,
-            "headfree_headphones_only": False,
-            "outputs": [],
-        },
-        "preparation_recipe": "b" * 64,
-        "fitted": False,
-        "marlin2_features": None,
-    }
-
-    with pytest.raises(SystemExit, match="UMS9117 audio-profile requires declared outputs"):
-        load_manifest(runtime_manifest_path, manifest)
-
-
 def test_runtime_preparation_uses_the_declared_corrector_path(tmp_path: Path) -> None:
     admitted = RUNNER.ValidatedBundle(
         root=tmp_path,

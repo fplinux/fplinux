@@ -8,15 +8,6 @@ import json
 import struct
 from typing import TYPE_CHECKING, Any
 
-from fplinux_cli.build.device_tree import (
-    DeviceTreeError,
-    all_path_properties,
-    parse_nul_string_list,
-)
-from fplinux_cli.common import fail
-from fplinux_cli.device_data.nand_geometry import nand_interface
-from fplinux_cli.manifests.values import exact_table, firmware_array
-
 if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
@@ -41,6 +32,12 @@ NAND_READER_SOURCES = (
 
 def nand_acquisition_tree(dtb: Path) -> dict[str, dict[str, str]]:
     """Select effective NAND reader resources without incidental phandle values."""
+    from fplinux_cli.build.device_tree import (  # noqa: PLC0415 -- build-only dependencies.
+        DeviceTreeError,
+        all_path_properties,
+        parse_nul_string_list,
+    )
+
     nodes = all_path_properties(dtb)
     readers = [
         path
@@ -97,6 +94,9 @@ def nand_acquisition_tree(dtb: Path) -> dict[str, dict[str, str]]:
 
 def linux_nand_policy(nand: object, linux: Mapping[str, Any]) -> LinuxNand | None:
     """Resolve only the NAND fields that can affect the board's device tree."""
+    from fplinux_cli.common import fail  # noqa: PLC0415
+    from fplinux_cli.device_data.nand_geometry import nand_interface  # noqa: PLC0415
+
     if "nand_expected_id" in linux:
         fail("target linux nand_expected_id is not supported")
     if nand is None:
@@ -111,6 +111,8 @@ def linux_nand_policy(nand: object, linux: Mapping[str, Any]) -> LinuxNand | Non
 
 def peer_linux_inputs(raw: dict[str, Any], config: dict[str, Any]) -> None:
     """Normalize only firmware declarations used by the Linux projection."""
+    from fplinux_cli.manifests.values import exact_table, firmware_array  # noqa: PLC0415
+
     if "bluetooth" not in raw:
         return
     bluetooth = exact_table(raw["bluetooth"], {"firmware"}, "target bluetooth")
@@ -123,6 +125,13 @@ def peer_linux_inputs(raw: dict[str, Any], config: dict[str, Any]) -> None:
         fm = exact_table(raw["fm_radio"], {"firmware"}, "target FM radio")
         groups["fm-radio"] = firmware_array(fm["firmware"], "target FM radio firmware")
     config["device_data"] = {"groups": groups}
+
+
+def audio_policy(profile: object) -> dict[str, Any]:
+    """Require declared outputs whenever this platform has an audio profile."""
+    from fplinux_cli.manifests.audio import audio_policy_from_profile  # noqa: PLC0415
+
+    return audio_policy_from_profile(profile, require_outputs=profile is not None)
 
 
 def _nand_dtsi(nand: LinuxNand) -> bytes:
@@ -156,6 +165,8 @@ def _audio_policy_dtsi(policy: dict[str, Any]) -> bytes:
 
 def _cm4_firmware_dtsi(groups: dict[str, list[dict[str, Any]]]) -> bytes:
     """Select firmware by the declared source roles, not manifest array order."""
+    from fplinux_cli.common import fail  # noqa: PLC0415
+
     bluetooth = groups["bluetooth"]
     roles = ("-cm4.bin", "-bt-config.bin", "-bt-sprd.bin", "-bt-rf-config.bin")
     destinations = []

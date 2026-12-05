@@ -94,17 +94,49 @@ class LinuxManifestTests:
         }
 
     @staticmethod
+    @pytest.mark.parametrize("captured", [False, True], ids=["checkout", "captured"])
     def test_ums_peer_audio_profile_requires_outputs(
-        tmp_path: Path, linux_sources: dict[str, Any]
+        tmp_path: Path, linux_sources: dict[str, Any], *, captured: bool
     ) -> None:
         """Reject incomplete UMS audio topology during peer discovery."""
         linux_inputs.platform(tmp_path, "ums9117", source_lock="base", arch="arm")
+        adapter = tmp_path / "platforms/ums9117/build/linux.py"
+        adapter.parent.mkdir(parents=True, exist_ok=True)
+        adapter.write_bytes((ROOT / "platforms/ums9117/build/linux.py").read_bytes())
         target = linux_inputs.target(tmp_path, "phone", platform_name="ums9117")
         with target.open("a", encoding="utf-8") as output:
             output.write("\n[audio_profile]\nfirmware = []\n")
 
+        snapshot = (
+            {
+                path.relative_to(tmp_path).as_posix(): path.read_bytes()
+                for path in tmp_path.rglob("*")
+                if path.is_file()
+            }
+            if captured
+            else None
+        )
         with pytest.raises(SystemExit, match="must declare outputs"):
-            discover_linux_targets(tmp_path, linux_sources, "1" * 64, platform="ums9117")
+            discover_linux_targets(
+                tmp_path, linux_sources, "1" * 64, platform="ums9117", captured=snapshot
+            )
+
+    @staticmethod
+    def test_qin_peer_audio_profile_does_not_require_outputs(
+        tmp_path: Path, linux_sources: dict[str, Any]
+    ) -> None:
+        """SC9820E audio profiles retain their no-outputs declaration."""
+        linux_inputs.platform(tmp_path, "sc9820e", source_lock="base", arch="arm")
+        adapter = tmp_path / "platforms/sc9820e/build/linux.py"
+        adapter.parent.mkdir(parents=True, exist_ok=True)
+        adapter.write_bytes((ROOT / "platforms/sc9820e/build/linux.py").read_bytes())
+        target = linux_inputs.target(tmp_path, "phone", platform_name="sc9820e")
+        with target.open("a", encoding="utf-8") as output:
+            output.write("\n[audio_profile]\nfirmware = []\n")
+
+        targets = discover_linux_targets(tmp_path, linux_sources, "1" * 64, platform="sc9820e")
+
+        assert targets[0].config["audio_policy"]["outputs"] == []
 
     @staticmethod
     def test_archive_digest_does_not_group_distinct_platforms(
