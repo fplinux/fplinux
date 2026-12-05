@@ -7,10 +7,10 @@ pkgdesc="phoneME Feature CLDC-HI VM and MIDP 2.0 for MIDlets"
 url="https://github.com/magicus/phoneME"
 arch="armv7"
 license="GPL-2.0-only AND MIT AND 0BSD"
-depends="ca-certificates-bundle fplinux-ui fplinux-runtime-media"
+depends="ca-certificates-bundle fplinux-ui fplinux-runtime-media libtinycbor"
 makedepends_build="clang23 lld23 llvm23 binutils gcc linux-headers make patch pkgconf python3 gettext
 	glib-dev glib-static pcre2-static py3-pip py3-setuptools py3-wheel samurai zlib-static"
-makedepends_host="musl-dev musl-libintl linux-headers gcc zlib-dev fplinux-mbedtls-static-dev fplinux-ui-dev fplinux-runtime-media-dev fplinux-text-shaping-dev"
+makedepends_host="musl-dev musl-libintl linux-headers gcc zlib-dev tinycbor-dev fplinux-mbedtls-static-dev fplinux-ui-dev fplinux-runtime-media-dev fplinux-text-shaping-dev"
 options="!check"
 
 # CLDC generators require ILP32; JDK 8 produces their input class files.
@@ -196,7 +196,7 @@ _link_phoneme() {
 	local tls="$CBUILDROOT/usr/lib/fplinux-mbedtls-static"
 	"$CC" "$@" "$tls/libmbedtls.a" "$tls/libmbedx509.a" \
 		"$tls/libmbedcrypto.a" "$tls/libeverest.a" "$tls/libp256m.a" \
-		-pthread -lz -lm
+		-pthread -lz -lm -ltinycbor
 }
 
 _build_vm() {

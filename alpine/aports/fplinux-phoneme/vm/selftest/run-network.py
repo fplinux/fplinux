@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-# ruff: noqa: INP001 -- Executed as a standalone package-build fixture.
 """Exercise a packaged ARM MIDlet against independent loopback peers."""
 
 from __future__ import annotations
@@ -38,16 +37,18 @@ class HttpPeer(http.server.BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(data)
 
-    def do_GET(self) -> None:  # noqa: N802 -- HTTP server dispatch.
+    def do_GET(self) -> None:
         """Serve the fixed test payload."""
         if self.path != "/payload":
             self.send_error(404)
             return
         self._respond(PAYLOAD)
 
-    do_HEAD = do_GET
+    def do_HEAD(self) -> None:
+        """Serve the payload headers without a body."""
+        self.do_GET()
 
-    def do_POST(self) -> None:  # noqa: N802 -- HTTP server dispatch.
+    def do_POST(self) -> None:
         """Return the digest of the body received by the server."""
         if self.path != "/upload" or self.headers.get("X-Fixture") != "binary-post":
             self.send_error(400)
@@ -142,11 +143,10 @@ def tls_context(work: Path) -> tuple[ssl.SSLContext, Path]:
 def run_midlet(
     jar: Path,
     prefix: Path,
-    ports: dict[str, int],
+    settings: dict[str, str | int],
     *,
     test_case: str,
     expected: str,
-    host: str = "127.0.0.1",
 ) -> None:
     descriptor = jar.with_suffix(".jad")
     properties = [
@@ -155,9 +155,9 @@ def run_midlet(
         "MIDlet-Vendor: FPLinux",
         f"MIDlet-Jar-URL: {jar.name}",
         f"MIDlet-Jar-Size: {jar.stat().st_size}",
-        f"Test-Host: {host}",
+        f"Test-Host: {settings['Host']}",
         f"Test-Case: {test_case}",
-        *(f"Test-{name}: {port}" for name, port in ports.items()),
+        *(f"Test-{name}: {value}" for name, value in settings.items() if name != "Host"),
     ]
     descriptor.write_text("\n".join(properties) + "\n", encoding="utf-8")
     for mode in ("", "1"):
@@ -171,6 +171,7 @@ def run_midlet(
                 "30000",
                 descriptor,
             ],
+            check=False,
             env={**os.environ, "FPLINUX_PHONEME_JIT": mode},
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -216,17 +217,17 @@ def main(jar: Path) -> None:
         run_midlet(
             jar,
             trust_root,
-            ports,
+            {"Host": "network.test", **ports},
             test_case="roundtrip",
             expected="PM-NETWORK pass",
-            host="network.test",
         )
         if "network.test" not in server_names:
-            raise SystemExit("phoneME network fixture did not send SNI")
+            message = "phoneME network fixture did not send SNI"
+            raise SystemExit(message)
         run_midlet(
             jar,
             sysroot,
-            ports,
+            {"Host": "127.0.0.1", **ports},
             test_case="unknown-ca",
             expected="PM-NETWORK tls reject certificate 8",
         )

@@ -4,6 +4,7 @@
 
 #include "fplinux-pm-network.h"
 #include "network-internal.h"
+#include "resolver-wire.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -28,8 +29,6 @@
 #include <ROMStructs.h>
 #include <sni.h>
 
-#define RESOLVER_ADDRESSES 32
-
 enum network_resource {
 	NETWORK_TCP,
 	NETWORK_LISTENER,
@@ -44,25 +43,16 @@ static const int resource_limits[] = {
 	[NETWORK_UDP_LOOKUP] = UDP_GLOBAL_LIMIT,
 };
 
-struct network_address {
-	union {
-		struct sockaddr sa;
-		struct sockaddr_in ipv4;
-		struct sockaddr_in6 ipv6;
-	} socket;
-	socklen_t length;
-};
-
-struct resolver_result {
-	int count;
-	struct network_address addresses[RESOLVER_ADDRESSES];
+union resolver_pending {
+	struct resolver_result result;
+	struct resolver_wire_input wire;
 };
 
 struct network_handle {
 	struct fplinux_pm_endpoint endpoint;
 	struct network_handle *next;
 	enum network_resource resource;
-	struct resolver_result *result;
+	union resolver_pending *pending;
 	int next_address;
 	pid_t resolver;
 	int owner;
@@ -155,7 +145,7 @@ static void release(struct network_handle *item, bool notify_tls)
 		close(item->endpoint.fd);
 	}
 	stop_resolver(item);
-	free(item->result);
+	free(item->pending);
 	free(item);
 }
 
@@ -277,11 +267,13 @@ static struct network_handle *start_resolve(const char *host, int port,
 	if (!item)
 		return NULL;
 	item->owner = owner;
-	item->result = calloc(1, sizeof(*item->result));
-	if (!item->result)
+	item->pending = calloc(1, sizeof(*item->pending));
+	if (!item->pending)
 		goto error;
-	if (resolve(host, port, type, AI_NUMERICHOST, item->result) == 0)
+	if (resolve(host, port, type, AI_NUMERICHOST, &item->pending->result) ==
+	    0)
 		return item;
+	item->pending->wire = (struct resolver_wire_input){ 0 };
 	if (getrlimit(RLIMIT_NOFILE, &limit) < 0 ||
 	    pipe2(descriptors, O_CLOEXEC | O_NONBLOCK) < 0)
 		goto error;
@@ -289,18 +281,21 @@ static struct network_handle *start_resolve(const char *host, int port,
 	item->resolver = fork();
 	if (item->resolver == 0) {
 		ssize_t written;
+		uint8_t wire[RESOLVER_WIRE_MAX];
+		size_t length;
 
 		child_close_descriptors(
 			descriptors[1],
 			limit.rlim_cur < INT_MAX ? limit.rlim_cur : INT_MAX);
 		resolve(host, port, type, 0, &result);
-		_Static_assert(sizeof(result) <= PIPE_BUF,
+		_Static_assert(RESOLVER_WIRE_MAX <= PIPE_BUF,
 			       "atomic resolver reply");
+		if (!resolver_wire_encode(&result, wire, sizeof(wire), &length))
+			_exit(1);
 		do {
-			written =
-				write(descriptors[1], &result, sizeof(result));
+			written = write(descriptors[1], wire, length);
 		} while (written < 0 && errno == EINTR);
-		_exit(0);
+		_exit(written == (ssize_t)length ? 0 : 1);
 	}
 	close(descriptors[1]);
 	if (item->resolver < 0)
@@ -320,18 +315,19 @@ error:
 /* Return true when the child has supplied its address list, or has exited. */
 static bool finish_resolve(struct network_handle *item)
 {
-	ssize_t count;
+	struct resolver_result result = { 0 };
+	int status;
 
 	if (!item->resolver)
 		return true;
-	do {
-		count = read(item->endpoint.fd, item->result,
-			     sizeof(*item->result));
-	} while (count < 0 && errno == EINTR);
-	if (count < 0 && errno == EAGAIN)
+	status = resolver_wire_read(item->endpoint.fd, &item->pending->wire);
+	if (status == 0)
 		return false;
-	if (count != (ssize_t)sizeof(*item->result))
-		item->result->count = 0;
+	if (status < 0 ||
+	    !resolver_wire_decode(item->pending->wire.bytes,
+				  item->pending->wire.length, &result))
+		result.count = 0;
+	item->pending->result = result;
 	close(item->endpoint.fd);
 	item->endpoint.fd = -1;
 	stop_resolver(item);
@@ -435,7 +431,7 @@ void fplinux_pm_network_cancel(void)
 
 static int begin_connect(struct network_handle *item)
 {
-	struct resolver_result *result = item->result;
+	struct resolver_result *result = &item->pending->result;
 	int error = EHOSTUNREACH;
 
 	while (item->next_address < result->count) {
@@ -514,8 +510,8 @@ Java_com_sun_midp_io_j2me_socket_NativeNetwork_connect(void)
 				release(item, false);
 			KNI_ReturnInt(0);
 		}
-		free(item->result);
-		item->result = NULL;
+		free(item->pending);
+		item->pending = NULL;
 		if (error != 0)
 			release(item, false);
 	}
@@ -874,9 +870,9 @@ static int udp_send(int fd, struct network_handle *lookup,
 	local.length = sizeof(local.socket);
 	if (getsockname(fd, &local.socket.sa, &local.length) < 0)
 		return errno;
-	while (lookup->next_address < lookup->result->count) {
+	while (lookup->next_address < lookup->pending->result.count) {
 		struct network_address address =
-			lookup->result->addresses[lookup->next_address];
+			lookup->pending->result.addresses[lookup->next_address];
 		int family = address.socket.sa.sa_family;
 		ssize_t sent;
 

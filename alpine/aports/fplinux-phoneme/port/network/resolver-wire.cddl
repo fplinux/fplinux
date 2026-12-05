@@ -1,0 +1,6 @@
+; SPDX-License-Identifier: GPL-2.0-only
+; Internal fork-helper reply. Order is the getaddrinfo order.
+resolver-reply = [*32 endpoint]
+endpoint = [4, bytes .size 4, port] / [6, bytes .size 16, port, scope]
+port = 0..65535
+scope = 0..4294967295
