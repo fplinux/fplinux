@@ -181,13 +181,9 @@ class GlobalProfileTests:
     @pytest.mark.parametrize(
         "display_settings",
         [
-            pytest.param(
-                'backlight_channels = "mono"\nbacklight_level = 0\n', id="missing-spi-mode"
-            ),
-            pytest.param("spi_mode = 0\nbacklight_level = 0\n", id="missing-backlight-channels"),
-            pytest.param(
-                'spi_mode = 0\nbacklight_channels = "mono"\n', id="missing-backlight-level"
-            ),
+            pytest.param("backlight_level = 0\n", id="missing-backlight-channels"),
+            pytest.param('backlight_channels = "w"\n', id="missing-backlight-level"),
+            pytest.param("spi_mode = 0\n", id="direct-spi-mode"),
             pytest.param("lcd_id = 0\n", id="direct-panel-id"),
         ],
     )

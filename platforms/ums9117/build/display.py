@@ -42,6 +42,21 @@ _DISPLAY_PATH = "/soc/display@20800000"
 _DRM_DIRECTORY = "drivers/gpu/drm/ums9117"
 
 
+def _panel_compatible(value: object, label: str) -> str:
+    try:
+        compatible = validate_compatible(value, label)
+    except IdentityError as error:
+        fail(str(error))
+    if len(compatible) > 127:
+        fail(f"{label} must fit in 127 characters")
+    return compatible
+
+
+def normalize_panel_compatible(value: object) -> str:
+    """Validate a board's UMS9117 panel compatible."""
+    return _panel_compatible(value, "target display compatible")
+
+
 def _commands(value: object, name: str) -> list[dict[str, Any]]:
     if not isinstance(value, list):
         fail(f"{name} must be an array")
@@ -80,13 +95,7 @@ def _drm_panel(raw: object) -> dict[str, Any]:
     optional = optional_u16 | {"spi_mode"}
     present = optional.intersection(raw) if isinstance(raw, dict) else set()
     drm = exact_table(raw, required | present, label)
-    try:
-        compatible = validate_compatible(drm["compatible"], f"{label} compatible")
-    except IdentityError as error:
-        fail(str(error))
-    # Linux stores this string in of_device_id.compatible[128].
-    if len(compatible) > 127:
-        fail(f"{label} compatible must fit in 127 characters")
+    drm["compatible"] = _panel_compatible(drm["compatible"], f"{label} compatible")
     name = nonempty_string(drm["name"], f"{label} name")
     if VALUE_NAME.fullmatch(name) is None:
         fail(f"{label} name must be a profile name")
@@ -140,6 +149,12 @@ def normalize_panel(raw: dict[str, Any]) -> dict[str, Any]:
             "spi_hz",
             "prepare_pins",
             "commands_after",
+            "sender",
+            *(
+                {"loader_spi_mode"}
+                if isinstance(raw_bootstrap, dict) and "loader_spi_mode" in raw_bootstrap
+                else set()
+            ),
             *(
                 {"reset_ms"}
                 if isinstance(raw_bootstrap, dict) and "reset_ms" in raw_bootstrap
@@ -151,6 +166,16 @@ def normalize_panel(raw: dict[str, Any]) -> dict[str, Any]:
     integer_value(
         bootstrap["spi_hz"], "target display panel bootstrap spi_hz", bounds=(0, 0xFFFFFFFF)
     )
+    if "loader_spi_mode" in bootstrap:
+        integer_value(
+            bootstrap["loader_spi_mode"],
+            "target display panel bootstrap loader_spi_mode",
+            bounds=(0, 3),
+        )
+    if bootstrap["sender"] not in ("default", "spi-8bit", "spi-fifo-8bit"):
+        fail("target display panel bootstrap sender is unsupported")
+    if panel["transport"] != "spi" and bootstrap["sender"] != "default":
+        fail("target display panel bootstrap sender requires SPI transport")
     if type(bootstrap["prepare_pins"]) is not bool:
         fail("target display panel bootstrap prepare_pins must be a boolean")
     if "reset_ms" in bootstrap:
@@ -272,6 +297,12 @@ def render_bootstrap_display(panel: dict[str, Any], *, pins: dict[str, Any] | No
     lines = _header(panel)
     bootstrap = panel["bootstrap"]
     lines.append(f"#define FPLINUX_LCD_SPI {int(panel['transport'] == 'spi')}")
+    senders = {
+        "spi-8bit": "UMS9117_LCD_SENDER_SPI_8BIT",
+        "spi-fifo-8bit": "UMS9117_LCD_SENDER_SPI_FIFO_8BIT",
+    }
+    if bootstrap["sender"] != "default":
+        lines.append(f"#define FPLINUX_LCD_SENDER {senders[bootstrap['sender']]}")
     if "reset_ms" in bootstrap:
         lines.append(f"#define FPLINUX_LCD_INIT_RESET_MS {bootstrap['reset_ms']}")
     if bootstrap["prepare_pins"]:
@@ -411,13 +442,16 @@ def _render_panel_profile(target: str, panel: dict[str, Any]) -> bytes:
     return "\n".join(lines).encode("ascii")
 
 
-def render_panel_matches(panels: Mapping[str, str]) -> bytes:
-    """Render the common driver's OF match data from target-to-compatible mappings."""
+def render_panel_matches(matches: Mapping[str, str]) -> bytes:
+    """Render compatible-to-profile selections for the common driver."""
     lines = [f"/* {_SPDX_TAG}: GPL-2.0-only */", "#include <linux/of.h>", ""]
-    matches = []
-    for target, compatible in sorted(panels.items()):
-        lines.append(f'#include "{_linux_panel_header_name(target)}"')
-        matches.extend(
+    lines.extend(
+        f'#include "{_linux_panel_header_name(target)}"'
+        for target in sorted(set(matches.values()))
+    )
+    entries = []
+    for compatible, target in sorted(matches.items()):
+        entries.extend(
             [
                 "\t{",
                 f'\t\t.compatible = "{compatible}",',
@@ -425,46 +459,47 @@ def render_panel_matches(panels: Mapping[str, str]) -> bytes:
                 "\t},",
             ]
         )
-    if matches:
+    if entries:
         lines.append("")
-    lines.extend(["static const struct of_device_id ums9117_drm_of_match[] = {", *matches])
+    lines.extend(["static const struct of_device_id ums9117_drm_of_match[] = {", *entries])
     lines.extend(["\t{ }", "};", ""])
     return "\n".join(lines).encode("ascii")
 
 
 def render_linux_display_files(
-    target: str, panel: dict[str, Any], *, dts_directory: str
+    target: str, display: dict[str, Any], *, dts_directory: str
 ) -> dict[str, bytes]:
     """Render target panel data and its Linux DT properties."""
+    panel = display["panel"]
+    compatible = display.get("compatible", panel["linux"]["drm"]["compatible"])
     properties = [
         f"// {_SPDX_TAG}: GPL-2.0-only",
         "/* Generated from the target panel profile. */",
-        f'compatible = "{panel["linux"]["drm"]["compatible"]}";',
+        f'compatible = "{compatible}";',
     ]
     if panel["transport"] == "dbi":
         values = " ".join(map(str, panel["dbi"]["timing_ns"]))
         properties.append(f"sprd,dbi-timing-ns = <{values}>;")
-    profile = _render_panel_profile(target, panel)
     dtsi = ("\n".join(properties) + "\n").encode("ascii")
     return {
-        f"{_DRM_DIRECTORY}/{_linux_panel_header_name(target)}": profile,
         f"{dts_directory}/{linux_panel_dtsi_name(target)}": dtsi,
     }
 
 
 def shared_panel_projection(targets: Sequence[LinuxTarget]) -> dict[str, bytes]:
     """Render the driver's match table and only the profiles it includes."""
-    panels: dict[str, str] = {}
-    panels_by_compatible: dict[str, tuple[str, dict[str, Any]]] = {}
+    components: dict[str, tuple[str, dict[str, Any]]] = {}
+    matches: dict[str, str] = {}
     for target in targets:
-        panel = target.config["display"]["panel"]
+        display = target.config["display"]
+        panel = display["panel"]
         if panel is None or panel["renderer"] != "ums9117":
             continue
         compatible = panel["linux"]["drm"]["compatible"]
-        previous = panels_by_compatible.get(compatible)
+        previous = components.get(compatible)
         if previous is None:
-            panels_by_compatible[compatible] = (target.name, panel)
-            panels[target.name] = compatible
+            components[compatible] = (target.name, panel)
+            representative = target.name
         else:
             previous_target, previous_panel = previous
             if previous_panel != panel:
@@ -472,8 +507,19 @@ def shared_panel_projection(targets: Sequence[LinuxTarget]) -> dict[str, bytes]:
                     f"conflicting UMS9117 panel profiles for {compatible!r}: "
                     f"{previous_target} and {target.name}"
                 )
-    generated = {f"{_DRM_DIRECTORY}/fplinux-ums9117-panel-matches.h": render_panel_matches(panels)}
-    for target_name, panel in panels_by_compatible.values():
+            representative = previous_target
+        chosen = display.get("compatible", compatible)
+        previous_representative = matches.get(chosen)
+        if previous_representative is not None and previous_representative != representative:
+            fail(
+                f"conflicting UMS9117 panel profiles for {chosen!r}: "
+                f"{previous_representative} and {target.name}"
+            )
+        matches[chosen] = representative
+    generated = {
+        f"{_DRM_DIRECTORY}/fplinux-ums9117-panel-matches.h": render_panel_matches(matches)
+    }
+    for target_name, panel in components.values():
         name = f"{_DRM_DIRECTORY}/{_linux_panel_header_name(target_name)}"
         generated[name] = _render_panel_profile(target_name, panel)
     return generated

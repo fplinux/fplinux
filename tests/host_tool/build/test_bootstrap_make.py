@@ -36,7 +36,7 @@ def test_bootstrap_make_selects_display_objects_and_blocks_storage_overrides(
     vendor.mkdir(parents=True)
     (vendor / "build_t117.make").write_text("")
     config = {
-        "adapter": {"spi_mode": 1} if loader_display else {},
+        "adapter": {"backlight_channels": "w"} if loader_display else {},
         "display": {"width": width},
         "bootstrap": {
             "kind": "uboot-stage0" if mode == "uboot" else "linux",

@@ -34,7 +34,6 @@ dtb_destination = "ta1618.dtb"
 record_prefix = "TA1618"
 
 [adapter]
-spi_mode = 1
 backlight_channels = "rgbw"
 backlight_level = 0x0f
 exec_distance = 0x314d

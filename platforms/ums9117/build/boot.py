@@ -270,20 +270,25 @@ def build_bootstrap(build: BootRecipe, inputs: BootstrapInputs, *, work: Path) -
     files = list(platform_bootstrap["files"])
     lcd_config = target_bootstrap.get("lcd_config")
     lcd_destination = platform_bootstrap["lcd_config_destination"]
-    if lcd_config is None:
+    panel = target_config["display"]["panel"]
+    if panel is not None and panel["renderer"] == "ums9117" and panel_data is None:
+        fail("bootstrap display data must be projected from the board device tree")
+    if lcd_config is None and panel_data is None:
         files.append(lcd_destination)
     sources_build.extract_vendor(archive, prefix, files, vendor)
+    destination = vendor / lcd_destination
     if lcd_config is not None:
-        destination = vendor / lcd_destination
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(
             inputs_build.require_file(inputs_build.target_source(target, lcd_config)), destination
         )
-        panel = target_config["display"]["panel"]
-        if panel is not None and panel["renderer"] == "ums9117" and panel_data is None:
-            fail("bootstrap display data must be projected from the board device tree")
-        if panel_data is not None:
-            (destination.parent / "fplinux-panel-data.h").write_bytes(panel_data)
+    elif panel_data is not None:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(
+            b"/* SPDX" + b'-License-Identifier: GPL-2.0-only */\n#include "fplinux-panel-data.h"\n'
+        )
+    if panel_data is not None:
+        (destination.parent / "fplinux-panel-data.h").write_bytes(panel_data)
     sources_build.apply_patches(
         vendor,
         [

@@ -105,6 +105,7 @@ commands = [
 ]
 
 [bootstrap]
+sender = "default"
 spi_hz = 48000000
 reset_ms = 10
 prepare_pins = true
@@ -145,7 +146,7 @@ wake_finish = [
 
 [linux.drm]
 compatible = "fplinux,ums9117-st7789h2-spi-fb"
-name = "itel-neo-r60-plus-rgb565"
+name = "st7789h2-spi-rgb565"
 reset_phase_ms = 16
 wake_reset_phase_ms = 16
 display_off_ms = 10

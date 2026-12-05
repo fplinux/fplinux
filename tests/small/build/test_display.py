@@ -81,7 +81,7 @@ def test_mipi_dbi_renderer_encodes_commands_and_delay(
     files = render_linux_display_files(
         "demo", mipi_dbi_display, platform="sc9820e", dts_directory="dts"
     )
-    assert files["firmware/demo-panel.bin"] == (
+    assert files["firmware/demo,panel.bin"] == (
         b"MIPI DBI\0\0\0\0\0\0\0\1\x11\0\0\1\x78\x3a\1\x55\x29\0"
     )
     assert render_bootstrap_display(mipi_dbi_display, platform="sc9820e", pins=None) is None
@@ -98,18 +98,107 @@ def test_mipi_dbi_renderer_preserves_multibyte_data_including_zero(
         "demo", mipi_dbi_display, platform="sc9820e", dts_directory="dts"
     )
 
-    assert files["firmware/demo-panel.bin"] == (b"MIPI DBI\0\0\0\0\0\0\0\1\xb0\x03\x00\x7f\xff")
+    assert files["firmware/demo,panel.bin"] == (b"MIPI DBI\0\0\0\0\0\0\0\1\xb0\x03\x00\x7f\xff")
+
+
+def test_two_boards_share_mipi_panel_with_distinct_dt_and_firmware(mipi_dbi_source: bytes) -> None:
+    source = "platforms/demo/panels/test-panel.toml"
+    displays = [
+        load_display(
+            name,
+            {"panel": source, "boot_font": "6x8", **override},
+            captured={source: mipi_dbi_source},
+        )
+        for name, override in (("first", {}), ("second", {"compatible": "board,special-panel"}))
+    ]
+    first, second = [
+        render_linux_display_files(name, display, platform="sc9820e", dts_directory="dts")
+        for name, display in zip(("first", "second"), displays, strict=True)
+    ]
+    expected = b"MIPI DBI\0\0\0\0\0\0\0\1\x11\0\0\1\x78\x3a\1\x55\x29\0"
+    assert first["firmware/demo,panel.bin"] == expected
+    assert second["firmware/board,special-panel.bin"] == expected
+    assert (
+        b'compatible = "demo,panel", "panel-mipi-dbi-spi";'
+        in first["dts/fplinux-first-panel.dtsi"]
+    )
+    assert b'compatible = "board,special-panel";' in second["dts/fplinux-second-panel.dtsi"]
+    for name, files in (("first", first), ("second", second)):
+        timing = files[f"dts/fplinux-{name}-panel.dtsi"]
+        assert b"hactive = <240>;" in timing
+        assert b"vactive = <320>;" in timing
+
+
+@pytest.mark.parametrize("compatible", ["../panel", "v," + "a" * 34, "bad name,panel"])
+def test_mipi_dbi_rejects_invalid_board_compatible(
+    mipi_dbi_source: bytes, compatible: str
+) -> None:
+    source = "platforms/demo/panels/test-panel.toml"
+    with pytest.raises(SystemExit, match="compatible"):
+        load_display(
+            "demo",
+            {"panel": source, "boot_font": "6x8", "compatible": compatible},
+            captured={source: mipi_dbi_source},
+        )
+
+
+def test_platform_adapter_owns_board_compatible_override() -> None:
+    panel = "platforms/demo/panels/test-panel.toml"
+    adapter = "platforms/demo/build/display.py"
+    sources = {
+        panel: b'renderer = "demo"\n',
+        adapter: (
+            b"def normalize_panel(raw):\n"
+            b'    return {"renderer": "demo", "width": 10, "height": 20}\n'
+            b"def normalize_panel_compatible(value):\n"
+            b'    return "adapter," + value\n'
+        ),
+    }
+    display = load_display(
+        "demo",
+        {"panel": panel, "boot_font": "6x8", "compatible": "board"},
+        platform="demo",
+        captured=sources,
+    )
+    assert display["compatible"] == "adapter,board"
+
+    sources[adapter] = b'def normalize_panel(raw):\n    return {"width": 10, "height": 20}\n'
+    with pytest.raises(SystemExit, match="supports overrides"):
+        load_display(
+            "demo",
+            {"panel": panel, "boot_font": "6x8", "compatible": "board"},
+            platform="demo",
+            captured=sources,
+        )
+
+
+@pytest.mark.parametrize("compatible", ['bad";', "fplinux," + "d" * 120])
+def test_platform_adapter_rejects_invalid_board_compatible(
+    panel_root: Path, compatible: str
+) -> None:
+    with pytest.raises(SystemExit, match="compatible"):
+        load_display(
+            "demo",
+            {
+                "panel": "platforms/demo/panels/test-panel.toml",
+                "boot_font": "6x8",
+                "compatible": compatible,
+            },
+            platform="ums9117",
+            root=panel_root,
+        )
 
 
 @pytest.mark.parametrize(
     ("updates", "diagnostic"),
     [
-        ({"firmware": "../panel.bin"}, "firmware"),
         ({"commands": [{"command": 0x11, "delay_ms": 256}]}, "delay_ms"),
         ({"commands": [{"command": 0, "data": [0x55]}]}, "reserved for delays"),
         ({"commands": [{"command": 0x3A, "data": [256]}]}, "data[0]"),
         ({"width": True}, "width"),
         ({"height": 0}, "height"),
+        ({"clock_hz": 0}, "clock_hz"),
+        ({"clock_hz": True}, "clock_hz"),
     ],
 )
 def test_invalid_mipi_dbi_inputs_fail_at_the_manifest_boundary(

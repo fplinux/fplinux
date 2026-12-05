@@ -22,6 +22,7 @@ from fplinux_cli.build.identity import (
 from fplinux_cli.build.storage import layout as profile_layout
 from fplinux_cli.common import fail, sha256_bytes, sha256_file
 from fplinux_cli.manifests.linux import (
+    LinuxTarget,
     discover_linux_targets,
     is_shared_linux_operation,
     linux_declarations,
@@ -36,8 +37,6 @@ from .state import LinuxStateError, PreparedLinuxState
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-
-    from fplinux_cli.manifests.linux import LinuxTarget
 
 
 def integration_inputs(
@@ -112,6 +111,8 @@ def linux_recipe_digest(
         fail("Linux source requires a SHA-256 pin")
     version = source.version
     source_digest = source.checksum
+    generated = generated_linux_files(target, target_config, platform)
+    generated.update(shared_panel_projection([LinuxTarget(target, target_config, platform)]))
     manifest = {
         "version": version,
         "sha256": source_digest,
@@ -131,9 +132,7 @@ def linux_recipe_digest(
         ),
         "generated": [
             {"destination": destination, "sha256": sha256_bytes(contents)}
-            for destination, contents in sorted(
-                generated_linux_files(target, target_config, platform).items()
-            )
+            for destination, contents in sorted(generated.items())
         ],
     }
     encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()

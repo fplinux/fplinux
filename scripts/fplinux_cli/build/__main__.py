@@ -240,14 +240,12 @@ def main() -> None:
         / "kernel"
     )
     with process_build.report_stage(reporter, "kernel"):
-        panel_data = None
-        if target_config["bootstrap"].get("lcd_config") is not None:
-            try:
-                panel_data = render_bootstrap_display(
-                    target_config["display"], platform=platform_name, pins=display_pins
-                )
-            except DeviceTreeError as error:
-                fail(str(error))
+        try:
+            panel_data = render_bootstrap_display(
+                target_config["display"], platform=platform_name, pins=display_pins
+            )
+        except DeviceTreeError as error:
+            fail(str(error))
         bootstrap_recipe = boot.bootstrap_recipe_digest(boot_recipe, panel_data)
         zimage, dtb, kbuild_receipt, device_identity = build_kernel(
             args.target,

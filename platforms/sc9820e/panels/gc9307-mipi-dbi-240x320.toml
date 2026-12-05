@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 renderer = "mipi-dbi"
-firmware = "xiaomi,qin1splus-gc9307.bin"
+compatible = "fplinux,gc9307-mipi-dbi-240x320"
 width = 240
 height = 320
+clock_hz = 3625000
 commands = [
   { command = 0xfe },
   { command = 0xef },

@@ -63,7 +63,7 @@ The boundaries run both ways:
 
 ## Where code goes
 
-- Keep board-specific connections in the target. Panel definitions live under `platforms/<soc>/panels/`; a target selects one through the repository-relative `[display].panel` path. Reuse a component definition when its actual settings match, not just its controller name. SoC-specific host translation belongs to the selected platform.
+- Keep board-specific connections in the target. Panel component definitions live under `platforms/<soc>/panels/`; select one through the repository-relative `[display].panel` path. Reuse a component only when its actual settings match, not just its controller name. SoC-specific host translation belongs to the selected platform.
 - A profile selects boot and storage policy, not peripheral features. The `default` profile runs from RAM; supported targets offer a [microSD system-card profile](/fplinux/guides/microsd-system-card/). A target without microSD boot inputs offers only `default`. Feature profiles are not accepted.
 - Follow the [Linux integration contract](/fplinux/porting/linux-integration/) when adding kernel code, configuration or Devicetree inputs.
 - Name a target and its platform as described in [Target and platform identity](/fplinux/porting/identity/).

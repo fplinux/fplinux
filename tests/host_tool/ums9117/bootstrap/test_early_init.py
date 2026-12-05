@@ -123,8 +123,6 @@ def test_target_early_init_and_supplied_panel_pin_effects(  # noqa: PLR0913 -- i
         f"-I{ROOT / 'platforms/ums9117/bootstrap/src'}",
         f"-I{ROOT / 'targets' / target / 'bootstrap'}",
     ]
-    if target == "nokia-110-4g":
-        arguments.append("-DFPLINUX_TEST_SPI_SEND=1")
     compile_c(
         executable,
         [*arguments, str(ROOT / "tests/host_tool/ums9117/bootstrap/early-init.c")],

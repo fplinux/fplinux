@@ -33,7 +33,7 @@ class DisplayAdapter(Protocol):
         """Render the selected panel table for the platform bootstrap."""
 
     def render_linux_display_files(
-        self, target: str, panel: dict[str, Any], *, dts_directory: str
+        self, target: str, display: dict[str, Any], *, dts_directory: str
     ) -> dict[str, bytes]:
         """Render the target's Linux display files."""
 
@@ -108,17 +108,33 @@ def render_linux_display_files(
         return {}
     if panel["renderer"] != "mipi-dbi":
         return require_display_adapter(platform).render_linux_display_files(
-            target, panel, dts_directory=dts_directory
+            target, display, dts_directory=dts_directory
         )
-    timing = (
+    compatible = f'"{display["compatible"]}"'
+    if display["compatible"] == panel["compatible"]:
+        compatible += ', "panel-mipi-dbi-spi"'
+    properties = (
         f"// {_SPDX_TAG}: GPL-2.0-only\n"
         "/* Generated from the target panel profile. */\n"
-        f"hactive = <{panel['width']}>;\n"
-        f"vactive = <{panel['height']}>;\n"
+        f"compatible = {compatible};\n"
+        'format = "r5g6b5";\n'
+        "height-mm = <0>;\n"
+        "width-mm = <0>;\n"
+        "panel-timing {\n"
+        f"\tclock-frequency = <{panel['clock_hz']}>;\n"
+        f"\thactive = <{panel['width']}>;\n"
+        "\thback-porch = <0>;\n"
+        "\thfront-porch = <0>;\n"
+        "\thsync-len = <0>;\n"
+        f"\tvactive = <{panel['height']}>;\n"
+        "\tvback-porch = <0>;\n"
+        "\tvfront-porch = <0>;\n"
+        "\tvsync-len = <0>;\n"
+        "};\n"
     )
     return {
-        f"firmware/{panel['firmware']}": render_mipi_dbi_firmware(panel),
-        f"{dts_directory}/{linux_panel_dtsi_name(target)}": timing.encode("ascii"),
+        f"firmware/{display['compatible']}.bin": render_mipi_dbi_firmware(panel),
+        f"{dts_directory}/{linux_panel_dtsi_name(target)}": properties.encode("ascii"),
     }
 
 

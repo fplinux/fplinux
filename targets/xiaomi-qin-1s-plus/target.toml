@@ -49,6 +49,7 @@ files = [
 [display]
 panel = "platforms/sc9820e/panels/gc9307-mipi-dbi-240x320.toml"
 boot_font = "7x14"
+compatible = "xiaomi,qin1splus-gc9307"
 
 [display_brightness]
 backlight = "sprd_backlight"

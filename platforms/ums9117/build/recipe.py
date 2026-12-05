@@ -47,7 +47,7 @@ def effective_boot_layout(target_config: dict[str, Any]) -> dict[str, int]:
 
 def bootstrap_display(target_config: dict[str, Any]) -> dict[str, Any]:
     """Select loader display geometry independently of the Linux panel."""
-    if "spi_mode" in target_config["adapter"]:
+    if "backlight_channels" in target_config["adapter"]:
         display: dict[str, Any] = target_config["display"]
         return display
     return {"width": 0, "height": 0}
@@ -172,12 +172,7 @@ def bootstrap_recipe_digest(
     }
     lcd_config = target_bootstrap.get("lcd_config")
     panel = target_config["display"]["panel"]
-    if (
-        lcd_config is not None
-        and panel is not None
-        and panel["renderer"] == "ums9117"
-        and panel_data is None
-    ):
+    if panel is not None and panel["renderer"] == "ums9117" and panel_data is None:
         fail("bootstrap display data must be projected from the board device tree")
     manifest = {
         "target": target,
@@ -191,11 +186,11 @@ def bootstrap_recipe_digest(
                 "sha256": sha256_file(
                     inputs_build.require_file(inputs_build.target_source(target, lcd_config))
                 ),
-                "panel_sha256": sha256_bytes(panel_data) if panel_data is not None else None,
             }
             if lcd_config is not None
             else None
         ),
+        "panel_sha256": sha256_bytes(panel_data) if panel_data is not None else None,
         "patches": [
             {
                 "path": relative,

@@ -20,6 +20,7 @@ ecc_format = "ums9117-bch12"
 [display]
 panel = "platforms/ums9117/panels/id9306-dbi-240x320.toml"
 boot_font = "7x14"
+compatible = "fplinux,ums9117-konrow-senior-280-plus-lcm-fb"
 
 [rootfs]
 packages = ["fplinux-font-terminus-8x16"]
@@ -54,7 +55,6 @@ framebuffer_size = 0x00100000
 timer_hz = 1000
 
 [adapter]
-spi_mode = 0
 backlight_channels = "w"
 backlight_level = 0x22
 session_name = "konrow-senior-280-plus-linux"

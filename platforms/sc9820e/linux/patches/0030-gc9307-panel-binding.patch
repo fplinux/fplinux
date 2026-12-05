@@ -1,0 +1,11 @@
+diff --git a/Documentation/devicetree/bindings/display/panel/panel-mipi-dbi-spi.yaml b/Documentation/devicetree/bindings/display/panel/panel-mipi-dbi-spi.yaml
+--- a/Documentation/devicetree/bindings/display/panel/panel-mipi-dbi-spi.yaml
++++ b/Documentation/devicetree/bindings/display/panel/panel-mipi-dbi-spi.yaml
+@@ -72,6 +72,7 @@
+   compatible:
+     items:
+       - enum:
++          - fplinux,gc9307-mipi-dbi-240x320
+           - saef,sftc154b
+           - sainsmart18
+           - shineworld,lh133k

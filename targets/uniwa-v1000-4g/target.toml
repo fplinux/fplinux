@@ -34,7 +34,6 @@ dtb_destination = "uniwa_v1000_4g.dtb"
 record_prefix = "UNIWA_V1000_4G"
 
 [adapter]
-spi_mode = 3
 backlight_channels = "w"
 backlight_level = 0x22
 session_name = "uniwa-v1000-4g-linux"

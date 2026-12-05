@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 import pytest
 from fplinux_cli import common
 from fplinux_cli.build.display import shared_panel_projection
+from fplinux_cli.build.kernel.prepare import linux_recipe_digest
+from fplinux_cli.manifests import platforms, targets
 from fplinux_cli.manifests.linux import LinuxTarget
 
 from tests.fixtures.display import panel_profile as panel_profile  # noqa: PLC0414
@@ -49,3 +51,18 @@ def test_shared_panel_projection_uses_captured_adapter_bytes(
     boards = [LinuxTarget("sample-board", {"platform": "sample"}, {})]
 
     assert shared_panel_projection(boards, captured=captured) == {"panel.h": b"sample-board"}
+
+
+def test_selected_linux_recipe_tracks_panel_commands_not_boot_font() -> None:
+    target = targets.load_target("inoi-240-modern-4g")
+    platform = platforms.load_platform("ums9117")
+    source = common.load_toml(common.ROOT / "sources.lock.toml")[platform["linux"]["source_lock"]]
+    baseline = linux_recipe_digest(source, "inoi-240-modern-4g", target, platform)
+
+    changed = deepcopy(target)
+    changed["display"]["panel"]["commands"][0]["command"] ^= 1
+    assert linux_recipe_digest(source, "inoi-240-modern-4g", changed, platform) != baseline
+
+    other_font = deepcopy(target)
+    other_font["display"]["boot_font"] = "7x14"
+    assert linux_recipe_digest(source, "inoi-240-modern-4g", other_font, platform) == baseline

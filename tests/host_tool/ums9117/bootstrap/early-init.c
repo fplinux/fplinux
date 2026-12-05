@@ -57,14 +57,6 @@ typedef struct {
 #define LCM_DELAY(ms) (0x40 | (((ms) >> 8) & 0x1f)), ((ms) & 0xff)
 #define LCM_END 0
 
-#ifdef FPLINUX_TEST_SPI_SEND
-static void spi_send(unsigned index, unsigned data)
-{
-	(void)index;
-	(void)data;
-}
-#endif
-
 #include "lcd_config.h"
 
 static void *map_registers(uintptr_t address)

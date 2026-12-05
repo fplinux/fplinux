@@ -9,6 +9,8 @@ copyright = []
 commands = [{ command = 0x3a, data = [0x55] }]
 
 [bootstrap]
+loader_spi_mode = 0
+sender = "default"
 spi_hz = 0
 prepare_pins = true
 reset_ms = 16

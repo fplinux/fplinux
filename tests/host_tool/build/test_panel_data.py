@@ -43,15 +43,18 @@ def _write_linux_panel_files(
     directory: Path, target: str, display: dict[str, Any], *, platform: str = "ums9117"
 ) -> None:
     files = render_linux_display_files(target, display, platform=platform, dts_directory="dts")
+    if platform == "ums9117":
+        board = LinuxTarget(target, {"platform": platform, "display": display}, {})
+        files.update(shared_panel_projection([board]))
     for name, contents in files.items():
         (directory / name.rsplit("/", 1)[-1]).write_bytes(contents)
 
 
-def _write_panel_matches(directory: Path, panels: Mapping[str, str]) -> None:
+def _write_panel_matches(directory: Path, matches: Mapping[str, str]) -> None:
     path = platform_module_path(ROOT, "ums9117", "display")
     adapter = load_platform_module(path)
     (directory / "fplinux-ums9117-panel-matches.h").write_bytes(
-        adapter.render_panel_matches(panels)
+        adapter.render_panel_matches(matches)
     )
 
 
@@ -119,7 +122,7 @@ def test_compiled_panel_data_preserves_sequences_and_projects_pin_base_changes(
     assert bootstrap_data is not None
     (tmp_path / "fplinux-panel-data.h").write_bytes(bootstrap_data)
     _write_linux_panel_files(tmp_path, "demo", panel_display)
-    _write_panel_matches(tmp_path, {"demo": "fplinux,demo-panel"})
+    _write_panel_matches(tmp_path, {"fplinux,demo-panel": "demo"})
     bootstrap = _read_compiled_panel_data(tmp_path, "bootstrap")
     linux = _read_compiled_panel_data(tmp_path, "linux")
     assert bootstrap == "4660 65535 128 160 72\n813a5580114078802900\n" + expected_pads
@@ -185,7 +188,7 @@ def test_compiled_linux_profile_selects_wake_suffix_from_panel_data(
         root=panel_root,
     )
     _write_linux_panel_files(panel_root, "demo", display)
-    _write_panel_matches(panel_root, {"demo": "fplinux,demo-panel"})
+    _write_panel_matches(panel_root, {"fplinux,demo-panel": "demo"})
 
     linux = _read_compiled_panel_data(panel_root, "linux")
 
@@ -241,7 +244,7 @@ def test_compiled_panel_match_table_keeps_two_profiles_distinct(
     }
     _write_linux_panel_files(tmp_path, "demo_panel", panel_display)
     _write_panel_matches(
-        tmp_path, {"demo_panel": "fplinux,right-panel", "demo-panel": "fplinux,left-panel"}
+        tmp_path, {"fplinux,right-panel": "demo_panel", "fplinux,left-panel": "demo-panel"}
     )
 
     linux = _read_compiled_panel_data(tmp_path, "linux")
@@ -293,6 +296,47 @@ def test_shared_panels_reuse_match_and_preserve_distinct_panel(
     assert output.endswith("end\n")
 
 
+def test_two_boards_share_component_with_distinct_dt_bindings(
+    tmp_path: Path, panel_root: Path
+) -> None:
+    source = "platforms/demo/panels/test-panel.toml"
+    first = load_display(
+        "first", {"panel": source, "boot_font": "6x8"}, platform="ums9117", root=panel_root
+    )
+    second = load_display(
+        "second",
+        {"panel": source, "boot_font": "7x14", "compatible": "fplinux,board-pwm-panel"},
+        platform="ums9117",
+        root=panel_root,
+    )
+    for target, display in (("first", first), ("second", second)):
+        files = render_linux_display_files(
+            target, display, platform="ums9117", dts_directory="dts"
+        )
+        contents = files[f"dts/fplinux-{target}-panel.dtsi"]
+        (tmp_path / f"fplinux-{target}-panel.dtsi").write_bytes(contents)
+    assert (
+        b'compatible = "fplinux,demo-panel";'
+        in (tmp_path / "fplinux-first-panel.dtsi").read_bytes()
+    )
+    assert (
+        b'compatible = "fplinux,board-pwm-panel";'
+        in (tmp_path / "fplinux-second-panel.dtsi").read_bytes()
+    )
+    boards = [
+        LinuxTarget(name, {"platform": "ums9117", "display": display}, {})
+        for name, display in (("first", first), ("second", second))
+    ]
+    generated = shared_panel_projection(boards)
+    for name, contents in generated.items():
+        (tmp_path / name.rsplit("/", 1)[-1]).write_bytes(contents)
+    assert len(generated) == 2  # one profile and one selection table
+    output = _read_compiled_panel_data(tmp_path, "linux")
+    assert "fplinux,demo-panel demo-rgb565 128 160 DBI 9bit\n" in output
+    assert "fplinux,board-pwm-panel demo-rgb565 128 160 DBI 9bit\n" in output
+    assert output.count("3a/1/0/55 c6/1/0/18 ") == 2
+
+
 def test_compiled_panel_properties_keep_component_timing(
     tmp_path: Path, panel_display: dict[str, Any]
 ) -> None:
@@ -316,6 +360,34 @@ def test_compiled_panel_properties_keep_component_timing(
     assert cells == {
         "sprd,dbi-timing-ns": [50, 55, 110, 20, 70, 35],
     }
+
+
+def test_compiled_gc9307_component_uses_standard_mipi_dbi_match(tmp_path: Path) -> None:
+    display = load_display(
+        "demo",
+        {
+            "panel": "platforms/sc9820e/panels/gc9307-mipi-dbi-240x320.toml",
+            "boot_font": "7x14",
+        },
+        platform="sc9820e",
+    )
+    files = render_linux_display_files("demo", display, platform="sc9820e", dts_directory="dts")
+    (tmp_path / "fplinux-demo-panel.dtsi").write_bytes(files["dts/fplinux-demo-panel.dtsi"])
+    source = tmp_path / "panel.dts"
+    source.write_bytes((ROOT / "tests/host_tool/build/fixtures/panel.dts.fixture").read_bytes())
+    dtb = tmp_path / "panel.dtb"
+    run_process(
+        ["dtc", "-I", "dts", "-O", "dtb", "-i", str(tmp_path), "-o", str(dtb), str(source)],
+        name="compile GC9307 component compatible",
+        timeout=15,
+        check=True,
+    )
+    assert exact_path_properties(dtb, "/panel")["/panel"]["compatible"] == (
+        b"fplinux,gc9307-mipi-dbi-240x320\0panel-mipi-dbi-spi\0"
+    )
+    assert files["firmware/fplinux,gc9307-mipi-dbi-240x320.bin"].endswith(
+        b"\x11\0\0\1\x78\x29\0\x2c\0"
+    )
 
 
 @pytest.mark.parametrize(("width", "height"), [(240, 320), (128, 96)])
@@ -343,8 +415,15 @@ def test_compiled_mipi_dbi_timing_uses_the_panel_geometry(
         timeout=15,
         check=True,
     )
-    properties = exact_path_properties(dtb, "/panel")["/panel"]
+    properties = exact_path_properties(dtb, "/panel/panel-timing")["/panel/panel-timing"]
     assert properties == {
+        "clock-frequency": struct.pack(">I", 3625000),
         "hactive": struct.pack(">I", width),
+        "hback-porch": bytes(4),
+        "hfront-porch": bytes(4),
+        "hsync-len": bytes(4),
         "vactive": struct.pack(">I", height),
+        "vback-porch": bytes(4),
+        "vfront-porch": bytes(4),
+        "vsync-len": bytes(4),
     }

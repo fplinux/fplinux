@@ -24,7 +24,7 @@ def test_make_consumer_receives_selected_names_and_mode(
 ) -> None:
     """A synthetic Make consumer reads the selected settings for either bootstrap kind."""
     target = {
-        "adapter": {"spi_mode": 1},
+        "adapter": {"backlight_channels": "w"},
         "bootstrap": {
             "kind": kind,
             "image": "selected_stage.bin",
@@ -72,7 +72,7 @@ def test_ram_main_passes_selected_geometry_to_the_boot_runtime(
         RECIPE.bootstrap_display_header(
             RECIPE.bootstrap_display(
                 {
-                    "adapter": {"spi_mode": 1} if loader_display else {},
+                    "adapter": {"backlight_channels": "w"} if loader_display else {},
                     "display": {"width": width, "height": height},
                 }
             )

@@ -86,7 +86,7 @@ def prepare_builtin_firmware(
     files: dict[str, WorkspaceFile] = {}
     panel = target_config["display"]["panel"]
     if panel is not None and panel["renderer"] == "mipi-dbi":
-        name = panel["firmware"]
+        name = f"{target_config['display']['compatible']}.bin"
         contents = inputs_build.require_file(source / "firmware" / name).read_bytes()
         files[name] = WorkspaceFile(name, contents, 0o644)
     directory = work / "builtin-firmware"

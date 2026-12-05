@@ -34,7 +34,6 @@ dtb_destination = "maxvi_k15n_4g.dtb"
 record_prefix = "MAXVI_K15N_4G"
 
 [adapter]
-spi_mode = 0
 backlight_channels = "rgw"
 backlight_level = 22
 session_name = "maxvi-k15n-4g-linux"

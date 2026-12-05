@@ -212,7 +212,7 @@ def _target_bootstrap(value: object) -> dict[str, Any]:
 
 def _target_adapter(value: object, display: dict[str, Any]) -> dict[str, Any]:
     fields = {"session_name", "boot_instructions"}
-    display_fields = {"spi_mode", "backlight_channels", "backlight_level"}
+    display_fields = {"backlight_channels", "backlight_level"}
     has_display = isinstance(value, dict) and not display_fields.isdisjoint(value)
     if isinstance(value, dict) and "exec_distance" in value:
         fields.add("exec_distance")
@@ -224,9 +224,10 @@ def _target_adapter(value: object, display: dict[str, Any]) -> dict[str, Any]:
     )
     # Without these settings the RAM loader runs headless.
     if has_display:
-        integer_value(adapter["spi_mode"], "target adapter spi_mode", bounds=(0, 3))
         if display["panel"] is None:
             fail("target adapter display settings require a panel")
+        if "loader_spi_mode" not in display["panel"]["bootstrap"]:
+            fail("target adapter display settings require a panel loader_spi_mode")
         nonempty_string(adapter["backlight_channels"], "target adapter backlight_channels")
         integer_value(
             adapter["backlight_level"], "target adapter backlight_level", bounds=(0, 0x3F)
@@ -413,8 +414,9 @@ def resolve_runtime(
         include_warm_fdl1=not system_card,
     )
     adapter = {**platform["adapter"], **config["adapter"]}
-    if "spi_mode" in adapter:
+    if "backlight_channels" in adapter:
         adapter["lcd_id"] = config["display"]["panel"]["id"]
+        adapter["spi_mode"] = config["display"]["panel"]["bootstrap"]["loader_spi_mode"]
     return assets, {
         "fdl1_load_address": platform["fdl1_load_address"],
         "assets": asset_bundle_paths(assets),

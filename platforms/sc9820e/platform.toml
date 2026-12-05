@@ -66,6 +66,7 @@ patches = [
   "platforms/sc9820e/linux/patches/0010-sc9820e-spi.patch",
   "platforms/sc9820e/linux/patches/0011-sc9820e-sdhci.patch",
   "platforms/sc9820e/linux/patches/0012-mipi-dbi-errors.patch",
+  "platforms/sc9820e/linux/patches/0030-gc9307-panel-binding.patch",
   "platforms/sc9820e/linux/patches/0013-sc2721-adc-efuse.patch",
   "platforms/sc9820e/linux/patches/0014-sc2721-poweroff.patch",
   "platforms/sc9820e/linux/patches/0015-sc9820e-i2c.patch",

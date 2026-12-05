@@ -45,7 +45,17 @@ The table describes the shared integration and target requirements. Use the [fea
 - The values the loader needs, in the `[adapter]` table of its `target.toml`: the boot instructions, the exec distance and, for a phone with a boot screen, the loader display settings.
 - The device-data groups that must come from the exact phone.
 
-Display targets select a component description under `platforms/ums9117/panels/` through the repository-relative `[display].panel` path in `target.toml`. It defines the native size, transport, panel ID, initialization sequence and transfer settings used by the loader, bootstrap and Linux display. Board pin resources and values belong in the board Devicetree; the build projects them for bootstrap and checks that the kernel DTB agrees. Set `boot_font` to `"6x8"` for a 128×160 display or `"7x14"` for a 240×320 or 320×240 display in the same `[display]` table; it selects the bootstrap and Linux console font. GUI applications use the fonts selected by the shared UI profile.
+Display targets select a component description through the repository-relative `[display].panel` path in `target.toml`. Profiles under `platforms/ums9117/panels/` define native size, transport, panel ID, initialization sequence and transfer settings used by the loader, bootstrap and Linux display. Board pin resources, backlight wiring and brightness values belong in the board Devicetree; the build projects the pins for bootstrap and checks that the kernel DTB agrees. Set `boot_font` to `"6x8"` for a 128×160 display or `"7x14"` for a 240×320 or 320×240 display in the same `[display]` table; it selects the bootstrap and Linux console font. GUI applications use the fonts selected by the shared UI profile.
+
+For example, a new board using the same panel interface as INOI 240 selects the existing component without copying its commands or timing:
+
+```toml
+[display]
+panel = "platforms/ums9117/panels/nv3023-dbi-128x160.toml"
+boot_font = "6x8"
+```
+
+Describe the new board's actual pin and backlight connections in its Devicetree. A board with a distinct binding, such as Konrow's PWM backlight, also declares its binding's `compatible` in `[display]`; ordinary boards use the component's compatible.
 
 The panel description's `[linux.drm]` table supplies the Linux display compatible, timing and controller settings. The build generates the Devicetree compatible and the matching profile for the single UMS9117 DRM driver; targets do not register separate display drivers. The board display node declares `fplinux,backlight-name` and eleven strictly ascending `fplinux,brightness-levels`, starting at zero. The build projects those properties into the phone's brightness configuration.
 
@@ -55,7 +65,7 @@ The platform's `loader/assets.lock.toml` pins the common cold loader in `[fdl1]`
 
 ## Headless targets
 
-A target loads headless when it has none of the loader display settings (`spi_mode`, `backlight_channels` and `backlight_level` in `[adapter]`) and no panel selected in `[display]`. The loader leaves the panel and backlight untouched and reports boot progress only to the PC. The headless template provides no display or keypad initialization and declares no runtime data groups, so its first run boots directly to SSH.
+A target loads headless when it omits the loader display settings (`backlight_channels` and `backlight_level` in `[adapter]`), even if it selects a panel for Linux. The loader leaves the panel and backlight untouched and reports boot progress only to the PC. The headless template provides no display or keypad initialization and declares no runtime data groups, so its first run boots directly to SSH.
 
 `./fplinux target new` creates such a target; see [Bring up a new phone](/fplinux/porting/bring-up/).
 

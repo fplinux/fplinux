@@ -75,7 +75,6 @@ dtb_destination = "bq_2830l_tank_connect_max.dtb"
 record_prefix = "BQ_2830L_TANK_CONNECT_MAX"
 
 [adapter]
-spi_mode = 1
 backlight_channels = "rgbw"
 backlight_level = 35
 session_name = "bq-2830l-tank-connect-max-linux"

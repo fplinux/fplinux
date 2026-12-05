@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from fplinux_cli.build.display import render_linux_display_files
 from fplinux_cli.build.kernel.configuration import prepare_builtin_firmware
+from fplinux_cli.manifests.display import load_display
 
 from tests.fixtures.display import (
     mipi_dbi_display as mipi_dbi_display,  # noqa: PLC0414 -- pytest fixture export.
@@ -51,17 +52,17 @@ def test_generated_panel_firmware_is_selected_and_accepted_inside_a_ram_kernel(
     assert arguments == [
         "--set-str",
         "EXTRA_FIRMWARE",
-        "demo-panel.bin",
+        "demo,panel.bin",
         "--set-str",
         "EXTRA_FIRMWARE_DIR",
         str(tmp_path / "work/builtin-firmware"),
     ]
     expected = b"MIPI DBI\0\0\0\0\0\0\0\1\x11\0\0\1\x78\x3a\1\x55\x29\0"
-    assert (panel_linux_source / "firmware/demo-panel.bin").read_bytes() == expected
-    assert (tmp_path / "work/builtin-firmware/demo-panel.bin").read_bytes() == expected
+    assert (panel_linux_source / "firmware/demo,panel.bin").read_bytes() == expected
+    assert (tmp_path / "work/builtin-firmware/demo,panel.bin").read_bytes() == expected
     config = tmp_path / ".config"
     config.write_text(
-        'CONFIG_EXTRA_FIRMWARE="demo-panel.bin"\n'
+        'CONFIG_EXTRA_FIRMWARE="demo,panel.bin"\n'
         f'CONFIG_EXTRA_FIRMWARE_DIR="{tmp_path / "work/builtin-firmware"}"\n',
         encoding="ascii",
     )
@@ -71,12 +72,51 @@ def test_generated_panel_firmware_is_selected_and_accepted_inside_a_ram_kernel(
     selected.verify(config, vmlinux)
 
 
+def test_reused_mipi_component_selects_each_boards_derived_firmware(
+    tmp_path: Path, mipi_dbi_source: bytes
+) -> None:
+    panel = "platforms/demo/panels/test-panel.toml"
+    for board, compatible, expected_compatible in (
+        ("first", "demo,panel", '"demo,panel", "panel-mipi-dbi-spi"'),
+        ("second", "board,special-panel", '"board,special-panel"'),
+    ):
+        raw = {"panel": panel, "boot_font": "6x8"}
+        if board == "second":
+            raw["compatible"] = compatible
+        display = load_display(board, raw, captured={panel: mipi_dbi_source})
+        generated = render_linux_display_files(
+            board, display, platform="sc9820e", dts_directory="dts"
+        )
+        source = tmp_path / board / "source"
+        firmware = source / "firmware" / f"{compatible}.bin"
+        firmware.parent.mkdir(parents=True)
+        firmware.write_bytes(generated[f"firmware/{compatible}.bin"])
+        selected = prepare_builtin_firmware(
+            {"display": display, "linux": {"root": {"kind": "initramfs"}}},
+            source=source,
+            work=tmp_path / board / "work",
+        )
+        assert selected.kconfig_arguments() == [
+            "--set-str",
+            "EXTRA_FIRMWARE",
+            f"{compatible}.bin",
+            "--set-str",
+            "EXTRA_FIRMWARE_DIR",
+            str(tmp_path / board / "work/builtin-firmware"),
+        ]
+        assert firmware.read_bytes() == b"MIPI DBI\0\0\0\0\0\0\0\1\x11\0\0\1\x78\x3a\1\x55\x29\0"
+        assert (
+            f"compatible = {expected_compatible};".encode()
+            in generated[f"dts/fplinux-{board}-panel.dtsi"]
+        )
+
+
 @pytest.mark.parametrize(
     ("firmware", "directory", "embedded", "diagnostic"),
     [
         ("other.bin", "builtin-firmware", True, "configuration lost"),
-        ("demo-panel.bin", "other", True, "configuration lost"),
-        ("demo-panel.bin", "builtin-firmware", False, "does not embed"),
+        ("demo,panel.bin", "other", True, "configuration lost"),
+        ("demo,panel.bin", "builtin-firmware", False, "does not embed"),
     ],
 )
 def test_panel_firmware_verifier_rejects_missing_selection_or_bytes(  # noqa: PLR0913 -- configuration and artifact expectations remain explicit.
@@ -115,7 +155,7 @@ def test_ram_kernel_rejects_additional_firmware_beside_the_generated_panel(
 ) -> None:
     config = tmp_path / ".config"
     config.write_text(
-        'CONFIG_EXTRA_FIRMWARE="demo-panel.bin phone-profile.bin"\n'
+        'CONFIG_EXTRA_FIRMWARE="demo,panel.bin phone-profile.bin"\n'
         f'CONFIG_EXTRA_FIRMWARE_DIR="{tmp_path / "builtin-firmware"}"\n',
         encoding="ascii",
     )

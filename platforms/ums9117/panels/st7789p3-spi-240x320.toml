@@ -88,6 +88,8 @@ commands = [
 ]
 
 [bootstrap]
+loader_spi_mode = 1
+sender = "default"
 spi_hz = 24000000
 prepare_pins = true
 commands_after = []
@@ -118,7 +120,7 @@ wake_finish = []
 
 [linux.drm]
 compatible = "fplinux,ums9117-st7789p3-spi-fb"
-name = "ta1618-rgb565"
+name = "st7789p3-spi-rgb565"
 reset_phase_ms = 10
 reset_release_ms = 120
 sleep_in_ms = 5

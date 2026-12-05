@@ -34,7 +34,6 @@ dtb_destination = "inoi244.dtb"
 record_prefix = "INOI244"
 
 [adapter]
-spi_mode = 3
 backlight_channels = "rgb"
 backlight_level = 0x12
 session_name = "inoi244-linux"

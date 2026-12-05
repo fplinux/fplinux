@@ -174,6 +174,8 @@ commands = [
 ]
 
 [bootstrap]
+loader_spi_mode = 3
+sender = "default"
 spi_hz = 0
 prepare_pins = true
 commands_after = []
@@ -201,7 +203,7 @@ wake_finish = []
 
 [linux.drm]
 compatible = "fplinux,ums9117-nv3023-lcm-fb"
-name = "inoi240-rgb565"
+name = "nv3023-dbi-rgb565"
 reset_phase_ms = 10
 sleep_in_ms = 5
 sleep_out_ms = 200

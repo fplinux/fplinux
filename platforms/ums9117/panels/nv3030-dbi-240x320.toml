@@ -167,6 +167,8 @@ commands = [
 ]
 
 [bootstrap]
+loader_spi_mode = 3
+sender = "default"
 spi_hz = 0
 prepare_pins = true
 commands_after = [{ command = 0x11, delay_ms = 200 }, { command = 0x29 }]
@@ -214,7 +216,7 @@ wake_finish = [
 
 [linux.drm]
 compatible = "fplinux,ums9117-nv3030-lcm-fb"
-name = "inoi244-rgb565"
+name = "nv3030-dbi-rgb565"
 reset_phase_ms = 10
 wake_reset_phase_ms = 16
 sleep_in_ms = 5

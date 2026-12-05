@@ -38,7 +38,6 @@ dtb_destination = "nokia_110_4g.dtb"
 record_prefix = "NOKIA_110_4G"
 
 [adapter]
-spi_mode = 3
 backlight_channels = "rgb"
 backlight_level = 14
 session_name = "nokia-110-4g-linux"

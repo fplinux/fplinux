@@ -30,6 +30,7 @@ from fplinux_cli.build.kernel.state import write_profile_root
 from fplinux_cli.build.sources import copy_steps
 from fplinux_cli.cli import target_new
 from fplinux_cli.manifests import platforms, targets
+from fplinux_cli.manifests.display import load_display
 from fplinux_cli.manifests.linux import discover_linux_targets
 from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
 
@@ -433,6 +434,105 @@ def test_speaker_vibration_depends_on_gated_audio_device(tmp_path: Path) -> None
     assert audio["fplinux,required-features"] == b"\0\0\0\1"
 
 
+def test_qin_compiled_display_retains_driver_and_firmware_identity(tmp_path: Path) -> None:
+    dtb = _compile_target_dtb(tmp_path, "xiaomi-qin-1s-plus")
+    path = "/spi@70b00000/display@0"
+    timing_path = f"{path}/panel-timing"
+    nodes = exact_path_properties(dtb, (path, timing_path))
+    display = nodes[path]
+    assert display["compatible"] == b"xiaomi,qin1splus-gc9307\0"
+    assert display["format"] == b"r5g6b5\0"
+    assert display["width-mm"] == display["height-mm"] == bytes(4)
+    assert nodes[timing_path] == {
+        "clock-frequency": (3625000).to_bytes(4, "big"),
+        "hactive": (240).to_bytes(4, "big"),
+        "hback-porch": bytes(4),
+        "hfront-porch": bytes(4),
+        "hsync-len": bytes(4),
+        "vactive": (320).to_bytes(4, "big"),
+        "vback-porch": bytes(4),
+        "vfront-porch": bytes(4),
+        "vsync-len": bytes(4),
+    }
+    target = targets.load_target("xiaomi-qin-1s-plus")
+    generated = generated_linux_files(
+        "xiaomi-qin-1s-plus", target, platforms.load_platform("sc9820e")
+    )
+    firmware = generated["firmware/xiaomi,qin1splus-gc9307.bin"]
+    assert firmware == bytes.fromhex(
+        "4d495049204442490000000000000001fe00ef003601983a01058501808601f8"
+        "8701798901138b01808d01338e01ef8f0173e8021500ec03130288c30125c40116"
+        "c9010aff016299013e9d014b98013e9c014bf006480e0a0a0636f206480e0a0a"
+        "0636f106508faf3b3f7ff306508faf3b3f7f35010044020000110000017829002c00"
+    )
+
+
+def test_generic_gc9307_board_gets_complete_mode_from_component(tmp_path: Path) -> None:
+    config = targets.load_target("xiaomi-qin-1s-plus")
+    config["display"] = load_display(
+        "peer",
+        {
+            "panel": "platforms/sc9820e/panels/gc9307-mipi-dbi-240x320.toml",
+            "boot_font": "6x8",
+        },
+        platform="sc9820e",
+    )
+    generated = generated_linux_files("peer", config, platforms.load_platform("sc9820e"))
+    directory = "arch/arm/boot/dts/unisoc"
+    name = "fplinux-peer-panel.dtsi"
+    (tmp_path / name).write_bytes(generated[f"{directory}/{name}"])
+    source = tmp_path / "peer.dts"
+    source.write_text(
+        "/dts-v1/;\n"
+        "/ {\n"
+        "  gpio: gpio { gpio-controller; #gpio-cells = <2>; };\n"
+        "  spi {\n"
+        "    #address-cells = <1>; #size-cells = <0>;\n"
+        "    display@0 {\n"
+        "      reg = <0>; dc-gpios = <&gpio 1 0>; reset-gpios = <&gpio 2 1>;\n"
+        "      spi-max-frequency = <12000000>; write-only;\n"
+        '      /include/ "fplinux-peer-panel.dtsi"\n'
+        "    };\n"
+        "  };\n"
+        "};\n",
+        encoding="ascii",
+    )
+    dtb = tmp_path / "peer.dtb"
+    run_process(
+        ["dtc", "-I", "dts", "-O", "dtb", "-i", str(tmp_path), "-o", str(dtb), str(source)],
+        name="compile generic GC9307 board",
+        timeout=15,
+        check=True,
+    )
+    path = "/spi/display@0"
+    nodes = exact_path_properties(dtb, (path, f"{path}/panel-timing"))
+    display = nodes[path]
+    assert display["compatible"] == b"fplinux,gc9307-mipi-dbi-240x320\0panel-mipi-dbi-spi\0"
+    assert display["format"] == b"r5g6b5\0"
+    assert display["width-mm"] == display["height-mm"] == bytes(4)
+    timing = nodes[f"{path}/panel-timing"]
+    assert timing["clock-frequency"] == (3625000).to_bytes(4, "big")
+    assert timing["hactive"] == (240).to_bytes(4, "big")
+    assert timing["vactive"] == (320).to_bytes(4, "big")
+    for name in (
+        "hback-porch",
+        "hfront-porch",
+        "hsync-len",
+        "vback-porch",
+        "vfront-porch",
+        "vsync-len",
+    ):
+        assert timing[name] == bytes(4)
+    qin = targets.load_target("xiaomi-qin-1s-plus")
+    qin_files = generated_linux_files(
+        "xiaomi-qin-1s-plus", qin, platforms.load_platform("sc9820e")
+    )
+    assert (
+        generated["firmware/fplinux,gc9307-mipi-dbi-240x320.bin"]
+        == qin_files["firmware/xiaomi,qin1splus-gc9307.bin"]
+    )
+
+
 def test_qin_separate_vibration_motor_does_not_depend_on_audio(tmp_path: Path) -> None:
     dtb = _compile_target_dtb(tmp_path, "xiaomi-qin-1s-plus")
     path = "/spi@40380000/pmic@0/vibrator@eb4"
@@ -651,7 +751,18 @@ def test_compiled_board_display_supplies_brightness_configuration(
             ["1", "0", "0", "34"],
         ),
         ("inoi-244-modern-4g", "fplinux,ums9117-fb.yaml", "sprd,wled-default-level", ["255"]),
-        ("nokia-110-4g", "fplinux,ums9117-fb.yaml", "sprd,wled-default-level", ["255"]),
+        (
+            "nokia-110-4g",
+            "fplinux,ums9117-fb.yaml",
+            "sprd,wled-default-level",
+            ["255"],
+        ),
+        (
+            "uniwa-v1000-4g",
+            "fplinux,ums9117-fb.yaml",
+            "sprd,wled-default-level",
+            ["255"],
+        ),
     ],
 )
 def test_compiled_display_applies_the_board_brightness_policy(  # noqa: PLR0913 -- fixtures and independent board inputs.
@@ -670,7 +781,7 @@ def test_compiled_display_applies_the_board_brightness_policy(  # noqa: PLR0913 
         "-s",
         str(display_bindings),
         "-l",
-        "fplinux,ums9117-fb.yaml:fplinux,ums9117-konrow-senior-280-plus-lcm-fb.yaml",
+        schema,
         str(dtb),
     ]
     valid = run_process(command, name=f"validate {target} display", timeout=30, check=True)
@@ -686,6 +797,52 @@ def test_compiled_display_applies_the_board_brightness_policy(  # noqa: PLR0913 
     diagnostics = invalid.stdout + invalid.stderr
     assert schema in diagnostics
     assert property_name in diagnostics
+
+
+@pytest.mark.parametrize(
+    ("target", "schema"),
+    [
+        ("nokia-110-4g", "fplinux,ums9117-fb.yaml"),
+        ("uniwa-v1000-4g", "fplinux,ums9117-fb.yaml"),
+    ],
+)
+def test_compiled_spi_display_rejects_dbi_resources(
+    tmp_path: Path, display_bindings: Path, target: str, schema: str
+) -> None:
+    dtb = _compile_target_dtb(tmp_path, target)
+    run_process(
+        [
+            "fdtput",
+            "-t",
+            "s",
+            str(dtb),
+            "/soc/display@20800000",
+            "reg-names",
+            "lcdc",
+            "lcm",
+            "lcm-command",
+            "lcm-data",
+            "ap-ahb-gate-set",
+            "ap-ahb-reset-set",
+            "ap-ahb-reset-clear",
+            "pinmux",
+            "pinconf",
+            "pinmux-data",
+            "pinconf-data",
+        ],
+        name=f"replace {target} SPI resources",
+        timeout=15,
+        check=True,
+    )
+    result = run_process(
+        ["dt-validate", "-s", str(display_bindings), "-l", schema, str(dtb)],
+        name=f"reject {target} DBI resources",
+        timeout=30,
+        check=True,
+    )
+    diagnostics = result.stdout + result.stderr
+    assert schema in diagnostics
+    assert "reg-names" in diagnostics
 
 
 @pytest.mark.parametrize(

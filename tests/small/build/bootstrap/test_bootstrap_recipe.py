@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import struct
 import tarfile
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -15,13 +16,18 @@ from fplinux_cli import common
 from fplinux_cli.build import inputs as inputs_build
 from fplinux_cli.build import process as process_build
 from fplinux_cli.build.bootstrap import stage as bootstrap_stage
-from fplinux_cli.build.display import render_bootstrap_display
+from fplinux_cli.build.display import render_bootstrap_display, require_display_adapter
+from fplinux_cli.build.storage.uboot import UbootBuild
 from fplinux_cli.manifests.targets import load_target
 
 from tests import ROOT
+from tests.fdt import binary_tree
 
 BOOTSTRAP_FILES = ROOT / "tests/small/build/bootstrap/fixtures/bootstrap-recipe"
 BOOT = bootstrap_stage.load_boot_producer(ROOT, "ums9117")
+PANEL_HEADER = (
+    b"/* SPDX" + b'-License-Identifier: GPL-2.0-only */\n#include "fplinux-panel-data.h"\n'
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -254,10 +260,15 @@ class BootstrapRecipeTests:
         assert (baseline) != (bootstrap_context.digest())
 
     @pytest.mark.parametrize(
-        "source", ["targets/demo/bootstrap", "platforms/demo/bootstrap-microsd"]
+        ("source", "kind"),
+        [
+            ("targets/demo/bootstrap", "linux"),
+            ("platforms/demo/bootstrap-microsd", "uboot-stage0"),
+        ],
     )
+    @pytest.mark.parametrize("board_header", [False, True])
     def test_rendered_panel_data_changes_either_bootstrap_recipe(
-        self, bootstrap_context: BootstrapContext, source: str
+        self, bootstrap_context: BootstrapContext, source: str, kind: str, *, board_header: bool
     ) -> None:
         """A selected LCD command change invalidates either stage without foreign inputs."""
         bootstrap_context.write("platforms/demo/bootstrap-microsd/Makefile", b"all:\n\ttrue\n")
@@ -266,12 +277,21 @@ class BootstrapRecipeTests:
         commands: list[dict[str, Any]] = [{"command": 0x36, "data": [0x28], "delay_ms": 0}]
         bootstrap_context.target_config["display"]["panel"]["commands"] = commands
         bootstrap_context.target_config["bootstrap"].update(
-            source=source, lcd_config="bootstrap/lcd_config.h"
+            source=source, kind=kind, lcd_config="bootstrap/lcd_config.h" if board_header else None
         )
+        if kind == "uboot-stage0":
+            bootstrap_context.target_config["runtime"] = load_target(
+                "nokia-ta1618", "microsd-uboot"
+            )["runtime"]
+            adapter = ROOT / "platforms/ums9117/host/adapter.py"
+            bootstrap_context.write("platforms/ums9117/host/adapter.py", adapter.read_bytes())
+            bootstrap_context.write("scripts/fplinux_cli/runtime/bundle.py", b"runtime adapter\n")
         pins = {"control_base": 0xB0, "control": [[0, 0, 0x182001]]}
         panel_data = render_bootstrap_display(
             bootstrap_context.target_config["display"], platform="ums9117", pins=pins
         )
+        with pytest.raises(SystemExit, match="projected from the board device tree"):
+            bootstrap_context.digest()
         baseline = bootstrap_context.digest(panel_data=panel_data)
         bootstrap_context.write("platforms/demo/panels/unselected.toml", b"unselected panel\n")
         assert baseline == bootstrap_context.digest(panel_data=panel_data)
@@ -341,22 +361,42 @@ class BootstrapRecipeTests:
         assert baseline != bootstrap_context.digest()
 
     @pytest.mark.parametrize(
-        ("source", "selected", "expected"),
+        ("source", "selected", "expected", "panel_and_kind"),
         [
             pytest.param(
                 "targets/demo/bootstrap",
                 "bootstrap/lcd_config.h",
                 b"single selected panel\n",
+                (False, "linux"),
                 id="ram-panel",
             ),
             pytest.param(
                 "platforms/demo/bootstrap-microsd",
                 "bootstrap/lcd_config.h",
                 b"single selected panel\n",
+                (False, "linux"),
                 id="microsd-panel",
             ),
             pytest.param(
-                "targets/demo/bootstrap", None, b"complete porting table\n", id="headless-table"
+                "targets/demo/bootstrap",
+                None,
+                b"complete porting table\n",
+                (False, "linux"),
+                id="headless-table",
+            ),
+            pytest.param(
+                "targets/demo/bootstrap",
+                None,
+                PANEL_HEADER,
+                (True, "linux"),
+                id="ram-component-without-board-header",
+            ),
+            pytest.param(
+                "platforms/demo/bootstrap-microsd",
+                None,
+                PANEL_HEADER,
+                (True, "uboot-stage0"),
+                id="cold-component-without-board-header",
             ),
         ],
     )
@@ -366,8 +406,10 @@ class BootstrapRecipeTests:
         source: str,
         selected: str | None,
         expected: bytes,
+        panel_and_kind: tuple[bool, str],
     ) -> None:
         """The compiler receives the target bytes for either source tree, or the full fallback."""
+        component, kind = panel_and_kind
         archive = bootstrap_context.root / "cache/downloads/sources/vendor/vendor.tar.gz"
         archive.parent.mkdir(parents=True)
         with tarfile.open(archive, "w:gz") as output:
@@ -390,7 +432,41 @@ class BootstrapRecipeTests:
         root = bootstrap_context.write("rootfs/initramfs.cpio", b"RAM root\n")
         capsule = bootstrap_context.write("work/device-data.cpio", b"device data\n")
         work = bootstrap_context.root / "work"
-        bootstrap_context.target_config["bootstrap"].update(source=source, lcd_config=selected)
+        target = bootstrap_context.target_config
+        target["bootstrap"].update(source=source, lcd_config=selected, kind=kind)
+        panel_data = None
+        uboot: UbootBuild | None = None
+        if component:
+            original = load_target(
+                "nokia-110-4g", "microsd-uboot" if kind == "uboot-stage0" else None
+            )
+            target["display"] = original["display"]
+            target["runtime"] = original["runtime"]
+
+            def cells(*values: int) -> bytes:
+                return struct.pack(f">{len(values)}I", *values)
+
+            properties = [
+                ("reg-names", b"pinmux\0pinconf\0"),
+                ("reg", cells(0x402A00B0, 0x1C, 0x402A04B0, 0x1C)),
+                ("sprd,pinmux-offsets", cells(0)),
+                ("sprd,pinmux-values", cells(0)),
+                ("sprd,pinconf-offsets", cells(0)),
+                ("sprd,pinconf-values", cells(0x182001)),
+            ]
+            tree = binary_tree([], [("soc", [], [("display@20800000", properties, [])])])
+            pins = require_display_adapter("ums9117").display_pins_from_dtb(tree)
+            with pytest.raises(SystemExit, match="requires board pin data"):
+                render_bootstrap_display(target["display"], platform="ums9117", pins=None)
+            panel_data = render_bootstrap_display(target["display"], platform="ums9117", pins=pins)
+            assert panel_data is not None
+            if kind == "uboot-stage0":
+                adapter = ROOT / "platforms/ums9117/host/adapter.py"
+                bootstrap_context.write("platforms/ums9117/host/adapter.py", adapter.read_bytes())
+                binary = bootstrap_context.write("u-boot.bin", b"second stage")
+                uboot = UbootBuild(
+                    binary, binary, binary, binary, binary, binary, binary, 0x83800000, {}
+                )
         with (
             mock.patch.object(common, "ROOT", bootstrap_context.root),
             mock.patch.object(inputs_build, "CACHE", bootstrap_context.root / "cache"),
@@ -416,9 +492,25 @@ class BootstrapRecipeTests:
                     dtb=dtb,
                     rootfs_output=root.parent,
                     device_data_initramfs=capsule,
+                    panel_data=panel_data,
+                    uboot=uboot,
                 ),
             )
         panel = work / "bootstrap/vendor/runtime/lcd_config.h"
         assert (panel.read_bytes()) == (expected)
+        projected = panel.parent / "fplinux-panel-data.h"
+        if component:
+            assert projected.read_bytes() == panel_data
+            assert b"0x7735, 0xffffffff," in projected.read_bytes()
+            assert (
+                b"#define FPLINUX_LCD_SENDER UMS9117_LCD_SENDER_SPI_8BIT" in projected.read_bytes()
+            )
+            assert b"{ 0x4b0, 0x00182001 }" in projected.read_bytes()
+            if kind == "uboot-stage0":
+                options = work / "bootstrap/bootstrap/generated/fplinux-bootstrap-options.h"
+                assert b'"--lcd",\n\t"0x7735"' in options.read_bytes()
+                assert b'"--spi_mode",\n\t"3"' in options.read_bytes()
+        else:
+            assert not projected.exists()
         font = work / "bootstrap/bootstrap/fplinux-status-font.h"
         assert font.read_bytes() == b"font declarations\n"

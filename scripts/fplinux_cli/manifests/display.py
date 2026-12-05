@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING, Any
 
 from fplinux_cli import common
 from fplinux_cli.common import fail, load_toml
+from fplinux_cli.manifests.identity import IdentityError, validate_compatible
 from fplinux_cli.manifests.platform_code import load_platform_module, platform_module_path
 from fplinux_cli.manifests.values import (
     TARGET_NAME,
     VALUE_NAME,
-    basename_value,
     exact_table,
     integer_value,
     nonempty_string,
@@ -62,15 +62,15 @@ def _commands(value: object, name: str) -> list[dict[str, Any]]:
 def _mipi_dbi_panel(raw: dict[str, Any]) -> dict[str, Any]:
     panel = exact_table(
         raw,
-        {"renderer", "firmware", "width", "height", "commands"},
+        {"renderer", "compatible", "width", "height", "clock_hz", "commands"},
         "target display MIPI DBI panel",
     )
     for field in ("width", "height"):
         integer_value(panel[field], f"target display panel {field}", bounds=(1, 65535))
-    firmware = basename_value(panel["firmware"], "target display panel firmware")
-    # The panel driver stores its firmware lookup name in a 40-byte buffer.
-    if len(firmware) > 39 or re.fullmatch(r"[a-z0-9][a-z0-9,._-]*\.bin", firmware) is None:
-        fail("target display panel firmware must be a MIPI DBI .bin filename")
+    integer_value(panel["clock_hz"], "target display panel clock_hz", bounds=(1, 0xFFFFFFFF))
+    panel["compatible"] = _mipi_dbi_compatible(
+        panel["compatible"], "target display panel compatible"
+    )
     panel["commands"] = _commands(panel["commands"], "target display panel commands")
     if not panel["commands"]:
         fail("target display MIPI DBI panel must contain commands")
@@ -80,6 +80,17 @@ def _mipi_dbi_panel(raw: dict[str, Any]) -> dict[str, Any]:
         if step["delay_ms"] > 255:
             fail("target display MIPI DBI delay_ms must fit in one byte")
     return panel
+
+
+def _mipi_dbi_compatible(value: object, label: str) -> str:
+    try:
+        compatible = validate_compatible(value, label)
+    except IdentityError as error:
+        fail(str(error))
+    # The panel driver stores its firmware lookup name in a 40-byte buffer.
+    if len(compatible) + 4 > 39 or re.fullmatch(r"[a-z0-9][a-z0-9,._-]*", compatible) is None:
+        fail(f"{label} must produce a MIPI DBI firmware filename of at most 39 characters")
+    return compatible
 
 
 def _display_result(panel: dict[str, Any], boot_font: str, source: str) -> dict[str, Any]:
@@ -107,13 +118,15 @@ def load_display(
         raw = {"boot_font": "6x8"}
     display = exact_table(
         raw,
-        {"boot_font", *({"panel"} if isinstance(raw, dict) and "panel" in raw else set())},
+        {"boot_font"} | ({"panel", "compatible"} & set(raw) if isinstance(raw, dict) else set()),
         "target display",
     )
     boot_font = nonempty_string(display["boot_font"], "target display boot_font")
     if boot_font not in {"6x8", "7x14"}:
         fail("target display boot_font must be 6x8 or 7x14")
     if "panel" not in display:
+        if "compatible" in display:
+            fail("target display identity requires a panel")
         return {"width": 0, "height": 0, "boot_font": boot_font, "panel": None, "source": None}
     source = relative_value(display["panel"], "target display panel")
     path = (root if root is not None else common.ROOT) / source
@@ -131,7 +144,13 @@ def load_display(
         except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
             fail(f"invalid TOML in {relative}: {error}")
     if panel_raw.get("renderer") == "mipi-dbi":
-        return _display_result(_mipi_dbi_panel(panel_raw), boot_font, source)
+        panel = _mipi_dbi_panel(panel_raw)
+        compatible = _mipi_dbi_compatible(
+            display.get("compatible", panel["compatible"]), "target display compatible"
+        )
+        result = _display_result(panel, boot_font, source)
+        result["compatible"] = compatible
+        return result
     if platform is None:
         fail("target display panel requires a platform display adapter")
     source_root = root if root is not None else common.ROOT
@@ -147,4 +166,10 @@ def load_display(
     panel = adapter.normalize_panel(panel_raw)
     for field in ("width", "height"):
         integer_value(panel[field], f"target display panel {field}", bounds=(1, 65535))
-    return _display_result(panel, boot_font, source)
+    result = _display_result(panel, boot_font, source)
+    if "compatible" in display:
+        normalize_compatible = getattr(adapter, "normalize_panel_compatible", None)
+        if not callable(normalize_compatible):
+            fail("target display compatible requires a platform adapter that supports overrides")
+        result["compatible"] = normalize_compatible(display["compatible"])
+    return result

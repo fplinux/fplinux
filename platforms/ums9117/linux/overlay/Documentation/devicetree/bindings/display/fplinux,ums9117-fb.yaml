@@ -22,6 +22,7 @@ allOf:
             - fplinux,ums9117-nv3030-lcm-fb
             - fplinux,ums9117-nv3023-lcm-fb
             - fplinux,ums9117-gc9307-lcm-fb
+            - fplinux,ums9117-id9306-lcm-fb
     then:
       properties:
         reg-names:
@@ -39,11 +40,12 @@ properties:
       - fplinux,ums9117-st7789p3-spi-fb
       - fplinux,ums9117-st7789h2-spi-fb
       - fplinux,ums9117-gc9307-spi-fb
-      - fplinux,ums9117-uniwa-v1000-spi-fb
-      - fplinux,ums9117-nokia110-spi-fb
+      - fplinux,ums9117-id7735-spi-fb
+      - fplinux,ums9117-id9342-spi-fb
       - fplinux,ums9117-nv3030-lcm-fb
       - fplinux,ums9117-nv3023-lcm-fb
       - fplinux,ums9117-gc9307-lcm-fb
+      - fplinux,ums9117-id9306-lcm-fb
 
   sprd,wled-default-level:
     maximum: 63

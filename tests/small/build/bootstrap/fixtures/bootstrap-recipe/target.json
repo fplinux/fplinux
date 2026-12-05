@@ -1,5 +1,5 @@
 {
-  "adapter": { "spi_mode": 1 },
+  "adapter": { "backlight_channels": "w", "backlight_level": 1 },
   "display": {
     "width": 0,
     "height": 0,

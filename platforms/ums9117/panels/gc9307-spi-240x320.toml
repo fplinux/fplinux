@@ -112,6 +112,8 @@ commands = [
 ]
 
 [bootstrap]
+loader_spi_mode = 1
+sender = "default"
 spi_hz = 48000000
 prepare_pins = true
 reset_ms = 16
@@ -128,7 +130,7 @@ wake_finish = "cold_finish"
 
 [linux.drm]
 compatible = "fplinux,ums9117-gc9307-spi-fb"
-name = "bq-2830l-rgb565"
+name = "gc9307-spi-rgb565"
 reset_phase_ms = 16
 wake_reset_phase_ms = 16
 display_off_ms = 120
