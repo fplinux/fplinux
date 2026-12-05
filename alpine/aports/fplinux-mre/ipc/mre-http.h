@@ -2,6 +2,7 @@
 #ifndef FPLINUX_MRE_HTTP_H
 #define FPLINUX_MRE_HTTP_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define MRE_HTTP_TRANSFERS 4U
@@ -13,6 +14,12 @@
 #define MRE_HTTP_REQUEST_HEADERS 4096U
 #define MRE_HTTP_AVAILABLE 1U
 #define MRE_HTTPS_AVAILABLE 2U
+#define MRE_HTTP_META_BYTES 1024U
+
+struct mre_http_meta {
+	uint32_t length;
+	uint8_t bytes[MRE_HTTP_META_BYTES];
+};
 
 enum mre_http_operation {
 	MRE_HTTP_START,
@@ -54,5 +61,14 @@ struct mre_http_response {
 	unsigned char headers[MRE_HTTP_HEADER_BYTES];
 	unsigned char body[MRE_HTTP_CHUNK_BYTES];
 };
+
+bool mre_http_encode_request(struct mre_http_meta *meta,
+			     const struct mre_http_request *request);
+bool mre_http_decode_request(const struct mre_http_meta *meta,
+			     struct mre_http_request *request);
+bool mre_http_encode_response(struct mre_http_meta *meta,
+			      const struct mre_http_response *response);
+bool mre_http_decode_response(const struct mre_http_meta *meta,
+			      struct mre_http_response *response);
 
 #endif

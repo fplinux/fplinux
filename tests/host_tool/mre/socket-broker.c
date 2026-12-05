@@ -60,6 +60,71 @@ static int exchange(struct mre_socket_broker *broker)
 	return response.result;
 }
 
+static int option_exchange(struct mre_socket_broker *broker)
+{
+	struct mre_socket_meta meta;
+	static struct mre_socket_request decoded;
+	static struct mre_socket_response decoded_response;
+
+	assert(mre_socket_encode_request(&meta, &request));
+	assert(mre_socket_decode_request(&meta, &decoded));
+	assert(mre_socket_broker_request(broker, &decoded, 1000));
+	assert(replied && response.sequence == request.sequence);
+	assert(mre_socket_encode_response(&meta, &response));
+	assert(mre_socket_decode_response(&meta, &decoded_response));
+	response = decoded_response;
+	return response.result;
+}
+
+static void test_options(struct mre_socket_broker *broker, int handle)
+{
+	begin(MRE_SOCKET_SET_OPTION, MRE_SOCKET_BSD, handle);
+	request.option = 4;
+	request.length = 1;
+	request.option_value.scalar = 0xa5;
+	assert(option_exchange(broker) == 0);
+	begin(MRE_SOCKET_GET_OPTION, MRE_SOCKET_BSD, handle);
+	request.option = 4;
+	request.length = 1;
+	assert(option_exchange(broker) == 0 && response.length == 1 &&
+	       response.option_value.scalar == 1);
+	begin(MRE_SOCKET_SET_OPTION, MRE_SOCKET_BSD, handle);
+	request.option = 32;
+	request.length = 4;
+	request.option_value.scalar = -7;
+	assert(option_exchange(broker) == 0);
+	begin(MRE_SOCKET_GET_OPTION, MRE_SOCKET_BSD, handle);
+	request.option = 32;
+	request.length = 4;
+	assert(option_exchange(broker) == 0 && response.length == 4 &&
+	       response.option_value.scalar == 1);
+	begin(MRE_SOCKET_SET_OPTION, MRE_SOCKET_BSD, handle);
+	request.option = 2;
+	request.length = 4;
+	request.option_value.linger_on = 9;
+	assert(option_exchange(broker) == 0);
+	begin(MRE_SOCKET_GET_OPTION, MRE_SOCKET_BSD, handle);
+	request.option = 2;
+	request.length = 4;
+	assert(option_exchange(broker) == 0 && response.length == 4 &&
+	       response.option_value.linger_on == 1 &&
+	       response.option_value.linger_seconds == 0);
+	begin(MRE_SOCKET_SET_OPTION, MRE_SOCKET_BSD, handle);
+	request.option = 2;
+	request.length = 4;
+	request.option_value.linger_on = 1;
+	request.option_value.linger_seconds = 3;
+	assert(option_exchange(broker) == MRE_SOCKET_UNSUPPORTED);
+	begin(MRE_SOCKET_SET_OPTION, MRE_SOCKET_BSD, handle);
+	request.option = 2;
+	request.length = 1;
+	assert(option_exchange(broker) == MRE_SOCKET_ARGUMENT);
+	begin(MRE_SOCKET_GET_OPTION, MRE_SOCKET_BSD, handle);
+	request.option = 1;
+	request.length = 4;
+	assert(option_exchange(broker) == MRE_SOCKET_UNSUPPORTED);
+}
+
 static void test_stream(struct mre_socket_broker *broker)
 {
 	begin(MRE_SOCKET_OPEN, MRE_SOCKET_BSD, 0);
@@ -102,6 +167,15 @@ static void test_stream(struct mre_socket_broker *broker)
 	int accepted = exchange(broker);
 
 	assert(accepted >= 0 && accepted != listener);
+	test_options(broker, accepted);
+	begin(MRE_SOCKET_RECEIVE, MRE_SOCKET_BSD, accepted);
+	request.length = 8;
+	assert(exchange(broker) == MRE_SOCKET_WOULD_BLOCK);
+	begin(MRE_SOCKET_SET_OPTION, MRE_SOCKET_BSD, accepted);
+	request.option = 4;
+	request.length = 1;
+	request.option_value.scalar = 0;
+	assert(option_exchange(broker) == 0);
 	begin(MRE_SOCKET_RECEIVE, MRE_SOCKET_BSD, accepted);
 	request.length = 8;
 	assert(mre_socket_broker_request(broker, &request, 1100));
@@ -292,6 +366,15 @@ int main(int argc, char **argv)
 		mre_socket_broker_create(receive_reply, receive_event, NULL);
 
 	assert(broker);
+	if (argc == 2 && !strcmp(argv[1], "--options")) {
+		begin(MRE_SOCKET_OPEN, MRE_SOCKET_BSD, 0);
+		int handle = exchange(broker);
+
+		assert(handle >= 0);
+		test_options(broker, handle);
+		mre_socket_broker_destroy(broker);
+		return 0;
+	}
 	if (argc == 5) {
 		test_tls(broker, argv[1], argv[2], argv[3], atoi(argv[4]));
 		mre_socket_broker_destroy(broker);

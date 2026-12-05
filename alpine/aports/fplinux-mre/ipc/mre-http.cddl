@@ -1,0 +1,24 @@
+; SPDX-License-Identifier: 0BSD
+; Definite CBOR metadata, at most 1024 bytes. HTTP headers and body chunks
+; are separate raw shared buffers and are not CBOR.
+http-request = [
+  id: uint32, operation: uint32, method: uint32,
+  body-bytes: 0..16384, header-bytes: 0..4096,
+  more-upload: uint8, unknown-upload-size: uint8, follow-redirect: uint8,
+  wifi: uint8, report-progress: uint8, async-compat: uint8,
+  upload-size: uint32,
+  url: bstr .size (0..400), proxy: bstr .size (0..31),
+  proxy-user: bstr .size (0..40), proxy-password: bstr .size (0..40),
+  server-user: bstr .size (0..128), server-password: bstr .size (0..128)
+]
+http-response = [
+  id: uint32, event: uint32, transport: int32, status: int32,
+  progress: uint32, percent: uint32, content-length: uint32,
+  encrypted: uint8, address: bstr .size 4, address-bytes: uint8,
+  redirected-url: bstr .size (0..400),
+  header-bytes: 0..8192, body-bytes: 0..16384
+]
+; C-string fields have no embedded NUL.
+uint8 = 0..255
+uint32 = 0..4294967295
+int32 = -2147483648..2147483647

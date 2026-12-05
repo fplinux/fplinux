@@ -89,6 +89,7 @@ struct native_http_slot {
 
 static struct native_http_slot http_slots[MRE_HTTP_TRANSFERS];
 static struct mre_http_request http_wire;
+static struct mre_http_response http_received;
 static uint32_t http_next_id, http_next_handle, http_current;
 static uintptr_t http_legacy_notify;
 static bool http_legacy_proxy;
@@ -96,8 +97,8 @@ static struct sdk_http_session *http_callback_session;
 
 static bool http_available(void)
 {
-	return app.shared &&
-	       (app.shared->http_available & MRE_HTTP_AVAILABLE) && !app.exited;
+	return app.shared && (app.http_available & MRE_HTTP_AVAILABLE) &&
+	       !app.exited;
 }
 
 static struct native_http_slot *http_find_handle(uint32_t handle)
@@ -200,7 +201,13 @@ static int32_t http_exchange(uint32_t operation, uint32_t id)
 {
 	http_wire.operation = operation;
 	http_wire.id = id;
-	memcpy(&app.shared->http_request, &http_wire, sizeof(http_wire));
+	if (!mre_http_encode_request(&app.shared->http_request_meta,
+				     &http_wire))
+		fail("invalid HTTP request metadata");
+	memcpy(app.shared->http_request_headers, http_wire.headers,
+	       http_wire.header_bytes);
+	memcpy(app.shared->http_request_body, http_wire.body,
+	       http_wire.body_bytes);
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	send_control((struct mre_control_message){
 		.opcode = MRE_CONTROL_HTTP_REQUEST,
@@ -422,7 +429,7 @@ static int32_t http_submit(const struct sdk_http_request *request,
 		goto failure;
 	}
 	if (!strncmp(http_wire.url, "https://", 8) &&
-	    !(app.shared->http_available & MRE_HTTPS_AVAILABLE)) {
+	    !(app.http_available & MRE_HTTPS_AVAILABLE)) {
 		result = 2;
 		goto failure;
 	}
@@ -882,11 +889,19 @@ int32_t MRE_ABI host_http_recv_data(int32_t handle, unsigned char *data,
 static int native_http_receive_response(uint32_t id)
 {
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
-	const struct mre_http_response *response = &app.shared->http_response;
-	if (!id || response->id != id || response->event > MRE_HTTP_PROGRESS ||
+	struct mre_http_meta meta;
+	struct mre_http_response *response = &http_received;
+
+	memcpy(&meta, &app.shared->http_response_meta, sizeof(meta));
+	if (!mre_http_decode_response(&meta, response) || !id ||
+	    response->id != id || response->event > MRE_HTTP_PROGRESS ||
 	    response->body_bytes > sizeof(response->body) ||
 	    response->header_bytes > sizeof(response->headers))
 		fail("invalid HTTP broker response");
+	memcpy(response->headers, app.shared->http_response_headers,
+	       response->header_bytes);
+	memcpy(response->body, app.shared->http_response_body,
+	       response->body_bytes);
 	for (size_t i = 0; i < MRE_HTTP_TRANSFERS; ++i) {
 		struct native_http_slot *slot = &http_slots[i];
 		if (slot->id != id || slot->cancelled || app.exited)

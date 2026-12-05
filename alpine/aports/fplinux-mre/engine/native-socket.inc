@@ -109,6 +109,8 @@ static struct {
 	int32_t last_error;
 	struct native_socket_slot slots[MRE_SOCKET_EVENT_COUNT];
 	struct native_dns_slot dns[MRE_SOCKET_DNS_COUNT];
+	struct mre_socket_request request;
+	struct mre_socket_response response;
 	char *inet_text;
 	struct sdk_dns_addresses *dns_addresses;
 } native_sockets;
@@ -140,7 +142,7 @@ socket_prepare_request(uint32_t operation, uint32_t kind, int32_t handle)
 		socket_failure(MRE_SOCKET_BEARER);
 		return NULL;
 	}
-	struct mre_socket_request *request = &app.shared->socket_request;
+	struct mre_socket_request *request = &native_sockets.request;
 
 	memset(request, 0, offsetof(struct mre_socket_request, data));
 	request->operation = operation;
@@ -162,7 +164,15 @@ static int32_t socket_exchange(void)
 		return socket_failure(MRE_SOCKET_LIMIT);
 	uint32_t sequence = ++native_sockets.sequence;
 
-	app.shared->socket_request.sequence = sequence;
+	native_sockets.request.sequence = sequence;
+	if (!mre_socket_encode_request(&app.shared->socket_request_meta,
+				       &native_sockets.request))
+		fail("invalid socket request metadata");
+	if (native_sockets.request.operation != MRE_SOCKET_SET_OPTION &&
+	    native_sockets.request.operation != MRE_SOCKET_GET_OPTION)
+		memcpy(app.shared->socket_request_data,
+		       native_sockets.request.data,
+		       native_sockets.request.length);
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	send_control((struct mre_control_message){
 		.opcode = MRE_CONTROL_SOCKET_REQUEST,
@@ -171,12 +181,17 @@ static int32_t socket_exchange(void)
 	if (!wait_for_viewer_sequence(MRE_CONTROL_SOCKET_REPLY, sequence))
 		_exit(0);
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
-	const struct mre_socket_response *response =
-		&app.shared->socket_response;
+	struct mre_socket_response *response = &native_sockets.response;
+	struct mre_socket_meta meta;
 
-	if (response->sequence != sequence ||
+	memcpy(&meta, &app.shared->socket_response_meta, sizeof(meta));
+	if (!mre_socket_decode_response(&meta, response) ||
+	    response->sequence != sequence ||
 	    response->length > MRE_SOCKET_DATA_BYTES)
 		fail("socket response sequence or length mismatch");
+	if (native_sockets.request.operation != MRE_SOCKET_GET_OPTION)
+		memcpy(response->data, app.shared->socket_response_data,
+		       response->length);
 	native_sockets.last_error = response->error;
 	return response->result;
 }
@@ -378,7 +393,7 @@ static int32_t socket_data(struct mre_socket_request *request, void *buffer,
 
 	if (!send_data && result > 0) {
 		const struct mre_socket_response *response =
-			&app.shared->socket_response;
+			&native_sockets.response;
 
 		if (response->length != (uint32_t)result ||
 		    response->length > request->length)
@@ -492,7 +507,7 @@ int32_t MRE_ABI host_udp_recvfrom(int32_t handle, void *buffer, int32_t bytes,
 
 	if (result >= 0 && address) {
 		struct sdk_udp_address copied =
-			sdk_udp_address(&app.shared->socket_response.address);
+			sdk_udp_address(&native_sockets.response.address);
 
 		memcpy(address, &copied, sizeof(copied));
 	}
@@ -596,8 +611,8 @@ static int32_t socket_output_address(uint32_t operation, int32_t handle,
 	int32_t result = socket_exchange();
 
 	if (result >= 0)
-		socket_address_write(&app.shared->socket_response.address,
-				     address, length, capacity);
+		socket_address_write(&native_sockets.response.address, address,
+				     length, capacity);
 	return result;
 }
 
@@ -671,8 +686,8 @@ int32_t MRE_ABI host_recvfrom(int32_t handle, void *buffer, int32_t bytes,
 	int32_t result = socket_data(request, buffer, bytes);
 
 	if (result >= 0)
-		socket_address_write(&app.shared->socket_response.address,
-				     address, length, capacity);
+		socket_address_write(&native_sockets.response.address, address,
+				     length, capacity);
 	return result;
 }
 
@@ -730,7 +745,7 @@ int32_t MRE_ABI host_select(int32_t count, struct sdk_fd_set *read_set,
 
 	if (result >= 0) {
 		const struct mre_socket_select *set =
-			&app.shared->socket_response.select;
+			&native_sockets.response.select;
 
 		socket_select_write(read_set, set->read);
 		socket_select_write(write_set, set->write);
@@ -752,14 +767,39 @@ static int32_t socket_guest_option(uint32_t operation, int32_t handle,
 		return socket_failure(MRE_SOCKET_ARGUMENT);
 	request->option = option;
 	request->length = size;
-	if (set)
-		memcpy(request->data, value, size);
+	if (set && option == (1U << 1) && size == 4) {
+		uint16_t packed[2];
+
+		memcpy(packed, value, sizeof(packed));
+		request->option_value.linger_on = packed[0];
+		request->option_value.linger_seconds = packed[1];
+	} else if (set && size == 1) {
+		request->option_value.scalar = *(const uint8_t *)value;
+	} else if (set && size == 4) {
+		memcpy(&request->option_value.scalar, value, 4);
+	}
 	int32_t result = socket_exchange();
 
 	if (result == 0 && !set) {
-		if (app.shared->socket_response.length != size)
+		if (native_sockets.response.length != size ||
+		    (size != 1 && size != 4) ||
+		    (option == (1U << 1) && size != 4))
 			fail("socket option reply length mismatch");
-		memcpy(value, app.shared->socket_response.data, size);
+		const struct mre_socket_option_value *reply =
+			&native_sockets.response.option_value;
+
+		if (option == (1U << 1)) {
+			uint16_t packed[2] = { reply->linger_on,
+					       reply->linger_seconds };
+
+			memcpy(value, packed, sizeof(packed));
+		} else if (size == 1) {
+			uint8_t scalar = (uint8_t)reply->scalar;
+
+			memcpy(value, &scalar, sizeof(scalar));
+		} else {
+			memcpy(value, &reply->scalar, sizeof(reply->scalar));
+		}
 	}
 	return result;
 }
@@ -790,9 +830,9 @@ static int32_t socket_local_ip(int8_t handle, uint8_t *ip, uint32_t family)
 
 	if (result < 0)
 		return result;
-	if (app.shared->socket_response.address.family != family)
+	if (native_sockets.response.address.family != family)
 		return socket_failure(MRE_SOCKET_ARGUMENT);
-	memcpy(ip, app.shared->socket_response.address.bytes, size);
+	memcpy(ip, native_sockets.response.address.bytes, size);
 	return 0;
 }
 
@@ -876,8 +916,7 @@ int32_t MRE_ABI host_soc_get_last_error(void)
 
 static void dns_copy(void *destination, enum sdk_dns_kind kind, int32_t result)
 {
-	const struct mre_socket_response *response =
-		&app.shared->socket_response;
+	const struct mre_socket_response *response = &native_sockets.response;
 	size_t count = result == 0 ? response->length : 0;
 
 	if (count > MRE_SOCKET_DNS_ADDRESSES)
@@ -944,7 +983,7 @@ static int32_t dns_request(const char *host, uint32_t family,
 		    result == MRE_SOCKET_WOULD_BLOCK && slot ?
 			    native_sockets.sequence :
 			    0,
-		    result == 0 ? app.shared->socket_response.length : 0);
+		    result == 0 ? native_sockets.response.length : 0);
 	if (result == MRE_SOCKET_WOULD_BLOCK && slot) {
 		*slot = *task;
 		slot->id = native_sockets.sequence;
@@ -995,8 +1034,7 @@ static struct sdk_addrinfo *
 dns_build_addresses(struct sdk_dns_addresses *storage,
 		    const struct native_dns_slot *task)
 {
-	const struct mre_socket_response *response =
-		&app.shared->socket_response;
+	const struct mre_socket_response *response = &native_sockets.response;
 	size_t count = response->length;
 
 	if (count > MRE_SOCKET_DNS_ADDRESSES)
@@ -1239,7 +1277,7 @@ static void dns_dispatch(struct native_dns_slot *slot)
 	debug_trace("DNS dispatch id=%" PRIu32 " account=%" PRIu32
 		    " result=%" PRId32 " count=%" PRIu32 "\n",
 		    task.id, task.account, result,
-		    result == 0 ? app.shared->socket_response.length : 0);
+		    result == 0 ? native_sockets.response.length : 0);
 	if (task.kind == SDK_DNS_ADDRINFO) {
 		struct sdk_dns_indication *indication = scratch;
 		struct sdk_dns_addresses *addresses = (void *)(indication + 1);

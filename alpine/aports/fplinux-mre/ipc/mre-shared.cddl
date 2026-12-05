@@ -1,0 +1,26 @@
+; SPDX-License-Identifier: 0BSD
+; Each slot contains a two-byte little-endian length and a definite CBOR
+; array. Transfer data remains in separate raw buffers.
+startup = [exec-path: path, locale: bstr .size (0..3),
+           width: u32, height: u32, http-available: 0..3,
+           camera-available: bool, media-bytes: 0..32000]
+; media-bytes is even.
+editor-request = [bytes: 0..98304, max-shorts: i32, method: i32,
+                  title: tstr .size (0..255)]
+editor-reply = [bytes: 0..98304]
+selector-request = [type: i32, folder: path]
+document = [bytes: 0..1048576, path: path]
+vfs-request = [sequence: u32, operation: u32, handle: i32, mode: u32,
+               offset: i32, base: i32, bytes: 0..4096, attributes: u32,
+               path: path, path2: path]
+vfs-response = [sequence: u32, error: u32, result: i32, count: u32,
+                position: i32, size: u32, name: path, entry-size: u32,
+                attributes: u32, created: time, modified: time]
+audio-request = [sequence: u32, operation: u32, handle: u32, kind: u32,
+                 format: u32, total-bytes: u32, offset: u32, bytes: 0..4096,
+                 start-ms: u32, repeat: i32, volume: i32]
+audio-response = [sequence: u32, result: i32]
+path = bstr .size (0..259) ; no embedded NUL
+time = [i32, i32, i32, i32, i32, i32]
+u32 = 0..4294967295
+i32 = -2147483648..2147483647

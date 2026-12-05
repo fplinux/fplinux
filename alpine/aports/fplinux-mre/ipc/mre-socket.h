@@ -2,6 +2,8 @@
 #ifndef FPLINUX_MRE_SOCKET_H
 #define FPLINUX_MRE_SOCKET_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define MRE_SOCKET_DATA_BYTES 65535U
@@ -10,6 +12,12 @@
 #define MRE_SOCKET_EVENT_COUNT 16
 #define MRE_SOCKET_DNS_COUNT 8
 #define MRE_SOCKET_DNS_ADDRESSES 5
+#define MRE_SOCKET_META_BYTES 512U
+
+struct mre_socket_meta {
+	uint32_t length;
+	uint8_t bytes[MRE_SOCKET_META_BYTES];
+};
 
 enum mre_socket_operation {
 	MRE_SOCKET_OPEN = 1,
@@ -94,6 +102,11 @@ struct mre_socket_select {
 	uint32_t read, write, except;
 };
 
+struct mre_socket_option_value {
+	int32_t scalar;
+	uint16_t linger_on, linger_seconds;
+};
+
 /* Numeric endpoints use network-order address bytes and a host-order port.
  * A request and its matching reply are exclusive to one engine exchange. */
 struct mre_socket_request {
@@ -104,6 +117,7 @@ struct mre_socket_request {
 	struct mre_socket_select select;
 	uint64_t timeout_ms;
 	char host[MRE_SOCKET_HOST_BYTES];
+	struct mre_socket_option_value option_value;
 	uint8_t data[MRE_SOCKET_DATA_BYTES];
 };
 
@@ -113,7 +127,17 @@ struct mre_socket_response {
 	struct mre_socket_address address;
 	struct mre_socket_select select;
 	struct mre_socket_address dns[MRE_SOCKET_DNS_ADDRESSES];
+	struct mre_socket_option_value option_value;
 	uint8_t data[MRE_SOCKET_DATA_BYTES];
 };
+
+bool mre_socket_encode_request(struct mre_socket_meta *meta,
+			       const struct mre_socket_request *request);
+bool mre_socket_decode_request(const struct mre_socket_meta *meta,
+			       struct mre_socket_request *request);
+bool mre_socket_encode_response(struct mre_socket_meta *meta,
+				const struct mre_socket_response *response);
+bool mre_socket_decode_response(const struct mre_socket_meta *meta,
+				struct mre_socket_response *response);
 
 #endif

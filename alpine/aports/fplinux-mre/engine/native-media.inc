@@ -75,16 +75,16 @@ uint8_t MRE_ABI media_record(uint8_t format, media_notify_fn handler,
 	    !guest_code((uintptr_t)handler) ||
 	    (param && !guest_data(param, 1, PF_R)))
 		return MEDIA_BAD_PARAMETER;
-	if (!app.shared || !app.shared->media_bytes) {
+	if (!app.shared || !app.media_bytes) {
 		fprintf(stderr,
 			"MEDIA no declared virtual PCM input; record failed\n");
 		return MEDIA_FAIL;
 	}
-	uint32_t bytes = app.shared->media_bytes;
+	uint32_t bytes = app.media_bytes;
 	if ((bytes & 1) || bytes > sizeof(app.shared->media_data))
 		return MEDIA_BAD_PARAMETER;
-	/* Freeze the parent's fixture at Record; subsequent shared media metadata
-	 * cannot enlarge the source range. This host snapshot is never guest data. */
+	/* Freeze the parent's fixture at Record. This host snapshot is never
+	 * guest data. */
 	media_state.fixture = malloc(bytes);
 	if (!media_state.fixture)
 		return MEDIA_FAIL;

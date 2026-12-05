@@ -1,131 +1,62 @@
 /* SPDX-License-Identifier: 0BSD */
 #include "mre-control.h"
 #include "mre-ipc.h"
+#include "text-codec.h"
 
 #include <errno.h>
 #include <string.h>
+#include <tinycbor/cbor.h>
 #include <unistd.h>
 
-struct payload_bounds {
+struct control_shape {
 	enum mre_control_side sender;
-	size_t min_bytes, max_bytes;
+	size_t items;
 };
 
-static bool payload_bounds(enum mre_control_opcode opcode,
-			   struct payload_bounds *bounds)
-{
-	switch (opcode) {
-	case MRE_CONTROL_INPUT_DONE:
-	case MRE_CONTROL_INPUT_CANCEL:
-	case MRE_CONTROL_SELECT_CANCEL:
-	case MRE_CONTROL_SNAPSHOT_DONE:
-	case MRE_CONTROL_SNAPSHOT_ERROR:
-	case MRE_CONTROL_KEY_CANCEL:
-		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 0, 0 };
-		break;
-	case MRE_CONTROL_ACK:
-	case MRE_CONTROL_VFS_REPLY:
-	case MRE_CONTROL_HTTP_ACCEPTED:
-	case MRE_CONTROL_HTTP_RESPONSE:
-	case MRE_CONTROL_AUDIO_REPLY:
-	case MRE_CONTROL_SOCKET_REPLY:
-		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 4, 4 };
-		break;
-	case MRE_CONTROL_KEY:
-		*bounds =
-			(struct payload_bounds){ MRE_CONTROL_FRONTEND, 13, 13 };
-		break;
-	case MRE_CONTROL_PEN:
-		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 5, 5 };
-		break;
-	case MRE_CONTROL_VISIBILITY:
-		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 1, 1 };
-		break;
-	case MRE_CONTROL_INPUT_LOCALE:
-		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 2, 3 };
-		break;
-	case MRE_CONTROL_SELECT:
-		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 1,
-						   MRE_VFS_PATH_BYTES - 1 };
-		break;
-	case MRE_CONTROL_AUDIO_EVENT:
-	case MRE_CONTROL_SOCKET_EVENT:
-		*bounds = (struct payload_bounds){ MRE_CONTROL_FRONTEND, 8, 8 };
-		break;
-	case MRE_CONTROL_INPUT:
-	case MRE_CONTROL_SELECTOR:
-	case MRE_CONTROL_VIEW_PICTURE:
-	case MRE_CONTROL_END:
-		*bounds = (struct payload_bounds){ MRE_CONTROL_ENGINE, 0, 0 };
-		break;
-	case MRE_CONTROL_DISPLAY:
-	case MRE_CONTROL_FRAME:
-	case MRE_CONTROL_VFS_REQUEST:
-	case MRE_CONTROL_HTTP_REQUEST:
-	case MRE_CONTROL_HTTP_CANCEL:
-	case MRE_CONTROL_HTTP_CONSUMED:
-	case MRE_CONTROL_AUDIO_REQUEST:
-	case MRE_CONTROL_SOCKET_REQUEST:
-		*bounds = (struct payload_bounds){ MRE_CONTROL_ENGINE, 4, 4 };
-		break;
-	case MRE_CONTROL_POINTER_AVAILABLE:
-	case MRE_CONTROL_EDITOR_FOCUS:
-		*bounds = (struct payload_bounds){ MRE_CONTROL_ENGINE, 1, 1 };
-		break;
-	case MRE_CONTROL_SNAPSHOT:
-		*bounds = (struct payload_bounds){ MRE_CONTROL_ENGINE, 1,
-						   MRE_VFS_PATH_BYTES - 1 };
-		break;
-	case MRE_CONTROL_ERROR:
-		*bounds = (struct payload_bounds){ MRE_CONTROL_ENGINE, 0,
-						   MRE_CONTROL_ERROR_BYTES };
-		break;
-	default:
-		return false;
-	}
-	return true;
-}
+static const struct control_shape control_shapes[] = {
+	[MRE_CONTROL_KEY] = { MRE_CONTROL_FRONTEND, 4 },
+	[MRE_CONTROL_PEN] = { MRE_CONTROL_FRONTEND, 4 },
+	[MRE_CONTROL_VISIBILITY] = { MRE_CONTROL_FRONTEND, 2 },
+	[MRE_CONTROL_ACK] = { MRE_CONTROL_FRONTEND, 2 },
+	[MRE_CONTROL_INPUT_DONE] = { MRE_CONTROL_FRONTEND, 1 },
+	[MRE_CONTROL_INPUT_CANCEL] = { MRE_CONTROL_FRONTEND, 1 },
+	[MRE_CONTROL_SELECT] = { MRE_CONTROL_FRONTEND, 2 },
+	[MRE_CONTROL_SELECT_CANCEL] = { MRE_CONTROL_FRONTEND, 1 },
+	[MRE_CONTROL_VFS_REPLY] = { MRE_CONTROL_FRONTEND, 2 },
+	[MRE_CONTROL_SNAPSHOT_DONE] = { MRE_CONTROL_FRONTEND, 1 },
+	[MRE_CONTROL_SNAPSHOT_ERROR] = { MRE_CONTROL_FRONTEND, 1 },
+	[MRE_CONTROL_HTTP_ACCEPTED] = { MRE_CONTROL_FRONTEND, 3 },
+	[MRE_CONTROL_HTTP_RESPONSE] = { MRE_CONTROL_FRONTEND, 2 },
+	[MRE_CONTROL_AUDIO_REPLY] = { MRE_CONTROL_FRONTEND, 2 },
+	[MRE_CONTROL_AUDIO_EVENT] = { MRE_CONTROL_FRONTEND, 3 },
+	[MRE_CONTROL_DISPLAY] = { MRE_CONTROL_ENGINE, 3 },
+	[MRE_CONTROL_FRAME] = { MRE_CONTROL_ENGINE, 2 },
+	[MRE_CONTROL_POINTER_AVAILABLE] = { MRE_CONTROL_ENGINE, 2 },
+	[MRE_CONTROL_INPUT] = { MRE_CONTROL_ENGINE, 1 },
+	[MRE_CONTROL_SELECTOR] = { MRE_CONTROL_ENGINE, 1 },
+	[MRE_CONTROL_VFS_REQUEST] = { MRE_CONTROL_ENGINE, 2 },
+	[MRE_CONTROL_SNAPSHOT] = { MRE_CONTROL_ENGINE, 2 },
+	[MRE_CONTROL_HTTP_REQUEST] = { MRE_CONTROL_ENGINE, 2 },
+	[MRE_CONTROL_HTTP_CANCEL] = { MRE_CONTROL_ENGINE, 2 },
+	[MRE_CONTROL_AUDIO_REQUEST] = { MRE_CONTROL_ENGINE, 2 },
+	[MRE_CONTROL_VIEW_PICTURE] = { MRE_CONTROL_ENGINE, 1 },
+	[MRE_CONTROL_END] = { MRE_CONTROL_ENGINE, 1 },
+	[MRE_CONTROL_ERROR] = { MRE_CONTROL_ENGINE, 2 },
+	[MRE_CONTROL_KEY_CANCEL] = { MRE_CONTROL_FRONTEND, 1 },
+	[MRE_CONTROL_EDITOR_FOCUS] = { MRE_CONTROL_ENGINE, 2 },
+	[MRE_CONTROL_INPUT_LOCALE] = { MRE_CONTROL_FRONTEND, 2 },
+	[MRE_CONTROL_SOCKET_REQUEST] = { MRE_CONTROL_ENGINE, 2 },
+	[MRE_CONTROL_SOCKET_REPLY] = { MRE_CONTROL_FRONTEND, 2 },
+	[MRE_CONTROL_SOCKET_EVENT] = { MRE_CONTROL_FRONTEND, 3 },
+	[MRE_CONTROL_HTTP_CONSUMED] = { MRE_CONTROL_ENGINE, 2 },
+};
 
-static uint16_t get_u16(const uint8_t *data)
+static size_t message_items(uint32_t opcode, enum mre_control_side sender)
 {
-	return (uint16_t)data[0] | (uint16_t)((uint16_t)data[1] << 8);
-}
-
-static uint32_t get_u32(const uint8_t *data)
-{
-	return (uint32_t)get_u16(data) | (uint32_t)get_u16(data + 2) << 16;
-}
-
-static uint64_t get_u64(const uint8_t *data)
-{
-	return (uint64_t)get_u32(data) | (uint64_t)get_u32(data + 4) << 32;
-}
-
-static int32_t get_i32(const uint8_t *data)
-{
-	uint32_t value = get_u32(data);
-
-	if (value > INT32_MAX)
-		return -1 - (int32_t)(UINT32_MAX - value);
-	return (int32_t)value;
-}
-
-static void put_u16(uint8_t *out, uint16_t value)
-{
-	out[0] = (uint8_t)value;
-	out[1] = (uint8_t)(value >> 8);
-}
-
-static void put_u32(uint8_t *out, uint32_t value)
-{
-	put_u16(out, (uint16_t)value);
-	put_u16(out + 2, (uint16_t)(value >> 16));
-}
-
-static void put_u64(uint8_t *out, uint64_t value)
-{
-	put_u32(out, (uint32_t)value);
-	put_u32(out + 4, (uint32_t)(value >> 32));
+	if (opcode >= sizeof(control_shapes) / sizeof(control_shapes[0]) ||
+	    control_shapes[opcode].sender != sender)
+		return 0;
+	return control_shapes[opcode].items;
 }
 
 static bool key_event_valid(enum mre_key_event event)
@@ -139,47 +70,120 @@ static bool pen_valid(enum mre_pen_event event, uint16_t x, uint16_t y)
 	       x < MRE_FRAME_WIDTH && y < MRE_FRAME_HEIGHT;
 }
 
-static bool locale_code_valid(const char *code, size_t length)
+static bool span_valid(enum mre_control_opcode opcode, const char *data,
+		       size_t length)
 {
-	for (size_t i = 0; i < length; ++i)
-		if (code[i] < 'a' || code[i] > 'z')
+	if (length && !data)
+		return false;
+	if (opcode == MRE_CONTROL_INPUT_LOCALE) {
+		if (length < 2 || length > 3)
 			return false;
+		for (size_t i = 0; i < length; ++i)
+			if (data[i] < 'a' || data[i] > 'z')
+				return false;
+		return true;
+	}
+	if (opcode == MRE_CONTROL_ERROR)
+		return length <= MRE_CONTROL_ERROR_BYTES &&
+		       mre_utf8_decode((const unsigned char *)data, length,
+				       NULL, 0, NULL);
+	return data && length && length < MRE_VFS_PATH_BYTES &&
+	       !memchr(data, 0, length);
+}
+
+static bool read_uint(CborValue *item, uint32_t limit, uint32_t *out)
+{
+	uint64_t value;
+
+	if (!cbor_value_is_unsigned_integer(item) ||
+	    cbor_value_get_uint64(item, &value) || value > limit ||
+	    cbor_value_advance_fixed(item))
+		return false;
+	*out = (uint32_t)value;
 	return true;
 }
 
-static bool decode(enum mre_control_opcode opcode, const uint8_t *payload,
-		   size_t length, struct mre_control_message *message)
+static bool read_int(CborValue *item, int32_t *out)
 {
-	message->opcode = opcode;
-	switch (opcode) {
+	int64_t value;
+
+	if (!cbor_value_is_integer(item) ||
+	    cbor_value_get_int64_checked(item, &value) || value < INT32_MIN ||
+	    value > INT32_MAX || cbor_value_advance_fixed(item))
+		return false;
+	*out = (int32_t)value;
+	return true;
+}
+
+static bool read_bool(CborValue *item, bool *out)
+{
+	return cbor_value_is_boolean(item) &&
+	       !cbor_value_get_boolean(item, out) &&
+	       !cbor_value_advance_fixed(item);
+}
+
+static bool read_span(CborValue *item, struct mre_control_message *message)
+{
+	bool is_error = message->opcode == MRE_CONTROL_ERROR;
+	size_t length;
+
+	if ((is_error ? !cbor_value_is_text_string(item) :
+			!cbor_value_is_byte_string(item)) ||
+	    cbor_value_get_string_length(item, &length) ||
+	    cbor_value_advance(item))
+		return false;
+
+	/* Each definite string is the last field of its message. */
+	const char *data =
+		(const char *)cbor_value_get_next_byte(item) - length;
+
+	if (!span_valid(message->opcode, data, length))
+		return false;
+	message->text.data = data;
+	message->text.length = length;
+	return true;
+}
+
+static bool decode_fields(CborValue *fields,
+			  struct mre_control_message *message)
+{
+	uint32_t event, x, y;
+
+	switch (message->opcode) {
 	case MRE_CONTROL_KEY:
-		message->input.key.event = payload[0];
-		message->input.key.code = get_i32(payload + 1);
-		message->input.key.time_ms = get_u64(payload + 5);
-		return key_event_valid(message->input.key.event);
+		if (!read_uint(fields, MRE_KEY_EVENT_DOWN, &event) ||
+		    !key_event_valid(event))
+			return false;
+		message->input.key.event = event;
+		return read_int(fields, &message->input.key.code) &&
+		       cbor_value_is_unsigned_integer(fields) &&
+		       !cbor_value_get_uint64(fields,
+					      &message->input.key.time_ms) &&
+		       !cbor_value_advance_fixed(fields);
 	case MRE_CONTROL_PEN:
-		message->input.pen.event = payload[0];
-		message->input.pen.x = get_u16(payload + 1);
-		message->input.pen.y = get_u16(payload + 3);
-		return pen_valid(message->input.pen.event, message->input.pen.x,
-				 message->input.pen.y);
-	case MRE_CONTROL_VISIBILITY:
-		message->input.visible = payload[0];
-		return payload[0] <= 1;
-	case MRE_CONTROL_POINTER_AVAILABLE:
-		message->pointer_available = payload[0];
-		return payload[0] <= 1;
-	case MRE_CONTROL_EDITOR_FOCUS:
-		message->editor_focused = payload[0];
-		return payload[0] <= 1;
-	case MRE_CONTROL_KEY_CANCEL:
-		message->input = (union mre_control_input){ 0 };
+		if (!read_uint(fields, MRE_PEN_EVENT_MOVE, &event) ||
+		    !read_uint(fields, MRE_FRAME_WIDTH - 1, &x) ||
+		    !read_uint(fields, MRE_FRAME_HEIGHT - 1, &y) ||
+		    !pen_valid(event, x, y))
+			return false;
+		message->input.pen.event = event;
+		message->input.pen.x = x;
+		message->input.pen.y = y;
 		return true;
+	case MRE_CONTROL_VISIBILITY:
+		return read_bool(fields, &message->input.visible);
+	case MRE_CONTROL_POINTER_AVAILABLE:
+		return read_bool(fields, &message->pointer_available);
+	case MRE_CONTROL_EDITOR_FOCUS:
+		return read_bool(fields, &message->editor_focused);
 	case MRE_CONTROL_DISPLAY:
-		message->display.width = get_u16(payload);
-		message->display.height = get_u16(payload + 2);
-		return message->display.width == MRE_FRAME_WIDTH &&
-		       message->display.height == MRE_FRAME_HEIGHT;
+		if (!read_uint(fields, MRE_FRAME_WIDTH, &x) ||
+		    !read_uint(fields, MRE_FRAME_HEIGHT, &y) ||
+		    x != MRE_FRAME_WIDTH || y != MRE_FRAME_HEIGHT)
+			return false;
+		message->display.width = x;
+		message->display.height = y;
+		return true;
 	case MRE_CONTROL_ACK:
 	case MRE_CONTROL_FRAME:
 	case MRE_CONTROL_VFS_REQUEST:
@@ -188,35 +192,125 @@ static bool decode(enum mre_control_opcode opcode, const uint8_t *payload,
 	case MRE_CONTROL_AUDIO_REPLY:
 	case MRE_CONTROL_SOCKET_REQUEST:
 	case MRE_CONTROL_SOCKET_REPLY:
-		message->sequence = get_u32(payload);
-		return true;
+		return read_uint(fields, UINT32_MAX, &message->sequence);
 	case MRE_CONTROL_HTTP_REQUEST:
 	case MRE_CONTROL_HTTP_CANCEL:
 	case MRE_CONTROL_HTTP_CONSUMED:
-	case MRE_CONTROL_HTTP_ACCEPTED:
 	case MRE_CONTROL_HTTP_RESPONSE:
-		message->http_id = get_u32(payload);
-		return true;
+		return read_uint(fields, UINT32_MAX, &message->http_id);
+	case MRE_CONTROL_HTTP_ACCEPTED:
+		return read_uint(fields, UINT32_MAX,
+				 &message->http_accepted.id) &&
+		       read_int(fields, &message->http_accepted.result);
 	case MRE_CONTROL_AUDIO_EVENT:
-		message->audio.handle = get_u32(payload);
-		message->audio.event = get_i32(payload + 4);
-		return true;
+		return read_uint(fields, UINT32_MAX, &message->audio.handle) &&
+		       read_int(fields, &message->audio.event);
 	case MRE_CONTROL_SOCKET_EVENT:
-		message->socket.handle = get_u32(payload);
-		message->socket.event = get_i32(payload + 4);
-		return true;
+		return read_uint(fields, UINT32_MAX, &message->socket.handle) &&
+		       read_int(fields, &message->socket.event);
 	case MRE_CONTROL_INPUT_LOCALE:
-		message->text.data = (const char *)payload;
-		message->text.length = length;
-		return locale_code_valid(message->text.data, length);
 	case MRE_CONTROL_SELECT:
 	case MRE_CONTROL_SNAPSHOT:
 	case MRE_CONTROL_ERROR:
-		message->text.data = (const char *)payload;
-		message->text.length = length;
-		return !memchr(payload, 0, length);
+		return read_span(fields, message);
 	default:
-		return true; /* The validated opcode has no payload. */
+		return true;
+	}
+}
+
+static bool decode(const uint8_t *body, size_t length,
+		   enum mre_control_side sender,
+		   struct mre_control_message *message)
+{
+	CborParser parser;
+	CborValue root, fields;
+	size_t items;
+	uint32_t opcode;
+
+	if (cbor_parser_init(body, length, 0, &parser, &root) ||
+	    !cbor_value_is_array(&root) ||
+	    cbor_value_get_array_length(&root, &items) || !items ||
+	    cbor_value_enter_container(&root, &fields) ||
+	    !read_uint(&fields, MRE_CONTROL_HTTP_CONSUMED, &opcode) ||
+	    message_items(opcode, sender) != items)
+		return false;
+
+	struct mre_control_message decoded = { .opcode = opcode };
+
+	if (!decode_fields(&fields, &decoded) || !cbor_value_at_end(&fields) ||
+	    cbor_value_leave_container(&root, &fields) ||
+	    cbor_value_get_next_byte(&root) != body + length)
+		return false;
+	*message = decoded;
+	return true;
+}
+
+static bool encode_fields(CborEncoder *fields,
+			  const struct mre_control_message *message)
+{
+	switch (message->opcode) {
+	case MRE_CONTROL_KEY:
+		return key_event_valid(message->input.key.event) &&
+		       !cbor_encode_uint(fields, message->input.key.event) &&
+		       !cbor_encode_int(fields, message->input.key.code) &&
+		       !cbor_encode_uint(fields, message->input.key.time_ms);
+	case MRE_CONTROL_PEN:
+		return pen_valid(message->input.pen.event, message->input.pen.x,
+				 message->input.pen.y) &&
+		       !cbor_encode_uint(fields, message->input.pen.event) &&
+		       !cbor_encode_uint(fields, message->input.pen.x) &&
+		       !cbor_encode_uint(fields, message->input.pen.y);
+	case MRE_CONTROL_VISIBILITY:
+		return !cbor_encode_boolean(fields, message->input.visible);
+	case MRE_CONTROL_POINTER_AVAILABLE:
+		return !cbor_encode_boolean(fields, message->pointer_available);
+	case MRE_CONTROL_EDITOR_FOCUS:
+		return !cbor_encode_boolean(fields, message->editor_focused);
+	case MRE_CONTROL_DISPLAY:
+		return message->display.width == MRE_FRAME_WIDTH &&
+		       message->display.height == MRE_FRAME_HEIGHT &&
+		       !cbor_encode_uint(fields, message->display.width) &&
+		       !cbor_encode_uint(fields, message->display.height);
+	case MRE_CONTROL_ACK:
+	case MRE_CONTROL_FRAME:
+	case MRE_CONTROL_VFS_REQUEST:
+	case MRE_CONTROL_VFS_REPLY:
+	case MRE_CONTROL_AUDIO_REQUEST:
+	case MRE_CONTROL_AUDIO_REPLY:
+	case MRE_CONTROL_SOCKET_REQUEST:
+	case MRE_CONTROL_SOCKET_REPLY:
+		return !cbor_encode_uint(fields, message->sequence);
+	case MRE_CONTROL_HTTP_REQUEST:
+	case MRE_CONTROL_HTTP_CANCEL:
+	case MRE_CONTROL_HTTP_CONSUMED:
+	case MRE_CONTROL_HTTP_RESPONSE:
+		return !cbor_encode_uint(fields, message->http_id);
+	case MRE_CONTROL_HTTP_ACCEPTED:
+		return !cbor_encode_uint(fields, message->http_accepted.id) &&
+		       !cbor_encode_int(fields, message->http_accepted.result);
+	case MRE_CONTROL_AUDIO_EVENT:
+		return !cbor_encode_uint(fields, message->audio.handle) &&
+		       !cbor_encode_int(fields, message->audio.event);
+	case MRE_CONTROL_SOCKET_EVENT:
+		return !cbor_encode_uint(fields, message->socket.handle) &&
+		       !cbor_encode_int(fields, message->socket.event);
+	case MRE_CONTROL_INPUT_LOCALE:
+	case MRE_CONTROL_SELECT:
+	case MRE_CONTROL_SNAPSHOT:
+		return span_valid(message->opcode, message->text.data,
+				  message->text.length) &&
+		       !cbor_encode_byte_string(
+			       fields, (const uint8_t *)message->text.data,
+			       message->text.length);
+	case MRE_CONTROL_ERROR:
+		return span_valid(message->opcode, message->text.data,
+				  message->text.length) &&
+		       !cbor_encode_text_string(
+			       fields,
+			       message->text.length ? message->text.data : "",
+			       message->text.length);
+	default:
+		return true;
 	}
 }
 
@@ -224,98 +318,25 @@ size_t mre_control_encode(const struct mre_control_message *message,
 			  enum mre_control_side sender, uint8_t *out,
 			  size_t capacity)
 {
-	struct payload_bounds bounds;
+	size_t items = message_items(message->opcode, sender);
+	CborEncoder encoder, fields;
 	size_t length;
 
-	if (!payload_bounds(message->opcode, &bounds) ||
-	    bounds.sender != sender)
-		return 0;
-	length = bounds.min_bytes;
-	if (bounds.min_bytes != bounds.max_bytes)
-		length = message->text.length;
-	if (length < bounds.min_bytes || length > bounds.max_bytes ||
-	    capacity < MRE_CONTROL_HEADER_BYTES + length)
+	if (!items || capacity < MRE_CONTROL_HEADER_BYTES)
 		return 0;
 
-	uint8_t *payload = out + MRE_CONTROL_HEADER_BYTES;
+	uint8_t *body = out + MRE_CONTROL_HEADER_BYTES;
 
-	switch (message->opcode) {
-	case MRE_CONTROL_KEY:
-		if (!key_event_valid(message->input.key.event))
-			return 0;
-		payload[0] = message->input.key.event;
-		put_u32(payload + 1, (uint32_t)message->input.key.code);
-		put_u64(payload + 5, message->input.key.time_ms);
-		break;
-	case MRE_CONTROL_PEN:
-		if (!pen_valid(message->input.pen.event, message->input.pen.x,
-			       message->input.pen.y))
-			return 0;
-		payload[0] = message->input.pen.event;
-		put_u16(payload + 1, message->input.pen.x);
-		put_u16(payload + 3, message->input.pen.y);
-		break;
-	case MRE_CONTROL_VISIBILITY:
-		payload[0] = message->input.visible;
-		break;
-	case MRE_CONTROL_POINTER_AVAILABLE:
-		payload[0] = message->pointer_available;
-		break;
-	case MRE_CONTROL_EDITOR_FOCUS:
-		payload[0] = message->editor_focused;
-		break;
-	case MRE_CONTROL_DISPLAY:
-		if (message->display.width != MRE_FRAME_WIDTH ||
-		    message->display.height != MRE_FRAME_HEIGHT)
-			return 0;
-		put_u16(payload, message->display.width);
-		put_u16(payload + 2, message->display.height);
-		break;
-	case MRE_CONTROL_ACK:
-	case MRE_CONTROL_FRAME:
-	case MRE_CONTROL_VFS_REQUEST:
-	case MRE_CONTROL_VFS_REPLY:
-	case MRE_CONTROL_AUDIO_REQUEST:
-	case MRE_CONTROL_AUDIO_REPLY:
-	case MRE_CONTROL_SOCKET_REQUEST:
-	case MRE_CONTROL_SOCKET_REPLY:
-		put_u32(payload, message->sequence);
-		break;
-	case MRE_CONTROL_HTTP_REQUEST:
-	case MRE_CONTROL_HTTP_CANCEL:
-	case MRE_CONTROL_HTTP_CONSUMED:
-	case MRE_CONTROL_HTTP_ACCEPTED:
-	case MRE_CONTROL_HTTP_RESPONSE:
-		put_u32(payload, message->http_id);
-		break;
-	case MRE_CONTROL_AUDIO_EVENT:
-		put_u32(payload, message->audio.handle);
-		put_u32(payload + 4, (uint32_t)message->audio.event);
-		break;
-	case MRE_CONTROL_SOCKET_EVENT:
-		put_u32(payload, message->socket.handle);
-		put_u32(payload + 4, (uint32_t)message->socket.event);
-		break;
-	case MRE_CONTROL_INPUT_LOCALE:
-		if (!message->text.data ||
-		    !locale_code_valid(message->text.data, length))
-			return 0;
-		memcpy(payload, message->text.data, length);
-		break;
-	case MRE_CONTROL_SELECT:
-	case MRE_CONTROL_SNAPSHOT:
-	case MRE_CONTROL_ERROR:
-		if (length) {
-			if (memchr(message->text.data, 0, length))
-				return 0;
-			memcpy(payload, message->text.data, length);
-		}
-		break;
-	default:
-		break; /* The validated opcode has no payload. */
-	}
-	out[0] = message->opcode;
-	put_u16(out + 1, (uint16_t)length);
+	cbor_encoder_init(&encoder, body, capacity - MRE_CONTROL_HEADER_BYTES,
+			  0);
+	if (cbor_encoder_create_array(&encoder, &fields, items) ||
+	    cbor_encode_uint(&fields, message->opcode) ||
+	    !encode_fields(&fields, message) ||
+	    cbor_encoder_close_container_checked(&encoder, &fields))
+		return 0;
+	length = cbor_encoder_get_buffer_size(&encoder, body);
+	out[0] = (uint8_t)length;
+	out[1] = (uint8_t)(length >> 8);
 	return MRE_CONTROL_HEADER_BYTES + length;
 }
 
@@ -328,24 +349,18 @@ mre_control_read(struct mre_control_reader *reader, int fd,
 		size_t needed = MRE_CONTROL_HEADER_BYTES;
 
 		if (reader->used >= MRE_CONTROL_HEADER_BYTES) {
-			enum mre_control_opcode opcode = reader->bytes[0];
-			size_t length = get_u16(reader->bytes + 1);
-			struct payload_bounds bounds;
+			size_t length = reader->bytes[0] |
+					(size_t)reader->bytes[1] << 8;
 
 			needed += length;
-			if (needed >= sizeof(reader->bytes) ||
-			    !payload_bounds(opcode, &bounds) ||
-			    bounds.sender != sender ||
-			    length < bounds.min_bytes ||
-			    length > bounds.max_bytes)
+			if (length < 2 || needed > MRE_CONTROL_FRAME_BYTES)
 				return MRE_CONTROL_INVALID;
 			if (reader->used == needed) {
 				reader->bytes[needed] = 0;
 				reader->used = 0;
-				return decode(opcode,
-					      reader->bytes +
+				return decode(reader->bytes +
 						      MRE_CONTROL_HEADER_BYTES,
-					      length, message) ?
+					      length, sender, message) ?
 					       MRE_CONTROL_MESSAGE :
 					       MRE_CONTROL_INVALID;
 			}
@@ -389,7 +404,6 @@ bool mre_control_flush(int fd, uint8_t *bytes, size_t *used)
 	}
 	return true;
 }
-
 static bool compact_socket_input(struct mre_control_deferred *deferred,
 				 const struct mre_control_message *message)
 {
@@ -489,7 +503,8 @@ mre_control_route_reply(struct mre_control_deferred *deferred,
 				return MRE_CONTROL_REPLY_WRONG_IDENTITY;
 			break;
 		case MRE_CONTROL_HTTP_ACCEPTED:
-			if (message->http_id != expected->http_id)
+			if (message->http_accepted.id !=
+			    expected->http_accepted.id)
 				return MRE_CONTROL_REPLY_WRONG_IDENTITY;
 			break;
 		default:

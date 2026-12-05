@@ -28,8 +28,8 @@ enum mre_vfs_operation {
 	MRE_VFS_COPY,
 };
 
-/* These records contain no native pointers, descriptors or ABI layout padding.
- * The engine packs the appropriate old/extended directory entry itself.
+/* Local broker records. The engine packs the appropriate old/extended
+ * directory entry itself.
  */
 struct mre_vfs_entry {
 	char name[MRE_VFS_PATH_BYTES];
@@ -64,9 +64,8 @@ struct mre_vfs_response {
 	uint8_t data[MRE_VFS_TRANSFER_BYTES];
 };
 
-_Static_assert(sizeof(struct mre_vfs_entry) == 316, "VFS entry wire size");
-_Static_assert(sizeof(struct mre_vfs_request) == 4648, "VFS request wire size");
-_Static_assert(sizeof(struct mre_vfs_response) == 4436,
-	       "VFS response wire size");
+_Static_assert(sizeof(struct mre_vfs_entry) == 316, "VFS entry size");
+_Static_assert(sizeof(struct mre_vfs_request) == 4648, "VFS request size");
+_Static_assert(sizeof(struct mre_vfs_response) == 4436, "VFS response size");
 
 #endif

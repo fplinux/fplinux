@@ -274,7 +274,7 @@ static int endpoint_socket(struct endpoint *endpoint, int family, int type)
 	endpoint->fd = fd;
 	endpoint->type = type;
 	endpoint->family = family;
-	return 0;
+	return fd;
 }
 
 static void lookup_ready(void *context, int status, int timeouts,
@@ -484,12 +484,12 @@ static void connect_candidate(struct mre_socket_broker *broker,
 			&endpoint->connect_candidates[endpoint->candidate_next++];
 		struct sockaddr_storage native;
 		socklen_t size = native_address(candidate, &native);
+		int fd = endpoint_socket(endpoint, native.ss_family,
+					 SOCK_STREAM);
 
-		if (endpoint_socket(endpoint, native.ss_family, SOCK_STREAM) <
-		    0)
+		if (fd < 0)
 			continue;
-		if (connect(endpoint->fd, (const struct sockaddr *)&native,
-			    size) == 0) {
+		if (connect(fd, (const struct sockaddr *)&native, size) == 0) {
 			connected(broker, endpoint);
 			return;
 		}
@@ -527,10 +527,9 @@ static int legacy_open(struct mre_socket_broker *broker,
 			goto failed;
 		unsigned char loopback = request->argument != 0;
 
-		if (setsockopt(endpoint->fd, IPPROTO_IP, IP_MULTICAST_LOOP,
-			       &loopback, sizeof(loopback)) < 0 ||
-		    bind(endpoint->fd, (const struct sockaddr *)&native, size) <
-			    0) {
+		if (setsockopt(result, IPPROTO_IP, IP_MULTICAST_LOOP, &loopback,
+			       sizeof(loopback)) < 0 ||
+		    bind(result, (const struct sockaddr *)&native, size) < 0) {
 			result = socket_error(errno);
 			goto failed;
 		}
@@ -655,7 +654,7 @@ static int socket_select(struct mre_socket_broker *broker,
 
 static int socket_option(struct endpoint *endpoint,
 			 const struct mre_socket_request *request,
-			 uint8_t *data)
+			 struct mre_socket_option_value *response)
 {
 	int level = SOL_SOCKET, option = 0, value = 0;
 	bool set = request->operation == MRE_SOCKET_SET_OPTION;
@@ -718,16 +717,13 @@ static int socket_option(struct endpoint *endpoint,
 	}
 	if (set) {
 		if (is_linger) {
-			uint16_t packed[2];
-
-			memcpy(packed, request->data, sizeof(packed));
-			linger.l_onoff = packed[0] != 0;
-			linger.l_linger = packed[1];
+			linger.l_onoff = request->option_value.linger_on != 0;
+			linger.l_linger = request->option_value.linger_seconds;
 			/* Positive linger can block close on the UI thread. */
 			if (linger.l_onoff && linger.l_linger)
 				return MRE_SOCKET_UNSUPPORTED;
 		} else {
-			memcpy(&value, request->data, request->length);
+			value = request->option_value.scalar;
 		}
 		if (request->option == (1U << 2)) {
 			endpoint->nonblocking = value != 0;
@@ -759,12 +755,10 @@ static int socket_option(struct endpoint *endpoint,
 			return socket_error(errno);
 	}
 	if (is_linger) {
-		uint16_t packed[2] = { linger.l_onoff != 0,
-				       (uint16_t)linger.l_linger };
-
-		memcpy(data, packed, sizeof(packed));
+		response->linger_on = linger.l_onoff != 0;
+		response->linger_seconds = (uint16_t)linger.l_linger;
 	} else {
-		memcpy(data, &value, request->length);
+		response->scalar = value;
 	}
 	return 0;
 }
@@ -975,8 +969,8 @@ static int endpoint_request(struct mre_socket_broker *broker,
 		break;
 	case MRE_SOCKET_SET_OPTION:
 	case MRE_SOCKET_GET_OPTION:
-		result =
-			socket_option(endpoint, request, broker->response.data);
+		result = socket_option(endpoint, request,
+				       &broker->response.option_value);
 		if (request->operation == MRE_SOCKET_GET_OPTION && result == 0)
 			broker->response.length = request->length;
 		return result;

@@ -240,6 +240,7 @@ SHARED_APORT_SOURCES = {
         "include/fplinux/fplinux-runtime-media.h",
     ),
     "fplinux-mre": (
+        "lib/fplinux-shared/build-tinycbor-static.sh",
         *CLI_SOURCES,
         *UTF8_SOURCES,
         *FONT_SOURCES,

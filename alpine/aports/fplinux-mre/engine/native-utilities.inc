@@ -135,8 +135,7 @@ void MRE_ABI utility_viewer_run(struct utility_viewer *self)
 	    !utility_viewer_state.filename_set || app.exited || !app.shared)
 		return;
 	if (utility_snapshot_exchange(utility_viewer_state.filename) ||
-	    !app.shared->file_bytes ||
-	    app.shared->file_bytes > MRE_FILE_BYTES) {
+	    !app.document.bytes || app.document.bytes > MRE_FILE_BYTES) {
 		debug_trace("VIEWER image snapshot unavailable\n");
 		return;
 	}
@@ -151,8 +150,8 @@ void MRE_ABI utility_viewer_run(struct utility_viewer *self)
 	};
 	struct mre_image image = { 0 };
 	char error[192] = { 0 };
-	if (mre_jpeg_decode(app.shared->file_data, app.shared->file_bytes,
-			    &limits, &image, error, sizeof(error))) {
+	if (mre_jpeg_decode(app.shared->file_data, app.document.bytes, &limits,
+			    &image, error, sizeof(error))) {
 		fprintf(stderr, "VIEWER JPEG backend: %s\n",
 			error[0] ? error : "decoding failed");
 		return;

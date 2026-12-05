@@ -84,8 +84,7 @@ static void https_dispatch_callbacks(void)
 int32_t MRE_ABI host_https_is_supported(void)
 {
 	check_guest_api_stack();
-	return http_available() && (app.shared->http_available &
-				    MRE_HTTPS_AVAILABLE) ?
+	return http_available() && (app.http_available & MRE_HTTPS_AVAILABLE) ?
 		       0 :
 		       1;
 }

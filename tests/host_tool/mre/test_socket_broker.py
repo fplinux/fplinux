@@ -40,10 +40,12 @@ def broker_executable(
                 str(APORT / "brokers/socket-broker.c"),
                 str(APORT / "brokers/socket-tls.c"),
                 str(APORT / "brokers/network-interface.c"),
+                str(APORT / "ipc/mre-socket.c"),
                 "-lcares",
                 "-lmbedtls",
                 "-lmbedx509",
                 "-lmbedcrypto",
+                "-ltinycbor",
             ],
             name="compile production MRE socket broker",
         )
@@ -59,12 +61,21 @@ def test_bsd_stream_and_legacy_udp_preserve_io_boundaries(broker_executable: Pat
     )
 
 
+def test_broker_socket_options_roundtrip_through_metadata(broker_executable: Path) -> None:
+    run_process(
+        [str(broker_executable), "--options"],
+        name="MRE broker socket option metadata",
+        timeout=10,
+        check=True,
+    )
+
+
 @pytest.mark.parametrize(
     ("host", "trust", "success"),
     [("localhost", False, False), ("localhost", True, True), ("127.0.0.1", True, False)],
 )
 def test_tls_verifies_certificate_and_hostname(
-    broker_executable: Path, tmp_path: Path, host: str, trust: bool, success: bool
+    broker_executable: Path, tmp_path: Path, host: str, *, trust: bool, success: bool
 ) -> None:
     cert, key = tmp_path / "cert.pem", tmp_path / "key.pem"
     run_process(

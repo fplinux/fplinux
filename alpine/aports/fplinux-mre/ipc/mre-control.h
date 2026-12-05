@@ -6,17 +6,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define MRE_CONTROL_HEADER_BYTES 3
+#define MRE_CONTROL_HEADER_BYTES 2
 #define MRE_CONTROL_ERROR_BYTES 511
 #define MRE_CONTROL_FRAME_BYTES \
-	(MRE_CONTROL_HEADER_BYTES + MRE_CONTROL_ERROR_BYTES)
+	(MRE_CONTROL_HEADER_BYTES + MRE_CONTROL_ERROR_BYTES + 6)
 
 enum mre_control_side {
 	MRE_CONTROL_FRONTEND,
 	MRE_CONTROL_ENGINE,
 };
 
-/* One opcode byte, a little-endian uint16_t payload size, then the payload.
+/* A little-endian uint16_t body size followed by one CBOR array.
  * Large data and broker arguments/results remain in mre_shared.
  */
 enum mre_control_opcode {
@@ -100,6 +100,10 @@ struct mre_control_message {
 		} socket;
 		uint32_t sequence;
 		uint32_t http_id;
+		struct {
+			uint32_t id;
+			int32_t result;
+		} http_accepted;
 		bool pointer_available;
 		bool editor_focused;
 		struct {

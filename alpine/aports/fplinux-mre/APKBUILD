@@ -4,14 +4,15 @@ pkgver=1.0.0
 pkgrel=0
 _jpegver=@version:aport_libjpeg_turbo_3_2_1_tar_gz@
 _pngver=@version:aport_libpng_1_6_59_tar_gz@
+_tinycborver=@version:aport_tinycbor_7_0_tar_gz@
 pkgdesc="MRE runtime for native ARM VXP applications"
 url="https://github.com/fplinux/fplinux"
 arch="armv7"
 license="GPL-2.0-only AND 0BSD AND MIT AND Zlib AND libpng-2.0 AND IJG AND BSD-3-Clause AND curl"
-depends="fplinux-ui fplinux-runtime-media fplinux-font-terminus-8x16 c-ares fplinux-libidn2 ca-certificates-bundle"
-makedepends_build="clang23 lld23 pkgconf cmake samurai gettext gawk"
+depends="fplinux-ui fplinux-runtime-media fplinux-font-terminus-8x16 c-ares fplinux-libidn2 ca-certificates-bundle libtinycbor"
+makedepends_build="clang23 lld23 llvm23 pkgconf cmake samurai gettext gawk"
 makedepends_host="musl-dev musl-libintl linux-headers gcc zlib-dev zlib-static
-	c-ares-dev libidn2-dev fplinux-mre-curl-dev fplinux-mbedtls-static-dev fplinux-ui-dev fplinux-runtime-media-dev"
+	c-ares-dev libidn2-dev fplinux-mre-curl-dev fplinux-mbedtls-static-dev fplinux-ui-dev fplinux-runtime-media-dev tinycbor-dev"
 options="!check"
 source="
 	@source:mre_gif@
@@ -20,6 +21,8 @@ source="
 	@source:aport_libpng_1_6_59_tar_gz@
 	@source:aport_libpng_1_6_58_apng_patch_gz@
 	@source:aport_libpng_fix_arm_neon_patch@
+	@source:aport_tinycbor_7_0_tar_gz@
+	build-tinycbor-static.sh
 	subblock-length.patch
 	fplinux-mre.c
 	mre-selector-files.c
@@ -76,13 +79,13 @@ build() {
 		-I"$srcdir" -I"$srcdir/include" -I"$startdir" -I"$CBUILDROOT/usr/include/fplinux-mre-curl" \
 		$(pkg-config --cflags fplinux-ui fplinux-runtime-media fplinux-mbedtls) \
 		fplinux-mre.c mre-selector-files.c runtime-paths.c text-codec.c \
-		"$startdir/ipc/mre-control.c" \
+		"$startdir/ipc/mre-control.c" "$startdir/ipc/mre-socket.c" "$startdir/ipc/mre-http.c" "$startdir/ipc/mre-shared.c" \
 		"$startdir/brokers/vfs-broker.c" "$startdir/brokers/vfs-path.c" \
 		"$startdir/brokers/http-broker.c" "$startdir/brokers/audio-broker.c" fplinux-cli.c \
 		"$startdir/brokers/socket-broker.c" "$startdir/brokers/socket-tls.c" \
 		"$startdir/brokers/network-interface.c" \
 		"$CBUILDROOT/usr/lib/fplinux-mre-curl/libcurl.a" -lcares -lidn2 \
-		$(pkg-config --libs fplinux-ui fplinux-runtime-media) \
+		$(pkg-config --libs fplinux-ui fplinux-runtime-media) -ltinycbor \
 		"$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libmbedtls.a" \
 		"$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libmbedx509.a" \
 		"$CBUILDROOT/usr/lib/fplinux-mbedtls-static/libmbedcrypto.a" \
@@ -97,6 +100,10 @@ build() {
 		"${CHOST:?missing target CHOST}" "${CBUILDROOT:?missing target sysroot}"
 	local target_ar
 	target_ar="$(command -v "$CHOST-ar")"
+
+	. "$srcdir/build-tinycbor-static.sh"
+	build_tinycbor_static "$srcdir/tinycbor-$_tinycborver" \
+		"$builddir/tinycbor-build" "$builddir/tinycbor-static"
 
 	# The engine reads PNGs sequentially through memory callbacks.
 	cat >mre-png.dfa <<-EOF
@@ -145,9 +152,11 @@ build() {
 
 	mkdir -p engine-objects
 	local unit
-	for unit in engine/engine ipc/mre-control ads/ads_image memory/mre-memory gif/resize-image text-codec; do
+	for unit in engine/engine ipc/mre-control ipc/mre-socket ipc/mre-http ipc/mre-shared ads/ads_image memory/mre-memory gif/resize-image text-codec; do
 		"$CC" $CPPFLAGS $CFLAGS -marm -std=c11 -Wall -Wextra -Werror \
 			-I"$srcdir/include" -I"$srcdir" -I"$startdir" \
+			-I"$builddir/tinycbor-static/usr/include" \
+			-DCBOR_STATIC_DEFINE -DCBOR_NO_FLOATING_POINT \
 			$(pkg-config --cflags fplinux-mbedcrypto) \
 			-c "$startdir/$unit.c" -o "engine-objects/${unit##*/}.o"
 	done
@@ -171,7 +180,7 @@ build() {
 			-c "$startdir/$unit.S" -o "engine-objects/${unit##*/}.o"
 	done
 	"$CC" $CFLAGS -marm -static \
-		engine-objects/engine.o engine-objects/mre-control.o \
+		engine-objects/engine.o engine-objects/mre-control.o engine-objects/mre-socket.o engine-objects/mre-http.o engine-objects/mre-shared.o \
 		engine-objects/text-codec.o \
 		engine-objects/ads_image.o engine-objects/fplinux-font.o \
 		engine-objects/fplinux-utf8.o \
@@ -181,7 +190,8 @@ build() {
 		engine-objects/resize-image.o engine-objects/image-decode.o \
 		engine-objects/guest_call.o engine-objects/ads-host.o \
 		engine-objects/ads_call.o jpeg-build/libjpeg.a \
-		png-build/libpng16.a "$CBUILDROOT/usr/lib/libz.a" -lm \
+		png-build/libpng16.a "$CBUILDROOT/usr/lib/libz.a" \
+		"$builddir/tinycbor-static/usr/lib/libtinycbor.a" -lm \
 		$(pkg-config --static --libs fplinux-mbedcrypto) \
 		$LDFLAGS -o mre-engine
 }
@@ -200,6 +210,8 @@ package() {
 		"$pkgdir/usr/share/licenses/$pkgname/GPL-2.0-only.txt"
 	install -Dm644 "$srcdir/0BSD.txt" \
 		"$pkgdir/usr/share/licenses/$pkgname/0BSD.txt"
+	install -Dm644 "$srcdir/tinycbor-$_tinycborver/LICENSE" \
+		"$pkgdir/usr/share/licenses/$pkgname/TinyCBOR.txt"
 	install -Dm644 "$srcdir/TurboStitchGIF-LICENSE.txt" \
 		"$pkgdir/usr/share/licenses/$pkgname/TurboStitchGIF-MIT.txt"
 	install -Dm644 "$startdir/gif/LICENSE-adapter" \
@@ -217,8 +229,9 @@ package() {
 }
 
 sha512sums="
+d02bc0fe27a7cd7f4c984a0712527109c5df4e888621145405f42de5739100d9a3bede1ea6508b11d7cfa0329b507f4d7d33d1911306c7295c1b74f59ebc28fa  build-tinycbor-static.sh
 f199f96b30558ca3fa5b5b218d224519c74acf507a967d3ad45a2ac4195d090cb5edfd0d2184ed5f514df935b7accee8a28f71b86e59017ecd26347a0ef796c7  subblock-length.patch
-2edf82e7f45505cad3c7a277443fb523176d531cc00d890328d9dfdde762f0c171b4cc76e21fbe3ac9ed8ef70aeb7bf214a2d043c94b27d8886f7f3a73508f65  fplinux-mre.c
+da8d1d08168524a7f1217be9d4133bddb8c2e1062aad3077113782bcb2c84eb8247074047ec68708c347a80441923963ca1cbf0f6f61f6492e06fc348e4d02f1  fplinux-mre.c
 3319217790f76d4180a0154aff6cbdff6daa0ee1947decaf13dccfd16fa1b92968ef7ababfb6bf61dd54e513e8823f3fdb96dc6ff1c44056aed7cc994fe4dd23  mre-selector-files.c
 403e538f2a6ba540d106086455336d7b2f0209453b01305bb36aeb5fb3f2afadc22bf33d3416f97f1661f81a87e99eb52f2354d9f1f8880330545dd2fabdb7df  mre-selector-files.h
 e2b895041dc513fe1bd4463d66a222ceeb2e941d2bcf83d71ec2541d00fa5c4eea423058083957c1b3a36cbe873a456ee0d972e4d63335cd56d38e789f2d3475  runtime-paths.c

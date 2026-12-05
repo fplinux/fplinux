@@ -48,11 +48,14 @@ static int dispatch_editor(void)
 		return 0;
 	size_t bytes = strlen(app.editor_default);
 	memcpy(app.shared->editor_data, app.editor_default, bytes + 1);
-	app.shared->editor_bytes = (uint32_t)bytes;
-	app.shared->editor_max_shorts = app.editor_max;
-	app.shared->editor_method = app.editor_method;
-	memcpy(app.shared->editor_title, app.editor_title,
-	       strlen(app.editor_title) + 1);
+	struct mre_editor_request request = {
+		.bytes = (uint32_t)bytes,
+		.max_shorts = app.editor_max,
+		.method = app.editor_method,
+	};
+	memcpy(request.title, app.editor_title, strlen(app.editor_title) + 1);
+	if (!mre_editor_request_write(app.shared, &request))
+		fail("invalid editor request metadata");
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	send_control(
 		(struct mre_control_message){ .opcode = MRE_CONTROL_INPUT });
@@ -69,7 +72,11 @@ static int dispatch_editor(void)
 	app.input_text[0] = 0;
 	if (state == 1) {
 		__atomic_thread_fence(__ATOMIC_ACQUIRE);
-		bytes = app.shared->editor_bytes;
+		uint32_t reply_bytes;
+
+		if (!mre_editor_reply_read(app.shared, &reply_bytes))
+			fail("invalid editor reply metadata");
+		bytes = reply_bytes;
 		size_t units = 0;
 		if (bytes > MRE_EDITOR_BYTES ||
 		    app.shared->editor_data[bytes] ||

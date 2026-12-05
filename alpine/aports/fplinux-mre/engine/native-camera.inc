@@ -127,7 +127,7 @@ int32_t MRE_ABI camera_create(int32_t camera_id, int32_t *handle)
 		return CAMERA_INSTANCE_CREATED;
 	if (!app.visible || app.exited)
 		return CAMERA_BACKGROUND;
-	if (!app.shared || app.shared->camera_bytes != CAMERA_FRAME_BYTES)
+	if (!app.shared || !app.camera_available)
 		return CAMERA_NO_FEATURE;
 	camera_state.size = host_calloc(sizeof(*camera_state.size));
 	camera_state.notification =
@@ -252,7 +252,7 @@ int32_t MRE_ABI camera_preview_start(int32_t handle)
 	    !mre_memory_contains(&app.memory, camera_state.notification,
 				 sizeof(*camera_state.notification)))
 		return CAMERA_INTERNAL_ERROR;
-	if (!app.shared || app.shared->camera_bytes != CAMERA_FRAME_BYTES) {
+	if (!app.shared || !app.camera_available) {
 		fprintf(stderr,
 			"CAMERA virtual backend has no 240x240 UYVY source\n");
 		return CAMERA_NO_FEATURE;

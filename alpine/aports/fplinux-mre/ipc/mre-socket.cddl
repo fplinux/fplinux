@@ -1,0 +1,24 @@
+; SPDX-License-Identifier: 0BSD
+; Shared metadata is one definite CBOR array, at most 512 bytes. The raw
+; request and response payload buffers are separate and are not CBOR.
+socket-request = [
+  sequence: uint32, operation: uint32, kind: uint32,
+  handle: int32, argument: int32, flags: int32,
+  account: uint32, option: uint32, length: 0..65535,
+  address: socket-address, select: socket-select,
+  timeout-ms: uint64, host: bstr .size (0..255),
+  option-value: socket-option-value
+]
+socket-response = [
+  sequence: uint32, length: 0..65535, result: int32, error: int32,
+  address: socket-address, select: socket-select,
+  dns: [5*5 socket-address], option-value: socket-option-value
+]
+socket-address = [family: uint32, port: 0..65535, bytes: bstr .size 16,
+                  flow-info: uint32, scope: uint32]
+socket-select = [read: uint32, write: uint32, except: uint32]
+socket-option-value = [scalar: int32, linger-on: 0..65535,
+                       linger-seconds: 0..65535]
+uint32 = 0..4294967295
+uint64 = 0..18446744073709551615
+int32 = -2147483648..2147483647

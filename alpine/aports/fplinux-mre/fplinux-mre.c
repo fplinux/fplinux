@@ -102,6 +102,7 @@ struct app {
 	uint16_t *display_pixels;
 	int display_width, display_height;
 	struct mre_shared *shared;
+	struct mre_editor_request editor;
 	lv_timer_t *tick;
 	enum view view;
 	struct mre_selector_entries entries;
@@ -1223,21 +1224,21 @@ static bool resume_native(struct app *app)
 
 static bool editor_inserts_newline(const struct app *app)
 {
-	return app->shared->editor_max_shorts > 0 &&
-	       (app->shared->editor_method & (1 | 32)) != 0;
+	return app->editor.max_shorts > 0 &&
+	       (app->editor.method & (1 | 32)) != 0;
 }
 
 static void field_changed(struct fplinux_ui_text *field, void *context)
 {
 	struct app *app = context;
 	struct fplinux_ui_screen *screen = app->screen;
-	bool read_only = app->shared->editor_method == 0;
+	bool read_only = app->editor.method == 0;
 	bool newline = editor_inserts_newline(app);
 	enum editor_keys keys = EDITOR_KEYS_NORMAL;
 
 	if (fplinux_ui_text_is_picker_open(field))
 		keys = EDITOR_KEYS_PICKER;
-	else if (!read_only && app->shared->editor_max_shorts > 0 &&
+	else if (!read_only && app->editor.max_shorts > 0 &&
 		 !fplinux_ui_text_is_empty(field))
 		keys = EDITOR_KEYS_CLEAR;
 	if (keys == app->editor_keys)
@@ -1277,14 +1278,18 @@ static void submit_editor(struct app *app, bool accepted)
 		if (bytes > MRE_EDITOR_BYTES ||
 		    !mre_utf8_decode((const unsigned char *)text, bytes, NULL,
 				     MRE_EDITOR_UNITS + 1U, &units) ||
-		    units > (size_t)app->shared->editor_max_shorts) {
+		    units > (size_t)app->editor.max_shorts) {
 			show_error(
 				app,
 				_("The text contains unsupported characters or is too long."));
 			return;
 		}
 		memcpy(app->shared->editor_data, text, bytes + 1U);
-		app->shared->editor_bytes = (uint32_t)bytes;
+		if (!mre_editor_reply_write(app->shared, (uint32_t)bytes)) {
+			show_error(app, _("The application did not respond."));
+			return;
+		}
+		__atomic_thread_fence(__ATOMIC_RELEASE);
 	}
 	if (!send_control(app,
 			  (struct mre_control_message){
@@ -1320,25 +1325,27 @@ static bool show_editor(struct app *app)
 	struct fplinux_ui_screen *screen;
 	const struct fplinux_ui_metrics *metrics = fplinux_ui_metrics(app->ui);
 	struct mre_shared *shared = app->shared;
-	size_t units;
-	if (!shared || shared->editor_max_shorts < 0 ||
-	    shared->editor_max_shorts > (int32_t)MRE_EDITOR_UNITS ||
-	    shared->editor_bytes > MRE_EDITOR_BYTES ||
-	    shared->editor_data[shared->editor_bytes] ||
-	    !memchr(shared->editor_title, 0, sizeof(shared->editor_title)) ||
-	    !mre_utf8_decode(shared->editor_data, shared->editor_bytes, NULL,
-			     MRE_EDITOR_UNITS + 1U, &units) ||
-	    units > (size_t)shared->editor_max_shorts)
+	if (!shared || !mre_editor_request_read(shared, &app->editor) ||
+	    app->editor.max_shorts < 0 ||
+	    app->editor.max_shorts > (int32_t)MRE_EDITOR_UNITS)
 		return false;
+	unsigned char *text = malloc((size_t)app->editor.bytes + 1);
+
+	if (!text)
+		return false;
+	if (!mre_editor_text_copy(shared, app->editor.bytes,
+				  (uint32_t)app->editor.max_shorts, text,
+				  (size_t)app->editor.bytes + 1))
+		goto failed;
 	fplinux_ui_set_fullscreen(app->ui, false);
-	screen = fplinux_ui_canvas_new(app->ui, shared->editor_title);
+	screen = fplinux_ui_canvas_new(app->ui, app->editor.title);
 	if (!screen)
-		return false;
+		goto failed;
 	replace_screen(app, screen, VIEW_INPUT);
 	app->modal = true;
 	lv_obj_t *column = lv_obj_create(fplinux_ui_canvas_object(screen));
 	if (!column)
-		return false;
+		goto failed;
 	lv_obj_remove_style_all(column);
 	lv_obj_set_size(column, lv_pct(100), lv_pct(100));
 	lv_obj_set_style_pad_left(column, metrics->margin, 0);
@@ -1349,30 +1356,31 @@ static bool show_editor(struct app *app)
 	lv_obj_set_scroll_dir(column, LV_DIR_VER);
 	lv_obj_set_scrollbar_mode(column, LV_SCROLLBAR_MODE_AUTO);
 	fplinux_ui_style_scrollbar(app->ui, column);
-	bool multiline = shared->editor_method == 0 ||
-			 (shared->editor_method & (1 | 32)) != 0;
+	bool multiline = app->editor.method == 0 ||
+			 (app->editor.method & (1 | 32)) != 0;
 	struct fplinux_ui_text *field = fplinux_ui_text_create(
-		app->ui, column, multiline, (size_t)shared->editor_max_shorts);
+		app->ui, column, multiline, (size_t)app->editor.max_shorts);
 	if (!field)
-		return false;
+		goto failed;
 	app->field = field;
 	lv_obj_t *frame = fplinux_ui_text_object(field);
 	lv_obj_set_width(frame, lv_pct(100));
 	lv_obj_set_height(frame, lv_pct(100));
 	enum fplinux_ui_text_constraint constraint = FPLINUX_UI_TEXT_ANY;
-	if (shared->editor_method & 2)
+	if (app->editor.method & 2)
 		constraint |= FPLINUX_UI_TEXT_PASSWORD;
-	if (shared->editor_method == 0 || shared->editor_max_shorts == 0)
+	if (app->editor.method == 0 || app->editor.max_shorts == 0)
 		constraint |= FPLINUX_UI_TEXT_UNEDITABLE;
 	if (!fplinux_ui_text_set_constraint(field, constraint) ||
-	    !fplinux_ui_text_set(field, (const char *)shared->editor_data))
-		return false;
+	    !fplinux_ui_text_set(field, (const char *)text))
+		goto failed;
+	free(text);
 	/* Method bits select the starting mode of the editable field. */
 	if (!(constraint & FPLINUX_UI_TEXT_UNEDITABLE)) {
-		if (shared->editor_method & 4)
+		if (app->editor.method & 4)
 			fplinux_ui_text_set_input_mode(
 				field, FPLINUX_UI_TEXT_INPUT_NUMERIC);
-		else if (shared->editor_method & (8 | 16))
+		else if (app->editor.method & (8 | 16))
 			fplinux_ui_text_set_input_mode(
 				field, FPLINUX_UI_TEXT_INPUT_LOWERCASE);
 	}
@@ -1383,6 +1391,9 @@ static bool show_editor(struct app *app)
 	field_changed(field, app);
 	accept_document_ui(app);
 	return true;
+failed:
+	free(text);
+	return false;
 }
 
 static void show_selector(struct app *app)
@@ -1464,12 +1475,14 @@ static bool dispatch_vfs(struct app *app, uint32_t sequence)
 	    sequence > VFS_REQUEST_LIMIT || sequence <= app->vfs_sequence)
 		return false;
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
-	memcpy(&request, &app->shared->vfs_request, sizeof(request));
-	if (request.sequence != sequence)
+	if (!mre_vfs_request_read(app->shared, &request) ||
+	    request.sequence != sequence)
 		return false;
 	mre_vfs_dispatch(app->vfs, &request, &response);
 	app->vfs_sequence = sequence;
-	memcpy(&app->shared->vfs_response, &response, sizeof(response));
+	if (!mre_vfs_response_write(app->shared, &response))
+		return false;
+	__atomic_thread_fence(__ATOMIC_RELEASE);
 	return send_control(app, (struct mre_control_message){
 					 .opcode = MRE_CONTROL_VFS_REPLY,
 					 .sequence = sequence,
@@ -1483,10 +1496,13 @@ static bool publish_audio_reply(uint32_t sequence, int32_t result,
 
 	if (!app->shared || app->saw_end)
 		return false;
-	app->shared->audio_response = (struct mre_audio_response){
+	struct mre_audio_response response = {
 		.sequence = sequence,
 		.result = result,
 	};
+	if (!mre_audio_response_write(app->shared, &response))
+		return false;
+	__atomic_thread_fence(__ATOMIC_RELEASE);
 	bool success =
 		send_control(app, (struct mre_control_message){
 					  .opcode = MRE_CONTROL_AUDIO_REPLY,
@@ -1523,8 +1539,8 @@ static bool dispatch_audio(struct app *app, uint32_t sequence)
 	    sequence <= app->audio_sequence || app->saw_end)
 		return false;
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
-	memcpy(&request, &app->shared->audio_request, sizeof(request));
-	if (request.sequence != sequence)
+	if (!mre_audio_request_read(app->shared, &request) ||
+	    request.sequence != sequence)
 		return false;
 	app->audio_sequence = sequence;
 	/* The first guest request arrives after fork. No decoder thread or audio
@@ -1546,7 +1562,13 @@ static bool publish_http(struct app *app,
 {
 	if (!app->shared)
 		return false;
-	memcpy(&app->shared->http_response, response, sizeof(*response));
+	if (!mre_http_encode_response(&app->shared->http_response_meta,
+				      response))
+		return false;
+	memcpy(app->shared->http_response_headers, response->headers,
+	       response->header_bytes);
+	memcpy(app->shared->http_response_body, response->body,
+	       response->body_bytes);
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	app->http_sent_id = response->id;
 	return send_control(app, (struct mre_control_message){
@@ -1561,9 +1583,15 @@ static bool request_http(struct app *app, uint32_t id)
 	if (!app->shared || !id || id > INT32_MAX)
 		return false;
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
-	memcpy(&request, &app->shared->http_request, sizeof(request));
-	if (request.id != id)
+	struct mre_http_meta meta;
+
+	memcpy(&meta, &app->shared->http_request_meta, sizeof(meta));
+	if (!mre_http_decode_request(&meta, &request) || request.id != id)
 		return false;
+	memcpy(request.headers, app->shared->http_request_headers,
+	       request.header_bytes);
+	memcpy(request.body, app->shared->http_request_body,
+	       request.body_bytes);
 	if (request.operation == MRE_HTTP_START) {
 		if (id <= app->http_last_id)
 			return false;
@@ -1571,12 +1599,11 @@ static bool request_http(struct app *app, uint32_t id)
 	} else if (id > app->http_last_id) {
 		return false;
 	}
-	app->shared->http_call_result =
+	int32_t result =
 		app->http ? mre_http_broker_request(app->http, &request) : -4;
-	__atomic_thread_fence(__ATOMIC_RELEASE);
 	return send_control(app, (struct mre_control_message){
 					 .opcode = MRE_CONTROL_HTTP_ACCEPTED,
-					 .http_id = id,
+					 .http_accepted = { id, result },
 				 });
 }
 
@@ -1597,7 +1624,11 @@ static bool publish_socket_reply(const struct mre_socket_response *response,
 
 	if (!app->shared || app->saw_end)
 		return false;
-	memcpy(&app->shared->socket_response, response, sizeof(*response));
+	if (!mre_socket_encode_response(&app->shared->socket_response_meta,
+					response))
+		return false;
+	memcpy(app->shared->socket_response_data, response->data,
+	       response->length);
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	return send_control(app, (struct mre_control_message){
 					 .opcode = MRE_CONTROL_SOCKET_REPLY,
@@ -1623,25 +1654,28 @@ static bool dispatch_socket(struct app *app, uint32_t sequence)
 		return false;
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
 	struct mre_socket_request request;
+	struct mre_socket_meta meta;
 
-	memcpy(&request, &app->shared->socket_request, sizeof(request));
-	if (request.sequence != sequence)
+	memcpy(&meta, &app->shared->socket_request_meta, sizeof(meta));
+	if (!mre_socket_decode_request(&meta, &request) ||
+	    request.sequence != sequence)
 		return false;
+	if (request.operation != MRE_SOCKET_SET_OPTION &&
+	    request.operation != MRE_SOCKET_GET_OPTION)
+		memcpy(request.data, app->shared->socket_request_data,
+		       request.length);
 	app->socket_sequence = sequence;
 	if (!app->sockets)
 		app->sockets = mre_socket_broker_create(
 			publish_socket_reply, publish_socket_event, app);
 	if (!app->sockets) {
-		app->shared->socket_response.sequence = sequence;
-		app->shared->socket_response.length = 0;
-		app->shared->socket_response.result = MRE_SOCKET_LIMIT;
-		app->shared->socket_response.error = MRE_SOCKET_LIMIT;
-		__atomic_thread_fence(__ATOMIC_RELEASE);
-		return send_control(app,
-				    (struct mre_control_message){
-					    .opcode = MRE_CONTROL_SOCKET_REPLY,
-					    .sequence = sequence,
-				    });
+		struct mre_socket_response response = {
+			.sequence = sequence,
+			.result = MRE_SOCKET_LIMIT,
+			.error = MRE_SOCKET_LIMIT,
+		};
+
+		return publish_socket_reply(&response, app);
 	}
 	return mre_socket_broker_request(app->sockets, &request,
 					 fplinux_ui_now_ms());
@@ -1699,12 +1733,15 @@ static void dispatch_engine_message(struct app *app,
 			return;
 		layout_pointer(app);
 		return;
-	case MRE_CONTROL_DISPLAY:
+	case MRE_CONTROL_DISPLAY: {
 		if (!app->shared)
 			goto malformed;
 		__atomic_thread_fence(__ATOMIC_ACQUIRE);
-		if (app->shared->screen_width != message->display.width ||
-		    app->shared->screen_height != message->display.height)
+		struct mre_startup startup;
+
+		if (!mre_startup_read(app->shared, &startup) ||
+		    startup.width != message->display.width ||
+		    startup.height != message->display.height)
 			goto malformed;
 		app->native = true;
 		app->viewer_visible = true;
@@ -1716,6 +1753,7 @@ static void dispatch_engine_message(struct app *app,
 		if (!app->frame_pixels)
 			show_error(app, _("Not enough memory."));
 		return;
+	}
 	case MRE_CONTROL_FRAME:
 		if (!app->native || !app->shared)
 			goto malformed;
@@ -1754,23 +1792,20 @@ static void dispatch_engine_message(struct app *app,
 		if (!show_editor(app))
 			goto malformed;
 		return;
-	case MRE_CONTROL_SELECTOR:
+	case MRE_CONTROL_SELECTOR: {
 		if (!app->shared || app->modal)
 			goto malformed;
 		__atomic_thread_fence(__ATOMIC_ACQUIRE);
-		if (!memchr(app->shared->selector_folder, 0,
-			    sizeof(app->shared->selector_folder)) ||
-		    app->shared->selector_type < 0 ||
-		    app->shared->selector_type > 2)
+		struct mre_selector_request selector;
+
+		if (!mre_selector_read(app->shared, &selector) ||
+		    selector.type < 0 || selector.type > 2)
 			goto malformed;
 		if (!pause_pointer(app))
 			return;
 		snprintf(app->selector_folder, sizeof(app->selector_folder),
-			 "%s",
-			 app->shared->selector_folder[0] ?
-				 app->shared->selector_folder :
-				 "E:\\");
-		app->selector_type = app->shared->selector_type;
+			 "%s", selector.folder[0] ? selector.folder : "E:\\");
+		app->selector_type = selector.type;
 		if (app->decision || app->waiting || app->home) {
 			app->deferred_modal = VIEW_SELECTOR;
 			guest_ready(app);
@@ -1778,6 +1813,7 @@ static void dispatch_engine_message(struct app *app,
 			show_selector(app);
 		}
 		return;
+	}
 	case MRE_CONTROL_SNAPSHOT: {
 		const char *path = message->text.data;
 		uint32_t bytes = 0;
@@ -1787,16 +1823,18 @@ static void dispatch_engine_message(struct app *app,
 				     message->text.length, NULL,
 				     MRE_VFS_PATH_BYTES, NULL))
 			goto malformed;
-		app->shared->file_bytes = 0;
-		app->shared->file_path[0] = 0;
 		bool success = mre_vfs_snapshot(app->vfs, path,
 						app->shared->file_data,
 						MRE_FILE_BYTES, &bytes) == 0;
+		struct mre_document_metadata document = { 0 };
+
 		if (success) {
-			memcpy(app->shared->file_path, path,
-			       message->text.length + 1U);
-			app->shared->file_bytes = bytes;
+			memcpy(document.path, path, message->text.length + 1U);
+			document.bytes = bytes;
 		}
+		if (!mre_document_write(app->shared, &document))
+			goto malformed;
+		__atomic_thread_fence(__ATOMIC_RELEASE);
 		if (!send_control(
 			    app,
 			    (struct mre_control_message){
@@ -1900,12 +1938,10 @@ static int open_shared(struct app *app)
 	}
 	app->shared = mapping;
 	memset(app->shared, 0, sizeof(*app->shared));
-	app->shared->screen_width = MRE_FRAME_WIDTH;
-	app->shared->screen_height = MRE_FRAME_HEIGHT;
 	return fd;
 }
 
-static void load_device_fixtures(struct app *app)
+static void load_device_fixtures(struct app *app, struct mre_startup *startup)
 {
 	uint32_t bytes;
 	/* Optional virtual devices are regular global files. These snapshots
@@ -1914,12 +1950,12 @@ static void load_device_fixtures(struct app *app)
 			     app->shared->camera_data, MRE_CAMERA_BYTES,
 			     &bytes) == 0 &&
 	    bytes == MRE_CAMERA_BYTES)
-		app->shared->camera_bytes = bytes;
+		startup->camera_available = true;
 	if (mre_vfs_snapshot(app->vfs, "E:\\devices\\microphone.pcm",
 			     app->shared->media_data, MRE_MEDIA_BYTES,
 			     &bytes) == 0 &&
 	    bytes > 0 && !(bytes & 1U))
-		app->shared->media_bytes = bytes;
+		startup->media_bytes = bytes;
 }
 
 static void start_engine_document(struct app *app)
@@ -1956,17 +1992,23 @@ static void start_engine_document(struct app *app)
 				  MRE_FILE_BUDGET);
 	if (!app->vfs)
 		goto failed;
-	snprintf(app->shared->exec_path, sizeof(app->shared->exec_path),
-		 "E:\\%s", app->filename);
+	struct mre_startup startup = {
+		.width = MRE_FRAME_WIDTH,
+		.height = MRE_FRAME_HEIGHT,
+	};
+	snprintf(startup.exec_path, sizeof(startup.exec_path), "E:\\%s",
+		 app->filename);
 	snprintf(app->engine_input_locale, sizeof(app->engine_input_locale),
 		 "%s", fplinux_ui_input_locale(app->ui));
-	memcpy(app->shared->input_locale, app->engine_input_locale,
-	       sizeof(app->shared->input_locale));
-	load_device_fixtures(app);
+	memcpy(startup.input_locale, app->engine_input_locale,
+	       sizeof(startup.input_locale));
+	load_device_fixtures(app, &startup);
 	app->http = mre_http_broker_create();
-	app->shared->http_available = app->http ? MRE_HTTP_AVAILABLE : 0;
+	startup.http_available = app->http ? MRE_HTTP_AVAILABLE : 0;
 	if (mre_http_broker_has_tls(app->http))
-		app->shared->http_available |= MRE_HTTPS_AVAILABLE;
+		startup.http_available |= MRE_HTTPS_AVAILABLE;
+	if (!mre_startup_write(app->shared, &startup))
+		goto failed;
 	/* Move sources above the fixed inherited descriptors before dup2:
          * startup remains correct even when the UI owned fd 3 or 4. */
 	int source[4] = { incoming[0], outgoing[1], shared, original };
@@ -2081,7 +2123,8 @@ static void finish_document(struct app *app,
 
 	if (!id)
 		return;
-	if (status == FPLINUX_UI_DOCUMENT_ACCEPTED && app->prefs) {
+	if (status == FPLINUX_UI_DOCUMENT_ACCEPTED && app->prefs &&
+	    !app->prefs_read_error) {
 		bool stored = fplinux_ui_recent_record(
 				      &app->recent, app->pending_document.path,
 				      app->pending_document.name) &&

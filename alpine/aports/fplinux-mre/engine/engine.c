@@ -132,6 +132,8 @@ static struct {
 	int phase;
 	int ads_abi, screen_width, screen_height;
 	char exec_path[MRE_VFS_PATH_BYTES];
+	char input_locale[MRE_INPUT_LOCALE_BYTES];
+	struct mre_document_metadata document;
 	struct ads_image ads;
 	struct mre_memory memory;
 	struct sdk_canvas *canvases;
@@ -149,6 +151,9 @@ static struct {
 	pen_fn pen_callback;
 	selector_fn selector_callback;
 	struct mre_shared *shared;
+	uint32_t http_available;
+	bool camera_available;
+	uint32_t media_bytes;
 	struct fplinux_font font;
 	int font_size, font_bold, font_italic, font_underline;
 	struct sdk_layer layers[LAYER_CAP];
@@ -1008,11 +1013,12 @@ int32_t MRE_ABI host_selector(int32_t type, const uint16_t *folder,
 	    !guest_code((uintptr_t)callback) || app.selector_pending ||
 	    app.pending)
 		return -6;
-	if (folder && !utility_vfs_path(folder, app.shared->selector_folder))
+	struct mre_selector_request selector = { .type = type };
+
+	if (folder && !utility_vfs_path(folder, selector.folder))
 		return -6;
-	if (!folder)
-		app.shared->selector_folder[0] = 0;
-	app.shared->selector_type = type;
+	if (!mre_selector_write(app.shared, &selector))
+		return -6;
 	app.selector_callback = callback;
 	app.selector_pending = 1;
 	return 0;
@@ -2395,22 +2401,28 @@ static void prepare_shared_io(int shared)
 		fail("mapping shared broker memfd failed");
 	if (close(MRE_SHARED_FD))
 		fail("closing mapped broker descriptor failed");
-	size_t length =
-		strnlen(app.shared->exec_path, sizeof(app.shared->exec_path));
-	if (length < 3 || length == sizeof(app.shared->exec_path) ||
-	    !mre_utf8_decode((const unsigned char *)app.shared->exec_path,
-			     length, NULL, 0, NULL) ||
-	    app.shared->exec_path[1] != ':' ||
-	    app.shared->exec_path[2] != '\\' ||
-	    (app.shared->exec_path[0] != 'E' &&
-	     app.shared->exec_path[0] != 'C'))
+	struct mre_startup startup = { 0 };
+
+	if (!mre_startup_read(app.shared, &startup))
+		fail("invalid startup metadata");
+	size_t length = strlen(startup.exec_path);
+	if (length < 3 ||
+	    !mre_utf8_decode((const unsigned char *)startup.exec_path, length,
+			     NULL, 0, NULL) ||
+	    startup.exec_path[1] != ':' || startup.exec_path[2] != '\\' ||
+	    (startup.exec_path[0] != 'E' && startup.exec_path[0] != 'C'))
 		fail("selected executable path is not a bounded virtual path");
-	memcpy(app.exec_path, app.shared->exec_path, length + 1);
-	app.screen_width = app.shared->screen_width == MRE_FRAME_WIDTH ?
-				   (int)app.shared->screen_width :
+	memcpy(app.exec_path, startup.exec_path, length + 1);
+	memcpy(app.input_locale, startup.input_locale,
+	       sizeof(app.input_locale));
+	app.http_available = startup.http_available;
+	app.camera_available = startup.camera_available;
+	app.media_bytes = startup.media_bytes;
+	app.screen_width = startup.width == MRE_FRAME_WIDTH ?
+				   (int)startup.width :
 				   MRE_FRAME_WIDTH;
-	app.screen_height = app.shared->screen_height == MRE_FRAME_HEIGHT ?
-				    (int)app.shared->screen_height :
+	app.screen_height = startup.height == MRE_FRAME_HEIGHT ?
+				    (int)startup.height :
 				    MRE_FRAME_HEIGHT;
 	app.visible = 1;
 }
@@ -2607,11 +2619,10 @@ static int32_t utility_http_accept(uint32_t id)
 	if (!wait_for_viewer_reply(&reply,
 				   (struct mre_control_message){
 					   .opcode = MRE_CONTROL_HTTP_ACCEPTED,
-					   .http_id = id },
+					   .http_accepted.id = id },
 				   MRE_CONTROL_NO_REPLY))
 		_exit(0);
-	__atomic_thread_fence(__ATOMIC_ACQUIRE);
-	return app.shared->http_call_result;
+	return reply.http_accepted.result;
 }
 
 static int32_t native_audio_exchange(void)
@@ -2620,7 +2631,8 @@ static int32_t native_audio_exchange(void)
 		return -1;
 	uint32_t sequence = ++native_audio.sequence;
 	native_audio.request.sequence = sequence;
-	app.shared->audio_request = native_audio.request;
+	if (!mre_audio_request_write(app.shared, &native_audio.request))
+		fail("invalid audio request metadata");
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	send_control((struct mre_control_message){
 		.opcode = MRE_CONTROL_AUDIO_REQUEST,
@@ -2629,9 +2641,12 @@ static int32_t native_audio_exchange(void)
 	if (!wait_for_viewer_sequence(MRE_CONTROL_AUDIO_REPLY, sequence))
 		_exit(0);
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
-	if (app.shared->audio_response.sequence != sequence)
+	struct mre_audio_response response;
+
+	if (!mre_audio_response_read(app.shared, &response) ||
+	    response.sequence != sequence)
 		fail("audio shared response sequence mismatch");
-	return app.shared->audio_response.result;
+	return response.result;
 }
 
 static int utility_vfs_exchange(const struct mre_vfs_request *request,
@@ -2642,8 +2657,8 @@ static int utility_vfs_exchange(const struct mre_vfs_request *request,
 	uint32_t sequence = ++app.vfs_sequence;
 	if (!sequence)
 		sequence = ++app.vfs_sequence;
-	app.shared->vfs_request = *request;
-	app.shared->vfs_request.sequence = sequence;
+	if (!mre_vfs_request_write(app.shared, request, sequence))
+		fail("invalid utility VFS request metadata");
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	send_control((struct mre_control_message){
 		.opcode = MRE_CONTROL_VFS_REQUEST,
@@ -2652,9 +2667,9 @@ static int utility_vfs_exchange(const struct mre_vfs_request *request,
 	if (!wait_for_viewer_sequence(MRE_CONTROL_VFS_REPLY, sequence))
 		_exit(0); /* Never resume guest code after its broker disappears. */
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
-	if (app.shared->vfs_response.sequence != sequence)
+	if (!mre_vfs_response_read(app.shared, response) ||
+	    response->sequence != sequence)
 		fail("utility VFS shared response sequence mismatch");
-	*response = app.shared->vfs_response;
 	return 0;
 }
 
@@ -2678,6 +2693,8 @@ static int utility_snapshot_exchange(const char *virtual_path)
 	if (reply.opcode == MRE_CONTROL_SNAPSHOT_ERROR)
 		return -1;
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
+	if (!mre_document_read(app.shared, &app.document))
+		fail("invalid document snapshot metadata");
 	return 0;
 }
 static int publish_frame(void)

@@ -33,6 +33,8 @@ def control(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 str(APORT),
                 str(ROOT / "tests/host_tool/mre/control.c"),
                 str(APORT / "ipc/mre-control.c"),
+                str(APORT / "text-codec.c"),
+                "-ltinycbor",
             ],
             name="compile the MRE control codec and pipe harness",
         )
@@ -43,7 +45,7 @@ def control(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     "scenario",
     [
         "encoding",
-        "network",
+        "added-operations",
         "fragmented-read",
         "malformed",
         "partial-write",

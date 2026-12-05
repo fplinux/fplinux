@@ -112,6 +112,8 @@ def userspace_c_include_flags(source: str) -> list[str]:
     path = PurePosixPath(source)
     flags = ["-I", "include"]
     aport = path.parts[2] if path.parts[:2] == APORT_ROOT and len(path.parts) >= 3 else None
+    if aport == "fplinux-mre":
+        flags.extend(("-I", "alpine/aports/fplinux-mre"))
     uses_ui = aport is not None and (
         aport == "fplinux-ui"
         or "fplinux-ui-dev" in registration.LOCAL_BUILD_DEPENDENCIES.get(aport, ())

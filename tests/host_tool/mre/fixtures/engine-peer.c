@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <tinycbor/cbor.h>
 #include <unistd.h>
 
 enum parent_opcode {
@@ -25,22 +26,23 @@ enum parent_opcode {
 };
 
 struct parent_message {
-	uint8_t opcode;
-	uint16_t length;
-	uint8_t body[259];
+	CborParser parser;
+	CborValue args;
+	uint64_t opcode;
+	size_t fields;
+	uint8_t body[517];
 };
 
-static const uint8_t display[] = { 16, 4, 0, 240, 0, 64, 1 };
-static const uint8_t first_frame[] = { 17, 4, 0, 1, 0, 0, 0 };
+static const uint8_t display[] = { 7, 0, 0x83, 16, 0x18, 240, 0x19, 1, 64 };
+static const uint8_t first_frame[] = { 3, 0, 0x82, 17, 1 };
 static const uint8_t interactive_frame[] = {
-	16, 4, 0, 240, 0, 64, 1, /* DISPLAY 240x320 */
-	18, 1, 0, 1, /* POINTER_AVAILABLE */
-	17, 4, 0, 1,   0, 0,  0, /* FRAME 1 */
+	7, 0,	 0x83, 16,   0x18, 240, 0x19, 1,  64, 3,
+	0, 0x82, 18,   0xf5, 3,	   0,	0x82, 17, 1,
 };
 static const uint8_t display_and_frame[] = {
-	16, 4, 0, 240, 0, 64, 1, 17, 4, 0, 1, 0, 0, 0,
+	7, 0, 0x83, 16, 0x18, 240, 0x19, 1, 64, 3, 0, 0x82, 17, 1,
 };
-static const uint8_t end[] = { 27, 0, 0 };
+static const uint8_t end[] = { 3, 0, 0x81, 0x18, 27 };
 
 static void send_bytes(const uint8_t *data, size_t bytes)
 {
@@ -66,60 +68,76 @@ static bool read_bytes(uint8_t *data, size_t bytes)
 	return true;
 }
 
-static uint16_t from_le16(const uint8_t *bytes)
-{
-	return (uint16_t)(bytes[0] + 256U * bytes[1]);
-}
-
-static int32_t signed_word(const uint8_t *bytes)
-{
-	int64_t value =
-		from_le16(bytes) + INT64_C(65536) * from_le16(bytes + 2);
-
-	if (value > INT32_MAX)
-		value -= INT64_C(4294967296);
-	return (int32_t)value;
-}
-
 static bool receive_parent(struct parent_message *message)
 {
-	uint8_t header[3];
+	CborValue array;
+	uint8_t header[2];
 
 	if (!read_bytes(header, sizeof(header)))
 		return false;
-	message->opcode = header[0];
-	message->length = from_le16(header + 1);
-	assert(message->length <= sizeof(message->body));
-	assert(read_bytes(message->body, message->length));
+	size_t length = header[0] + 256U * header[1];
+
+	assert(length <= sizeof(message->body));
+	assert(read_bytes(message->body, length));
+	assert(!cbor_parser_init(message->body, length, 0, &message->parser,
+				 &array));
+	assert(!cbor_value_validate(&array, CborValidateCompleteData));
+	assert(cbor_value_is_array(&array));
+	assert(!cbor_value_get_array_length(&array, &message->fields));
+	assert(message->fields > 0);
+	--message->fields;
+	assert(!cbor_value_enter_container(&array, &message->args));
+	assert(cbor_value_is_unsigned_integer(&message->args));
+	assert(!cbor_value_get_uint64(&message->args, &message->opcode));
+	assert(!cbor_value_advance_fixed(&message->args));
 	return true;
+}
+
+static int64_t take_int(CborValue *args)
+{
+	int64_t value;
+
+	assert(cbor_value_is_integer(args));
+	assert(!cbor_value_get_int64_checked(args, &value));
+	assert(!cbor_value_advance_fixed(args));
+	return value;
 }
 
 static void check_frame_ack(const struct parent_message *message)
 {
-	static const uint8_t sequence[] = { 1, 0, 0, 0 };
+	CborValue args = message->args;
 
-	assert(message->opcode == PARENT_ACK &&
-	       message->length == sizeof(sequence));
-	assert(!memcmp(message->body, sequence, sizeof(sequence)));
+	assert(message->opcode == PARENT_ACK && message->fields == 1);
+	assert(take_int(&args) == 1);
 }
 
 static void record_key(const char *path, const struct parent_message *message)
 {
 	FILE *output = fopen(path, "a");
+	CborValue args = message->args;
+	int64_t event = take_int(&args);
 
 	assert(output);
 	switch (message->opcode) {
-	case PARENT_KEY:
-		assert(message->length == 13);
-		fprintf(output, "KEY\t%u\t%" PRId32 "\n", message->body[0],
-			signed_word(message->body + 1));
+	case PARENT_KEY: {
+		assert(message->fields == 3);
+		int64_t code = take_int(&args);
+		uint64_t time_ms;
+
+		assert(cbor_value_is_unsigned_integer(&args));
+		assert(!cbor_value_get_uint64(&args, &time_ms));
+		fprintf(output, "KEY\t%" PRId64 "\t%" PRId64 "\n", event, code);
 		break;
-	case PARENT_PEN:
-		assert(message->length == 5);
-		fprintf(output, "PEN\t%u\t%u\t%u\n", message->body[0],
-			from_le16(message->body + 1),
-			from_le16(message->body + 3));
+	}
+	case PARENT_PEN: {
+		assert(message->fields == 3);
+		int64_t x = take_int(&args);
+		int64_t y = take_int(&args);
+
+		fprintf(output, "PEN\t%" PRId64 "\t%" PRId64 "\t%" PRId64 "\n",
+			event, x, y);
 		break;
+	}
 	default:
 		assert(false);
 	}
@@ -150,8 +168,8 @@ static void check_snapshot(struct mre_shared *shared, char program)
 {
 	static const char expected_path[] = "E:\\файл.txt";
 	static const uint8_t snapshot[] = {
-		22,   15,   0,	  'E',	':',  '\\', 0xd1, 0x84, 0xd0,
-		0xb0, 0xd0, 0xb9, 0xd0, 0xbb, '.',  't',  'x',	't',
+		18,   0,    0x82, 22,	0x4f, 'E',  ':', '\\', 0xd1, 0x84,
+		0xd0, 0xb0, 0xd0, 0xb9, 0xd0, 0xbb, '.', 't',  'x',  't',
 	};
 	struct parent_message reply;
 
@@ -159,10 +177,13 @@ static void check_snapshot(struct mre_shared *shared, char program)
 	send_bytes(snapshot + 1, 6);
 	send_bytes(snapshot + 7, sizeof(snapshot) - 7);
 	assert(receive_parent(&reply));
-	assert(reply.opcode == PARENT_SNAPSHOT_DONE && reply.length == 0);
+	assert(reply.opcode == PARENT_SNAPSHOT_DONE && reply.fields == 0);
 	__atomic_thread_fence(__ATOMIC_ACQUIRE);
-	assert(!strcmp(shared->file_path, expected_path));
-	assert(shared->file_bytes == 4);
+	struct mre_document_metadata document;
+
+	assert(mre_document_read(shared, &document));
+	assert(!strcmp(document.path, expected_path));
+	assert(document.bytes == 4);
 	assert(!memcmp(shared->file_data, "\x00\x0a\x89\xff", 4));
 	record('Q', program);
 }
@@ -195,21 +216,27 @@ int main(int argc, char **argv)
 		send_bytes(display, sizeof(display));
 		wait_file(getenv("FPLINUX_MRE_ENGINE_RELEASE"));
 		if (program == 'S') {
-			strcpy(shared->selector_folder, "E:\\");
-			shared->selector_type = 0;
+			struct mre_selector_request selector = {
+				.folder = "E:\\"
+			};
+
+			assert(mre_selector_write(shared, &selector));
 		} else {
-			strcpy(shared->editor_title, "Input expression");
+			struct mre_editor_request editor = {
+				.title = "Input expression",
+				.bytes = 3,
+				.max_shorts = program == 'X' ? -1 : 32,
+			};
 			memcpy(shared->editor_data, "2+3", 4);
-			shared->editor_bytes = 3;
-			shared->editor_max_shorts = program == 'X' ? -1 : 32;
-			shared->editor_method = program == 'R' ? 0 :
-						program == 'M' ? 1 :
-						program == 'N' ? 4 | 8 :
-						program == 'L' ? 8 :
-								 4;
+			editor.method = program == 'R' ? 0 :
+					program == 'M' ? 1 :
+					program == 'N' ? 4 | 8 :
+					program == 'L' ? 8 :
+							 4;
+			assert(mre_editor_request_write(shared, &editor));
 		}
 		__atomic_thread_fence(__ATOMIC_RELEASE);
-		uint8_t modal[] = { program == 'S' ? 20 : 19, 0, 0 };
+		uint8_t modal[] = { 2, 0, 0x81, program == 'S' ? 20 : 19 };
 
 		send_bytes(modal, sizeof(modal));
 		if (program == 'E') {
@@ -229,9 +256,11 @@ int main(int argc, char **argv)
 							 "2+3";
 
 				__atomic_thread_fence(__ATOMIC_ACQUIRE);
-				assert(parent.length == 0);
-				assert(shared->editor_bytes ==
-					       strlen(expected) &&
+				assert(parent.fields == 0);
+				uint32_t bytes;
+
+				assert(mre_editor_reply_read(shared, &bytes));
+				assert(bytes == strlen(expected) &&
 				       !strcmp((const char *)shared->editor_data,
 					       expected));
 				record('E', program);
@@ -239,7 +268,7 @@ int main(int argc, char **argv)
 			}
 			if (parent.opcode == PARENT_SELECT_CANCEL ||
 			    parent.opcode == PARENT_INPUT_CANCEL) {
-				assert(parent.length == 0);
+				assert(parent.fields == 0);
 				record('C', program);
 				break;
 			}
@@ -273,15 +302,22 @@ int main(int argc, char **argv)
 		if (parent.opcode == PARENT_ACK)
 			check_frame_ack(&parent);
 		else if (parent.opcode == PARENT_KEY) {
-			assert(parent.length == 13);
-			if (parent.body[0] == 2)
+			CborValue args = parent.args;
+
+			assert(parent.fields == 3);
+			if (take_int(&args) == 2)
 				record('K', program);
 		} else if (parent.opcode == PARENT_VISIBILITY) {
-			assert(parent.length == 1 && parent.body[0] <= 1);
-			record(parent.body[0] ? 'V' : 'H', program);
-			if (program == 'P' && !parent.body[0]) {
+			bool visible;
+
+			assert(parent.fields == 1 &&
+			       cbor_value_is_boolean(&parent.args));
+			assert(!cbor_value_get_boolean(&parent.args, &visible));
+			record(visible ? 'V' : 'H', program);
+			if (program == 'P' && !visible) {
 				static const uint8_t picture_and_end[] = {
-					26, 0, 0, 27, 0, 0,
+					3, 0, 0x81, 0x18, 26,
+					3, 0, 0x81, 0x18, 27,
 				};
 
 				record('N', program);

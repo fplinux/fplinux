@@ -54,10 +54,9 @@ static struct {
 
 static void editor_prepare_input(void)
 {
-	char *locale = app.shared->input_locale;
+	char *locale = app.input_locale;
 	const char *first =
-		memchr(locale, 0, sizeof(app.shared->input_locale)) ? locale :
-								      NULL;
+		memchr(locale, 0, sizeof(app.input_locale)) ? locale : NULL;
 
 	fplinux_text_input_init(&initial_editor_input,
 				FPLINUX_LANGUAGE_DIRECTORY, first, false);

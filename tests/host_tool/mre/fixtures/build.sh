@@ -19,7 +19,7 @@ msgfmt --check --output-file="$work/locale/ru/LC_MESSAGES/fplinux-ui.mo" "$root/
 # shellcheck disable=SC2046
 ui_host_build_application -I"$aport" -I"$shared" -I"$ui_host_shared" \
 	"$aport/fplinux-mre.c" "$aport/mre-selector-files.c" \
-	"$aport/ipc/mre-control.c" \
+	"$aport/ipc/mre-control.c" "$aport/ipc/mre-socket.c" "$aport/ipc/mre-http.c" "$aport/ipc/mre-shared.c" \
 	"$aport/runtime-paths.c" "$aport/brokers/vfs-broker.c" "$aport/brokers/vfs-path.c" \
 	"$aport/brokers/socket-broker.c" "$aport/brokers/socket-tls.c" \
 	"$aport/brokers/network-interface.c" \
@@ -33,9 +33,13 @@ ui_host_build_application -I"$aport" -I"$shared" -I"$ui_host_shared" \
 	-Wl,--wrap=lv_timer_pause -Wl,--wrap=lv_timer_resume \
 	-Wl,--wrap=lv_display_flush_ready \
 	$(pkg-config --cflags --libs libcurl) -lcares -lmbedtls -lmbedx509 \
-	$(pkg-config --cflags --libs mbedcrypto) -o "$work/mre"
+	$(pkg-config --cflags --libs mbedcrypto tinycbor) -o "$work/mre"
 # The real engine address-space limit cannot contain ASan's shadow mapping.
-ui_host_compile -fno-sanitize=all -I"$aport" "$fixtures/engine-peer.c" -o "$work/engine-peer"
+# pkg-config emits separate compiler and linker argument words.
+# shellcheck disable=SC2046
+ui_host_compile -fno-sanitize=all -I"$aport" "$fixtures/engine-peer.c" \
+	"$aport/ipc/mre-shared.c" "$aport/text-codec.c" \
+	$(pkg-config --cflags --libs tinycbor) -o "$work/engine-peer"
 # shellcheck disable=SC2046
 ui_host_compile -I"$root/include/fplinux" -I"$ui_host_inputs" -I"$screens" \
 	$(pkg-config --cflags wayland-server xkbcommon json-c) \
