@@ -113,6 +113,9 @@ def _stage_card_root(archive: Path, partition: Path, directories: Path) -> None:
         persistent = partition / "data" / relative
         (slot / relative).rename(persistent)
         persistent.chmod(int(mode, 8))
+        if relative == Path("home/fplinux"):
+            # Both system-card slots use the fixed application account identity.
+            os.chown(persistent, 100, 102)
         (slot / relative).mkdir()
         (slot / relative).chmod(int(mode, 8))
     slot_ssh = slot / "root/.ssh"

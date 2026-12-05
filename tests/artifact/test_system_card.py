@@ -66,6 +66,13 @@ def packaged_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (source / "home/fplinux/note.txt").write_bytes(_NOTE)
     (source / "lib/firmware/ums9117/device.bin").write_bytes(b"device firmware\n")
     archive = tmp_path / ROOTFS_NAME
+    _pack_root(source, archive)
+    write_receipt(tmp_path, _RECIPE)
+    monkeypatch.setenv("FPLINUX_ENVIRONMENT_ARTIFACT_RECIPE", "b" * 64)
+    return archive
+
+
+def _pack_root(source: Path, archive: Path) -> None:
     run_process(
         [
             "sh",
@@ -79,9 +86,6 @@ def packaged_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         timeout=5,
         check=True,
     )
-    write_receipt(tmp_path, _RECIPE)
-    monkeypatch.setenv("FPLINUX_ENVIRONMENT_ARTIFACT_RECIPE", "b" * 64)
-    return archive
 
 
 def test_card_apk_state_copies_solver_files_and_public_keys(
@@ -274,3 +278,21 @@ def test_install_partition_awaits_personalization_and_reuses_the_shared_root(
     inode = image.stat().st_ino
     reused = build_partition(_OTHER_TARGET, spec, packaged_root, _RECIPE, output, fit=None)
     assert reused.stat().st_ino == inode
+
+
+def test_clean_install_partition_home_is_owned_by_the_application_account(
+    packaged_root: Path, tmp_path: Path
+) -> None:
+    source = tmp_path / "source"
+    (source / "home/fplinux/note.txt").unlink()
+    _pack_root(source, packaged_root)
+    write_receipt(tmp_path, _RECIPE)
+
+    spec = load_target(_TARGET, "microsd-uboot")["image"]
+    image = build_partition(_TARGET, spec, packaged_root, _RECIPE, tmp_path / "install", fit=None)
+
+    home = _debugfs(image, "stat /data/home/fplinux")
+    assert "Mode:  0700" in home
+    assert "User:   100" in home
+    assert "Group:   102" in home
+    assert "User:     0" in _debugfs(image, "stat /data/etc/fplinux/card-access")
