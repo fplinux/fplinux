@@ -5,14 +5,16 @@ pkgrel=0
 pkgdesc="Base userspace policy for FPLinux phones"
 url="https://github.com/fplinux/fplinux"
 arch="armv7"
-license="GPL-2.0-only"
-depends="openrc busybox-ifupdown doas"
+license="GPL-2.0-only AND MIT"
+depends="openrc busybox-ifupdown doas libtinycbor"
 makedepends_build="clang23 lld23"
-makedepends_host="musl-dev"
+makedepends_host="musl-dev tinycbor-dev"
 replaces="alpine-baselayout-data alpine-release"
 replaces_priority=100
 options="!check"
-source="fstab inittab interfaces hostname issue os-release fplinux-zram.initd
+_tinycborver=@version:aport_tinycbor_7_0_tar_gz@
+source="@source:aport_tinycbor_7_0_tar_gz@
+	fstab inittab interfaces hostname issue os-release fplinux-zram.initd
 	fplinux-devices.initd
 	fplinux-accounts guest-feature guest-service.sh guest-activation
 	doas.conf
@@ -32,11 +34,11 @@ build() {
 		-I"$srcdir" "$srcdir/fplinux-brightness.c" \
 		"$srcdir/fplinux-brightness-client.c" "$srcdir/fplinux-cli.c" \
 		"$srcdir/fplinux-brightness-wire.c" \
-		$LDFLAGS -o fplinux-brightness
+		$LDFLAGS -ltinycbor -o fplinux-brightness
 	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror \
 		-I"$srcdir" "$srcdir/fplinux-brightnessd.c" \
 		"$srcdir/fplinux-brightness-wire.c" \
-		"$srcdir/fplinux-cli.c" $LDFLAGS -o fplinux-brightnessd
+		"$srcdir/fplinux-cli.c" $LDFLAGS -ltinycbor -o fplinux-brightnessd
 	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror \
 		"$srcdir/fplinux-vt-guardian.c" $LDFLAGS \
 		-o fplinux-vt-guardian
@@ -46,6 +48,8 @@ build() {
 }
 
 package() {
+	install -Dm644 "$srcdir/tinycbor-$_tinycborver/LICENSE" \
+		"$pkgdir/usr/share/licenses/tinycbor/LICENSE"
 	install -Dm755 "$builddir/fplinux-kmsg" "$pkgdir/usr/libexec/fplinux/kmsg"
 	install -Dm755 "$builddir/fplinux-brightness" "$pkgdir/usr/bin/fplinux-brightness"
 	install -Dm755 "$builddir/fplinux-brightnessd" \
@@ -113,16 +117,16 @@ d94e93733a6df7c6e04f559675d93c54241fb7809caee9a6134d3d829d0011d3e6b65c3cb88e20f1
 44b56c52de4fdd24867e2af863d5f5fd49554fb2b0b7163cc46c5e48ea0d3771253b8a2f7248a3ac25f59234bcbb12961390849ef0e5e7727224674536255aa5  guest-service.sh
 64daf71dd7ad3aea343501dcc590dfd3d7cc3d5a2ef5f63e56eca89bec2c6ebaad7aeb8bfffeb688248d05f03db92bf2cb0f510f0170f0b27199b66b4e8c0fde  guest-activation
 7403357e16f60ab348a11bdfe18b9ddf4954ba82bdc8f0df500421573e1271c8b95dd1f0e93d89b39ee6dbed481c44b40b1d41fc839dd86fba58646f872d61c7  doas.conf
-14adb002d72cc77bdf106c2d3ec4e655c20ed34710af77e6c613a4f3cd1543eca381ff99946c8cba68a27883ffee537839dae1603b135498f856a331cf1a8240  fplinux-brightness.initd
+9030ae98efad8fd91b00f0ad2f0fa0134f6bc86448b36b0ce4126b48beabaa196dd31463c1e6bfd546b8d6cb4c531e7dfe2943b2fae8f472331b945a294111a2  fplinux-brightness.initd
 61ac67c34c4879c58956b59ca4ba3806b11bb04be2200c9010f1c8772b223a947678c2450611a69ea23d4eb0afa2508a6ca75c8eee5842dd5b1ae3dbbd25a596  fplinux-kmsg.c
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
 cba8e45db60923c30ed93cd2fca674447d256c00ac6068c5182cf0b4134a264e9c81ad42c092471ad6f72c24a9ea43188f157f562f33a5ff2335c565f570a0dc  fplinux-brightness.c
-818743e15d0024433ea6867fa6707eb35a775ddd7a94cf63d4e1ee4088bb422764c77473a4670b07d800775c9df52a0522cb0e2d15b06f95e4aba815427d89fa  fplinux-brightnessd.c
+6311701c25cee1a87d96f3df3e2d78b63193a79a6747e94a781728c4158786cb9e2b42aecd69ed4999eb420f40b496105fc0ff2c8c4419253c982941e7c9feee  fplinux-brightnessd.c
 b24bf4a754f4afb0314899c0ab3e444015e476298cdb7c2231541a9d065081e4ce3af8ff9149422c99be2618251a9e2fa0a282e56d7584811eadfd1e781a9836  fplinux-brightness-client.c
 031e8a9a9fed64c19b947d6d1b7510f2bf0dd76ae7712cd23f8fbf838a28e29eefec2adaa772070f75c930a42bf0e77290825ea88fd545800dbca30bdd61f0ee  fplinux-brightness-client.h
-0baf730d5808e7a468e9badab3abafaaacd0385e89f0a59f0c5cba5523ad86cccc795d44ac7af8ef337d1ad5fa146cc64662415da50bc1357cba771e17876cd1  fplinux-brightness-wire.c
-a201d36dadfba0139ad8b07c432475c8457f66f94e91bf71d6e5918b9d10b6239dd0ade9e6b90b7c4eb0355143c4b996a010f2fcfd4f54544c52dda311b6f0c3  fplinux-brightness-wire.h
+bb8bb883e1843d7478cf999598594a5a790d6d82e3bf48e647df8d219cc5868f9c94800a9c670562eb3b7fe57177ca5ba32355fef0297b390a29f970f8cd9db3  fplinux-brightness-wire.c
+1b10e8ec8f80b378f5ba70e17be2dd4b42076c9c64dd6a2081e8bf0eb2730ed5dafe73577707fcbc8a36213540b3c3a6be79d9922044107b845c2641c811863e  fplinux-brightness-wire.h
 724c6b464ca56d711b60530e85277e3f006c8042e48b1220b2e4dcc9a0f1e6892f362a8847420d5edaafce9f4b31d4831c5982bfde7f30514e4a533a30943fef  fplinux-vt-guardian.c
 9e7cfc39615fe115362bf8ebbc7df01ff90cb517358b71093a6bc5fbc84e711d6bf6e985ec7db0bdd75fc365f5e1cbdd8440081bcf36da9b3c5feb45e19a5243  fplinux-restart-bootrom.c
 "

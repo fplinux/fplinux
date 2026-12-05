@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT
@@ -23,7 +24,13 @@ if TYPE_CHECKING:
 APORT = ROOT / "alpine/aports/fplinux-base"
 INCLUDE = ROOT / "include/fplinux"
 LIB = ROOT / "lib/fplinux-shared"
-CONFIG = "backlight=lcd\nlevels=0,1,2,4,7,11,16,23,32,44,63\n"
+RAW_LEVELS = (0, 1, 2, 4, 7, 11, 16, 23, 32, 44, 63)
+GET = b"\x81\x01"
+
+
+def brightness_config(levels: tuple[int, ...] = RAW_LEVELS, *, name: str = "lcd") -> bytes:
+    """Build the configured levels using an independent CBOR encoder."""
+    return cbor2.dumps({"backlight": name, "levels": levels}, canonical=True)
 
 
 @dataclass(frozen=True)
@@ -83,8 +90,8 @@ class BrightnessProcesses:
                 except FileNotFoundError, ConnectionRefusedError:
                     pass
                 else:
-                    probe.sendall(b"\x01")
-                    if probe.recv(32).startswith(b"\x06"):
+                    probe.sendall(GET)
+                    if probe.recv(32).startswith(b"\x82\x06"):
                         return
             time.sleep(0.01)
         pytest.fail("brightness daemon did not listen")
@@ -198,6 +205,7 @@ def brightness_binaries() -> Iterator[BrightnessBinaries]:
                     "-I",
                     str(INCLUDE),
                     *(str(source) for source in sources),
+                    "-ltinycbor",
                     "-o",
                     str(output),
                 ],
@@ -215,8 +223,8 @@ def brightness(brightness_binaries: BrightnessBinaries) -> Iterator[BrightnessPr
         temporary = tempfile.TemporaryDirectory()
         cleanup.enter_context(temporary)
         work = Path(temporary.name)
-        config = work / "brightness.conf"
-        config.write_text(CONFIG, encoding="ascii")
+        config = work / "brightness.cbor"
+        config.write_bytes(brightness_config())
         backlight = work / "lcd"
         backlight.mkdir()
         (backlight / "max_brightness").write_text("63\n", encoding="ascii")
@@ -228,7 +236,7 @@ def brightness(brightness_binaries: BrightnessBinaries) -> Iterator[BrightnessPr
             config=config,
             backlight=backlight,
             socket_path=work / "brightness.sock",
-            state=work / "brightness.state",
+            state=work / "selected.cbor",
             cleanup=cleanup,
         )
         cleanup.callback(processes.stop_daemon)

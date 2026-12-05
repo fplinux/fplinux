@@ -18,7 +18,7 @@ depend() {
 }
 
 start() {
-	if [ ! -f /etc/fplinux/brightness.conf ]; then
+	if [ ! -f /etc/fplinux/brightness.cbor ]; then
 		einfo "No configured backlight; brightness service remains stopped"
 		return 0
 	fi
@@ -26,7 +26,7 @@ start() {
 }
 
 start_post() {
-	[ -f /etc/fplinux/brightness.conf ] || return 0
+	[ -f /etc/fplinux/brightness.cbor ] || return 0
 	for attempt in 1 2 3 4 5; do
 		timeout 1 /usr/bin/fplinux-brightness get >/dev/null 2>&1 && return 0
 		sleep 0.1

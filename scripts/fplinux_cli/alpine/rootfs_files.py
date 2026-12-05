@@ -46,10 +46,11 @@ def _stamp_release(root: Path, release: ReleaseContext, *, card_profile: str | N
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _brightness_config_text(display_brightness: dict[str, Any]) -> str:
-    """Render the target's validated brightness table for the phone runtime."""
-    levels = ",".join(str(level) for level in display_brightness["levels"])
-    return f"backlight={display_brightness['backlight']}\nlevels={levels}\n"
+def _brightness_config_bytes(display_brightness: dict[str, Any]) -> bytes:
+    """Encode the target's validated brightness table for the phone runtime."""
+    import cbor2  # noqa: PLC0415 -- encoding runs in the prepared build environment.
+
+    return cbor2.dumps(display_brightness, canonical=True)
 
 
 def _install_display_brightness(root: Path, display_brightness: dict[str, Any] | None) -> None:
@@ -57,8 +58,8 @@ def _install_display_brightness(root: Path, display_brightness: dict[str, Any] |
         return
     directory = root / "etc/fplinux"
     directory.mkdir(parents=True, exist_ok=True)
-    destination = directory / "brightness.conf"
-    destination.write_text(_brightness_config_text(display_brightness), encoding="utf-8")
+    destination = directory / "brightness.cbor"
+    destination.write_bytes(_brightness_config_bytes(display_brightness))
     destination.chmod(0o644)
 
 

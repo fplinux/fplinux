@@ -9,6 +9,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,10 +17,15 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <tinycbor/cbor.h>
 #include <unistd.h>
 
 #define CLIENT_COUNT 32
 #define PATH_CAPACITY 256
+/* A definite map of two short keys, a name, and 11 unsigned levels. */
+#define CONFIG_CAPACITY 416
+#define STATE_CAPACITY 9
+#define DEFAULT_LEVEL 7U
 
 enum { OPTION_CONFIG, OPTION_BACKLIGHT, OPTION_SOCKET, OPTION_STATE };
 
@@ -81,65 +87,119 @@ static bool backlight_name_valid(const char *name)
 	return true;
 }
 
+static size_t read_record(const char *path, uint8_t *data, size_t capacity,
+			  bool *missing)
+{
+	FILE *file = fopen(path, "rb");
+	size_t length;
+	bool complete;
+
+	if (!file) {
+		if (missing && errno == ENOENT)
+			*missing = true;
+		return 0;
+	}
+	length = fread(data, 1, capacity, file);
+	if (ferror(file)) {
+		fclose(file);
+		errno = EIO;
+		return 0;
+	}
+	complete = length > 0 && length < capacity;
+	if (fclose(file) < 0)
+		return 0;
+	if (!complete) {
+		errno = EINVAL;
+		return 0;
+	}
+	return length;
+}
+
+static bool config_text(CborValue *item, char *text, size_t capacity)
+{
+	CborValue next;
+	size_t length;
+
+	if (!cbor_value_is_text_string(item) ||
+	    cbor_value_get_string_length(item, &length) || length >= capacity ||
+	    cbor_value_copy_text_string(item, text, &capacity, &next) ||
+	    memchr(text, '\0', length))
+		return false;
+
+	*item = next;
+	return true;
+}
+
+static bool config_levels(CborValue *item, unsigned int *levels)
+{
+	CborValue values;
+	size_t count;
+	unsigned int i;
+
+	if (!cbor_value_is_array(item) ||
+	    cbor_value_get_array_length(item, &count) ||
+	    count != FPLINUX_BRIGHTNESS_LEVEL_MAX + 1 ||
+	    cbor_value_enter_container(item, &values))
+		return false;
+
+	for (i = 0; i < count; ++i) {
+		uint64_t raw;
+
+		if (!cbor_value_is_unsigned_integer(&values) ||
+		    cbor_value_get_uint64(&values, &raw) || raw > UINT16_MAX ||
+		    (i == 0 ? raw != 0 : raw <= levels[i - 1]) ||
+		    cbor_value_advance_fixed(&values))
+			return false;
+		levels[i] = raw;
+	}
+	return cbor_value_leave_container(item, &values) == CborNoError;
+}
+
 static int load_config(struct brightness_service *service, const char *path,
 		       const char *backlight_override)
 {
-	char data[256];
-	char *name, *levels, *cursor, *end;
-	FILE *file;
-	size_t length;
-	unsigned int previous = 0;
-	int i;
+	uint8_t data[CONFIG_CAPACITY + 1];
+	char name[PATH_CAPACITY] = { 0 };
+	size_t length = read_record(path, data, sizeof(data), NULL);
+	CborParser parser;
+	CborValue root, fields;
+	bool have_levels = false;
+	size_t count;
 
-	file = fopen(path, "r");
-	if (!file)
+	if (!length)
 		return -1;
-	length = fread(data, 1, sizeof(data), file);
-	if (ferror(file) || length == sizeof(data)) {
-		fclose(file);
-		errno = EINVAL;
-		return -1;
-	}
-	fclose(file);
-	data[length] = '\0';
-	if (memchr(data, '\0', length) || strncmp(data, "backlight=", 10))
+	if (cbor_parser_init(data, length, 0, &parser, &root) ||
+	    !cbor_value_is_map(&root) ||
+	    cbor_value_get_map_length(&root, &count) || count != 2 ||
+	    cbor_value_enter_container(&root, &fields))
 		goto invalid;
-	name = data + 10;
-	end = strchr(name, '\n');
-	if (!end)
-		goto invalid;
-	*end++ = '\0';
-	if (!backlight_name_valid(name) || strncmp(end, "levels=", 7))
-		goto invalid;
-	levels = end + 7;
-	end = strchr(levels, '\n');
-	if (!end || end[1])
-		goto invalid;
-	*end = '\0';
-	cursor = levels;
-	for (i = 0; i < 11; ++i) {
-		unsigned int raw;
 
-		end = strchr(cursor, ',');
-		if ((i < 10 && !end) || (i == 10 && end))
+	while (!cbor_value_at_end(&fields)) {
+		char key[sizeof("backlight")];
+
+		if (!config_text(&fields, key, sizeof(key)))
 			goto invalid;
-		if (end)
-			*end = '\0';
-		if (!decimal(cursor, 65535, &raw) || (i == 0 && raw != 0) ||
-		    (i > 0 && raw <= previous))
+		if (!strcmp(key, "backlight")) {
+			if (*name ||
+			    !config_text(&fields, name, sizeof(name)) ||
+			    !backlight_name_valid(name))
+				goto invalid;
+		} else if (!strcmp(key, "levels")) {
+			if (have_levels ||
+			    !config_levels(&fields, service->levels))
+				goto invalid;
+			have_levels = true;
+		} else {
 			goto invalid;
-		service->levels[i] = raw;
-		previous = raw;
-		cursor = end ? end + 1 : NULL;
+		}
 	}
-	if (snprintf(service->backlight, sizeof(service->backlight), "%s",
+	if (cbor_value_leave_container(&root, &fields) ||
+	    cbor_value_get_next_byte(&root) != data + length)
+		goto invalid;
+	if (snprintf(service->backlight, sizeof(service->backlight), "%s%s",
+		     backlight_override ? "" : "/sys/class/backlight/",
 		     backlight_override ? backlight_override : name) >=
 	    (int)sizeof(service->backlight))
-		goto invalid;
-	if (!backlight_override &&
-	    snprintf(service->backlight, sizeof(service->backlight),
-		     "/sys/class/backlight/%s",
-		     name) >= (int)sizeof(service->backlight))
 		goto invalid;
 	return 0;
 
@@ -212,32 +272,49 @@ static int apply_level(const struct brightness_service *service,
 	return 0;
 }
 
-static unsigned int load_state(const char *path)
+static int load_state(const char *path, unsigned int *baseline)
 {
-	char data[8];
-	unsigned int level;
-	FILE *file = fopen(path, "r");
-	size_t length;
+	uint8_t data[STATE_CAPACITY + 1];
+	bool missing = false;
+	size_t length = read_record(path, data, sizeof(data), &missing);
+	CborParser parser;
+	CborValue root;
+	uint64_t level;
 
-	if (!file)
-		return 7;
-	length = fread(data, 1, sizeof(data) - 1, file);
-	if (ferror(file) || length == sizeof(data) - 1) {
-		fclose(file);
-		return 7;
+	if (!length) {
+		if (!missing)
+			return -1;
+		*baseline = DEFAULT_LEVEL;
+		return 0;
 	}
-	fclose(file);
-	data[length] = '\0';
-	if (!length || data[length - 1] != '\n')
-		return 7;
-	data[length - 1] = '\0';
-	return decimal(data, 10, &level) ? level : 7;
+	if (cbor_parser_init(data, length, 0, &parser, &root) ||
+	    !cbor_value_is_unsigned_integer(&root) ||
+	    cbor_value_get_uint64(&root, &level) ||
+	    level > FPLINUX_BRIGHTNESS_LEVEL_MAX ||
+	    cbor_value_advance_fixed(&root) ||
+	    cbor_value_get_next_byte(&root) != data + length) {
+		errno = EINVAL;
+		return -1;
+	}
+	*baseline = level;
+	return 0;
 }
 
 static int publish_state(const char *path, unsigned int level)
 {
-	char temporary[PATH_CAPACITY + 32], data[8];
-	int fd, length, error;
+	char temporary[PATH_CAPACITY + 32];
+	uint8_t data[STATE_CAPACITY];
+	CborEncoder encoder;
+	size_t length;
+	ssize_t written;
+	int fd, error;
+
+	cbor_encoder_init(&encoder, data, sizeof(data), 0);
+	if (cbor_encode_uint(&encoder, level)) {
+		errno = EINVAL;
+		return -1;
+	}
+	length = cbor_encoder_get_buffer_size(&encoder, data);
 
 	if (snprintf(temporary, sizeof(temporary), "%s.tmp.XXXXXX", path) >=
 	    (int)sizeof(temporary)) {
@@ -249,9 +326,9 @@ static int publish_state(const char *path, unsigned int level)
 		return -1;
 	if (fchmod(fd, 0600) < 0)
 		goto failed;
-	length = snprintf(data, sizeof(data), "%u\n", level);
-	if (write(fd, data, length) != length) {
-		if (!errno)
+	written = write(fd, data, length);
+	if (written != (ssize_t)length) {
+		if (written >= 0)
 			errno = EIO;
 		goto failed;
 	}
@@ -483,7 +560,7 @@ int main(int argc, char **argv)
 	};
 	struct brightness_service service = {
 		.socket_path = FPLINUX_BRIGHTNESS_SOCKET,
-		.state_path = "/run/fplinux-brightness.state",
+		.state_path = "/run/fplinux-brightness.cbor",
 		.listener = -1,
 		.lock = -1,
 		.lease = -1,
@@ -491,7 +568,7 @@ int main(int argc, char **argv)
 	struct sigaction action = { .sa_handler = stop_signal };
 	sigset_t stop_signals, previous_signals;
 	bool signals_blocked = false;
-	const char *config = "/etc/fplinux/brightness.conf";
+	const char *config = "/etc/fplinux/brightness.cbor";
 	enum fplinux_cli_result parsed;
 	int i, result = 1;
 
@@ -515,7 +592,11 @@ int main(int argc, char **argv)
 			strerror(errno));
 		return 1;
 	}
-	service.baseline = load_state(service.state_path);
+	if (load_state(service.state_path, &service.baseline) < 0) {
+		fprintf(stderr, "fplinux-brightnessd: state %s: %s\n",
+			service.state_path, strerror(errno));
+		return 1;
+	}
 	if (make_listener(&service) < 0 ||
 	    apply_level(&service, service.baseline) < 0 ||
 	    publish_state(service.state_path, service.baseline) < 0) {

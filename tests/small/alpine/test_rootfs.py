@@ -318,18 +318,19 @@ class AlpineRootfsTests:
         packages = ("fplinux-base",)
         write_world(root, packages)
         table = {"backlight": "screen-backlight", "levels": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
-        config = root / "etc/fplinux/brightness.conf"
+        config = root / "etc/fplinux/brightness.cbor"
 
         alpine_rootfs_files._install_display_brightness(root, table)  # noqa: SLF001
         assert (config.read_bytes()) == (
-            b"backlight=screen-backlight\nlevels=0,1,2,3,4,5,6,7,8,9,10\n"
+            b"\xa2\x66levels\x8b\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a"
+            b"\x69backlight\x70screen-backlight"
         )
         assert (config.stat().st_mode & 0o777) == (0o644)
         with mock.patch.object(alpine_rootfs_verify, "_require_apk_owner"):
             alpine_rootfs_verify._verify_alpine_rootfs(  # noqa: SLF001
                 root, packages, display_brightness=table
             )
-            config.write_text("backlight=other-backlight\nlevels=0,1,2,3,4,5,6,7,8,9,10\n")
+            config.write_bytes(b"\xa0")
             with pytest.raises(SystemExit, match="brightness configuration does not match"):
                 alpine_rootfs_verify._verify_alpine_rootfs(  # noqa: SLF001
                     root, packages, display_brightness=table
@@ -343,12 +344,12 @@ class AlpineRootfsTests:
         packages = ("fplinux-base",)
         write_world(root, packages)
         alpine_rootfs_files._install_display_brightness(root, None)  # noqa: SLF001
-        config = root / "etc/fplinux/brightness.conf"
+        config = root / "etc/fplinux/brightness.cbor"
         assert not (config.exists())
         with mock.patch.object(alpine_rootfs_verify, "_require_apk_owner"):
             alpine_rootfs_verify._verify_alpine_rootfs(root, packages)  # noqa: SLF001
             config.parent.mkdir(parents=True)
-            config.write_text("backlight=unexpected\nlevels=0,1,2,3,4,5,6,7,8,9,10\n")
+            config.write_bytes(b"\xa0")
             with pytest.raises(SystemExit, match="without a target table"):
                 alpine_rootfs_verify._verify_alpine_rootfs(root, packages)  # noqa: SLF001
 

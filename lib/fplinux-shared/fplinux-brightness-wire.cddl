@@ -1,0 +1,18 @@
+; SPDX-License-Identifier: GPL-2.0-only
+; Each SOCK_SEQPACKET packet contains one definite-length array.
+
+brightness-message = brightness-request / brightness-reply
+
+brightness-request =
+  [1] /                      ; GET
+  [2, level: brightness] /   ; SET
+  [3] /                      ; CLAIM
+  [4, level: brightness] /   ; SHOW
+  [5]                        ; RELEASE
+
+brightness-reply =
+  [6, level: brightness] /   ; LEVEL
+  [7] /                      ; OK
+  [8, error: 1..2147483647]   ; ERROR, positive errno
+
+brightness = 0..10

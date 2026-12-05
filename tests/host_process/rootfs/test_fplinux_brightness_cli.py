@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from tests.host_process.rootfs.brightness_support import GET
 from tests.host_process.rootfs.brightness_support import (
     brightness as brightness,  # noqa: PLC0414 -- pytest fixture export.
 )
@@ -81,13 +82,27 @@ class FPLinuxBrightnessCliTests:
 
     @pytest.mark.parametrize(
         "packet",
-        [b"\x06", b"\x06\x04" + bytes(32), b"\x06\x0b", b"\x07"],
-        ids=["short-level", "truncated-level", "invalid-level", "unexpected-ok"],
+        [
+            b"\x82\x06",
+            b"\x82\x06\x04" + bytes(32),
+            b"\x82\x06\x0b",
+            b"\x81\x07",
+            b"\x82\x08\x00",
+            b"\x82\x08\x1a\x80\x00\x00\x00",
+        ],
+        ids=[
+            "short-level",
+            "truncated-level",
+            "invalid-level",
+            "unexpected-ok",
+            "zero-error",
+            "error-overflows-int",
+        ],
     )
-    def test_cli_rejects_invalid_level_reply(
+    def test_cli_rejects_invalid_get_reply(
         self, brightness: BrightnessProcesses, packet: bytes
     ) -> None:
-        """A malformed daemon reply must not be presented as a valid level."""
+        """A malformed or unexpected reply never prints a selected level."""
         with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
             listener.bind(str(brightness.socket_path))
             listener.listen()
@@ -97,7 +112,7 @@ class FPLinuxBrightnessCliTests:
                 connection, _ = listener.accept()
                 with connection:
                     connection.settimeout(2)
-                    assert connection.recv(32) == b"\x01"
+                    assert connection.recv(32) == GET
                     connection.sendall(packet)
 
             result = run_process(

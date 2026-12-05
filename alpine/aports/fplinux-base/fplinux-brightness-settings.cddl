@@ -1,0 +1,12 @@
+; SPDX-License-Identifier: GPL-2.0-only
+; /etc/fplinux/brightness.cbor contains one definite-length map.
+; The backlight is a sysfs device name, excluding "." and "..".
+; Raw levels increase strictly from zero and cannot exceed the sysfs maximum.
+brightness-config = {
+  backlight: (tstr .size (1..255)) .regexp "[a-zA-Z0-9_.-]+",
+  levels: [0, 10*10 1..65535],
+}
+
+; /run/fplinux-brightness.cbor contains the selected logical level.
+; Missing state starts at level 7; invalid or unreadable state prevents startup.
+brightness-state = 0..10

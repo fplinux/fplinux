@@ -5,20 +5,20 @@
 #define FPLINUX_BRIGHTNESS_LEVEL_MAX 10U
 
 /*
- * Each request and reply occupies one SOCK_SEQPACKET packet. GET reads the
- * baseline and returns LEVEL. SET changes the baseline and CLAIM, SHOW and
- * RELEASE manipulate a temporary display lease tied to the connection.
- * The service returns OK after a change or ERROR on failure.
+ * Each request and reply is a CBOR array in one SOCK_SEQPACKET packet.
+ * GET reads the baseline and returns LEVEL. SET changes the baseline.
+ * CLAIM, SHOW and RELEASE manipulate a temporary display lease tied to
+ * the connection. The service returns OK after a change or ERROR on failure.
  */
 enum fplinux_brightness_type {
 	FPLINUX_BRIGHTNESS_GET = 1,
-	FPLINUX_BRIGHTNESS_SET = 2, /* level u8 */
+	FPLINUX_BRIGHTNESS_SET = 2,
 	FPLINUX_BRIGHTNESS_CLAIM = 3,
-	FPLINUX_BRIGHTNESS_SHOW = 4, /* level u8 */
+	FPLINUX_BRIGHTNESS_SHOW = 4,
 	FPLINUX_BRIGHTNESS_RELEASE = 5,
-	FPLINUX_BRIGHTNESS_LEVEL = 6, /* level u8 */
+	FPLINUX_BRIGHTNESS_LEVEL = 6,
 	FPLINUX_BRIGHTNESS_OK = 7,
-	FPLINUX_BRIGHTNESS_ERROR = 8, /* positive errno, u32le */
+	FPLINUX_BRIGHTNESS_ERROR = 8,
 };
 
 enum fplinux_brightness_direction {

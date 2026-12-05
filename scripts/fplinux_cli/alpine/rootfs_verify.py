@@ -15,7 +15,7 @@ from fplinux_cli.build.inputs import require_file
 from fplinux_cli.common import fail
 from fplinux_cli.device_data import inputs as firmware_inputs
 
-from .rootfs_files import _brightness_config_text
+from .rootfs_files import _brightness_config_bytes
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -300,11 +300,11 @@ def _verify_alpine_rootfs(  # noqa: PLR0913 -- rootfs verification inputs have d
         if (root / obsolete).exists() or (root / obsolete).is_symlink():
             fail(f"legacy USB ACM shell is present: /{obsolete}")
     firmware_inputs.verify_installed_firmware_inputs(root, firmware)
-    brightness_path = root / "etc/fplinux/brightness.conf"
+    brightness_path = root / "etc/fplinux/brightness.cbor"
     if display_brightness is None:
         if brightness_path.exists() or brightness_path.is_symlink():
             fail("Alpine rootfs has brightness configuration without a target table")
-    elif require_file(brightness_path).read_text(encoding="utf-8") != _brightness_config_text(
+    elif require_file(brightness_path).read_bytes() != _brightness_config_bytes(
         display_brightness
     ):
         fail("Alpine rootfs brightness configuration does not match the target table")

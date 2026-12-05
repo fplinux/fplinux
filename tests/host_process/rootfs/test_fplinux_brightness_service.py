@@ -3,19 +3,24 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import signal
+import socket
 import time
+from array import array
 from typing import TYPE_CHECKING
 
+import cbor2
 import pytest
 
 from tests import ROOT
 from tests.host_process.rootfs.brightness_support import (
     APORT,
-    CONFIG,
+    GET,
     INCLUDE,
     LIB,
+    brightness_config,
 )
 from tests.host_process.rootfs.brightness_support import (
     brightness as brightness,  # noqa: PLC0414 -- pytest fixture export.
@@ -33,10 +38,10 @@ if TYPE_CHECKING:
         BrightnessProcesses,
     )
 
-GET = b"\x01"
-CLAIM = b"\x03"
-RELEASE = b"\x05"
-OK = b"\x07"
+CLAIM = b"\x81\x03"
+RELEASE = b"\x81\x05"
+OK = b"\x81\x07"
+INVALID = b"\x82\x08\x16"
 
 
 @pytest.fixture(scope="class")
@@ -62,6 +67,7 @@ def signal_daemon(brightness_binaries: BrightnessBinaries) -> Path:
             "-Wl,--wrap=poll",
             "-Wl,--wrap=ppoll",
             "-Wl,--wrap=send",
+            "-ltinycbor",
             "-o",
             str(executable),
         ],
@@ -79,9 +85,8 @@ class FPLinuxBrightnessServiceTests:
         self, brightness: BrightnessProcesses
     ) -> None:
         """Logical levels select raw values through 255 on an eight-bit backlight."""
-        brightness.config.write_text(
-            "backlight=lcd\nlevels=0,1,2,4,8,16,32,127,160,208,255\n", encoding="ascii"
-        )
+        levels = (0, 1, 2, 4, 8, 16, 32, 127, 160, 208, 255)
+        brightness.config.write_bytes(cbor2.dumps({"backlight": "lcd", "levels": levels}))
         (brightness.backlight / "max_brightness").write_text("255\n", encoding="ascii")
         brightness.start_daemon()
         assert brightness.run_cli("get").stdout == "7\n"
@@ -100,12 +105,14 @@ class FPLinuxBrightnessServiceTests:
         lease = brightness.client()
         other = brightness.client()
         assert brightness.exchange(lease, CLAIM) == OK
-        assert brightness.exchange(other, CLAIM) == b"\x08\x10\x00\x00\x00"
-        assert brightness.exchange(other, b"\x04\x02") == b"\x08\x01\x00\x00\x00"
-        assert brightness.exchange(lease, b"\x04\x02") == OK
+        assert brightness.exchange(other, CLAIM) == b"\x82\x08\x10"
+        assert brightness.exchange(other, b"\x82\x04\x02") == b"\x82\x08\x01"
+        assert brightness.exchange(lease, b"\x82\x04\x02") == OK
         assert (brightness.raw()) == ("2\n")
         assert (brightness.run_cli("set", "9").returncode) == (0)
-        assert brightness.exchange(other, GET) == b"\x06\x09"
+        assert brightness.exchange(other, GET) == b"\x82\x06\x09"
+        other.close()
+        assert brightness.run_cli("get").stdout == "9\n"
         assert (brightness.raw()) == ("2\n")
         assert brightness.exchange(lease, RELEASE) == OK
         assert (brightness.raw()) == ("44\n")
@@ -113,24 +120,87 @@ class FPLinuxBrightnessServiceTests:
     @pytest.mark.parametrize(
         "packet",
         [
-            b"\x02",
-            b"\x02\x04\x00",
-            b"\x02\x04" + bytes(32),
-            b"\x02\x0b",
-            b"\x06\x04",
+            b"\x82\x02",
+            b"\x82\x02\x04\x00",
+            b"\x82\x02\x04" + bytes(32),
+            b"\x82\x02\x0b",
+            b"\x82\x02\x20",
+            b"\x82\x02\x1b\x00\x00\x00\x01\x00\x00\x00\x04",
+            b"\x82\x06\x04",
+            b"\x81\x09",
+            b"\x83\x02\x04\x00",
+            b"\x9f\x02\x04\xff",
         ],
-        ids=["short", "trailing", "truncated", "out-of-range", "wrong-direction"],
+        ids=[
+            "short",
+            "trailing",
+            "truncated",
+            "out-of-range",
+            "negative",
+            "overflow",
+            "wrong-direction",
+            "unknown-operation",
+            "extra-field",
+            "indefinite",
+        ],
     )
     def test_invalid_packets_do_not_apply_or_persist_brightness(
         self, brightness: BrightnessProcesses, packet: bytes
     ) -> None:
-        """Reject malformed client packets without changing the device or saved level."""
+        """Each rejected packet leaves the connection and both brightness levels usable."""
         brightness.start_daemon()
         client = brightness.client()
-        assert brightness.exchange(client, packet) == b"\x08\x16\x00\x00\x00"
-        assert brightness.exchange(client, GET) == b"\x06\x07"
+        assert brightness.exchange(client, packet) == INVALID
+        assert brightness.exchange(client, GET) == b"\x82\x06\x07"
         assert brightness.raw() == "23\n"
-        assert brightness.state.read_text(encoding="ascii") == "7\n"
+        assert brightness.state.read_bytes() == b"\x07"
+
+    def test_packet_with_descriptor_does_not_apply_or_persist_brightness(
+        self, brightness: BrightnessProcesses
+    ) -> None:
+        """A valid-looking command carrying an ancillary descriptor is rejected."""
+        brightness.start_daemon()
+        client = brightness.client()
+        with brightness.state.open("rb") as state:
+            client.sendmsg(
+                [b"\x82\x02\x04"],
+                [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [state.fileno()]))],
+            )
+        assert client.recv(32) == INVALID
+        assert brightness.exchange(client, GET) == b"\x82\x06\x07"
+        assert brightness.raw() == "23\n"
+        assert brightness.state.read_bytes() == b"\x07"
+
+    def test_set_with_failed_state_publication_keeps_previous_level(
+        self, brightness: BrightnessProcesses
+    ) -> None:
+        """Failing publication leaves the selected level and drive level in place."""
+        brightness.start_daemon()
+        brightness.state.unlink()
+        brightness.state.mkdir()
+        result = brightness.run_cli("set", "4")
+        assert result.returncode == 1
+        assert os.strerror(errno.EISDIR) in result.stderr
+        assert brightness.run_cli("get").stdout == "7\n"
+        assert brightness.raw() == "23\n"
+
+    def test_set_with_failed_sysfs_write_keeps_new_published_level(
+        self, brightness: BrightnessProcesses
+    ) -> None:
+        """A failed sysfs write still leaves a saved level for the next service start."""
+        brightness.start_daemon()
+        raw_path = brightness.backlight / "brightness"
+        raw_path.unlink()
+        result = brightness.run_cli("set", "4")
+        assert result.returncode == 1
+        assert os.strerror(errno.ENOENT) in result.stderr
+        assert brightness.run_cli("get").stdout == "4\n"
+        assert brightness.state.read_bytes() == b"\x04"
+
+        brightness.stop_daemon()
+        raw_path.touch()
+        brightness.start_daemon()
+        assert brightness.raw() == "7\n"
 
     def test_preview_disconnect_restores_latest_baseline(
         self, brightness: BrightnessProcesses
@@ -139,7 +209,7 @@ class FPLinuxBrightnessServiceTests:
         brightness.start_daemon()
         lease = brightness.client()
         assert brightness.exchange(lease, CLAIM) == OK
-        assert brightness.exchange(lease, b"\x04\x00") == OK
+        assert brightness.exchange(lease, b"\x82\x04\x00") == OK
         assert (brightness.run_cli("set", "8").returncode) == (0)
         assert brightness.raw() == "0\n"
         lease.close()
@@ -158,7 +228,7 @@ class FPLinuxBrightnessServiceTests:
         assert (brightness.run_cli("set", "10").returncode) == (0)
         lease = brightness.client()
         assert brightness.exchange(lease, CLAIM) == OK
-        assert brightness.exchange(lease, b"\x04\x00") == OK
+        assert brightness.exchange(lease, b"\x82\x04\x00") == OK
         assert (brightness.raw()) == ("0\n")
         process = brightness.process
         if process is None:
@@ -180,6 +250,35 @@ class FPLinuxBrightnessServiceTests:
         brightness.start_daemon()
         assert (brightness.run_cli("get").stdout) == ("4\n")
         assert (brightness.raw()) == ("7\n")
+
+    @pytest.mark.parametrize(
+        "record",
+        [b"", b"\x04\x00", b"\x0b", b"\x81\x04"],
+        ids=["empty", "trailing", "out-of-range", "wrong-type"],
+    )
+    def test_invalid_state_blocks_startup_without_changing_state_or_brightness(
+        self, brightness: BrightnessProcesses, record: bytes
+    ) -> None:
+        """A rejected state record must not be replaced or applied as the default."""
+        brightness.state.write_bytes(record)
+        result = brightness.run_once()
+        assert result.returncode == 1
+        assert f"fplinux-brightnessd: state {brightness.state}: " in result.stderr
+        assert os.strerror(errno.EINVAL) in result.stderr
+        assert brightness.raw() == "0\n"
+        assert brightness.state.read_bytes() == record
+
+    def test_state_read_error_blocks_startup_without_changing_brightness(
+        self, brightness: BrightnessProcesses
+    ) -> None:
+        """A failed read is reported and does not change the drive level."""
+        brightness.state.mkdir()
+        result = brightness.run_once()
+        assert result.returncode == 1
+        assert f"fplinux-brightnessd: state {brightness.state}: " in result.stderr
+        assert os.strerror(errno.EIO) in result.stderr
+        assert brightness.state.is_dir()
+        assert brightness.raw() == "0\n"
 
     @pytest.mark.parametrize(
         ("signum", "preview"),
@@ -215,15 +314,15 @@ class FPLinuxBrightnessServiceTests:
         client = brightness.client()
         if preview:
             assert brightness.exchange(client, CLAIM) == OK
-            assert brightness.exchange(client, b"\x04\x00") == OK
+            assert brightness.exchange(client, b"\x82\x04\x00") == OK
             assert (brightness.raw()) == ("0\n")
         request.write_text(f"{signum}\n", encoding="ascii")
-        assert brightness.exchange(client, GET) == b"\x06\x04"
+        assert brightness.exchange(client, GET) == b"\x82\x06\x04"
         result = brightness.wait_for_daemon_exit()
         assert (result.returncode) == (0), result.stderr
         assert (notice.read_text(encoding="ascii")) == (f"{signum}\n")
         assert not (brightness.socket_path.exists())
-        assert (brightness.state.read_text(encoding="ascii")) == ("4\n")
+        assert brightness.state.read_bytes() == b"\x04"
         assert (brightness.raw()) == ("7\n")
         client.close()
         brightness.start_daemon()
@@ -234,26 +333,38 @@ class FPLinuxBrightnessServiceTests:
     @pytest.mark.parametrize(
         ("config", "maximum"),
         [
-            ("backlight=../lcd\nlevels=0,1,2,4,7,11,16,23,32,44,63\n", "63\n"),
-            ("backlight=lcd\nlevels=0,1,2,4,7,11,16,23,32,44\n", "63\n"),
-            ("backlight=lcd\nlevels=0,1,2,4,7,11,16,23,32,44,65536\n", "65535\n"),
-            ("backlight=lcd\nlevels=0,1,2,4,7,11,11,23,32,44,63\n", "63\n"),
-            ("backlight=lcd\nlevels=1,2,3,4,7,11,16,23,32,44,63\n", "63\n"),
-            (CONFIG + "extra=yes\n", "63\n"),
-            (CONFIG.rstrip("\n"), "63\n"),
+            (brightness_config(name="../lcd"), "63\n"),
+            (brightness_config(name="lcd\0"), "63\n"),
+            (brightness_config(name="lcd").replace(b"\x63lcd", b"\x63lc\xff"), "63\n"),
+            (brightness_config((0, 1, 2, 4, 7, 11, 16, 23, 32, 44)), "63\n"),
+            (brightness_config((0, 1, 2, 4, 7, 11, 16, 23, 32, 44, 65536)), "65535\n"),
+            (brightness_config((0, 1, 2, 4, 7, 11, 11, 23, 32, 44, 63)), "63\n"),
+            (brightness_config((1, 2, 3, 4, 7, 11, 16, 23, 32, 44, 63)), "63\n"),
+            (brightness_config() + b"\x00", "63\n"),
+            (brightness_config()[:-1], "63\n"),
+            (b"\xa2\x69backlight\x63lcd\x69backlight\x64lcd2", "63\n"),
+            (
+                b"\xa2\x69backlight\x63lcd\x65extra"
+                + cbor2.dumps((0, 1, 2, 4, 7, 11, 16, 23, 32, 44, 63)),
+                "63\n",
+            ),
             (None, "63\n"),
-            (CONFIG, "62\n"),
-            ("backlight=lcd\nlevels=0,1,2,4,8,16,32,127,160,208,255\n", "254\n"),
-            (CONFIG, None),
+            (brightness_config(), "62\n"),
+            (brightness_config((0, 1, 2, 4, 8, 16, 32, 127, 160, 208, 255)), "254\n"),
+            (brightness_config(), None),
         ],
         ids=[
             "invalid-backlight",
+            "nul-backlight",
+            "invalid-utf8-backlight",
             "missing-level",
             "out-of-range-raw",
             "repeated-level",
             "nonzero-start",
-            "extra-field",
-            "missing-newline",
+            "trailing-record",
+            "truncated-table",
+            "duplicate-key",
+            "unknown-key",
             "missing-config",
             "wrong-maximum",
             "eight-bit-table-exceeds-device",
@@ -261,14 +372,14 @@ class FPLinuxBrightnessServiceTests:
         ],
     )
     def test_invalid_config_and_unavailable_device_fail_without_writing(
-        self, brightness: BrightnessProcesses, config: str | None, maximum: str | None
+        self, brightness: BrightnessProcesses, config: bytes | None, maximum: str | None
     ) -> None:
         """Malformed configuration and missing sysfs values block startup."""
         (brightness.backlight / "brightness").write_text("7\n", encoding="ascii")
         if config is None:
             brightness.config.unlink()
         else:
-            brightness.config.write_text(config, encoding="ascii")
+            brightness.config.write_bytes(config)
         maximum_path = brightness.backlight / "max_brightness"
         if maximum is None:
             maximum_path.unlink()
@@ -287,7 +398,7 @@ class FPLinuxBrightnessServiceTests:
         assert (brightness.run_cli("set", "3").returncode) == (0)
         lease = brightness.client()
         assert brightness.exchange(lease, CLAIM) == OK
-        assert brightness.exchange(lease, b"\x04\x00") == OK
+        assert brightness.exchange(lease, b"\x82\x04\x00") == OK
         assert (brightness.raw()) == ("0\n")
         assert (brightness.run_once().returncode) != (0)
         assert (brightness.raw()) == ("0\n")
