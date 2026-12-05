@@ -1,0 +1,146 @@
+diff --git a/drivers/dma/sprd-dma.c b/drivers/dma/sprd-dma.c
+index fbe7c86..ab57332 100644
+--- a/drivers/dma/sprd-dma.c
++++ b/drivers/dma/sprd-dma.c
+@@ -26,12 +26,14 @@
+ #define SPRD_DMA_CHN_REG_LENGTH		0x40
+ #define SPRD_DMA_MEMCPY_MIN_SIZE	64
+ #define SPRD_DMA_STOP_TIMEOUT_US 10000
++#define SPRD_DMA_SC9820E_CHANNELS 28
+
+ /* DMA global registers definition */
+ #define SPRD_DMA_GLB_PAUSE		0x0
+ #define SPRD_DMA_GLB_FRAG_WAIT		0x4
+ #define SPRD_DMA_GLB_REQ_PEND0_EN	0x8
+ #define SPRD_DMA_GLB_REQ_PEND1_EN	0xc
++#define SPRD_DMA_GLB_INT_RAW_STS 0x10
+ #define SPRD_DMA_GLB_INT_MSK_STS	0x14
+ #define SPRD_DMA_GLB_REQ_STS		0x18
+ #define SPRD_DMA_GLB_CHN_EN_STS		0x1c
+@@ -226,6 +228,7 @@ struct sprd_dma_chn {
+ struct sprd_dma_config {
+ 	u8 dma_mask_bits;
+ 	u8 channel_count;
++	bool ap_dma_v4;
+ };
+
+ /* SPRD dma device */
+@@ -244,6 +247,12 @@ static const struct sprd_dma_config sprd_dma_sc9860 = {
+ 	.dma_mask_bits = 36,
+ };
+
++static const struct sprd_dma_config sprd_dma_sc9820e = {
++	.dma_mask_bits = 32,
++	.channel_count = SPRD_DMA_SC9820E_CHANNELS,
++	.ap_dma_v4 = true,
++};
++
+ static void sprd_dma_free_desc(struct virt_dma_desc *vd);
+ static bool sprd_dma_filter_fn(struct dma_chan *chan, void *param);
+ static struct of_dma_filter_info sprd_dma_info = {
+@@ -548,7 +557,7 @@ static void sprd_dma_set_pending(struct sprd_dma_chn *schan, bool enable)
+ 	struct sprd_dma_dev *sdev = to_sprd_dma_dev(&schan->vc.chan);
+ 	u32 reg, val, req_id;
+
+-	if (schan->dev_id == SPRD_DMA_SOFTWARE_UID)
++	if (schan->dev_id == SPRD_DMA_SOFTWARE_UID || sdev->config->ap_dma_v4)
+ 		return;
+
+ 	/* The DMA request id always starts from 0. */
+@@ -1165,7 +1174,8 @@ sprd_dma_prep_dma_memcpy(struct dma_chan *chan, dma_addr_t dest, dma_addr_t src,
+ 	bool available;
+
+ 	if (!len || len > U32_MAX || src > mask || dest > mask ||
+-	    len - 1 > mask - src || len - 1 > mask - dest)
++	    len - 1 > mask - src || len - 1 > mask - dest ||
++	    (sdev->config->ap_dma_v4 && schan->dev_id != SPRD_DMA_SOFTWARE_UID))
+ 		return NULL;
+ 	spin_lock_irqsave(&schan->vc.lock, irq_flags);
+ 	available = !schan->failed && !schan->quarantined;
+@@ -1180,7 +1190,7 @@ sprd_dma_prep_dma_memcpy(struct dma_chan *chan, dma_addr_t dest, dma_addr_t src,
+ 	sdesc->dst = dest;
+ 	sdesc->length = len;
+ 	sdesc->type = SPRD_DMA_DESC_MEMCPY;
+-	if (IS_ALIGNED(src | dest | len, 8)) {
++	if (!sdev->config->ap_dma_v4 && IS_ALIGNED(src | dest | len, 8)) {
+ 		sdesc->datawidth = SPRD_DMA_DATAWIDTH_8_BYTES;
+ 		sdesc->step = SPRD_DMA_DWORD_STEP;
+ 	} else if (IS_ALIGNED(src | dest | len, 4)) {
+@@ -1386,6 +1396,44 @@ static bool sprd_dma_filter_fn(struct dma_chan *chan, void *param)
+ 	return true;
+ }
+
++static int sprd_dma_check_ap_v4_idle(struct sprd_dma_dev *sdev)
++{
++	u32 public_mask = GENMASK(sdev->total_chns - 1, 0);
++	u32 enabled = readl(sdev->glb_base + SPRD_DMA_GLB_CHN_EN_STS);
++	u32 requested = readl(sdev->glb_base + SPRD_DMA_GLB_REQ_STS);
++	u32 raw = readl(sdev->glb_base + SPRD_DMA_GLB_INT_RAW_STS);
++	u32 masked = readl(sdev->glb_base + SPRD_DMA_GLB_INT_MSK_STS);
++	u32 i;
++
++	if (((enabled | requested) & public_mask) || raw || masked) {
++		dev_err(sdev->dma_dev.dev,
++			"inherited DMA state: enable=%08x request=%08x raw=%08x masked=%08x; clock retained until reboot\n",
++			enabled, requested, raw, masked);
++		return -EBUSY;
++	}
++
++	for (i = 0; i < sdev->total_chns; i++) {
++		void __iomem *base = sdev->channels[i].chn_base;
++		u32 config = readl(base + SPRD_DMA_CHN_CFG);
++		u32 request = readl(base + SPRD_DMA_CHN_REQ);
++		u32 pause = readl(base + SPRD_DMA_CHN_PAUSE);
++		u32 interrupt = readl(base + SPRD_DMA_CHN_INTC);
++
++		if (!(config & SPRD_DMA_CHN_EN) &&
++		    !(request & SPRD_DMA_REQ_EN) &&
++		    !(pause & SPRD_DMA_PAUSE_EN) &&
++		    !(interrupt & SPRD_DMA_CHN_INT_STS))
++			continue;
++
++		dev_err(sdev->dma_dev.dev,
++			"inherited DMA channel %u: config=%08x request=%08x pause=%08x interrupt=%08x; clock retained until reboot\n",
++			i, config, request, pause, interrupt);
++		return -EBUSY;
++	}
++
++	return 0;
++}
++
+ static int sprd_dma_probe(struct platform_device *pdev)
+ {
+ 	struct device_node *np = pdev->dev.of_node;
+@@ -1450,7 +1498,9 @@ static int sprd_dma_probe(struct platform_device *pdev)
+ 	 * be optional.
+ 	 */
+ 	sdev->irq = platform_get_irq(pdev, 0);
+-	if (sdev->irq < 0)
++	if (sdev->irq < 0 && config->ap_dma_v4)
++		return sdev->irq;
++	else if (sdev->irq < 0)
+ 		dev_warn(&pdev->dev, "no interrupts for the dma controller\n");
+
+ 	sdev->glb_base = devm_platform_ioremap_resource(pdev, 0);
+@@ -1493,6 +1543,13 @@ static int sprd_dma_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_channels;
+
++	if (config->ap_dma_v4) {
++		ret = sprd_dma_check_ap_v4_idle(sdev);
++		/* An unowned transfer must retain its clock and registers. */
++		if (ret)
++			goto err_channels;
++	}
++
+ 	if (sdev->irq >= 0) {
+ 		ret = devm_request_irq(&pdev->dev, sdev->irq, dma_irq_handle, 0,
+ 				       "sprd_dma", sdev);
+@@ -1573,6 +1630,7 @@ static void sprd_dma_remove(struct platform_device *pdev)
+
+ static const struct of_device_id sprd_dma_match[] = {
+ 	{ .compatible = "sprd,sc9860-dma", .data = &sprd_dma_sc9860 },
++	{ .compatible = "sprd,sc9820e-dma", .data = &sprd_dma_sc9820e },
+ 	{},
+ };
+ MODULE_DEVICE_TABLE(of, sprd_dma_match);

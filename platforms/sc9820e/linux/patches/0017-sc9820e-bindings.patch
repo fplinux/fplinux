@@ -1,22 +1,88 @@
+diff --git a/Documentation/devicetree/bindings/mfd/sprd,sc2731.yaml b/Documentation/devicetree/bindings/mfd/sprd,sc2731.yaml
+--- a/Documentation/devicetree/bindings/mfd/sprd,sc2731.yaml
++++ b/Documentation/devicetree/bindings/mfd/sprd,sc2731.yaml
+@@ -47,7 +47,7 @@ properties:
+     const: 1
+ 
+   '#interrupt-cells':
+-    const: 1
++    enum: [1, 2]
+ 
+   '#size-cells':
+     const: 0
+@@ -58,7 +58,19 @@ properties:
+       - $ref: /schemas/regulator/sprd,sc2730-regulator.yaml#
+       - $ref: /schemas/regulator/sprd,sc2731-regulator.yaml#
+ 
++  poweroff:
++    type: object
++    $ref: /schemas/power/reset/sprd,sc2721-poweroff.yaml#
++
++  keypad-backlight@eac:
++    type: object
++    $ref: /schemas/leds/sprd,sc2721-kpled.yaml#
++
+ patternProperties:
++  "^bltc-rgb@[0-9a-f]+$":
++    type: object
++    $ref: /schemas/leds/backlight/sprd,sc2721-backlight.yaml#
++
+   "^adc@[0-9a-f]+$":
+     type: object
+     $ref: /schemas/iio/adc/sprd,sc2720-adc.yaml#
+@@ -75,10 +87,14 @@ patternProperties:
+     type: object
+     $ref: /schemas/power/supply/sc27xx-fg.yaml#
+ 
+-  "^gpio@[0-9a-f]+$":
++  "^gpio(-controller)?@[0-9a-f]+$":
+     type: object
+     $ref: /schemas/gpio/sprd,gpio-eic.yaml#
+ 
++  "^regulator@[0-9a-f]+$":
++    type: object
++    $ref: /schemas/regulator/sprd,sc2721-regulator.yaml#
++
+   "^led-controller@[0-9a-f]+$":
+     type: object
+     $ref: /schemas/leds/sprd,sc2731-bltc.yaml#
+@@ -103,6 +119,20 @@ required:
+ 
+ additionalProperties: false
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          const: sprd,sc2721
++    then:
++      properties:
++        '#interrupt-cells':
++          const: 2
++    else:
++      properties:
++        '#interrupt-cells':
++          const: 1
++
+ examples:
+   - |
+     #include <dt-bindings/gpio/gpio.h>
 diff --git a/Documentation/devicetree/bindings/iio/adc/sprd,sc2720-adc.yaml b/Documentation/devicetree/bindings/iio/adc/sprd,sc2720-adc.yaml
 --- a/Documentation/devicetree/bindings/iio/adc/sprd,sc2720-adc.yaml
 +++ b/Documentation/devicetree/bindings/iio/adc/sprd,sc2720-adc.yaml
-@@ -40,12 +40,26 @@
-   clock-names:
-     const: xtal
+@@ -34,6 +34,8 @@
+   hwlocks:
+     maxItems: 1
  
 +  vref-supply: true
 +
    nvmem-cells: true
  
    nvmem-cell-names: true
- 
- allOf:
-   - if:
-+      not:
-+        properties:
-+          compatible:
-+            contains:
+@@ -44,6 +46,18 @@
+         properties:
+           compatible:
+             contains:
 +              const: sprd,sc2721-adc
 +    then:
 +      properties:
@@ -25,17 +91,21 @@ diff --git a/Documentation/devicetree/bindings/iio/adc/sprd,sc2720-adc.yaml b/Do
 +        - interrupts
 +
 +  - if:
-       properties:
-         compatible:
-           contains:
-@@ -97,7 +111,6 @@
++      not:
++        properties:
++          compatible:
++            contains:
+               enum:
+                 - sprd,ump9620-adc
+     then:
+@@ -71,7 +85,6 @@
  required:
    - compatible
    - reg
 -  - interrupts
    - "#io-channel-cells"
    - hwlocks
- 
+   - nvmem-cells
 diff --git a/Documentation/devicetree/bindings/i2c/sprd,sc9860-i2c.yaml b/Documentation/devicetree/bindings/i2c/sprd,sc9860-i2c.yaml
 index ec0d39e..145dd94 100644
 --- a/Documentation/devicetree/bindings/i2c/sprd,sc9860-i2c.yaml

@@ -1,0 +1,231 @@
+diff --git a/Documentation/devicetree/bindings/gpio/sprd,gpio-eic.yaml b/Documentation/devicetree/bindings/gpio/sprd,gpio-eic.yaml
+--- a/Documentation/devicetree/bindings/gpio/sprd,gpio-eic.yaml
++++ b/Documentation/devicetree/bindings/gpio/sprd,gpio-eic.yaml
+@@ -48,9 +48,11 @@
+           - sprd,sc9860-eic-latch
+           - sprd,sc9860-eic-async
+           - sprd,sc9860-eic-sync
++          - sprd,sc2720-eic
+           - sprd,sc2731-eic
+       - items:
+           - enum:
++              - sprd,ums9117-eic-debounce
+               - sprd,ums512-eic-debounce
+           - const: sprd,sc9860-eic-debounce
+       - items:
+@@ -77,6 +79,16 @@
+       EIC controller can support maximum 3 banks which has its own
+       address base.
+ 
++  clocks:
++    minItems: 3
++    maxItems: 3
++
++  clock-names:
++    items:
++      - const: enable
++      - const: rtc
++      - const: rtcdv5
++
+   gpio-controller: true
+ 
+   "#gpio-cells":
+@@ -101,6 +113,21 @@
+   - "#interrupt-cells"
+   - interrupts
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: sprd,ums9117-eic-debounce
++    then:
++      required:
++        - clocks
++        - clock-names
++    else:
++      properties:
++        clocks: false
++        clock-names: false
++
+ additionalProperties: false
+ 
+ examples:
+diff --git a/Documentation/devicetree/bindings/gpio/sprd,gpio.yaml b/Documentation/devicetree/bindings/gpio/sprd,gpio.yaml
+--- a/Documentation/devicetree/bindings/gpio/sprd,gpio.yaml
++++ b/Documentation/devicetree/bindings/gpio/sprd,gpio.yaml
+@@ -24,6 +24,7 @@
+       - items:
+           - enum:
+               - sprd,ums512-gpio
++              - sprd,ums9117-gpio
+           - const: sprd,sc9860-gpio
+ 
+   reg:
+@@ -68,6 +69,21 @@
+   - "#interrupt-cells"
+   - interrupts
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: sprd,ums9117-gpio
++    then:
++      properties:
++        ngpios:
++          const: 128
++      required:
++        - ngpios
++        - clocks
++        - clock-names
++
+ additionalProperties: false
+ 
+ examples:
+diff --git a/Documentation/devicetree/bindings/input/sprd,sc27xx-vibrator.yaml b/Documentation/devicetree/bindings/input/sprd,sc27xx-vibrator.yaml
+--- a/Documentation/devicetree/bindings/input/sprd,sc27xx-vibrator.yaml
++++ b/Documentation/devicetree/bindings/input/sprd,sc27xx-vibrator.yaml
+@@ -15,6 +15,7 @@
+ properties:
+   compatible:
+     enum:
++      - sprd,sc2720-vibrator
+       - sprd,sc2721-vibrator
+       - sprd,sc2730-vibrator
+       - sprd,sc2731-vibrator
+@@ -29,6 +30,30 @@
+       LDO_VIBR_V selector. The board supplies the fitted motor's
+       validated selector; the driver does not infer it from rumble magnitude.
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          enum:
++            - sprd,sc2720-vibrator
++    then:
++      required:
++        - sprd,voltage-code
++    else:
++      properties:
++        sprd,voltage-code: false
++
++  - if:
++      properties:
++        compatible:
++          const: sprd,sc2720-vibrator
++    then:
++      properties:
++        reg:
++          const: 0xe00
++        sprd,voltage-code:
++          maximum: 7
++
+ required:
+   - compatible
+   - reg
+diff --git a/Documentation/devicetree/bindings/nvmem/sprd,ums312-efuse.yaml b/Documentation/devicetree/bindings/nvmem/sprd,ums312-efuse.yaml
+--- a/Documentation/devicetree/bindings/nvmem/sprd,ums312-efuse.yaml
++++ b/Documentation/devicetree/bindings/nvmem/sprd,ums312-efuse.yaml
+@@ -11,13 +11,27 @@
+   - Baolin Wang <baolin.wang7@gmail.com>
+   - Chunyan Zhang <zhang.lyra@gmail.com>
+ 
++description:
++  UMS9117 exposes its double-bit normal eFuse blocks below the secure boundary
++  as a read-only NVMEM provider.
++
+ allOf:
+   - $ref: nvmem.yaml#
+   - $ref: nvmem-deprecated-cells.yaml#
++  - if:
++      properties:
++        compatible:
++          enum:
++            - sprd,ums9117-efuse
++    then:
++      required:
++        - read-only
+ 
+ properties:
+   compatible:
+-    const: sprd,ums312-efuse
++    enum:
++      - sprd,ums312-efuse
++      - sprd,ums9117-efuse
+ 
+   reg:
+     maxItems: 1
+@@ -58,4 +72,20 @@
+         reg = <0x10 0x2>;
+       };
+     };
++  - |
++    efuse@40240000 {
++      compatible = "sprd,ums9117-efuse";
++      reg = <0x40240000 0x10000>;
++      /* CLK_EFUSE_EB from sprd,ums9117-clk.h */
++      clocks = <&aonapb_gate 2>;
++      clock-names = "enable";
++      hwlocks = <&hwlock 8>;
++      read-only;
++      #address-cells = <1>;
++      #size-cells = <1>;
++
++      thm_cal: thermal-calibration@64 {
++        reg = <0x64 0x4>;
++      };
++    };
+ ...
+diff --git a/Documentation/devicetree/bindings/rtc/sprd,sc2731-rtc.yaml b/Documentation/devicetree/bindings/rtc/sprd,sc2731-rtc.yaml
+--- a/Documentation/devicetree/bindings/rtc/sprd,sc2731-rtc.yaml
++++ b/Documentation/devicetree/bindings/rtc/sprd,sc2731-rtc.yaml
+@@ -14,6 +14,7 @@
+ properties:
+   compatible:
+     oneOf:
++      - const: sprd,sc2720-rtc
+       - items:
+           - enum:
+               - sprd,sc2730-rtc
+@@ -33,6 +34,16 @@
+ 
+ allOf:
+   - $ref: rtc.yaml#
++  - if:
++      properties:
++        compatible:
++          enum:
++            - sprd,sc2720-rtc
++    then:
++      properties:
++        reg:
++          const: 0x200
++        start-year: false
+ 
+ unevaluatedProperties: false
+ ...
+diff --git a/Documentation/devicetree/bindings/spi/sprd,spi-adi.yaml b/Documentation/devicetree/bindings/spi/sprd,spi-adi.yaml
+--- a/Documentation/devicetree/bindings/spi/sprd,spi-adi.yaml
++++ b/Documentation/devicetree/bindings/spi/sprd,spi-adi.yaml
+@@ -51,10 +51,17 @@
+       - sprd,sc9860-adi
+       - sprd,sc9863-adi
+       - sprd,ums512-adi
++      - sprd,ums9117-adi
+ 
+   reg:
+     maxItems: 1
+ 
++  clocks:
++    maxItems: 1
++
++  clock-names:
++    const: enable
++
+   hwlocks:
+     maxItems: 1
+ 

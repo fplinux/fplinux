@@ -31,6 +31,7 @@ typedef unsigned int raw_spinlock_t;
 #define SZ_128K 131072U
 #define SPI_CONTROLLER_HALF_DUPLEX 1U
 #define NOTIFY_DONE 0
+#define NOTIFY_STOP 0x8001
 #define ERR_PTR(error) ((void *)(intptr_t)(error))
 #define PTR_ERR(pointer) ((int)(intptr_t)(pointer))
 #define IS_ERR(pointer) ((uintptr_t)(pointer) >= (uintptr_t)-4095)

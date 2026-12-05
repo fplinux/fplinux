@@ -3,7 +3,7 @@ index ae6a682..38224ef 100644
 --- a/drivers/dma/Kconfig
 +++ b/drivers/dma/Kconfig
 @@ -581,7 +581,7 @@ config ST_FDMA
-
+ 
  config SPRD_DMA
  	tristate "Spreadtrum DMA support"
 -	depends on ARCH_SPRD || COMPILE_TEST
@@ -12,7 +12,7 @@ index ae6a682..38224ef 100644
  	select DMA_VIRTUAL_CHANNELS
  	help
 diff --git a/drivers/dma/sprd-dma.c b/drivers/dma/sprd-dma.c
-index 19b32a2..9f7765e 100644
+index 19b32a2..fbe7c86 100644
 --- a/drivers/dma/sprd-dma.c
 +++ b/drivers/dma/sprd-dma.c
 @@ -11,6 +11,7 @@
@@ -23,48 +23,42 @@ index 19b32a2..9f7765e 100644
  #include <linux/kernel.h>
  #include <linux/module.h>
  #include <linux/of.h>
-@@ -24,6 +25,11 @@
+@@ -24,13 +25,13 @@
  #define SPRD_DMA_CHN_REG_OFFSET		0x1000
  #define SPRD_DMA_CHN_REG_LENGTH		0x40
  #define SPRD_DMA_MEMCPY_MIN_SIZE	64
 +#define SPRD_DMA_STOP_TIMEOUT_US 10000
-+#define SPRD_DMA_UMS9117_CHANNELS 32
-+#define SPRD_DMA_UMS9117_MAX_REQUEST 1
-+#define SPRD_DMA_UMS9117_CHUNK_BYTES 65535
-+#define SPRD_DMA_SC9820E_CHANNELS 28
-
+ 
  /* DMA global registers definition */
  #define SPRD_DMA_GLB_PAUSE		0x0
-@@ -85,6 +91,7 @@
- /* SPRD_DMA_CHN_CFG register definition */
- #define SPRD_DMA_CHN_EN			BIT(0)
- #define SPRD_DMA_LINKLIST_EN		BIT(4)
-+#define SPRD_DMA_CFG_ERR_CODE_MASK GENMASK(23, 20)
- #define SPRD_DMA_WAIT_BDONE_OFFSET	24
- #define SPRD_DMA_DONOT_WAIT_BDONE	1
-
-@@ -94,7 +101,6 @@
+ #define SPRD_DMA_GLB_FRAG_WAIT		0x4
+ #define SPRD_DMA_GLB_REQ_PEND0_EN	0x8
+ #define SPRD_DMA_GLB_REQ_PEND1_EN	0xc
+-#define SPRD_DMA_GLB_INT_RAW_STS	0x10
+ #define SPRD_DMA_GLB_INT_MSK_STS	0x14
+ #define SPRD_DMA_GLB_REQ_STS		0x18
+ #define SPRD_DMA_GLB_CHN_EN_STS		0x1c
+@@ -94,7 +95,6 @@
  /* SPRD_DMA_CHN_PAUSE register definition */
  #define SPRD_DMA_PAUSE_EN		BIT(0)
  #define SPRD_DMA_PAUSE_STS		BIT(2)
 -#define SPRD_DMA_PAUSE_CNT		0x2000
-
+ 
  /* DMA_CHN_WARP_* register definition */
  #define SPRD_DMA_HIGH_ADDR_MASK		GENMASK(31, 28)
-@@ -163,6 +169,12 @@ enum sprd_dma_datawidth {
+@@ -163,6 +163,11 @@ enum sprd_dma_datawidth {
  	SPRD_DMA_DATAWIDTH_8_BYTES,
  };
-
+ 
 +enum sprd_dma_desc_type {
 +	SPRD_DMA_DESC_SLAVE,
 +	SPRD_DMA_DESC_MEMCPY,
-+	SPRD_DMA_DESC_EXTERNAL_LLIST,
 +};
 +
  /* dma channel hardware configuration */
  struct sprd_dma_chn_hw {
  	u32 pause;
-@@ -187,7 +199,18 @@ struct sprd_dma_chn_hw {
+@@ -187,7 +192,18 @@ struct sprd_dma_chn_hw {
  struct sprd_dma_desc {
  	struct virt_dma_desc	vd;
  	struct sprd_dma_chn_hw	chn_hw;
@@ -81,9 +75,9 @@ index 19b32a2..9f7765e 100644
 +	enum sprd_dma_desc_type type;
 +	bool failed;
  };
-
+ 
  /* dma channel description */
-@@ -202,6 +225,17 @@ struct sprd_dma_chn {
+@@ -202,6 +218,14 @@ struct sprd_dma_chn {
  	enum sprd_dma_trg_mode	trg_mode;
  	enum sprd_dma_int_type	int_type;
  	struct sprd_dma_desc	*cur_desc;
@@ -95,13 +89,10 @@ index 19b32a2..9f7765e 100644
 +struct sprd_dma_config {
 +	u8 dma_mask_bits;
 +	u8 channel_count;
-+	u8 max_request;
-+	bool ums9117;
-+	bool ap_dma_v4;
  };
-
+ 
  /* SPRD dma device */
-@@ -210,11 +244,29 @@ struct sprd_dma_dev {
+@@ -210,11 +234,16 @@ struct sprd_dma_dev {
  	void __iomem		*glb_base;
  	struct clk		*clk;
  	struct clk		*ashb_clk;
@@ -110,46 +101,18 @@ index 19b32a2..9f7765e 100644
  	u32			total_chns;
  	struct sprd_dma_chn	channels[] __counted_by(total_chns);
  };
-
+ 
 +static const struct sprd_dma_config sprd_dma_sc9860 = {
 +	.dma_mask_bits = 36,
-+};
-+
-+static const struct sprd_dma_config sprd_dma_ums9117 = {
-+	.dma_mask_bits = 32,
-+	.channel_count = SPRD_DMA_UMS9117_CHANNELS,
-+	.max_request = SPRD_DMA_UMS9117_MAX_REQUEST,
-+	.ums9117 = true,
-+};
-+
-+static const struct sprd_dma_config sprd_dma_sc9820e = {
-+	.dma_mask_bits = 32,
-+	.channel_count = SPRD_DMA_SC9820E_CHANNELS,
-+	.ap_dma_v4 = true,
 +};
 +
  static void sprd_dma_free_desc(struct virt_dma_desc *vd);
  static bool sprd_dma_filter_fn(struct dma_chan *chan, void *param);
  static struct of_dma_filter_info sprd_dma_info = {
-@@ -258,6 +310,42 @@ static void sprd_dma_chn_update(struct sprd_dma_chn *schan, u32 reg,
+@@ -258,6 +287,27 @@ static void sprd_dma_chn_update(struct sprd_dma_chn *schan, u32 reg,
  	writel(tmp, schan->chn_base + reg);
  }
-
-+static bool sprd_dma_is_ums9117(struct sprd_dma_chn *schan)
-+{
-+	return to_sprd_dma_dev(&schan->vc.chan)->config->ums9117;
-+}
-+
-+static bool sprd_dma_channel_idle(struct sprd_dma_chn *schan)
-+{
-+	struct sprd_dma_dev *sdev = to_sprd_dma_dev(&schan->vc.chan);
-+	u32 mask = BIT(schan->chn_num);
-+
-+	return !((readl(sdev->glb_base + SPRD_DMA_GLB_REQ_STS) |
-+		  readl(sdev->glb_base + SPRD_DMA_GLB_CHN_EN_STS)) &
-+		 mask);
-+}
-+
+ 
 +static void sprd_dma_quarantine(struct sprd_dma_chn *schan, const char *reason)
 +{
 +	struct sprd_dma_dev *sdev = to_sprd_dma_dev(&schan->vc.chan);
@@ -174,10 +137,10 @@ index 19b32a2..9f7765e 100644
  static int sprd_dma_enable(struct sprd_dma_dev *sdev)
  {
  	int ret;
-@@ -266,25 +354,22 @@ static int sprd_dma_enable(struct sprd_dma_dev *sdev)
+@@ -266,25 +316,22 @@ static int sprd_dma_enable(struct sprd_dma_dev *sdev)
  	if (ret)
  		return ret;
-
+ 
 -	/*
 -	 * The ashb_clk is optional and only for AGCP DMA controller, so we
 -	 * need add one condition to check if the ashb_clk need enable.
@@ -190,11 +153,11 @@ index 19b32a2..9f7765e 100644
 +			return ret;
 +		}
 +	}
-
+ 
 -	return ret;
 +	return 0;
  }
-
+ 
  static void sprd_dma_disable(struct sprd_dma_dev *sdev)
  {
 -	clk_disable_unprepare(sdev->clk);
@@ -207,12 +170,12 @@ index 19b32a2..9f7765e 100644
  		clk_disable_unprepare(sdev->ashb_clk);
 +	clk_disable_unprepare(sdev->clk);
  }
-
+ 
  static void sprd_dma_set_uid(struct sprd_dma_chn *schan)
-@@ -337,41 +422,61 @@ static void sprd_dma_soft_request(struct sprd_dma_chn *schan)
+@@ -337,41 +384,51 @@ static void sprd_dma_soft_request(struct sprd_dma_chn *schan)
  			    SPRD_DMA_REQ_EN);
  }
-
+ 
 -static void sprd_dma_pause_resume(struct sprd_dma_chn *schan, bool enable)
 +static int sprd_dma_pause_resume(struct sprd_dma_chn *schan, bool enable)
  {
@@ -220,7 +183,7 @@ index 19b32a2..9f7765e 100644
 -	u32 pause, timeout = SPRD_DMA_PAUSE_CNT;
 +	u32 pause;
 +	int ret;
-
+ 
  	if (enable) {
 +		if (!(readl(schan->chn_base + SPRD_DMA_CHN_CFG) &
 +		      SPRD_DMA_CHN_EN))
@@ -256,71 +219,49 @@ index 19b32a2..9f7765e 100644
 +
 +	return 0;
  }
-
+ 
 -static void sprd_dma_stop_and_disable(struct sprd_dma_chn *schan)
 +static int sprd_dma_stop_and_disable(struct sprd_dma_chn *schan)
  {
-+	struct sprd_dma_dev *sdev = to_sprd_dma_dev(&schan->vc.chan);
  	u32 cfg = readl(schan->chn_base + SPRD_DMA_CHN_CFG);
-+	bool rejected_config;
 +	int ret;
-
+ 
  	if (!(cfg & SPRD_DMA_CHN_EN))
 -		return;
--
--	sprd_dma_pause_resume(schan, true);
 +		return 0;
-+
-+	rejected_config =
-+		sprd_dma_is_ums9117(schan) &&
-+		(cfg & SPRD_DMA_CFG_ERR_CODE_MASK) == (8U << 20) &&
-+		!(readl(sdev->glb_base + SPRD_DMA_GLB_REQ_STS) &
-+		  BIT(schan->chn_num)) &&
-+		!(readl(schan->chn_base + SPRD_DMA_CHN_REQ) & SPRD_DMA_REQ_EN);
-+	if (!rejected_config) {
-+		ret = sprd_dma_pause_resume(schan, true);
-+		if (ret) {
-+			sprd_dma_quarantine(schan, "pause acknowledgment");
-+			return ret;
-+		}
+ 
+-	sprd_dma_pause_resume(schan, true);
++	ret = sprd_dma_pause_resume(schan, true);
++	if (ret) {
++		sprd_dma_quarantine(schan, "pause acknowledgment");
++		return ret;
 +	}
  	sprd_dma_disable_chn(schan);
 +	return 0;
  }
-
+ 
  static unsigned long sprd_dma_get_src_addr(struct sprd_dma_chn *schan)
-@@ -491,7 +596,7 @@ static void sprd_dma_set_pending(struct sprd_dma_chn *schan, bool enable)
- 	struct sprd_dma_dev *sdev = to_sprd_dma_dev(&schan->vc.chan);
- 	u32 reg, val, req_id;
-
--	if (schan->dev_id == SPRD_DMA_SOFTWARE_UID)
-+	if (schan->dev_id == SPRD_DMA_SOFTWARE_UID || sdev->config->ap_dma_v4)
- 		return;
-
- 	/* The DMA request id always starts from 0. */
-@@ -531,45 +636,141 @@ static void sprd_dma_set_chn_config(struct sprd_dma_chn *schan,
+@@ -531,28 +588,55 @@ static void sprd_dma_set_chn_config(struct sprd_dma_chn *schan,
  	writel(cfg->req, schan->chn_base + SPRD_DMA_CHN_REQ);
  }
-
+ 
 -static void sprd_dma_start(struct sprd_dma_chn *schan)
-+static void sprd_dma_configure_memcpy(struct sprd_dma_chn *schan,
-+				      struct sprd_dma_desc *sdesc)
++static void sprd_dma_configure_memcpy(struct sprd_dma_desc *sdesc)
  {
 -	struct virt_dma_desc *vd = vchan_next_desc(&schan->vc);
 +	struct sprd_dma_chn_hw *hw = &sdesc->chn_hw;
 +	size_t remaining = sdesc->length - sdesc->completed;
-+	u32 chunk_limit = sprd_dma_is_ums9117(schan) ?
-+				  SPRD_DMA_UMS9117_CHUNK_BYTES :
-+				  SPRD_DMA_FRG_LEN_MASK;
-+	u32 chunk_len = min_t(size_t, remaining, chunk_limit);
++	u32 chunk_len = min_t(size_t, remaining, SPRD_DMA_FRG_LEN_MASK);
 +	u32 temp;
-+
+ 
+-	if (!vd)
+-		return;
 +	chunk_len &= ~(sdesc->step - 1);
 +	memset(hw, 0, sizeof(*hw));
 +	sdesc->chunk_len = chunk_len;
-
--	if (!vd)
--		return;
+ 
+-	list_del(&vd->node);
+-	schan->cur_desc = to_sprd_dma_desc(vd);
 +	hw->cfg = SPRD_DMA_DONOT_WAIT_BDONE << SPRD_DMA_WAIT_BDONE_OFFSET;
 +	hw->intc = SPRD_DMA_TRANS_INT | SPRD_DMA_CFG_ERR_INT_EN;
 +	hw->src_addr = lower_32_bits(sdesc->src + sdesc->completed);
@@ -342,29 +283,26 @@ index 19b32a2..9f7765e 100644
 +	hw->trsf_step = sdesc->step << SPRD_DMA_DEST_TRSF_STEP_OFFSET |
 +			sdesc->step << SPRD_DMA_SRC_TRSF_STEP_OFFSET;
 +}
-
--	list_del(&vd->node);
--	schan->cur_desc = to_sprd_dma_desc(vd);
-+static int sprd_dma_start_current(struct sprd_dma_chn *schan)
-+{
-+	struct sprd_dma_desc *sdesc = schan->cur_desc;
-+	bool external_llist = sdesc->type == SPRD_DMA_DESC_EXTERNAL_LLIST;
-+	int ret;
-
+ 
 -	/*
 -	 * Set 2-stage configuration if the channel starts one 2-stage
 -	 * transfer.
 -	 */
 -	if (schan->chn_mode && sprd_dma_set_2stage_config(schan))
 -		return;
-+	if (sdesc->type == SPRD_DMA_DESC_MEMCPY)
-+		sprd_dma_configure_memcpy(schan, sdesc);
-
++static int sprd_dma_start_current(struct sprd_dma_chn *schan)
++{
++	struct sprd_dma_desc *sdesc = schan->cur_desc;
++	int ret;
+ 
 -	/*
 -	 * Copy the DMA configuration from DMA descriptor to this hardware
 -	 * channel.
 -	 */
 -	sprd_dma_set_chn_config(schan, schan->cur_desc);
++	if (sdesc->type == SPRD_DMA_DESC_MEMCPY)
++		sprd_dma_configure_memcpy(sdesc);
++
 +	if (schan->chn_mode) {
 +		ret = sprd_dma_set_2stage_config(schan);
 +		if (ret)
@@ -374,12 +312,9 @@ index 19b32a2..9f7765e 100644
 +	sprd_dma_clear_int(schan);
 +	sprd_dma_set_chn_config(schan, sdesc);
  	sprd_dma_set_uid(schan);
--	sprd_dma_set_pending(schan, true);
-+	if (!external_llist)
-+		sprd_dma_set_pending(schan, true);
+ 	sprd_dma_set_pending(schan, true);
  	sprd_dma_enable_chn(schan);
-
- 	if (schan->dev_id == SPRD_DMA_SOFTWARE_UID &&
+@@ -561,15 +645,69 @@ static void sprd_dma_start(struct sprd_dma_chn *schan)
  	    schan->chn_mode != SPRD_DMA_DST_CHN0 &&
  	    schan->chn_mode != SPRD_DMA_DST_CHN1)
  		sprd_dma_soft_request(schan);
@@ -414,13 +349,10 @@ index 19b32a2..9f7765e 100644
 +		list_del(&vd->node);
 +		sprd_dma_abort_desc_locked(schan, to_sprd_dma_desc(vd));
 +	}
- }
-
--static void sprd_dma_stop(struct sprd_dma_chn *schan)
++}
++
 +static void sprd_dma_start(struct sprd_dma_chn *schan)
- {
--	sprd_dma_stop_and_disable(schan);
--	sprd_dma_set_pending(schan, false);
++{
 +	struct virt_dma_desc *vd = vchan_next_desc(&schan->vc);
 +
 +	if (!vd)
@@ -430,13 +362,12 @@ index 19b32a2..9f7765e 100644
 +	schan->cur_desc = to_sprd_dma_desc(vd);
 +	if (sprd_dma_start_current(schan))
 +		sprd_dma_fail_queue_locked(schan);
-+}
-+
+ }
+ 
+-static void sprd_dma_stop(struct sprd_dma_chn *schan)
 +static int sprd_dma_stop(struct sprd_dma_chn *schan)
-+{
-+	bool external_llist = schan->cur_desc &&
-+			      schan->cur_desc->type ==
-+				      SPRD_DMA_DESC_EXTERNAL_LLIST;
+ {
+-	sprd_dma_stop_and_disable(schan);
 +	int ret;
 +
 +	if (schan->quarantined)
@@ -445,24 +376,18 @@ index 19b32a2..9f7765e 100644
 +	ret = sprd_dma_stop_and_disable(schan);
 +	if (ret)
 +		return ret;
-+	if (!external_llist)
-+		sprd_dma_set_pending(schan, false);
+ 	sprd_dma_set_pending(schan, false);
  	sprd_dma_unset_uid(schan);
 +	sprd_dma_chn_update(schan, SPRD_DMA_CHN_REQ, SPRD_DMA_REQ_EN, 0);
 +	sprd_dma_pause_resume(schan, false);
  	sprd_dma_clear_int(schan);
 -	schan->cur_desc = NULL;
 +
-+	if (sprd_dma_is_ums9117(schan) && !sprd_dma_channel_idle(schan)) {
-+		sprd_dma_quarantine(schan, "idle readback");
-+		return -EIO;
-+	}
-+
 +	return 0;
  }
-
+ 
  static bool sprd_dma_check_trans_done(enum sprd_dma_int_type int_type,
-@@ -592,9 +793,14 @@ static irqreturn_t dma_irq_handle(int irq, void *dev_id)
+@@ -592,9 +730,14 @@ static irqreturn_t dma_irq_handle(int irq, void *dev_id)
  	struct sprd_dma_desc *sdesc;
  	enum sprd_dma_req_mode req_type;
  	enum sprd_dma_int_type int_type;
@@ -470,7 +395,7 @@ index 19b32a2..9f7765e 100644
 +	u32 int_status;
 +	bool trans_done;
  	u32 i;
-
+ 
 +	irq_status &= GENMASK(sdev->total_chns - 1, 0);
 +	if (!irq_status)
 +		return IRQ_NONE;
@@ -478,8 +403,8 @@ index 19b32a2..9f7765e 100644
  	while (irq_status) {
  		i = __ffs(irq_status);
  		irq_status &= (irq_status - 1);
-@@ -604,27 +810,64 @@ static irqreturn_t dma_irq_handle(int irq, void *dev_id)
-
+@@ -604,27 +747,56 @@ static irqreturn_t dma_irq_handle(int irq, void *dev_id)
+ 
  		sdesc = schan->cur_desc;
  		if (!sdesc) {
 +			sprd_dma_clear_int(schan);
@@ -487,7 +412,7 @@ index 19b32a2..9f7765e 100644
 -			return IRQ_HANDLED;
 +			continue;
  		}
-
+ 
 -		int_type = sprd_dma_get_int_type(schan);
 -		req_type = sprd_dma_get_req_type(schan);
 +		int_status = readl(schan->chn_base + SPRD_DMA_CHN_INTC) &
@@ -499,7 +424,7 @@ index 19b32a2..9f7765e 100644
 +			req_type = sprd_dma_get_req_type(schan);
 +		}
  		sprd_dma_clear_int(schan);
-
+ 
 -		/* cyclic mode schedule callback */
 -		cyclic = schan->linklist.phy_addr ? true : false;
 -		if (cyclic == true) {
@@ -524,14 +449,6 @@ index 19b32a2..9f7765e 100644
 +				schan->cur_desc = NULL;
 +				sprd_dma_start(schan);
 +			}
-+		} else if (sdesc->type == SPRD_DMA_DESC_EXTERNAL_LLIST &&
-+			   (int_status & SPRD_DMA_LIST_INT_STS)) {
-+			if (sprd_dma_stop(schan))
-+				goto unlock;
-+			sdesc->completed = sdesc->length;
-+			vchan_cookie_complete(&sdesc->vd);
-+			schan->cur_desc = NULL;
-+			sprd_dma_start(schan);
 +		} else if (sdesc->type != SPRD_DMA_DESC_SLAVE) {
 +			goto unlock;
 +		} else if (schan->linklist.phy_addr) {
@@ -549,9 +466,9 @@ index 19b32a2..9f7765e 100644
 +unlock:
  		spin_unlock(&schan->vc.lock);
  	}
-
-@@ -633,70 +876,130 @@ static irqreturn_t dma_irq_handle(int irq, void *dev_id)
-
+ 
+@@ -633,70 +805,130 @@ static irqreturn_t dma_irq_handle(int irq, void *dev_id)
+ 
  static int sprd_dma_alloc_chan_resources(struct dma_chan *chan)
  {
 -	return pm_runtime_get_sync(chan->device->dev);
@@ -574,7 +491,7 @@ index 19b32a2..9f7765e 100644
 +	memset(&schan->slave_cfg, 0, sizeof(schan->slave_cfg));
 +	return ret;
  }
-
+ 
  static void sprd_dma_free_chan_resources(struct dma_chan *chan)
  {
  	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
@@ -583,11 +500,11 @@ index 19b32a2..9f7765e 100644
  	struct virt_dma_desc *cur_vd = NULL;
  	unsigned long flags;
 +	int ret;
-
+ 
  	spin_lock_irqsave(&schan->vc.lock, flags);
  	if (schan->cur_desc)
  		cur_vd = &schan->cur_desc->vd;
-
+ 
 -	sprd_dma_stop(schan);
 +	ret = sprd_dma_stop(schan);
 +	if (!ret)
@@ -595,10 +512,10 @@ index 19b32a2..9f7765e 100644
  	spin_unlock_irqrestore(&schan->vc.lock, flags);
 +	if (ret)
 +		return;
-
+ 
  	if (cur_vd)
  		sprd_dma_free_desc(cur_vd);
-
+ 
  	vchan_free_chan_resources(&schan->vc);
 +	spin_lock_irqsave(&schan->vc.lock, flags);
 +	list_for_each_entry_safe(failed, next, &schan->failed_descs,
@@ -611,7 +528,7 @@ index 19b32a2..9f7765e 100644
 +	spin_unlock_irqrestore(&schan->vc.lock, flags);
  	pm_runtime_put(chan->device->dev);
  }
-
+ 
 +static struct virt_dma_desc *
 +sprd_dma_find_desc_locked(struct sprd_dma_chn *schan, dma_cookie_t cookie)
 +{
@@ -639,7 +556,7 @@ index 19b32a2..9f7765e 100644
  	enum dma_status ret;
 -	u32 pos;
 +	u32 residue = 0;
-
+ 
  	ret = dma_cookie_status(chan, cookie, txstate);
 +	spin_lock_irqsave(&schan->vc.lock, flags);
 +	list_for_each_entry(failed, &schan->failed_descs, error_node) {
@@ -652,7 +569,7 @@ index 19b32a2..9f7765e 100644
  	if (ret == DMA_COMPLETE || !txstate)
 -		return ret;
 +		goto unlock;
-
+ 
 -	spin_lock_irqsave(&schan->vc.lock, flags);
 -	vd = vchan_find_desc(&schan->vc, cookie);
 +	vd = sprd_dma_find_desc_locked(schan, cookie);
@@ -675,7 +592,7 @@ index 19b32a2..9f7765e 100644
 +	} else {
 +		goto unlock;
 +	}
-
+ 
 -		if (sdesc->dir == DMA_DEV_TO_MEM)
 -			pos = sprd_dma_get_dst_addr(schan);
 -		else
@@ -698,16 +615,16 @@ index 19b32a2..9f7765e 100644
 +
 +unlock:
  	spin_unlock_irqrestore(&schan->vc.lock, flags);
-
+ 
 -	dma_set_residue(txstate, pos);
 +	if (txstate)
 +		dma_set_residue(txstate, residue);
  	return ret;
  }
-
-@@ -706,7 +1009,8 @@ static void sprd_dma_issue_pending(struct dma_chan *chan)
+ 
+@@ -706,7 +938,8 @@ static void sprd_dma_issue_pending(struct dma_chan *chan)
  	unsigned long flags;
-
+ 
  	spin_lock_irqsave(&schan->vc.lock, flags);
 -	if (vchan_issue_pending(&schan->vc) && !schan->cur_desc)
 +	if (!schan->failed && !schan->quarantined &&
@@ -715,10 +632,10 @@ index 19b32a2..9f7765e 100644
  		sprd_dma_start(schan);
  	spin_unlock_irqrestore(&schan->vc.lock, flags);
  }
-@@ -891,60 +1195,123 @@ static int sprd_dma_fill_linklist_desc(struct dma_chan *chan,
+@@ -891,59 +1124,76 @@ static int sprd_dma_fill_linklist_desc(struct dma_chan *chan,
  				  dir, flags, slave_cfg);
  }
-
+ 
 +static dma_cookie_t sprd_dma_tx_submit(struct dma_async_tx_descriptor *tx)
 +{
 +	struct sprd_dma_chn *schan = to_sprd_dma_chan(tx->chan);
@@ -758,15 +675,12 @@ index 19b32a2..9f7765e 100644
 -	struct sprd_dma_chn_hw *hw;
 -	enum sprd_dma_datawidth datawidth;
 -	u32 step, temp;
--
 +	unsigned long irq_flags;
 +	u64 mask = dma_get_mask(sdev->dma_dev.dev);
 +	bool available;
-+
+ 
 +	if (!len || len > U32_MAX || src > mask || dest > mask ||
-+	    len - 1 > mask - src || len - 1 > mask - dest ||
-+	    ((sdev->config->ums9117 || sdev->config->ap_dma_v4) &&
-+	     schan->dev_id != SPRD_DMA_SOFTWARE_UID))
++	    len - 1 > mask - src || len - 1 > mask - dest)
 +		return NULL;
 +	spin_lock_irqsave(&schan->vc.lock, irq_flags);
 +	available = !schan->failed && !schan->quarantined;
@@ -776,7 +690,7 @@ index 19b32a2..9f7765e 100644
  	sdesc = kzalloc_obj(*sdesc, GFP_NOWAIT);
  	if (!sdesc)
  		return NULL;
-
+ 
 -	hw = &sdesc->chn_hw;
 -
 -	hw->cfg = SPRD_DMA_DONOT_WAIT_BDONE << SPRD_DMA_WAIT_BDONE_OFFSET;
@@ -801,7 +715,7 @@ index 19b32a2..9f7765e 100644
 +	sdesc->dst = dest;
 +	sdesc->length = len;
 +	sdesc->type = SPRD_DMA_DESC_MEMCPY;
-+	if (!sdev->config->ap_dma_v4 && IS_ALIGNED(src | dest | len, 8)) {
++	if (IS_ALIGNED(src | dest | len, 8)) {
 +		sdesc->datawidth = SPRD_DMA_DATAWIDTH_8_BYTES;
 +		sdesc->step = SPRD_DMA_DWORD_STEP;
 +	} else if (IS_ALIGNED(src | dest | len, 4)) {
@@ -816,9 +730,7 @@ index 19b32a2..9f7765e 100644
 +		sdesc->datawidth = SPRD_DMA_DATAWIDTH_1_BYTE;
 +		sdesc->step = SPRD_DMA_BYTE_STEP;
  	}
-+	return sprd_dma_tx_prep(schan, sdesc, flags);
-+}
-
+-
 -	temp = datawidth << SPRD_DMA_SRC_DATAWIDTH_OFFSET;
 -	temp |= datawidth << SPRD_DMA_DES_DATAWIDTH_OFFSET;
 -	temp |= SPRD_DMA_TRANS_REQ << SPRD_DMA_REQ_MODE_OFFSET;
@@ -827,81 +739,32 @@ index 19b32a2..9f7765e 100644
 -
 -	hw->blk_len = len & SPRD_DMA_BLK_LEN_MASK;
 -	hw->trsc_len = len & SPRD_DMA_TRSC_LEN_MASK;
-+struct dma_async_tx_descriptor *
-+sprd_dma_prep_external_llist(struct dma_chan *chan,
-+			     const struct sprd_dma_external_llist *llist,
-+			     unsigned long flags)
-+{
-+	struct sprd_dma_chn *schan;
-+	struct sprd_dma_desc *sdesc;
-+	unsigned long irq_flags;
-+	bool available;
-
+-
 -	temp = (step & SPRD_DMA_TRSF_STEP_MASK) << SPRD_DMA_DEST_TRSF_STEP_OFFSET;
 -	temp |= (step & SPRD_DMA_TRSF_STEP_MASK) << SPRD_DMA_SRC_TRSF_STEP_OFFSET;
 -	hw->trsf_step = temp;
-+	if (!chan || !llist ||
-+	    chan->device->device_prep_dma_memcpy != sprd_dma_prep_dma_memcpy)
-+		return NULL;
-+	schan = to_sprd_dma_chan(chan);
-+	if (!sprd_dma_is_ums9117(schan) || schan->dev_id != 1 ||
-+	    !IS_ALIGNED(llist->address, 4) || upper_32_bits(llist->address) ||
-+	    !llist->block_len || llist->block_len > SPRD_DMA_BLK_LEN_MASK ||
-+	    !llist->transaction_len ||
-+	    llist->transaction_len > SPRD_DMA_TRSC_LEN_MASK ||
-+	    !llist->tracked_bytes)
-+		return NULL;
-+	spin_lock_irqsave(&schan->vc.lock, irq_flags);
-+	available = !schan->failed && !schan->quarantined;
-+	spin_unlock_irqrestore(&schan->vc.lock, irq_flags);
-+	if (!available)
-+		return NULL;
-
+-
 -	return vchan_tx_prep(&schan->vc, &sdesc->vd, flags);
-+	sdesc = kzalloc_obj(*sdesc, GFP_NOWAIT);
-+	if (!sdesc)
-+		return NULL;
-+	sdesc->type = SPRD_DMA_DESC_EXTERNAL_LLIST;
-+	sdesc->length = llist->tracked_bytes;
-+	sdesc->chn_hw.cfg = SPRD_DMA_LINKLIST_EN |
-+			    SPRD_DMA_DONOT_WAIT_BDONE
-+				    << SPRD_DMA_WAIT_BDONE_OFFSET;
-+	sdesc->chn_hw.intc = SPRD_DMA_LIST_INT_EN | SPRD_DMA_CFG_ERR_INT_EN;
-+	sdesc->chn_hw.frg_len = SPRD_DMA_BLK_REQ << SPRD_DMA_REQ_MODE_OFFSET;
-+	sdesc->chn_hw.blk_len = llist->block_len;
-+	sdesc->chn_hw.trsc_len = llist->transaction_len;
-+	sdesc->chn_hw.llist_ptr = lower_32_bits(llist->address);
 +	return sprd_dma_tx_prep(schan, sdesc, flags);
  }
-+EXPORT_SYMBOL_GPL(sprd_dma_prep_external_llist);
-
+ 
  static struct dma_async_tx_descriptor *
- sprd_dma_prep_slave_sg(struct dma_chan *chan, struct scatterlist *sgl,
-@@ -960,7 +1327,7 @@ sprd_dma_prep_slave_sg(struct dma_chan *chan, struct scatterlist *sgl,
- 	u32 len = 0;
- 	int ret, i;
-
--	if (!is_slave_direction(dir))
-+	if (sprd_dma_is_ums9117(schan) || !is_slave_direction(dir))
- 		return NULL;
-
- 	if (context) {
-@@ -1031,7 +1398,8 @@ sprd_dma_prep_slave_sg(struct dma_chan *chan, struct scatterlist *sgl,
+@@ -1031,7 +1281,8 @@ sprd_dma_prep_slave_sg(struct dma_chan *chan, struct scatterlist *sgl,
  		return NULL;
  	}
-
+ 
 -	return vchan_tx_prep(&schan->vc, &sdesc->vd, flags);
 +	sdesc->length = len;
 +	return sprd_dma_tx_prep(schan, sdesc, flags);
  }
-
+ 
  static int sprd_dma_slave_config(struct dma_chan *chan,
-@@ -1048,24 +1416,35 @@ static int sprd_dma_pause(struct dma_chan *chan)
+@@ -1048,24 +1299,35 @@ static int sprd_dma_pause(struct dma_chan *chan)
  {
  	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
  	unsigned long flags;
 +	int ret;
-
+ 
  	spin_lock_irqsave(&schan->vc.lock, flags);
 -	sprd_dma_pause_resume(schan, true);
 +	if (schan->failed || schan->quarantined) {
@@ -912,17 +775,17 @@ index 19b32a2..9f7765e 100644
 +			sprd_dma_quarantine(schan, "pause acknowledgment");
 +	}
  	spin_unlock_irqrestore(&schan->vc.lock, flags);
-
+ 
 -	return 0;
 +	return ret;
  }
-
+ 
  static int sprd_dma_resume(struct dma_chan *chan)
  {
  	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
  	unsigned long flags;
 +	int ret = 0;
-
+ 
  	spin_lock_irqsave(&schan->vc.lock, flags);
 -	sprd_dma_pause_resume(schan, false);
 +	if (schan->failed || schan->quarantined)
@@ -930,22 +793,22 @@ index 19b32a2..9f7765e 100644
 +	else
 +		sprd_dma_pause_resume(schan, false);
  	spin_unlock_irqrestore(&schan->vc.lock, flags);
-
+ 
 -	return 0;
 +	return ret;
  }
-
+ 
  static int sprd_dma_terminate_all(struct dma_chan *chan)
-@@ -1074,12 +1453,18 @@ static int sprd_dma_terminate_all(struct dma_chan *chan)
+@@ -1074,12 +1336,18 @@ static int sprd_dma_terminate_all(struct dma_chan *chan)
  	struct virt_dma_desc *cur_vd = NULL;
  	unsigned long flags;
  	LIST_HEAD(head);
 +	int ret;
-
+ 
  	spin_lock_irqsave(&schan->vc.lock, flags);
  	if (schan->cur_desc)
  		cur_vd = &schan->cur_desc->vd;
-
+ 
 -	sprd_dma_stop(schan);
 +	ret = sprd_dma_stop(schan);
 +	if (ret) {
@@ -953,13 +816,13 @@ index 19b32a2..9f7765e 100644
 +		return ret;
 +	}
 +	schan->cur_desc = NULL;
-
+ 
  	vchan_get_all_descriptors(&schan->vc, &head);
  	spin_unlock_irqrestore(&schan->vc.lock, flags);
-@@ -1091,37 +1476,94 @@ static int sprd_dma_terminate_all(struct dma_chan *chan)
+@@ -1091,11 +1359,22 @@ static int sprd_dma_terminate_all(struct dma_chan *chan)
  	return 0;
  }
-
+ 
 +static void sprd_dma_synchronize(struct dma_chan *chan)
 +{
 +	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
@@ -973,62 +836,14 @@ index 19b32a2..9f7765e 100644
  static void sprd_dma_free_desc(struct virt_dma_desc *vd)
  {
  	struct sprd_dma_desc *sdesc = to_sprd_dma_desc(vd);
-
+ 
 -	kfree(sdesc);
 +	if (!sdesc->failed)
 +		kfree(sdesc);
  }
-
+ 
  static bool sprd_dma_filter_fn(struct dma_chan *chan, void *param)
- {
- 	struct sprd_dma_chn *schan = to_sprd_dma_chan(chan);
-+	struct sprd_dma_dev *sdev = to_sprd_dma_dev(chan);
- 	u32 slave_id = *(u32 *)param;
-
-+	if (sdev->config->ums9117 && slave_id > sdev->config->max_request)
-+		return false;
- 	schan->dev_id = slave_id;
- 	return true;
- }
-
-+static int sprd_dma_check_ap_v4_idle(struct sprd_dma_dev *sdev)
-+{
-+	u32 public_mask = GENMASK(sdev->total_chns - 1, 0);
-+	u32 enabled = readl(sdev->glb_base + SPRD_DMA_GLB_CHN_EN_STS);
-+	u32 requested = readl(sdev->glb_base + SPRD_DMA_GLB_REQ_STS);
-+	u32 raw = readl(sdev->glb_base + SPRD_DMA_GLB_INT_RAW_STS);
-+	u32 masked = readl(sdev->glb_base + SPRD_DMA_GLB_INT_MSK_STS);
-+	u32 i;
-+
-+	if (((enabled | requested) & public_mask) || raw || masked) {
-+		dev_err(sdev->dma_dev.dev,
-+			"inherited DMA state: enable=%08x request=%08x raw=%08x masked=%08x; clock retained until reboot\n",
-+			enabled, requested, raw, masked);
-+		return -EBUSY;
-+	}
-+
-+	for (i = 0; i < sdev->total_chns; i++) {
-+		void __iomem *base = sdev->channels[i].chn_base;
-+		u32 config = readl(base + SPRD_DMA_CHN_CFG);
-+		u32 request = readl(base + SPRD_DMA_CHN_REQ);
-+		u32 pause = readl(base + SPRD_DMA_CHN_PAUSE);
-+		u32 interrupt = readl(base + SPRD_DMA_CHN_INTC);
-+
-+		if (!(config & SPRD_DMA_CHN_EN) &&
-+		    !(request & SPRD_DMA_REQ_EN) &&
-+		    !(pause & SPRD_DMA_PAUSE_EN) &&
-+		    !(interrupt & SPRD_DMA_CHN_INT_STS))
-+			continue;
-+
-+		dev_err(sdev->dma_dev.dev,
-+			"inherited DMA channel %u: config=%08x request=%08x pause=%08x interrupt=%08x; clock retained until reboot\n",
-+			i, config, request, pause, interrupt);
-+		return -EBUSY;
-+	}
-+
-+	return 0;
-+}
-+
+@@ -1110,18 +1389,23 @@ static bool sprd_dma_filter_fn(struct dma_chan *chan, void *param)
  static int sprd_dma_probe(struct platform_device *pdev)
  {
  	struct device_node *np = pdev->dev.of_node;
@@ -1038,7 +853,7 @@ index 19b32a2..9f7765e 100644
  	struct sprd_dma_chn *dma_chn;
  	u32 chn_count;
  	int ret, i;
-
+ 
 -	ret = dma_set_mask_and_coherent(&pdev->dev, DMA_BIT_MASK(36));
 -	if (ret) {
 +	if (!config)
@@ -1056,9 +871,9 @@ index 19b32a2..9f7765e 100644
 +		dev_err(&pdev->dev, "unable to set coherent mask to 32\n");
 +		return ret;
  	}
-
+ 
  	/* Parse new and deprecated dma-channels properties */
-@@ -1133,12 +1575,18 @@ static int sprd_dma_probe(struct platform_device *pdev)
+@@ -1133,12 +1417,18 @@ static int sprd_dma_probe(struct platform_device *pdev)
  		dev_err(&pdev->dev, "get dma channels count failed\n");
  		return ret;
  	}
@@ -1067,19 +882,19 @@ index 19b32a2..9f7765e 100644
 +			config->channel_count, chn_count);
 +		return -EINVAL;
 +	}
-
+ 
  	sdev = devm_kzalloc(&pdev->dev,
  			    struct_size(sdev, channels, chn_count),
  			    GFP_KERNEL);
  	if (!sdev)
  		return -ENOMEM;
 +	sdev->config = config;
-
+ 
  	sdev->clk = devm_clk_get(&pdev->dev, "enable");
  	if (IS_ERR(sdev->clk)) {
-@@ -1147,9 +1595,10 @@ static int sprd_dma_probe(struct platform_device *pdev)
+@@ -1147,9 +1437,10 @@ static int sprd_dma_probe(struct platform_device *pdev)
  	}
-
+ 
  	/* ashb clock is optional for AGCP DMA */
 -	sdev->ashb_clk = devm_clk_get(&pdev->dev, "ashb_eb");
 +	sdev->ashb_clk = devm_clk_get_optional(&pdev->dev, "ashb_eb");
@@ -1087,10 +902,10 @@ index 19b32a2..9f7765e 100644
 -		dev_warn(&pdev->dev, "no optional ashb eb clock\n");
 +		return dev_err_probe(&pdev->dev, PTR_ERR(sdev->ashb_clk),
 +				     "get optional ashb eb clock failed\n");
-
+ 
  	/*
  	 * We have three DMA controllers: AP DMA, AON DMA and AGCP DMA. For AGCP
-@@ -1159,16 +1608,10 @@ static int sprd_dma_probe(struct platform_device *pdev)
+@@ -1159,16 +1450,8 @@ static int sprd_dma_probe(struct platform_device *pdev)
  	 * be optional.
  	 */
  	sdev->irq = platform_get_irq(pdev, 0);
@@ -1102,21 +917,19 @@ index 19b32a2..9f7765e 100644
 -			return ret;
 -		}
 -	} else {
-+	if (sdev->irq < 0 && (config->ums9117 || config->ap_dma_v4))
-+		return sdev->irq;
-+	else if (sdev->irq < 0)
++	if (sdev->irq < 0)
  		dev_warn(&pdev->dev, "no interrupts for the dma controller\n");
 -	}
-
+ 
  	sdev->glb_base = devm_platform_ioremap_resource(pdev, 0);
  	if (IS_ERR(sdev->glb_base))
-@@ -1189,11 +1633,14 @@ static int sprd_dma_probe(struct platform_device *pdev)
+@@ -1189,11 +1472,14 @@ static int sprd_dma_probe(struct platform_device *pdev)
  	sdev->dma_dev.device_pause = sprd_dma_pause;
  	sdev->dma_dev.device_resume = sprd_dma_resume;
  	sdev->dma_dev.device_terminate_all = sprd_dma_terminate_all;
 +	sdev->dma_dev.device_synchronize = sprd_dma_synchronize;
 +	sdev->dma_dev.residue_granularity = DMA_RESIDUE_GRANULARITY_SEGMENT;
-
+ 
  	for (i = 0; i < chn_count; i++) {
  		dma_chn = &sdev->channels[i];
  		dma_chn->chn_num = i;
@@ -1125,20 +938,13 @@ index 19b32a2..9f7765e 100644
  		/* get each channel's registers base address. */
  		dma_chn->chn_base = sdev->glb_base + SPRD_DMA_CHN_REG_OFFSET +
  				    SPRD_DMA_CHN_REG_LENGTH * i;
-@@ -1205,9 +1652,27 @@ static int sprd_dma_probe(struct platform_device *pdev)
+@@ -1205,9 +1491,20 @@ static int sprd_dma_probe(struct platform_device *pdev)
  	platform_set_drvdata(pdev, sdev);
  	ret = sprd_dma_enable(sdev);
  	if (ret)
 -		return ret;
 +		goto err_channels;
-+
-+	if (config->ap_dma_v4) {
-+		ret = sprd_dma_check_ap_v4_idle(sdev);
-+		/* An unowned transfer must retain its clock and registers. */
-+		if (ret)
-+			goto err_channels;
-+	}
-
+ 
 -	pm_runtime_set_active(&pdev->dev);
 +	if (sdev->irq >= 0) {
 +		ret = devm_request_irq(&pdev->dev, sdev->irq, dma_irq_handle, 0,
@@ -1153,9 +959,9 @@ index 19b32a2..9f7765e 100644
 +	if (ret)
 +		goto err_irq;
  	pm_runtime_enable(&pdev->dev);
-
+ 
  	ret = pm_runtime_get_sync(&pdev->dev);
-@@ -1234,7 +1699,18 @@ err_of_register:
+@@ -1234,7 +1531,18 @@ err_of_register:
  err_register:
  	pm_runtime_put_noidle(&pdev->dev);
  	pm_runtime_disable(&pdev->dev);
@@ -1173,69 +979,22 @@ index 19b32a2..9f7765e 100644
 +	platform_set_drvdata(pdev, NULL);
  	return ret;
  }
-
-@@ -1246,7 +1722,7 @@ static void sprd_dma_remove(struct platform_device *pdev)
+ 
+@@ -1246,7 +1554,7 @@ static void sprd_dma_remove(struct platform_device *pdev)
  	pm_runtime_get_sync(&pdev->dev);
-
+ 
  	/* explicitly free the irq */
 -	if (sdev->irq > 0)
 +	if (sdev->irq >= 0)
  		devm_free_irq(&pdev->dev, sdev->irq, sdev);
-
+ 
  	list_for_each_entry_safe(c, cn, &sdev->dma_dev.channels,
-@@ -1264,7 +1740,9 @@ static void sprd_dma_remove(struct platform_device *pdev)
+@@ -1264,7 +1572,7 @@ static void sprd_dma_remove(struct platform_device *pdev)
  }
-
+ 
  static const struct of_device_id sprd_dma_match[] = {
 -	{ .compatible = "sprd,sc9860-dma", },
 +	{ .compatible = "sprd,sc9860-dma", .data = &sprd_dma_sc9860 },
-+	{ .compatible = "sprd,sc9820e-dma", .data = &sprd_dma_sc9820e },
-+	{ .compatible = "sprd,ums9117-dma", .data = &sprd_dma_ums9117 },
  	{},
  };
  MODULE_DEVICE_TABLE(of, sprd_dma_match);
-diff --git a/include/linux/dma/sprd-dma.h b/include/linux/dma/sprd-dma.h
-index d09c6f6..1930d49 100644
---- a/include/linux/dma/sprd-dma.h
-+++ b/include/linux/dma/sprd-dma.h
-@@ -3,6 +3,11 @@
- #ifndef _SPRD_DMA_H_
- #define _SPRD_DMA_H_
-
-+#include <linux/types.h>
-+
-+struct dma_async_tx_descriptor;
-+struct dma_chan;
-+
- #define SPRD_DMA_REQ_SHIFT	8
- #define SPRD_DMA_TRG_MODE_SHIFT	16
- #define SPRD_DMA_CHN_MODE_SHIFT	24
-@@ -187,4 +192,28 @@ struct sprd_dma_linklist {
- 	phys_addr_t wrap_addr;
- };
-
-+/**
-+ * struct sprd_dma_external_llist - hardware-owned external list configuration
-+ * @address: DMA address of a source-first hardware descriptor
-+ * @block_len: block length for the inert channel head
-+ * @transaction_len: transaction length for the inert channel head
-+ * @tracked_bytes: residue reported until the list completes
-+ *
-+ * The external list and every payload address it contains must stay valid until
-+ * the completion callback runs or dmaengine_terminate_sync() succeeds.  A
-+ * failed termination means the caller must retain those resources until reset.
-+ * This interface is currently supported by sprd,ums9117-dma request 1.
-+ */
-+struct sprd_dma_external_llist {
-+	dma_addr_t address;
-+	u32 block_len;
-+	u32 transaction_len;
-+	u32 tracked_bytes;
-+};
-+
-+struct dma_async_tx_descriptor *
-+sprd_dma_prep_external_llist(struct dma_chan *chan,
-+			     const struct sprd_dma_external_llist *llist,
-+			     unsigned long flags);
-+
- #endif

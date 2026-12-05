@@ -8,6 +8,10 @@ import shutil
 from typing import TYPE_CHECKING
 
 import pytest
+from fplinux_cli.build.kernel.prepare import integration_inputs
+from fplinux_cli.build.kernel.projection import patch_destinations
+from fplinux_cli.manifests.platforms import load_platform
+from fplinux_cli.manifests.targets import load_target
 
 from tests import ROOT
 from tests.c_harness import c_build_directory, compile_c
@@ -21,48 +25,61 @@ FIXTURES = ROOT / "tests/host_tool/sc9820e/poweroff"
 
 
 @pytest.fixture(scope="module")
-def atomic_poweroff(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    """Apply both real ADI patches and link the complete driver separately."""
+def atomic_poweroff(tmp_path_factory: pytest.TempPathFactory) -> Iterator[dict[str, Path]]:
+    """Link each platform's ADI projection with its own power-off entry point."""
     with c_build_directory(tmp_path_factory, "atomic-poweroff") as directory:
-        spi = directory / "drivers/spi"
-        spi.mkdir(parents=True)
-        shutil.copyfile(FIXTURES / "spi-sprd-adi.c.fixture", spi / "spi-sprd-adi.c")
-        patches = [
-            ROOT / "platforms/shared/linux/patches/0002-sprd-adi.patch",
-            ROOT / "platforms/sc9820e/linux/patches/0014-sc2721-poweroff.patch",
-        ]
         environment = os.environ.copy()
         for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"):
             environment.pop(name, None)
         environment["GIT_CEILING_DIRECTORIES"] = str(directory)
-        for patch in patches:
-            run_process(
-                ["git", "apply", "--include=drivers/spi/spi-sprd-adi.c", str(patch)],
-                cwd=directory,
-                env=environment,
-                name=f"apply the ADI driver changes from {patch.name}",
-                timeout=15,
-                check=True,
+        executables = {}
+        for platform, target, variant in (
+            ("sc9820e", "xiaomi-qin-1s-plus", "SC2721"),
+            ("ums9117", "nokia-ta1618", "SC2720"),
+        ):
+            build = directory / platform
+            spi = build / "drivers/spi/spi-sprd-adi.c"
+            spi.parent.mkdir(parents=True)
+            shutil.copyfile(FIXTURES / "spi-sprd-adi.c.fixture", spi)
+            header = "include/linux/spi/sprd-adi.h"
+            for operation, _identity, destination, source in integration_inputs(
+                target, load_target(target), load_platform(platform)
+            ):
+                if operation.endswith("patch") and "drivers/spi/spi-sprd-adi.c" in (
+                    patch_destinations(source)
+                ):
+                    run_process(
+                        ["git", "apply", "--include=drivers/spi/spi-sprd-adi.c", str(source)],
+                        cwd=build,
+                        env=environment,
+                        name=f"apply {platform} ADI changes from {source.name}",
+                        timeout=15,
+                        check=True,
+                    )
+                elif operation.endswith("copy") and destination == header:
+                    (build / header).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source, build / header)
+            executable = build / "atomic-poweroff"
+            compile_c(
+                executable,
+                [
+                    "-std=gnu11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-Wno-unused-parameter",
+                    f"-DTEST_{variant}",
+                    "-I",
+                    str(FIXTURES / "compat"),
+                    "-I",
+                    str(build / "include"),
+                    str(FIXTURES / "atomic-poweroff.c"),
+                    str(spi),
+                ],
+                name=f"link {platform} ADI and poweroff with host hardware boundaries",
             )
-        executable = directory / "atomic-poweroff"
-        compile_c(
-            executable,
-            [
-                "-std=gnu11",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-Wno-unused-parameter",
-                "-I",
-                str(FIXTURES / "compat"),
-                "-I",
-                str(ROOT / "platforms/shared/linux/overlay/include"),
-                str(FIXTURES / "atomic-poweroff.c"),
-                str(spi / "spi-sprd-adi.c"),
-            ],
-            name="link the ADI probe and atomic poweroff helper with host hardware boundaries",
-        )
-        yield executable
+            executables[platform] = executable
+        yield executables
 
 
 @pytest.mark.parametrize(
@@ -78,10 +95,10 @@ def atomic_poweroff(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
         "ordinary-spi-values-and-readback-errors-are-preserved",
     ],
 )
-def test_sc2721_atomic_poweroff(atomic_poweroff: Path, scenario: str) -> None:
+def test_sc2721_atomic_poweroff(atomic_poweroff: dict[str, Path], scenario: str) -> None:
     """Host MMIO/semaphore substitutes cannot establish electrical power removal."""
     run_process(
-        [str(atomic_poweroff), scenario],
+        [str(atomic_poweroff["sc9820e"]), scenario],
         name=f"exercise the real SC2721 atomic transaction: {scenario}",
         timeout=5,
         check=True,
@@ -89,10 +106,10 @@ def test_sc2721_atomic_poweroff(atomic_poweroff: Path, scenario: str) -> None:
 
 
 def test_sc2720_atomic_poweroff_requests_powerdown_with_external_power(
-    atomic_poweroff: Path,
+    atomic_poweroff: dict[str, Path],
 ) -> None:
     run_process(
-        [str(atomic_poweroff), "sc2720-external-power"],
+        [str(atomic_poweroff["ums9117"]), "sc2720-external-power"],
         name="exercise the real SC2720 atomic transaction with external power",
         timeout=5,
         check=True,

@@ -1,0 +1,157 @@
+diff --git a/drivers/input/misc/sc27xx-vibra.c b/drivers/input/misc/sc27xx-vibra.c
+index bd48b1c..f8f3b9e 100644
+--- a/drivers/input/misc/sc27xx-vibra.c
++++ b/drivers/input/misc/sc27xx-vibra.c
+@@ -17,6 +17,8 @@
+ #define CUR_DRV_CAL_SEL			GENMASK(13, 12)
+ #define SLP_LDOVIBR_PD_EN		BIT(9)
+ #define LDO_VIBR_PD			BIT(8)
++#define SC2721_LDO_VIBR_V GENMASK(7, 0)
++#define SC27XX_MAX_ON_MS 5000
+ #define SC2730_CUR_DRV_CAL_SEL		0
+ #define SC2730_SLP_LDOVIBR_PD_EN	BIT(14)
+ #define SC2730_LDO_VIBR_PD		BIT(13)
+@@ -63,9 +65,11 @@ static const struct sc27xx_vibra_data sc2730_data = {
+ };
+
+ static const struct sc27xx_vibra_data sc2721_data = {
+-	.cur_drv_cal_sel = CUR_DRV_CAL_SEL,
++	.voltage_mask = SC2721_LDO_VIBR_V,
+ 	.slp_pd_en = SLP_LDOVIBR_PD_EN,
+ 	.ldo_pd = LDO_VIBR_PD,
++	.max_on_ms = SC27XX_MAX_ON_MS,
++	.phys = "fplinux/vibrator0",
+ };
+
+ static int sc27xx_vibra_set(struct vibra_info *info, bool on)
+diff --git a/drivers/rtc/rtc-sc27xx.c b/drivers/rtc/rtc-sc27xx.c
+--- a/drivers/rtc/rtc-sc27xx.c
++++ b/drivers/rtc/rtc-sc27xx.c
+@@ -94,6 +94,7 @@
+ 
+ /* SPG values definition for SPRD_RTC_SPG_UPD register */
+ #define SPRD_RTC_POWEROFF_ALM_FLAG	BIT(8)
++#define SPRD_RTC_SPG_TIME_VALID BIT(9)
+ 
+ /* power control/status definition */
+ #define SPRD_RTC_POWER_RESET_VALUE	0x96
+@@ -106,6 +107,7 @@
+ #define SPRD_RTC_POLL_TIMEOUT		200000
+ #define SPRD_RTC_POLL_DELAY_US		20000
+ #define SPRD_RTC_READ_RETRIES 3
++#define SPRD_RTC_EPOCH_2019 1546300800LL
+ 
+ struct sprd_rtc;
+ 
+@@ -123,6 +125,7 @@
+ 	bool poweroff_alarm;
+ 	bool one_shot_alarm;
+ 	bool enable_clocks;
++	bool clear_update_acks;
+ 	int (*init_alarm_lock)(struct sprd_rtc *rtc);
+ 	int (*check_valid)(struct sprd_rtc *rtc);
+ 	int (*set_valid)(struct sprd_rtc *rtc);
+@@ -141,6 +144,67 @@
+ 	bool			valid;
+ };
+ 
++static int sc2721_rtc_check_valid(struct sprd_rtc *rtc)
++{
++	u32 val;
++	int ret;
++
++	ret = regmap_read(rtc->regmap, rtc->base + SPRD_RTC_SPG_VALUE, &val);
++	if (ret)
++		return ret;
++
++	rtc->valid = !!(val & SPRD_RTC_SPG_TIME_VALID);
++	return 0;
++}
++
++static int sc2721_rtc_set_valid(struct sprd_rtc *rtc)
++{
++	u32 val;
++	int ret;
++
++	ret = regmap_read(rtc->regmap, rtc->base + SPRD_RTC_SPG_VALUE, &val);
++	if (ret)
++		return ret;
++
++	ret = regmap_write(rtc->regmap, rtc->base + SPRD_RTC_INT_CLR,
++			   SPRD_RTC_SPG_UPD_EN);
++	if (ret)
++		return ret;
++
++	ret = regmap_write(rtc->regmap, rtc->base + SPRD_RTC_SPG_UPD,
++			   val | SPRD_RTC_SPG_TIME_VALID);
++	if (ret)
++		return ret;
++
++	ret = regmap_read_poll_timeout(rtc->regmap,
++				       rtc->base + SPRD_RTC_INT_RAW_STS, val,
++				       (val & SPRD_RTC_SPG_UPD_EN),
++				       SPRD_RTC_POLL_DELAY_US,
++				       SPRD_RTC_POLL_TIMEOUT);
++	if (ret)
++		return ret;
++
++	return regmap_write(rtc->regmap, rtc->base + SPRD_RTC_INT_CLR,
++			    SPRD_RTC_SPG_UPD_EN);
++}
++
++static const struct sprd_rtc_data sc2721_rtc_data = {
++	.epoch = SPRD_RTC_EPOCH_2019,
++	.range_min = SPRD_RTC_EPOCH_2019,
++	.range_max = 7208611199LL,
++	.alarm_enable_mask = SPRD_RTC_ALARM_EN,
++	.alarm_clear_mask = SPRD_RTC_ALARM_EN,
++	.alarm_spg_clear_mask = SPRD_RTC_POWEROFF_ALM_FLAG,
++	.init_irq_mask = SPRD_RTC_INT_MASK & ~SPRD_RTC_HRS_FORMAT_EN,
++	.alarm_init_mask = SPRD_RTC_ALM_INT_MASK,
++	.coherent_read = true,
++	.one_shot_alarm = true,
++	.enable_clocks = true,
++	.clear_update_acks = true,
++	.check_valid = sc2721_rtc_check_valid,
++	.set_valid = sc2721_rtc_set_valid,
++};
++
+ static const struct sprd_rtc_data sc2731_rtc_data = {
+ 	.range_min = 0,
+ 	.range_max = 5662310399LL,
+@@ -188,6 +252,13 @@
+ 	if (rtc->data->poweroff_alarm && !lock)
+ 		val |= SPRD_RTC_POWEROFF_ALM_FLAG;
+ 
++	if (rtc->data->clear_update_acks) {
++		ret = regmap_write(rtc->regmap, rtc->base + SPRD_RTC_INT_CLR,
++				   SPRD_RTC_SPG_UPD_EN);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = regmap_write(rtc->regmap, rtc->base + SPRD_RTC_SPG_UPD, val);
+ 	if (ret)
+ 		return ret;
+@@ -330,6 +401,13 @@
+ 		return -EINVAL;
+ 	}
+ 
++	if (rtc->data->clear_update_acks && sts_mask) {
++		ret = regmap_write(rtc->regmap, rtc->base + SPRD_RTC_INT_CLR,
++				   sts_mask);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = regmap_write(rtc->regmap, rtc->base + sec_reg, sec);
+ 	if (ret)
+ 		return ret;
+@@ -836,6 +914,7 @@
+ }
+ 
+ static const struct of_device_id sprd_rtc_of_match[] = {
++	{ .compatible = "sprd,sc2721-rtc", .data = &sc2721_rtc_data },
+ 	{ .compatible = "sprd,sc2731-rtc", .data = &sc2731_rtc_data },
+ 	{},
+ };

@@ -1,0 +1,267 @@
+diff --git a/drivers/gpio/gpio-pmic-eic-sprd.c b/drivers/gpio/gpio-pmic-eic-sprd.c
+index 7ed0909..f072e30 100644
+--- a/drivers/gpio/gpio-pmic-eic-sprd.c
++++ b/drivers/gpio/gpio-pmic-eic-sprd.c
+@@ -32,6 +32,7 @@
+
+ struct sprd_pmic_eic_data {
+ 	u32 num_eics;
++	bool ack_w1c;
+ };
+
+ /*
+@@ -216,6 +217,10 @@ static void sprd_pmic_eic_bus_sync_unlock(struct irq_data *data)
+ 	u32 offset = irqd_to_hwirq(data);
+ 	int state, ret;
+
++	/* Masking must not depend on reading the input level. */
++	if (pmic_eic->data->ack_w1c && !(pmic_eic->reg[REG_IE] & BIT(offset)))
++		goto update_mask;
++
+ 	/* Set irq type */
+ 	if (trigger & IRQ_TYPE_EDGE_BOTH) {
+ 		state = sprd_pmic_eic_get(chip, offset);
+@@ -237,6 +242,7 @@ static void sprd_pmic_eic_bus_sync_unlock(struct irq_data *data)
+ 	if (ret)
+ 		goto out;
+
++update_mask:
+ 	/* Set irq unmask */
+ 	ret = sprd_pmic_eic_update(chip, offset, SPRD_PMIC_EIC_IE,
+ 				   !!(pmic_eic->reg[REG_IE] & BIT(offset)));
+@@ -258,11 +264,14 @@ out:
+ static int sprd_pmic_eic_toggle_trigger(struct gpio_chip *chip,
+ 					unsigned int irq, unsigned int offset)
+ {
++	struct sprd_pmic_eic *pmic_eic = gpiochip_get_data(chip);
+ 	u32 trigger = irq_get_trigger_type(irq);
+ 	int state, post_state, ret;
+
+ 	if (!(trigger & IRQ_TYPE_EDGE_BOTH))
+ 		return 0;
++	if (pmic_eic->data->ack_w1c && !(pmic_eic->reg[REG_IE] & BIT(offset)))
++		return 0;
+
+ 	state = sprd_pmic_eic_get(chip, offset);
+ 	if (state < 0)
+@@ -306,14 +315,20 @@ static irqreturn_t sprd_pmic_eic_irq_handler(int irq, void *data)
+ 		dev_err_ratelimited(chip->parent,
+ 				    "failed to read PMIC EIC IRQ status: %d\n",
+ 				    ret);
+-		return IRQ_HANDLED;
++		return pmic_eic->data->ack_w1c ? IRQ_NONE : IRQ_HANDLED;
+ 	}
+
+ 	status = val & GENMASK(chip->ngpio - 1, 0);
+
+ 	for_each_set_bit(n, &status, chip->ngpio) {
+ 		/* Clear the interrupt */
+-		ret = sprd_pmic_eic_update(chip, n, SPRD_PMIC_EIC_IC, 1);
++		if (pmic_eic->data->ack_w1c)
++			ret = regmap_write(pmic_eic->map,
++					   pmic_eic->offset + SPRD_PMIC_EIC_IC,
++					   BIT(n));
++		else
++			ret = sprd_pmic_eic_update(chip, n, SPRD_PMIC_EIC_IC,
++						   1);
+ 		if (ret) {
+ 			dev_err_ratelimited(
+ 				chip->parent,
+@@ -335,7 +350,11 @@ static irqreturn_t sprd_pmic_eic_irq_handler(int irq, void *data)
+ 		 * The PMIC EIC can only support level trigger, so we can
+ 		 * toggle the level trigger to emulate the edge trigger.
+ 		 */
++		if (pmic_eic->data->ack_w1c)
++			mutex_lock(&pmic_eic->buslock);
+ 		ret = sprd_pmic_eic_toggle_trigger(chip, girq, n);
++		if (pmic_eic->data->ack_w1c)
++			mutex_unlock(&pmic_eic->buslock);
+ 		if (ret)
+ 			dev_err_ratelimited(
+ 				chip->parent,
+@@ -343,7 +362,7 @@ static irqreturn_t sprd_pmic_eic_irq_handler(int irq, void *data)
+ 				ret);
+ 	}
+
+-	return IRQ_HANDLED;
++	return pmic_eic->data->ack_w1c ? IRQ_RETVAL(status) : IRQ_HANDLED;
+ }
+
+ static int sprd_pmic_eic_irq_set_wake(struct irq_data *data, unsigned int on)
+@@ -432,7 +451,13 @@ static const struct sprd_pmic_eic_data sc2731_eic_data = {
+ 	.num_eics = 16,
+ };
+
++static const struct sprd_pmic_eic_data sc2721_eic_data = {
++	.num_eics = 16,
++	.ack_w1c = true,
++};
++
+ static const struct of_device_id sprd_pmic_eic_of_match[] = {
++	{ .compatible = "sprd,sc2721-eic", .data = &sc2721_eic_data },
+ 	{ .compatible = "sprd,sc2731-eic", .data = &sc2731_eic_data },
+ 	{ /* end of list */ }
+ };
+diff --git a/drivers/mfd/sprd-sc27xx-spi.c b/drivers/mfd/sprd-sc27xx-spi.c
+index 70a9b3a..b5ebcff 100644
+--- a/drivers/mfd/sprd-sc27xx-spi.c
++++ b/drivers/mfd/sprd-sc27xx-spi.c
+@@ -17,6 +17,7 @@
+ enum sprd_pmic_type {
+ 	PMIC_TYPE_SC2730 = 1,
+ 	PMIC_TYPE_SC2731,
++	PMIC_TYPE_SC2721,
+ };
+
+ #define SPRD_PMIC_INT_MASK_STATUS	0x0
+@@ -29,6 +30,10 @@ enum sprd_pmic_type {
+ #define SPRD_SC2731_IRQ_BASE		0x140
+ #define SPRD_SC2731_IRQ_NUMS		16
+ #define SPRD_SC2731_CHG_DET		0xedc
++#define SPRD_SC2721_IRQ_BASE 0xc0
++#define SPRD_SC2721_IRQ_NUMS 16
++#define SPRD_SC2721_CHIP_ID_LOW 0xc00
++#define SPRD_SC2721_CHIP_ID_HIGH 0xc04
+
+ /* PMIC charger detection definition */
+ #define SPRD_PMIC_CHG_DET_DELAY_US	200000
+@@ -55,6 +60,22 @@ struct sprd_pmic_data {
+ 	u32 charger_det;
+ };
+
++static const struct mfd_cell sc2721_devices[] = {
++	MFD_CELL_OF("sc2721-backlight", NULL, NULL, 0, 0,
++		    "sprd,sc2721-bltc-rgb"),
++	MFD_CELL_OF("sc2721-eic", NULL, NULL, 0, 0, "sprd,sc2721-eic"),
++	MFD_CELL_OF("sc2721-regulator", NULL, NULL, 0, 0,
++		    "sprd,sc2721-regulator"),
++	MFD_CELL_OF("sc2721-rtc", NULL, NULL, 0, 0, "sprd,sc2721-rtc"),
++	MFD_CELL_OF("sc2721-vibrator", NULL, NULL, 0, 0,
++		    "sprd,sc2721-vibrator"),
++	MFD_CELL_OF("sc2721-efuse", NULL, NULL, 0, 0, "sprd,sc2721-efuse"),
++	MFD_CELL_OF("sc2721-adc", NULL, NULL, 0, 0, "sprd,sc2721-adc"),
++	MFD_CELL_OF("sc2721-kpled", NULL, NULL, 0, 0, "sprd,sc2721-kpled-ldo"),
++	MFD_CELL_OF("sc2721-poweroff", NULL, NULL, 0, 0,
++		    "sprd,sc2721-poweroff"),
++};
++
+ static const struct mfd_cell sc2730_devices[] = {
+ 	MFD_CELL_OF("sc2730-adc", NULL, NULL, 0, 0, "sprd,sc2730-adc"),
+ 	MFD_CELL_OF("sc2730-bltc", NULL, NULL, 0, 0, "sprd,sc2730-bltc"),
+@@ -96,6 +117,11 @@ static const struct sprd_pmic_data sc2731_data = {
+ 	.charger_det = SPRD_SC2731_CHG_DET,
+ };
+
++static const struct sprd_pmic_data sc2721_data = {
++	.irq_base = SPRD_SC2721_IRQ_BASE,
++	.num_irqs = SPRD_SC2721_IRQ_NUMS,
++};
++
+ enum usb_charger_type sprd_pmic_detect_charger_type(struct device *dev)
+ {
+ 	struct spi_device *spi = to_spi_device(dev);
+@@ -105,6 +131,9 @@ enum usb_charger_type sprd_pmic_detect_charger_type(struct device *dev)
+ 	u32 val;
+ 	int ret;
+
++	if (!pdata->charger_det)
++		return UNKNOWN_TYPE;
++
+ 	ret = regmap_read_poll_timeout(ddata->regmap, pdata->charger_det, val,
+ 				       (val & SPRD_PMIC_CHG_DET_DONE),
+ 				       SPRD_PMIC_CHG_DET_DELAY_US,
+@@ -178,17 +207,32 @@ static const struct regmap_config sprd_pmic_config = {
+ 	.max_register = 0xffff,
+ };
+
++static const struct regmap_config sc2721_pmic_config = {
++	.reg_bits = 32,
++	.val_bits = 32,
++	.reg_stride = 4,
++	.max_register = 0xffc,
++};
++
+ static int sprd_pmic_probe(struct spi_device *spi)
+ {
++	const struct regmap_config *config = &sprd_pmic_config;
+ 	struct sprd_pmic *ddata;
+ 	enum sprd_pmic_type pmic_type;
+ 	const struct sprd_pmic_data *pdata;
+ 	const struct mfd_cell *cells;
++	unsigned int chip_id_high, chip_id_low;
+ 	int ret, i, num_cells;
+
+ 	pmic_type = (uintptr_t)of_device_get_match_data(&spi->dev);
+
+ 	switch (pmic_type) {
++	case PMIC_TYPE_SC2721:
++		pdata = &sc2721_data;
++		cells = sc2721_devices;
++		num_cells = ARRAY_SIZE(sc2721_devices);
++		config = &sc2721_pmic_config;
++		break;
+ 	case PMIC_TYPE_SC2730:
+ 		pdata = &sc2730_data;
+ 		cells = sc2730_devices;
+@@ -209,7 +253,7 @@ static int sprd_pmic_probe(struct spi_device *spi)
+ 		return -ENOMEM;
+
+ 	ddata->regmap = devm_regmap_init(&spi->dev, &sprd_pmic_regmap,
+-					 &spi->dev, &sprd_pmic_config);
++					 &spi->dev, config);
+ 	if (IS_ERR(ddata->regmap)) {
+ 		ret = PTR_ERR(ddata->regmap);
+ 		dev_err(&spi->dev, "Failed to allocate register map %d\n", ret);
+@@ -221,6 +265,21 @@ static int sprd_pmic_probe(struct spi_device *spi)
+ 	ddata->irq = spi->irq;
+ 	ddata->pdata = pdata;
+
++	if (pmic_type == PMIC_TYPE_SC2721) {
++		ret = regmap_read(ddata->regmap, SPRD_SC2721_CHIP_ID_HIGH,
++				  &chip_id_high);
++		if (ret)
++			return dev_err_probe(&spi->dev, ret,
++					     "failed to read chip ID high\n");
++		ret = regmap_read(ddata->regmap, SPRD_SC2721_CHIP_ID_LOW,
++				  &chip_id_low);
++		if (ret)
++			return dev_err_probe(&spi->dev, ret,
++					     "failed to read chip ID low\n");
++		dev_info(&spi->dev, "SC2721 chip ID %04x/%04x\n", chip_id_low,
++			 chip_id_high);
++	}
++
+ 	ddata->irq_chip.name = dev_name(&spi->dev);
+ 	ddata->irq_chip.status_base =
+ 		pdata->irq_base + SPRD_PMIC_INT_MASK_STATUS;
+@@ -247,8 +306,8 @@ static int sprd_pmic_probe(struct spi_device *spi)
+ 		return ret;
+ 	}
+
+-	ret = devm_mfd_add_devices(&spi->dev, PLATFORM_DEVID_AUTO,
+-				   cells, num_cells, NULL, 0,
++	ret = devm_mfd_add_devices(&spi->dev, PLATFORM_DEVID_AUTO, cells,
++				   num_cells, NULL, 0,
+ 				   regmap_irq_get_domain(ddata->irq_data));
+ 	if (ret) {
+ 		dev_err(&spi->dev, "Failed to populate sub-devices %d\n", ret);
+@@ -286,6 +345,7 @@ static DEFINE_SIMPLE_DEV_PM_OPS(sprd_pmic_pm_ops,
+ 				sprd_pmic_suspend, sprd_pmic_resume);
+
+ static const struct of_device_id sprd_pmic_match[] = {
++	{ .compatible = "sprd,sc2721", .data = (void *)PMIC_TYPE_SC2721 },
+ 	{ .compatible = "sprd,sc2730", .data = (void *)PMIC_TYPE_SC2730 },
+ 	{ .compatible = "sprd,sc2731", .data = (void *)PMIC_TYPE_SC2731 },
+ 	{},
+@@ -293,9 +353,10 @@ static const struct of_device_id sprd_pmic_match[] = {
+ MODULE_DEVICE_TABLE(of, sprd_pmic_match);
+
+ static const struct spi_device_id sprd_pmic_spi_ids[] = {
++	{ .name = "sc2721", .driver_data = PMIC_TYPE_SC2721 },
+ 	{ .name = "sc2730", .driver_data = PMIC_TYPE_SC2730 },
+ 	{ .name = "sc2731", .driver_data = PMIC_TYPE_SC2731 },
+-	{ }
++	{}
+ };
+ MODULE_DEVICE_TABLE(spi, sprd_pmic_spi_ids);
+

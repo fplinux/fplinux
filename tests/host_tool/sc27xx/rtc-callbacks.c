@@ -412,6 +412,14 @@ static void check_sc2720(void)
 	struct rtc_time tm;
 
 	prepare(&fixture, "sprd,sc2720-rtc", 0xa7);
+	fixture.map.error_reg = 0x250;
+	fixture.map.read_error = -EPROBE_DEFER;
+	assert(test_driver_sprd_rtc_driver->probe(&fixture.pdev) ==
+	       -EPROBE_DEFER);
+	assert(fixture.pdev.dev.irq_thread == NULL);
+	release(&fixture);
+
+	prepare(&fixture, "sprd,sc2720-rtc", 0xa7);
 	rtc = probe(&fixture);
 	assert(rtc->ops->read_time(&fixture.pdev.dev, &tm) == 0);
 	assert_date(&tm, 1980, 1, 1, 0, 0, 0);
@@ -436,6 +444,23 @@ static void check_sc2720(void)
 	release(&fixture);
 }
 
+static void check_sc2731_alarm(void)
+{
+	struct fixture fixture;
+	struct rtc_device *rtc;
+
+	prepare(&fixture, "sprd,sc2731-rtc", 0x1a7);
+	rtc = probe(&fixture);
+	assert((*cell(&fixture.map, 0x230) & 0x10) == 0x10);
+	assert(rtc->ops->alarm_irq_enable(&fixture.pdev.dev, 1) == 0);
+	assert((*cell(&fixture.map, 0x230) & 0x50) == 0x50);
+	assert(*cell(&fixture.map, 0x250) == 0x1a5);
+	assert(rtc->ops->alarm_irq_enable(&fixture.pdev.dev, 0) == 0);
+	assert((*cell(&fixture.map, 0x230) & 0x50) == 0);
+	assert(*cell(&fixture.map, 0x250) == 0x15a);
+	release(&fixture);
+}
+
 int main(int argc, char **argv)
 {
 	assert(argc == 2);
@@ -449,6 +474,8 @@ int main(int argc, char **argv)
 		check_sc2721_errors();
 	else if (!strcmp(argv[1], "sc2720"))
 		check_sc2720();
+	else if (!strcmp(argv[1], "sc2731-alarm"))
+		check_sc2731_alarm();
 	else
 		assert(!"unknown RTC scenario");
 	return 0;

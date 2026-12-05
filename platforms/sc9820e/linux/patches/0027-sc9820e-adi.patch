@@ -1,0 +1,190 @@
+diff --git a/drivers/spi/Kconfig b/drivers/spi/Kconfig
+--- a/drivers/spi/Kconfig
++++ b/drivers/spi/Kconfig
+@@ -1106,7 +1106,7 @@
+ 
+ config SPI_SPRD
+ 	tristate "Spreadtrum SPI controller"
+-	depends on ARCH_SPRD || COMPILE_TEST
++	depends on ARCH_SPRD || ARCH_SC9820E || COMPILE_TEST
+ 	help
+ 	  SPI driver for Spreadtrum SoCs.
+ 
+diff --git a/drivers/spi/spi-sprd-adi.c b/drivers/spi/spi-sprd-adi.c
+index 3586fc1..6aabe2e 100644
+--- a/drivers/spi/spi-sprd-adi.c
++++ b/drivers/spi/spi-sprd-adi.c
+@@ -8,12 +8,14 @@
+ #include <linux/hwspinlock.h>
+ #include <linux/init.h>
+ #include <linux/io.h>
++#include <linux/iopoll.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/reboot.h>
+ #include <linux/spi/spi.h>
++#include <linux/spi/sprd-adi.h>
+ #include <linux/sizes.h>
+ 
+ /* Registers definitions for ADI controller */
+@@ -34,7 +36,7 @@
+ #define REG_ADI_ARM_CMD_STS		0x3c
+ #define REG_ADI_CHN_EN			0x40
+ #define REG_ADI_CHN_ADDR(id)		(0x44 + (id - 2) * 4)
+-#define REG_ADI_CHN_EN1			0x20c
++#define REG_ADI_CHN_EN1 0x20c
+ 
+ /* Bits definitions for register REG_ADI_GSSI_CFG0 */
+ #define BIT_CLK_ALL_ON			BIT(30)
+@@ -137,6 +139,7 @@ struct sprd_adi_wdg {
+ struct sprd_adi_data {
+ 	u32 slave_offset;
+ 	u32 slave_addr_size;
++	bool r3p0;
+ 	int (*read_check)(u32 val, u32 reg);
+ 	int (*restart)(struct sys_off_data *data);
+ 	void (*wdg_rst)(void *p);
+@@ -154,7 +157,8 @@ struct sprd_adi {
+ 
+ static int sprd_adi_check_addr(struct sprd_adi *sadi, u32 reg)
+ {
+-	if (reg >= sadi->data->slave_addr_size) {
++	if (reg >= sadi->data->slave_addr_size ||
++	    (sadi->data->r3p0 && !IS_ALIGNED(reg, sizeof(u32)))) {
+ 		dev_err(sadi->dev,
+ 			"slave address offset is incorrect, reg = 0x%x\n",
+ 			reg);
+@@ -174,7 +178,10 @@ static int sprd_adi_drain_fifo(struct sprd_adi *sadi)
+ 		if (sts & BIT_FIFO_EMPTY)
+ 			break;
+ 
+-		cpu_relax();
++		if (sadi->data->r3p0)
++			udelay(1);
++		else
++			cpu_relax();
+ 	} while (--timeout);
+ 
+ 	if (timeout == 0) {
+@@ -214,11 +221,16 @@ static int sprd_adi_read_check_r3(u32 val, u32 reg)
+ 	return sprd_adi_read_check(val, (reg & RDBACK_ADDR_MASK_R3) >> RDBACK_ADDR_SHIFT_R3);
+ }
+ 
++static int sprd_adi_read_check_r3p0(u32 val, u32 physical_addr)
++{
++	return sprd_adi_read_check(val, (physical_addr & 0xffff) >> 2);
++}
++
+ static int sprd_adi_read(struct sprd_adi *sadi, u32 reg, u32 *read_val)
+ {
+ 	int read_timeout = ADI_READ_TIMEOUT;
+ 	unsigned long flags;
+-	u32 val;
++	u32 val, command;
+ 	int ret = 0;
+ 
+ 	if (sadi->hwlock) {
+@@ -239,7 +251,8 @@ static int sprd_adi_read(struct sprd_adi *sadi, u32 reg, u32 *read_val)
+ 	 * Set the slave address offset need to read into RD_CMD register,
+ 	 * then ADI controller will start to transfer automatically.
+ 	 */
+-	writel_relaxed(reg, sadi->base + REG_ADI_RD_CMD);
++	command = sadi->data->r3p0 ? sadi->slave_pbase + reg : reg;
++	writel_relaxed(command, sadi->base + REG_ADI_RD_CMD);
+ 
+ 	/*
+ 	 * Wait read operation complete, the BIT_RD_CMD_BUSY will be set
+@@ -268,7 +281,7 @@ static int sprd_adi_read(struct sprd_adi *sadi, u32 reg, u32 *read_val)
+ 	 * address to validate data.
+ 	 */
+ 	if (sadi->data->read_check) {
+-		ret = sadi->data->read_check(val, reg);
++		ret = sadi->data->read_check(val, command);
+ 		if (ret < 0)
+ 			goto out;
+ 	}
+@@ -464,6 +477,9 @@ static void sprd_adi_hw_init(struct sprd_adi *sadi)
+ 	const __be32 *list;
+ 	u32 tmp;
+ 
++	if (sadi->data->r3p0 && readl_relaxed(sadi->base + REG_ADI_CTRL0))
++		writel_relaxed(0, sadi->base + REG_ADI_CTRL0);
++
+ 	/* Set all channels as default priority */
+ 	writel_relaxed(0, sadi->base + REG_ADI_CHN_PRIL);
+ 	writel_relaxed(0, sadi->base + REG_ADI_CHN_PRIH);
+@@ -540,19 +556,38 @@ static int sprd_adi_probe(struct platform_device *pdev)
+ 	if (IS_ERR(sadi->base))
+ 		return PTR_ERR(sadi->base);
+ 
++	if (data->r3p0 &&
++	    (resource_size(res) < data->slave_offset + data->slave_addr_size ||
++	     res->end > U32_MAX))
++		return dev_err_probe(&pdev->dev, -EINVAL,
++				     "invalid r3p0 resource\n");
++
+ 	sadi->slave_vbase = (unsigned long)sadi->base +
+ 			    data->slave_offset;
+ 	sadi->slave_pbase = res->start + data->slave_offset;
+ 	sadi->ctlr = ctlr;
+ 	sadi->dev = &pdev->dev;
+ 	sadi->data = data;
++	if (data->r3p0 && !IS_ENABLED(CONFIG_HWSPINLOCK))
++		return dev_err_probe(&pdev->dev, -ENODEV,
++				     "r3p0 requires a hardware spinlock\n");
++
+ 	ret = of_hwspin_lock_get_id(np, 0);
+ 	if (ret > 0 || (IS_ENABLED(CONFIG_HWSPINLOCK) && ret == 0)) {
+ 		sadi->hwlock =
+ 			devm_hwspin_lock_request_specific(&pdev->dev, ret);
+ 		if (!sadi->hwlock)
+ 			return -ENXIO;
++		if (data->r3p0)
++			dev_info(&pdev->dev,
++				 "r3p0 uses hwspinlock %d, slave base 0x%lx\n",
++				 ret, sadi->slave_pbase);
+ 	} else {
++		if (data->r3p0)
++			return dev_err_probe(
++				&pdev->dev, ret,
++				"r3p0 requires a hardware spinlock\n");
++
+ 		switch (ret) {
+ 		case 0:
+ 			/*
+@@ -594,6 +629,13 @@ static int sprd_adi_probe(struct platform_device *pdev)
+ 	return 0;
+ }
+ 
++static struct sprd_adi_data r3p0_data = {
++	.slave_offset = ADI_10BIT_SLAVE_OFFSET,
++	.slave_addr_size = ADI_10BIT_SLAVE_ADDR_SIZE,
++	.r3p0 = true,
++	.read_check = sprd_adi_read_check_r3p0,
++};
++
+ static struct sprd_adi_data sc9860_data = {
+ 	.slave_offset = ADI_10BIT_SLAVE_OFFSET,
+ 	.slave_addr_size = ADI_10BIT_SLAVE_ADDR_SIZE,
+@@ -615,6 +657,10 @@ static struct sprd_adi_data ums512_data = {
+ };
+ 
+ static const struct of_device_id sprd_adi_of_match[] = {
++	{
++		.compatible = "sprd,r3p0-adi",
++		.data = &r3p0_data,
++	},
+ 	{
+ 		.compatible = "sprd,sc9860-adi",
+ 		.data = &sc9860_data,
+@@ -627,7 +673,7 @@ static const struct of_device_id sprd_adi_of_match[] = {
+ 		.compatible = "sprd,ums512-adi",
+ 		.data = &ums512_data,
+ 	},
+-	{ },
++	{},
+ };
+ MODULE_DEVICE_TABLE(of, sprd_adi_of_match);
+ 

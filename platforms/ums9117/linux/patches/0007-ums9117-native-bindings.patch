@@ -1,3 +1,34 @@
+diff --git a/Documentation/devicetree/bindings/mfd/sprd,sc2731.yaml b/Documentation/devicetree/bindings/mfd/sprd,sc2731.yaml
+--- a/Documentation/devicetree/bindings/mfd/sprd,sc2731.yaml
++++ b/Documentation/devicetree/bindings/mfd/sprd,sc2731.yaml
+@@ -58,7 +58,27 @@ properties:
+       - $ref: /schemas/regulator/sprd,sc2730-regulator.yaml#
+       - $ref: /schemas/regulator/sprd,sc2731-regulator.yaml#
+ 
++  clock-controller:
++    type: object
++    $ref: /schemas/clock/sprd,sc2720-clk.yaml#
++
++  charger:
++    type: object
++    $ref: /schemas/power/supply/sprd,ums9117-sc2720-charger.yaml#
++
++  fuel-gauge:
++    type: object
++    $ref: /schemas/power/supply/sprd,ums9117-sc2720-fgu.yaml#
++
++  poweroff:
++    type: object
++    $ref: /schemas/power/reset/sprd,ums9117-sc2720-poweroff.yaml#
++
++  keypad-backlight@df8:
++    type: object
++    $ref: /schemas/leds/sprd,ums9117-sc2720-kpled.yaml#
++
+ patternProperties:
+   "^adc@[0-9a-f]+$":
+     type: object
+     $ref: /schemas/iio/adc/sprd,sc2720-adc.yaml#
 diff --git a/Documentation/devicetree/bindings/hwlock/sprd,hwspinlock-r3p0.yaml b/Documentation/devicetree/bindings/hwlock/sprd,hwspinlock-r3p0.yaml
 index abe11df..b442a4e 100644
 --- a/Documentation/devicetree/bindings/hwlock/sprd,hwspinlock-r3p0.yaml

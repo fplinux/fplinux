@@ -111,10 +111,10 @@ index 3caa38c..185d085 100644
  	if (sadi->hwlock)
  		hwspin_unlock_irqrestore(sadi->hwlock, &flags);
  	return ret;
-@@ -477,6 +503,60 @@ int sprd_adi_sc2720_power_off(struct spi_device *spi)
+@@ -447,6 +473,60 @@ static int sprd_adi_transfer_one(struct spi_controller *ctlr,
+ 	return ret;
  }
- EXPORT_SYMBOL_GPL(sprd_adi_sc2720_power_off);
-
+ 
 +int sprd_adi_sc2721_power_off(struct spi_device *spi)
 +{
 +	struct sprd_adi *sadi;

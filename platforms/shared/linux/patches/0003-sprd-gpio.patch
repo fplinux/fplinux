@@ -82,20 +82,6 @@ diff --git a/drivers/gpio/gpio-sprd.c b/drivers/gpio/gpio-sprd.c
  	sprd_gpio->chip.set = sprd_gpio_set;
  	sprd_gpio->chip.direction_input = sprd_gpio_direction_input;
  	sprd_gpio->chip.direction_output = sprd_gpio_direction_output;
-@@ -261,7 +283,12 @@
- }
- 
- static const struct of_device_id sprd_gpio_of_match[] = {
--	{ .compatible = "sprd,sc9860-gpio", },
-+	{
-+		.compatible = "sprd,sc9820e-gpio",
-+	},
-+	{
-+		.compatible = "sprd,sc9860-gpio",
-+	},
- 	{ /* end of list */ }
- };
- MODULE_DEVICE_TABLE(of, sprd_gpio_of_match);
 @@ -274,7 +301,7 @@
  	},
  };

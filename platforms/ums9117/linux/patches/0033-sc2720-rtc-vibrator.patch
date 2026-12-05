@@ -1,0 +1,85 @@
+--- a/drivers/rtc/rtc-sc27xx.c
++++ b/drivers/rtc/rtc-sc27xx.c
+@@ -106,6 +106,7 @@
+ #define SPRD_RTC_POLL_TIMEOUT		200000
+ #define SPRD_RTC_POLL_DELAY_US		20000
+ #define SPRD_RTC_READ_RETRIES 3
++#define SPRD_RTC_EPOCH_1980 315532800LL
+ 
+ struct sprd_rtc;
+ 
+@@ -142,6 +143,32 @@
+ 	bool			valid;
+ };
+ 
++static int sc2720_rtc_init_alarm_lock(struct sprd_rtc *rtc)
++{
++	u32 val;
++	int ret;
++
++	ret = regmap_read(rtc->regmap, rtc->base + SPRD_RTC_SPG_VALUE, &val);
++	if (ret)
++		return ret;
++
++	rtc->alarm_lock_value = val & SPRD_RTC_ALMLOCK_MASK;
++	return 0;
++}
++
++static const struct sprd_rtc_data sc2720_rtc_data = {
++	.epoch = SPRD_RTC_EPOCH_1980,
++	.range_min = SPRD_RTC_EPOCH_1980,
++	.range_max = RTC_TIMESTAMP_END_2099,
++	.alarm_enable_mask = SPRD_RTC_ALARM_EN,
++	.alarm_clear_mask = SPRD_RTC_ALARM_EN,
++	.coherent_read = true,
++	.poweroff_alarm = false,
++	.one_shot_alarm = true,
++	.enable_clocks = true,
++	.init_alarm_lock = sc2720_rtc_init_alarm_lock,
++};
++
+ static const struct sprd_rtc_data sc2731_rtc_data = {
+ 	.range_min = 0,
+ 	.range_max = 5662310399LL,
+@@ -851,6 +878,7 @@
+ }
+ 
+ static const struct of_device_id sprd_rtc_of_match[] = {
++	{ .compatible = "sprd,sc2720-rtc", .data = &sc2720_rtc_data },
+ 	{ .compatible = "sprd,sc2731-rtc", .data = &sc2731_rtc_data },
+ 	{},
+ };
+--- a/drivers/input/misc/sc27xx-vibra.c
++++ b/drivers/input/misc/sc27xx-vibra.c
+@@ -17,6 +17,8 @@
+ #define CUR_DRV_CAL_SEL			GENMASK(13, 12)
+ #define SLP_LDOVIBR_PD_EN		BIT(9)
+ #define LDO_VIBR_PD			BIT(8)
++#define SC2720_LDO_VIBR_V GENMASK(2, 0)
++#define SC27XX_MAX_ON_MS 5000
+ #define SC2730_CUR_DRV_CAL_SEL		0
+ #define SC2730_SLP_LDOVIBR_PD_EN	BIT(14)
+ #define SC2730_LDO_VIBR_PD		BIT(13)
+@@ -50,6 +52,14 @@
+ 	bool faulted;
+ };
+ 
++static const struct sc27xx_vibra_data sc2720_data = {
++	.voltage_mask = SC2720_LDO_VIBR_V,
++	.slp_pd_en = SLP_LDOVIBR_PD_EN,
++	.ldo_pd = LDO_VIBR_PD,
++	.max_on_ms = SC27XX_MAX_ON_MS,
++	.phys = "fplinux/vibrator0",
++};
++
+ static const struct sc27xx_vibra_data sc2731_data = {
+ 	.cur_drv_cal_sel = CUR_DRV_CAL_SEL,
+ 	.slp_pd_en = SLP_LDOVIBR_PD_EN,
+@@ -422,6 +432,7 @@
+ }
+ 
+ static const struct of_device_id sc27xx_vibra_of_match[] = {
++	{ .compatible = "sprd,sc2720-vibrator", .data = &sc2720_data },
+ 	{ .compatible = "sprd,sc2721-vibrator", .data = &sc2721_data },
+ 	{ .compatible = "sprd,sc2730-vibrator", .data = &sc2730_data },
+ 	{ .compatible = "sprd,sc2731-vibrator", .data = &sc2731_data },

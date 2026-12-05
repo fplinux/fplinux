@@ -1,0 +1,165 @@
+diff --git a/Documentation/devicetree/bindings/gpio/sprd,gpio-eic.yaml b/Documentation/devicetree/bindings/gpio/sprd,gpio-eic.yaml
+--- a/Documentation/devicetree/bindings/gpio/sprd,gpio-eic.yaml
++++ b/Documentation/devicetree/bindings/gpio/sprd,gpio-eic.yaml
+@@ -29,6 +29,8 @@
+   is from 1ms to 4s with a step size of 1ms. The input signal will be
+   ignored if it is asserted for less than 1 ms.
+ 
++  The SC2721 PMIC EIC controller has one bank of 16 input signals.
++
+   The EIC-latch sub-module is used to latch some special power down signals
+   and generate interrupts, since the EIC-latch does not depend on the APB
+   clock to capture signals.
+@@ -48,6 +50,7 @@
+           - sprd,sc9860-eic-latch
+           - sprd,sc9860-eic-async
+           - sprd,sc9860-eic-sync
++          - sprd,sc2721-eic
+           - sprd,sc2731-eic
+       - items:
+           - enum:
+diff --git a/Documentation/devicetree/bindings/gpio/sprd,gpio.yaml b/Documentation/devicetree/bindings/gpio/sprd,gpio.yaml
+--- a/Documentation/devicetree/bindings/gpio/sprd,gpio.yaml
++++ b/Documentation/devicetree/bindings/gpio/sprd,gpio.yaml
+@@ -20,6 +20,7 @@
+ properties:
+   compatible:
+     oneOf:
++      - const: sprd,sc9820e-gpio
+       - const: sprd,sc9860-gpio
+       - items:
+           - enum:
+@@ -68,6 +69,17 @@
+   - "#interrupt-cells"
+   - interrupts
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          contains:
++            const: sprd,sc9820e-gpio
++    then:
++      required:
++        - clocks
++        - clock-names
++
+ additionalProperties: false
+ 
+ examples:
+diff --git a/Documentation/devicetree/bindings/input/sprd,sc27xx-vibrator.yaml b/Documentation/devicetree/bindings/input/sprd,sc27xx-vibrator.yaml
+--- a/Documentation/devicetree/bindings/input/sprd,sc27xx-vibrator.yaml
++++ b/Documentation/devicetree/bindings/input/sprd,sc27xx-vibrator.yaml
+@@ -29,6 +29,19 @@
+       LDO_VIBR_V selector. The board supplies the fitted motor's
+       validated selector; the driver does not infer it from rumble magnitude.
+ 
++allOf:
++  - if:
++      properties:
++        compatible:
++          enum:
++            - sprd,sc2721-vibrator
++    then:
++      required:
++        - sprd,voltage-code
++    else:
++      properties:
++        sprd,voltage-code: false
++
+ required:
+   - compatible
+   - reg
+diff --git a/Documentation/devicetree/bindings/mailbox/sprd-mailbox.yaml b/Documentation/devicetree/bindings/mailbox/sprd-mailbox.yaml
+--- a/Documentation/devicetree/bindings/mailbox/sprd-mailbox.yaml
++++ b/Documentation/devicetree/bindings/mailbox/sprd-mailbox.yaml
+@@ -14,6 +14,7 @@
+ properties:
+   compatible:
+     enum:
++      - sprd,sc9820e-mailbox
+       - sprd,sc9860-mailbox
+       - sprd,sc9863a-mailbox
+       - sprd,ums9230-mailbox
+diff --git a/Documentation/devicetree/bindings/nvmem/sprd,ums312-efuse.yaml b/Documentation/devicetree/bindings/nvmem/sprd,ums312-efuse.yaml
+--- a/Documentation/devicetree/bindings/nvmem/sprd,ums312-efuse.yaml
++++ b/Documentation/devicetree/bindings/nvmem/sprd,ums312-efuse.yaml
+@@ -11,13 +11,27 @@
+   - Baolin Wang <baolin.wang7@gmail.com>
+   - Chunyan Zhang <zhang.lyra@gmail.com>
+ 
++description:
++  SC9820E exposes four double-bit calibration blocks as a read-only NVMEM
++  provider.
++
+ allOf:
+   - $ref: nvmem.yaml#
+   - $ref: nvmem-deprecated-cells.yaml#
++  - if:
++      properties:
++        compatible:
++          enum:
++            - sprd,sc9820e-efuse
++    then:
++      required:
++        - read-only
+ 
+ properties:
+   compatible:
+-    const: sprd,ums312-efuse
++    enum:
++      - sprd,sc9820e-efuse
++      - sprd,ums312-efuse
+ 
+   reg:
+     maxItems: 1
+diff --git a/Documentation/devicetree/bindings/rtc/sprd,sc2731-rtc.yaml b/Documentation/devicetree/bindings/rtc/sprd,sc2731-rtc.yaml
+--- a/Documentation/devicetree/bindings/rtc/sprd,sc2731-rtc.yaml
++++ b/Documentation/devicetree/bindings/rtc/sprd,sc2731-rtc.yaml
+@@ -14,6 +14,7 @@
+ properties:
+   compatible:
+     oneOf:
++      - const: sprd,sc2721-rtc
+       - items:
+           - enum:
+               - sprd,sc2730-rtc
+@@ -33,6 +34,16 @@
+ 
+ allOf:
+   - $ref: rtc.yaml#
++  - if:
++      properties:
++        compatible:
++          enum:
++            - sprd,sc2721-rtc
++    then:
++      properties:
++        reg:
++          const: 0x200
++        start-year: false
+ 
+ unevaluatedProperties: false
+ ...
+diff --git a/Documentation/devicetree/bindings/spi/sprd,spi-adi.yaml b/Documentation/devicetree/bindings/spi/sprd,spi-adi.yaml
+--- a/Documentation/devicetree/bindings/spi/sprd,spi-adi.yaml
++++ b/Documentation/devicetree/bindings/spi/sprd,spi-adi.yaml
+@@ -44,10 +44,18 @@
+ 
+ allOf:
+   - $ref: /schemas/spi/spi-controller.yaml#
++  - if:
++      properties:
++        compatible:
++          const: sprd,r3p0-adi
++    then:
++      required:
++        - hwlocks
+ 
+ properties:
+   compatible:
+     enum:
++      - sprd,r3p0-adi
+       - sprd,sc9860-adi
+       - sprd,sc9863-adi
+       - sprd,ums512-adi

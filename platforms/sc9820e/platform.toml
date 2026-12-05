@@ -39,21 +39,30 @@ image_output = "arch/arm/boot/Image"
 dtb_output_directory = "arch/arm/boot/dts"
 patches = [
   "platforms/shared/linux/patches/0001-sprd-pmic.patch",
+  "platforms/sc9820e/linux/patches/0024-sc2721-pmic-eic.patch",
   "platforms/shared/linux/patches/0002-sprd-adi.patch",
+  "platforms/sc9820e/linux/patches/0027-sc9820e-adi.patch",
   "platforms/shared/linux/patches/0003-sprd-gpio.patch",
+  "platforms/sc9820e/linux/patches/0026-sc9820e-gpio.patch",
   "platforms/shared/linux/patches/0004-sprd-hwspinlock.patch",
   "platforms/shared/linux/patches/0005-sprd-bindings.patch",
   "platforms/shared/linux/patches/0006-sc27xx-regulators.patch",
   "platforms/shared/linux/patches/0007-sc27xx-rtc.patch",
   "platforms/shared/linux/patches/0008-sc27xx-adc-efuse.patch",
   "platforms/shared/linux/patches/0009-sc27xx-vibrator.patch",
+  "platforms/sc9820e/linux/patches/0023-sc2721-rtc-vibrator.patch",
   "platforms/shared/linux/patches/0010-input-events.patch",
   "platforms/shared/linux/patches/0011-sprd-dma.patch",
+  "platforms/sc9820e/linux/patches/0021-sc9820e-dma.patch",
+  "platforms/sc9820e/linux/patches/0022-sc9820e-dma-bindings.patch",
   "platforms/shared/linux/patches/0012-dmatest-lifetime.patch",
   "platforms/shared/linux/patches/0013-sprd-peripheral-bindings.patch",
+  "platforms/sc9820e/linux/patches/0028-sc9820e-peripheral-bindings.patch",
   "platforms/shared/linux/patches/0014-sprd-i2c.patch",
   "platforms/shared/linux/patches/0015-sprd-ap-efuse.patch",
+  "platforms/sc9820e/linux/patches/0025-sc9820e-ap-efuse.patch",
   "platforms/shared/linux/patches/0016-sprd-mailbox.patch",
+  "platforms/sc9820e/linux/patches/0029-sc9820e-mailbox.patch",
   "platforms/sc9820e/linux/patches/0010-sc9820e-spi.patch",
   "platforms/sc9820e/linux/patches/0011-sc9820e-sdhci.patch",
   "platforms/sc9820e/linux/patches/0012-mipi-dbi-errors.patch",
@@ -67,10 +76,6 @@ patches = [
   "platforms/sc9820e/linux/patches/0020-sc9820e-emmc-read-only.patch",
 ]
 overlay = "platforms/sc9820e/linux/overlay"
-
-[[linux.copies]]
-source = "platforms/shared/linux/overlay/include/linux/spi/sprd-adi.h"
-destination = "include/linux/spi/sprd-adi.h"
 
 [[linux.copies]]
 source = "platforms/shared/linux/overlay/drivers/regulator/sc27xx-regulator-core.c"

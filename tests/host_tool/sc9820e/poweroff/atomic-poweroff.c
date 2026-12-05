@@ -143,8 +143,9 @@ int devm_register_restart_handler(struct device *dev,
 				  int (*callback)(struct sys_off_data *),
 				  void *data)
 {
-	assert(!"r3p0 probe must not register the other transport's restart handler");
-	return -EIO;
+	assert(hardware.ums9117);
+	assert(callback != NULL && data != NULL);
+	return 0;
 }
 
 int dev_err_probe(struct device *dev, int error, const char *format, ...)
@@ -316,6 +317,7 @@ static struct spi_device probe(struct platform_device *pdev,
 	};
 }
 
+#if defined(TEST_SC2721)
 static struct spi_device prepare(struct platform_device *pdev)
 {
 	static struct device_node adi_node = { .compatible = "sprd,r3p0-adi" };
@@ -328,6 +330,7 @@ static struct spi_device prepare(struct platform_device *pdev)
 	hardware.pmic[0xd00 / 4] = 0x1357;
 	return probe(pdev, &adi_node, &pmic_node);
 }
+#endif
 
 static void release(void)
 {
@@ -336,6 +339,7 @@ static void release(void)
 	registered_controller = NULL;
 }
 
+#if defined(TEST_SC2721)
 static void check_success(void)
 {
 	struct platform_device pdev;
@@ -436,7 +440,9 @@ static void check_spi(void)
 	assert(!hardware.local_irqs_disabled);
 	release();
 }
+#endif
 
+#if defined(TEST_SC2720)
 static void check_sc2720_external_power(void)
 {
 	struct device_node adi_node = { .compatible = "sprd,ums9117-adi" };
@@ -465,10 +471,12 @@ static void check_sc2720_external_power(void)
 	assert(hardware.pmic[0xc20 / 4] == 0x2469);
 	release();
 }
+#endif
 
 int main(int argc, char **argv)
 {
 	assert(argc == 2);
+#if defined(TEST_SC2721)
 	if (!strcmp(argv[1], "success"))
 		check_success();
 	else if (!strcmp(argv[1], "identity"))
@@ -483,8 +491,10 @@ int main(int argc, char **argv)
 		check_final_fifo();
 	else if (!strcmp(argv[1], "spi"))
 		check_spi();
-	else if (!strcmp(argv[1], "sc2720-external-power"))
+#elif defined(TEST_SC2720)
+	if (!strcmp(argv[1], "sc2720-external-power"))
 		check_sc2720_external_power();
+#endif
 	else
 		assert(!"unknown poweroff scenario");
 	return 0;

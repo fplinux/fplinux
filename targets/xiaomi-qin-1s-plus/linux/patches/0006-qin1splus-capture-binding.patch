@@ -1,7 +1,7 @@
 diff --git a/Documentation/devicetree/bindings/mfd/sprd,sc2731.yaml b/Documentation/devicetree/bindings/mfd/sprd,sc2731.yaml
 --- a/Documentation/devicetree/bindings/mfd/sprd,sc2731.yaml
 +++ b/Documentation/devicetree/bindings/mfd/sprd,sc2731.yaml
-@@ -85,6 +85,10 @@ properties:
+@@ -67,6 +67,10 @@ properties:
      $ref: /schemas/leds/sprd,sc2721-kpled.yaml#
  
  patternProperties:

@@ -7,7 +7,4 @@ struct spi_device;
 /* Final SC2720 power-off: no sleeping SPI queue after device shutdown. */
 int sprd_adi_sc2720_power_off(struct spi_device *spi);
 
-/* Final SC2721 power-off through r3p0 ADI, with local IRQs disabled. */
-int sprd_adi_sc2721_power_off(struct spi_device *spi);
-
 #endif

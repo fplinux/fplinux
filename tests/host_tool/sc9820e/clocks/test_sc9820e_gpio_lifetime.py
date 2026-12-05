@@ -6,6 +6,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import pytest
+from fplinux_cli.build.kernel.prepare import integration_inputs
+from fplinux_cli.build.kernel.projection import patch_destinations
+from fplinux_cli.manifests.platforms import load_platform
+from fplinux_cli.manifests.targets import load_target
 
 from tests import ROOT
 from tests.c_harness import c_build_directory, compile_c
@@ -17,25 +21,31 @@ if TYPE_CHECKING:
 
 FIXTURES = ROOT / "tests/host_tool/sc9820e/clocks"
 DRIVERS = ROOT / "platforms/sc9820e/linux/overlay/drivers/clk/sprd"
-GPIO_PATCH = ROOT / "platforms/shared/linux/patches/0003-sprd-gpio.patch"
 
 
 @pytest.fixture(scope="module")
 def gpio_lifetime_component(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
-    """Apply the shared patch to a pinned original and link separate driver objects."""
+    """Apply the SC9820E patch chain to a pinned original and link separate objects."""
     with c_build_directory(tmp_path_factory, "sc9820e_gpio_lifetime") as temporary:
         source = temporary / "drivers/gpio"
         source.mkdir(parents=True)
         for name in ("gpio-sprd.c", "Kconfig"):
             original = FIXTURES / "gpio-source" / f"{name}.fixture"
             (source / name).write_bytes(original.read_bytes())
-        patch = run_process(
-            ["patch", "--batch", "--fuzz=0", "-p1", "-i", str(GPIO_PATCH)],
-            name="apply shared GPIO patch for host lifecycle component",
-            timeout=10,
-            cwd=temporary,
-        )
-        assert patch.returncode == 0, patch.stdout + patch.stderr
+        target = "xiaomi-qin-1s-plus"
+        for operation, _identity, _destination, patch_file in integration_inputs(
+            target, load_target(target), load_platform("sc9820e")
+        ):
+            if operation.endswith("patch") and "drivers/gpio/gpio-sprd.c" in (
+                patch_destinations(patch_file)
+            ):
+                patch = run_process(
+                    ["patch", "--batch", "--fuzz=0", "-p1", "-i", str(patch_file)],
+                    name=f"apply SC9820E GPIO changes from {patch_file.name}",
+                    timeout=10,
+                    cwd=temporary,
+                )
+                assert patch.returncode == 0, patch.stdout + patch.stderr
         executable = temporary / "sc9820e-gpio-lifetime"
         compilation = compile_c(
             executable,

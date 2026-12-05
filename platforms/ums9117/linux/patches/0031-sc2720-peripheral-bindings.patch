@@ -1,0 +1,51 @@
+diff --git a/Documentation/devicetree/bindings/iio/adc/sprd,sc2720-adc.yaml b/Documentation/devicetree/bindings/iio/adc/sprd,sc2720-adc.yaml
+--- a/Documentation/devicetree/bindings/iio/adc/sprd,sc2720-adc.yaml
++++ b/Documentation/devicetree/bindings/iio/adc/sprd,sc2720-adc.yaml
+@@ -34,12 +34,38 @@
+   hwlocks:
+     maxItems: 1
+ 
++  clocks:
++    maxItems: 1
++
++  clock-names:
++    const: xtal
++
+   nvmem-cells: true
+ 
+   nvmem-cell-names: true
+ 
+ allOf:
+   - if:
++      properties:
++        compatible:
++          contains:
++            const: sprd,sc2720-adc
++    then:
++      properties:
++        nvmem-cells: false
++        nvmem-cell-names: false
++      required:
++        - clocks
++        - clock-names
++    else:
++      properties:
++        clocks: false
++        clock-names: false
++      required:
++        - nvmem-cells
++        - nvmem-cell-names
++
++  - if:
+       not:
+         properties:
+           compatible:
+@@ -74,8 +100,6 @@
+   - interrupts
+   - "#io-channel-cells"
+   - hwlocks
+-  - nvmem-cells
+-  - nvmem-cell-names
+ 
+ additionalProperties: false
+ 
