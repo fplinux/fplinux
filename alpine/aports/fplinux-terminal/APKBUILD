@@ -5,12 +5,15 @@ pkgrel=0
 pkgdesc="Terminal for the FPLinux graphical session"
 url="https://github.com/fplinux/fplinux"
 arch="armv7"
-license="GPL-2.0-only"
-depends="fplinux-bash fplinux-font-terminus fplinux-ui fplinux-libtsm ncurses-terminfo-base"
-makedepends_build="clang23 lld23 pkgconf gettext"
-makedepends_host="musl-dev musl-libintl linux-headers fplinux-ui-dev fplinux-libtsm-dev fplinux-libxkbcommon-dev"
+license="GPL-2.0-only AND MIT"
+depends="fplinux-bash fplinux-font-terminus fplinux-ui fplinux-libtsm ncurses-terminfo-base libtinycbor"
+makedepends_build="clang23 lld23 pkgconf gettext cmake samurai llvm23"
+makedepends_host="musl-dev musl-libintl linux-headers fplinux-ui-dev fplinux-libtsm-dev fplinux-libxkbcommon-dev tinycbor-dev"
 options="!check"
+_tinycborver=@version:aport_tinycbor_7_0_tar_gz@
 source="
+	@source:aport_tinycbor_7_0_tar_gz@
+	build-tinycbor-static.sh
 	fplinux-terminal.c
 	fplinux-terminal.h
 	terminal-engine.c
@@ -20,7 +23,8 @@ source="
 	terminal-pty.c
 	terminal-pty.h
 	terminal-pty-supervisor.c
-	terminal-pty-supervisor.h
+	terminal-pty-wire.c
+	terminal-pty-wire.h
 	terminal-render.c
 	terminal-render.h
 	terminal-session.c
@@ -58,16 +62,21 @@ builddir="$srcdir"
 build() {
 	export PKG_CONFIG_SYSROOT_DIR="$CBUILDROOT"
 	export PKG_CONFIG_LIBDIR="$CBUILDROOT/usr/lib/pkgconfig:$CBUILDROOT/usr/share/pkgconfig"
+	. "$srcdir/build-tinycbor-static.sh"
+	build_tinycbor_static "$srcdir/tinycbor-$_tinycborver" \
+		"$builddir/tinycbor-build" "$builddir/tinycbor-static"
 	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror \
 		-I"$srcdir" $(pkg-config --cflags fplinux-ui) \
 		fplinux-terminal.c terminal-engine.c terminal-help.c terminal-input.c \
-		terminal-pty.c terminal-render.c terminal-session.c \
+		terminal-pty.c terminal-pty-wire.c terminal-render.c terminal-session.c \
 		fplinux-cli.c fplinux-text-input.c fplinux-multitap.c fplinux-language.c \
 		fplinux-font.c fplinux-utf8.c fplinux-ui-profile.c \
-		$(pkg-config --libs fplinux-ui) -ltsm -lm $LDFLAGS \
+		$(pkg-config --libs fplinux-ui) -ltsm -ltinycbor -lm $LDFLAGS \
 		-Wl,--gc-sections -o fplinux-terminal
 	"$CC" $CPPFLAGS $CFLAGS -Os -std=c11 -Wall -Wextra -Werror -static \
-		terminal-pty-supervisor.c $LDFLAGS -o fplinux-terminal-pty
+		-I"$builddir/tinycbor-static/usr/include" \
+		terminal-pty-supervisor.c terminal-pty-wire.c \
+		"$builddir/tinycbor-static/usr/lib/libtinycbor.a" $LDFLAGS -o fplinux-terminal-pty
 	for _lang in ru bn; do
 		msgfmt --check --output-file="$_lang.mo" "$_lang.po"
 	done
@@ -76,6 +85,8 @@ build() {
 package() {
 	install -Dm755 fplinux-terminal "$pkgdir/usr/bin/fplinux-terminal"
 	install -Dm755 fplinux-terminal-pty "$pkgdir/usr/libexec/fplinux-terminal-pty"
+	install -Dm644 "$srcdir/tinycbor-$_tinycborver/LICENSE" \
+		"$pkgdir/usr/share/licenses/$pkgname/TinyCBOR-MIT.txt"
 	install -Dm644 fplinux-terminal.bashrc "$pkgdir/etc/fplinux/terminal.bashrc"
 	install -Dm644 org.fplinux.terminal.desktop \
 		"$pkgdir/usr/share/applications/org.fplinux.terminal.desktop"
@@ -86,16 +97,18 @@ package() {
 }
 
 sha512sums="
+d02bc0fe27a7cd7f4c984a0712527109c5df4e888621145405f42de5739100d9a3bede1ea6508b11d7cfa0329b507f4d7d33d1911306c7295c1b74f59ebc28fa  build-tinycbor-static.sh
 6a8782a4fb06ae4e327ee2306054f376067d23f97da5cdc7fed0c303a5942c89627ea80c14748aedb7b6afde67b3b5e0a709c13964b29ea15227de2c873be458  fplinux-terminal.c
 bbfb13a4d599b80344479f63cdb15ec7fa013797f46e97347ce5872544aefcdf30beb92433d98b97561bbc0137e7afcc0d594cf9d92622fb537b5664eaff50c5  fplinux-terminal.h
 f3b080b2d9996c5c907374a526c9316a25686c0a131741734958c80c27a6504f8ddb273097d2f8db44c81c820a027171eaaea75dc97f621854197447bdc41b5b  terminal-engine.c
 33b0471e6f38d3c96bc713afdd66efed2e372b9bcca0defcee3c7bf125ae4503e672e89f4e7e8a94d62831417487b6059fc578e4b3a6119c23a349d216b3bbe2  terminal-help.c
 6646981df5593aa678ae31fd6f68b3eaf0835e93dc804368bc5d4988a735fb35acc2e373b995090aabbefa951d240d10ab467657fa58ebc9dc3882f512405f2e  terminal-help.h
 561560c8cb16e1684de6bc033e6053a731206bb5ed84a77c751a557b54027f63f91e91d745822d532e7c47828bf2d8ccf32fc7dbe4726d05fb8d5eee31b1d722  terminal-input.c
-028c50428955adc5a5ad7f46f72319a24ccccee23ac14748d4b63b58f676764f966c0f4c35b75c3e0363e21a4cb25671af51ff184abb72ef949ba3e326b1942b  terminal-pty.c
-046e79fddaeb2dbbe9bf3e640f7f966925f89a0261c4281c47bbbe1c8dbd8f44291ccf235d985ec765d53502918f67b23c052af53f594496533f6a7ef5c27a9c  terminal-pty.h
-b997578ddf9e47b006bd4460167e0e188a82399c2a52e00d8d0d8896ae8c9584624968129ea074dc0fb7f6135b8fe46cafe51d4fe614a891e6baf3b837e6eeb1  terminal-pty-supervisor.c
-f3749127d509379463b13e98c70e6b1af7580efbaa7d11e4a155ea9d30ca1d5b263473ae37783c0d1ad50c468d054d4fa7ab991cb48c052a2aec2740e1a457d8  terminal-pty-supervisor.h
+ae02461d66812fa3a69fe9ddab844a4f7ae543f7383d511fec015d2bb30a1ac6ead6c960ea3d89c3ce5e28343d7302adb332ff310840ecb78b871e15a24256d2  terminal-pty.c
+9d6eac1f8ae5057c95d6ed2bff4a6fc156b5bfbaa2332b1f6ad3a2018e88db61c8866dbbbf680bde13a1f171a58d1556a747b7ad750a3d87c1225a72f6f35960  terminal-pty.h
+1c0b4cd57410d4d406d5a8cd423250201cee7ed7a9e0af8f9b584236c0b13d0c78209ce655227b6307be00c58360fc90702ac45245353ffca05ada4d3600f839  terminal-pty-supervisor.c
+5c88dc295196aa997246a7d92625a41b1960ca91ac6a8d599c582ddc9a687ff8a61b576a812c0e6b73a359c95f47900c4b5a1475b155ecdcee30cbd74e9a21ec  terminal-pty-wire.c
+ef83ab389b617acf08f71c2e5031d55d1fb0ded4075fe3688ea8110b862f9a707334b6572b913e3f109367b67c05286e6a929afeff8f5852c9df7c97244a178d  terminal-pty-wire.h
 3e2baa68f984a395456d4142abdde983dc6eb69b55a490515815b1541fee4942a350e6227fd37004b3aee1a84f24e93e0c003658d1f4315df1e8871342dde02f  terminal-render.c
 f36debbba4d6de3a99650805a2cc68986034dd56c40fcc40d247d19037e11f77035aefe70c8515cfac2fcf04562e51195a052a69c24e1d7eae5b9585b10e7d8c  terminal-render.h
 0d0b6f3be98a8582083dead98f231a98822477a2bee28c372971a4604f662570bfe8a2af09df98a64a3a95830d67349c562643a043e4c0c2848951fc5c2baa78  terminal-session.c

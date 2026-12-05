@@ -1,0 +1,11 @@
+; SPDX-License-Identifier: GPL-2.0-only
+
+; Writers use definite arrays and shortest unsigned integer encodings.
+; The status pipe carries ready and finished, or one startup error.
+guardian-status = ready / finished / startup-error
+ready = [0, shell-pid: 1..2147483647]
+finished = [1, wait-status: 0..2147483647]
+startup-error = [2, errno: 1..2147483647]
+
+; Before exec the shell child sends its setup result, then closes the pipe.
+shell-setup = [3, errno: 0..2147483647]

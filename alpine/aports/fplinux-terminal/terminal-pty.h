@@ -2,6 +2,8 @@
 #ifndef FPLINUX_TERMINAL_PTY_H
 #define FPLINUX_TERMINAL_PTY_H
 
+#include "terminal-pty-wire.h"
+
 #include <stdbool.h>
 #include <sys/types.h>
 
@@ -12,6 +14,7 @@ struct fplinux_terminal_pty {
 	int owner_fd;
 	int status_fd;
 	int shell_status;
+	struct fplinux_terminal_pty_report_reader reports;
 	bool status_received;
 };
 

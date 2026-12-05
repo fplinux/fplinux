@@ -25,7 +25,8 @@ msgfmt --check --output-file "$build/locale/ru/LC_MESSAGES/org.fplinux.terminal.
 msgfmt --check --output-file "$build/locale/ru/LC_MESSAGES/fplinux-ui.mo" \
 	"$root/alpine/aports/fplinux-ui/ru.po"
 ui_host_compile "$screens_dir/terminal-shell-peer.c" -o "$build/terminal-shell-peer"
-ui_host_compile "$terminal/terminal-pty-supervisor.c" -o "$build/terminal-pty-supervisor"
+ui_host_compile "$terminal/terminal-pty-supervisor.c" "$terminal/terminal-pty-wire.c" \
+	-ltinycbor -o "$build/terminal-pty-supervisor"
 # pkg-config emits compiler/linker arguments for the pinned libraries.
 # shellcheck disable=SC2046
 ui_host_build_application -I"$common" -I"$terminal" \
@@ -35,11 +36,11 @@ ui_host_build_application -I"$common" -I"$terminal" \
 	$(pkg-config --cflags libtsm) \
 	"$terminal/fplinux-terminal.c" "$terminal/terminal-engine.c" \
 	"$terminal/terminal-help.c" "$terminal/terminal-input.c" \
-	"$terminal/terminal-pty.c" "$terminal/terminal-render.c" \
+	"$terminal/terminal-pty.c" "$terminal/terminal-pty-wire.c" "$terminal/terminal-render.c" \
 	"$terminal/terminal-session.c" "$screens_dir/terminal-pty-peer.c" \
 	"$screens_dir/terminal-observer.c" \
 	"$ui_host_shared/fplinux-font.c" \
-	$(pkg-config --libs libtsm) -Wl,--wrap=fplinux_terminal_pty_open \
+	$(pkg-config --libs libtsm) -ltinycbor -Wl,--wrap=fplinux_terminal_pty_open \
 	-Wl,--wrap=fplinux_language_list -Wl,--wrap=fplinux_language_load \
 	-Wl,--wrap=fplinux_ui_canvas_new -Wl,--wrap=fplinux_ui_close \
 	-Wl,--wrap=libintl_bindtextdomain \

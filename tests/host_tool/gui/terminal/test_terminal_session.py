@@ -45,7 +45,14 @@ def terminal_session_harness(
         compiler = ["-std=c11", "-Wall", "-Wextra", "-Werror"]
         compile_c(
             guardian,
-            [*compiler, str(TERMINAL / "terminal-pty-supervisor.c")],
+            [
+                *compiler,
+                str(TERMINAL / "terminal-pty-supervisor.c"),
+                str(TERMINAL / "terminal-pty-wire.c"),
+                str(PEERS / "terminal-pty-supervisor-test.c"),
+                "-ltinycbor",
+                "-Wl,--wrap=setenv",
+            ],
             name="compile real terminal PTY guardian",
         )
         compile_c(
@@ -67,12 +74,14 @@ def terminal_session_harness(
                 str(TERMINAL / "terminal-input.c"),
                 str(TERMINAL / "terminal-session.c"),
                 str(TERMINAL / "terminal-pty.c"),
+                str(TERMINAL / "terminal-pty-wire.c"),
                 str(ROOT / "lib/fplinux/fplinux-multitap.c"),
                 str(ROOT / "lib/fplinux/fplinux-text-input.c"),
                 str(ROOT / "lib/fplinux/fplinux-language.c"),
                 str(ROOT / "lib/fplinux/fplinux-ui-profile.c"),
                 str(ROOT / "lib/fplinux/fplinux-utf8.c"),
                 "-ltsm",
+                "-ltinycbor",
                 *gettext_link_flags(),
                 "-Wl,--wrap=read",
             ],
@@ -103,8 +112,14 @@ def _stop_owned_jobs(directory: Path) -> None:
 
 @pytest.mark.parametrize(
     ("scenario", "status"),
-    [("success", 0), ("failure", 37), ("buffered-failure", 37), ("signal", 143)],
-    ids=["success", "failure", "buffered-output", "signal-status"],
+    [
+        ("success", 0),
+        ("failure", 37),
+        ("buffered-failure", 37),
+        ("signal", 143),
+        ("exit-127", 127),
+    ],
+    ids=["success", "failure", "buffered-output", "signal-status", "exit-127"],
 )
 def test_session_drains_last_grid_output_and_preserves_shell_status(
     terminal_session_harness: TerminalSessionHarness,
@@ -114,6 +129,44 @@ def test_session_drains_last_grid_output_and_preserves_shell_status(
 ) -> None:
     result = _run_session(terminal_session_harness, tmp_path, scenario)
     assert result == status
+
+
+def test_shell_setup_failure_returns_errno_and_closes_pty(
+    terminal_session_harness: TerminalSessionHarness, tmp_path: Path
+) -> None:
+    assert _run_session(terminal_session_harness, tmp_path, "setup-error") == 0
+
+
+def test_missing_shell_preserves_exec_failure_status(
+    terminal_session_harness: TerminalSessionHarness, tmp_path: Path
+) -> None:
+    assert _run_session(terminal_session_harness, tmp_path, "missing-shell") == 127
+
+
+def test_private_cbor_reports_survive_pipe_read_boundaries(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    with c_build_directory(tmp_path_factory, "terminal-pty-wire") as directory:
+        executable = directory / "terminal-pty-wire-test"
+        compile_c(
+            executable,
+            [
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-I",
+                str(TERMINAL),
+                str(PEERS / "terminal-pty-wire-test.c"),
+                str(TERMINAL / "terminal-pty-wire.c"),
+                "-ltinycbor",
+                "-Wl,--wrap=read",
+            ],
+            name="link private terminal CBOR pipe harness",
+        )
+        run_process(
+            [str(executable)], name="exercise terminal CBOR pipe boundaries", timeout=5, check=True
+        )
 
 
 def test_closed_pty_stream_waits_for_actual_shell_failure(

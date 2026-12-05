@@ -106,6 +106,8 @@ int main(int argc, char **argv)
 		raise(SIGTERM);
 		return 99;
 	}
+	if (!strcmp(scenario, "exit-127"))
+		return 127;
 	if (!strcmp(scenario, "closed-stream")) {
 		const struct timespec delay = { .tv_nsec = 10000000L };
 

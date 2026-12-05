@@ -12,6 +12,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -620,6 +621,18 @@ int main(int argc, char **argv)
 		owner_death(startup, foreign_job);
 		return 0;
 	}
+	if (!strcmp(argv[1], "setup-error")) {
+		assert(!setenv("TERMINAL_TEST_SETUP_ERROR", "1", 1));
+		assert(!fplinux_terminal_pty_open(&pty, SCREEN_COLUMNS,
+						  SCREEN_ROWS, shell, startup));
+		assert(errno == EACCES);
+		assert(pty.fd < 0 && pty.owner_fd < 0 && pty.status_fd < 0);
+		assert(pty.shell < 0 && pty.supervisor < 0);
+		assert(waitpid(-1, &result, WNOHANG) < 0 && errno == ECHILD);
+		return 0;
+	}
+	if (!strcmp(argv[1], "missing-shell"))
+		shell = "./missing-shell";
 	assert(fplinux_terminal_init(&terminal, is_bash ? 21 : SCREEN_COLUMNS,
 				     is_bash ? 12 : SCREEN_ROWS));
 	assert(fplinux_terminal_pty_open(&pty, is_bash ? 21 : SCREEN_COLUMNS,
@@ -659,7 +672,8 @@ int main(int argc, char **argv)
 			assert(!fclose(gate));
 		}
 		finish(&session);
-		assert(screen_has(&terminal, "LAST-LITERAL-OUTPUT"));
+		if (strcmp(argv[1], "missing-shell"))
+			assert(screen_has(&terminal, "LAST-LITERAL-OUTPUT"));
 		result = fplinux_terminal_session_result(&session);
 		if (!strcmp(argv[1], "closed-stream")) {
 			assert(result == 37);

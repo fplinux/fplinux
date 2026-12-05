@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
-#include "terminal-pty-supervisor.h"
+#include "terminal-pty-wire.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -30,33 +30,33 @@ static void reset_signals(void)
 		sigaction(number, &action, NULL);
 }
 
-static void report(int fd, enum fplinux_terminal_pty_report_type type,
-		   pid_t shell, int status, int error)
-{
-	const struct fplinux_terminal_pty_report packet = {
-		.type = type,
-		.shell = shell,
-		.status = status,
-		.error = error,
-	};
-
-	while (write(fd, &packet, sizeof(packet)) < 0 && errno == EINTR)
-		;
-}
-
 static void shell_setup_failed(int fd, int error)
 {
-	while (write(fd, &error, sizeof(error)) < 0 && errno == EINTR)
-		;
+	fplinux_terminal_pty_write_report(fd, FPLINUX_TERMINAL_PTY_SETUP,
+					  error);
 	_exit(126);
+}
+
+static int read_shell_setup(int fd)
+{
+	struct fplinux_terminal_pty_report_reader reader = { 0 };
+	struct fplinux_terminal_pty_report report;
+	int error;
+
+	if (fplinux_terminal_pty_read_report(fd, &reader, &report) != 1 ||
+	    report.type != FPLINUX_TERMINAL_PTY_SETUP)
+		return EIO;
+	error = report.value;
+	if (fplinux_terminal_pty_read_report(fd, &reader, &report) != 0)
+		return EIO;
+	return error;
 }
 
 static pid_t start_shell(int slave, int owner_fd, int status_fd,
 			 const char *shell, const char *startup)
 {
 	int setup[2];
-	int error = 0;
-	ssize_t count;
+	int error;
 	pid_t child;
 
 	if (pipe2(setup, O_CLOEXEC) < 0)
@@ -78,9 +78,8 @@ static pid_t start_shell(int slave, int owner_fd, int status_fd,
 		    setenv("LANG", "C.UTF-8", 1) || setenv("SHELL", shell, 1))
 			shell_setup_failed(setup[1], errno);
 		/* READY is safe only after this PID owns the PTY's separate SID. */
-		while (write(setup[1], &error, sizeof(error)) < 0 &&
-		       errno == EINTR)
-			;
+		fplinux_terminal_pty_write_report(
+			setup[1], FPLINUX_TERMINAL_PTY_SETUP, 0);
 		close(setup[1]);
 		execl(shell, shell, "--noprofile", "--rcfile", startup, "-i",
 		      (char *)NULL);
@@ -93,17 +92,15 @@ static pid_t start_shell(int slave, int owner_fd, int status_fd,
 		errno = error;
 		return -1;
 	}
-	do {
-		count = read(setup[0], &error, sizeof(error));
-	} while (count < 0 && errno == EINTR);
+	error = read_shell_setup(setup[0]);
 	close(setup[0]);
-	if (count != sizeof(error) || error) {
+	if (error) {
 		int status;
 
 		kill(child, SIGKILL);
 		while (waitpid(child, &status, 0) < 0 && errno == EINTR)
 			;
-		errno = error ? error : EIO;
+		errno = error;
 		return -1;
 	}
 	return child;
@@ -229,6 +226,7 @@ int main(int argc, char **argv)
 	int status_fd;
 	int slave;
 	int status;
+	int error;
 
 	if (argc != 6)
 		return 126;
@@ -248,17 +246,21 @@ int main(int argc, char **argv)
 	    (events[1].fd = signalfd(-1, &child_signal,
 				     SFD_CLOEXEC | SFD_NONBLOCK)) < 0 ||
 	    !(directory = opendir("/proc"))) {
-		report(status_fd, FPLINUX_TERMINAL_PTY_ERROR, -1, 0, errno);
+		fplinux_terminal_pty_write_report(
+			status_fd, FPLINUX_TERMINAL_PTY_ERROR, errno);
 		return 126;
 	}
 	closedir(directory);
 	shell = start_shell(slave, events[0].fd, status_fd, argv[4], argv[5]);
+	error = errno;
 	close(slave);
 	if (shell < 0) {
-		report(status_fd, FPLINUX_TERMINAL_PTY_ERROR, -1, 0, errno);
+		fplinux_terminal_pty_write_report(
+			status_fd, FPLINUX_TERMINAL_PTY_ERROR, error);
 		return 126;
 	}
-	report(status_fd, FPLINUX_TERMINAL_PTY_READY, shell, 0, 0);
+	fplinux_terminal_pty_write_report(status_fd, FPLINUX_TERMINAL_PTY_READY,
+					  shell);
 	/* An exit after this reap leaves SIGCHLD pending, so poll still wakes. */
 	while (!shell_exited(shell)) {
 		if (poll(events, 2, -1) < 0) {
@@ -277,7 +279,8 @@ int main(int argc, char **argv)
 	}
 	close(events[1].fd);
 	status = close_session(shell);
-	report(status_fd, FPLINUX_TERMINAL_PTY_FINISHED, shell, status, 0);
+	fplinux_terminal_pty_write_report(
+		status_fd, FPLINUX_TERMINAL_PTY_FINISHED, status);
 	close(events[0].fd);
 	close(status_fd);
 	return 0;

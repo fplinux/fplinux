@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #define _GNU_SOURCE
 #include "terminal-pty.h"
-#include "terminal-pty-supervisor.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -14,15 +13,9 @@
 #include <termios.h>
 #include <unistd.h>
 
-static bool read_report(int fd, struct fplinux_terminal_pty_report *report)
-{
-	ssize_t count;
-
-	do {
-		count = read(fd, report, sizeof(*report));
-	} while (count < 0 && errno == EINTR);
-	return count == sizeof(*report);
-}
+#ifndef FPLINUX_TERMINAL_PTY_HELPER_PATH
+#define FPLINUX_TERMINAL_PTY_HELPER_PATH "/usr/libexec/fplinux-terminal-pty"
+#endif
 
 bool fplinux_terminal_pty_open(struct fplinux_terminal_pty *pty,
 			       unsigned int columns, unsigned int rows,
@@ -100,15 +93,18 @@ bool fplinux_terminal_pty_open(struct fplinux_terminal_pty *pty,
 	owner[1] = -1;
 	pty->status_fd = status[0];
 	status[0] = -1;
-	if (!read_report(pty->status_fd, &report)) {
+	if (fplinux_terminal_pty_read_report(pty->status_fd, &pty->reports,
+					     &report) != 1) {
 		errno = EIO;
 		goto fail;
 	}
-	if (report.type != FPLINUX_TERMINAL_PTY_READY || report.shell <= 0) {
-		errno = report.error ? report.error : EIO;
+	if (report.type != FPLINUX_TERMINAL_PTY_READY) {
+		errno = report.type == FPLINUX_TERMINAL_PTY_ERROR ?
+				report.value :
+				EIO;
 		goto fail;
 	}
-	pty->shell = report.shell;
+	pty->shell = report.value;
 	if (fcntl(pty->status_fd, F_SETFL, O_NONBLOCK) < 0)
 		goto fail;
 	return true;
@@ -130,10 +126,22 @@ fail:
 	return false;
 }
 
+static void receive_shell_status(struct fplinux_terminal_pty *pty)
+{
+	struct fplinux_terminal_pty_report report;
+
+	if (!pty->status_received &&
+	    fplinux_terminal_pty_read_report(pty->status_fd, &pty->reports,
+					     &report) == 1 &&
+	    report.type == FPLINUX_TERMINAL_PTY_FINISHED) {
+		pty->shell_status = report.value;
+		pty->status_received = true;
+	}
+}
+
 bool fplinux_terminal_pty_finished(struct fplinux_terminal_pty *pty,
 				   int *status)
 {
-	struct fplinux_terminal_pty_report report;
 	pid_t result;
 	int supervisor_status;
 
@@ -141,22 +149,13 @@ bool fplinux_terminal_pty_finished(struct fplinux_terminal_pty *pty,
 		*status = pty->shell_status;
 		return true;
 	}
-	if (!pty->status_received && read_report(pty->status_fd, &report) &&
-	    report.type == FPLINUX_TERMINAL_PTY_FINISHED) {
-		pty->shell_status = report.status;
-		pty->status_received = true;
-	}
+	receive_shell_status(pty);
 	result = waitpid(pty->supervisor, &supervisor_status, WNOHANG);
 	if (result == pty->supervisor || (result < 0 && errno == ECHILD)) {
 		pty->supervisor = -1;
 		pty->shell = -1;
 		/* FINISHED can arrive between the first nonblocking read and waitpid. */
-		if (!pty->status_received &&
-		    read_report(pty->status_fd, &report) &&
-		    report.type == FPLINUX_TERMINAL_PTY_FINISHED) {
-			pty->shell_status = report.status;
-			pty->status_received = true;
-		}
+		receive_shell_status(pty);
 		if (!pty->status_received)
 			pty->shell_status = 126 << 8;
 		*status = pty->shell_status;

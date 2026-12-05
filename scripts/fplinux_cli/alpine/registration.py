@@ -314,6 +314,7 @@ SHARED_APORT_SOURCES = {
     "fplinux-snake": CLI_SOURCES,
     "fplinux-soundfont": ("LICENSES/GPL-2.0-only.txt",),
     "fplinux-terminal": (
+        "lib/fplinux-shared/build-tinycbor-static.sh",
         *UTF8_SOURCES,
         *CLI_SOURCES,
         *FONT_SOURCES,
