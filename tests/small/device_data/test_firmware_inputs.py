@@ -270,3 +270,33 @@ class FirmwareInputTests:
         installed.write_bytes(b"invalid compressed firmware")
         with pytest.raises(SystemExit, match="installed firmware cannot be verified"):
             firmware_inputs.verify_installed_firmware_inputs(rootfs, (firmware,))
+
+    @pytest.mark.parametrize(
+        "destination",
+        [
+            "ums9117/gsm_dsp.bin",
+            "ums9117/lte_dsp.bin",
+            "fplinux/inoi244-lte-calibration-downloaded.bin",
+            "fplinux/inoi244-lte-calibration-protect.bin",
+        ],
+    )
+    def test_request_firmware_direct_destinations_stay_uncompressed(
+        self, firmware_generation: FirmwareInputs, destination: str
+    ) -> None:
+        """Modem firmware loaded with request_firmware_direct() must not ship as .xz."""
+        contents = bytes(range(256)) * 32
+        firmware = firmware_inputs.FirmwareInput(
+            source="blob.bin",
+            destination=destination,
+            contents=contents,
+            sha256=hashlib.sha256(contents).hexdigest(),
+        )
+        rootfs = firmware_generation.root / "direct-rootfs"
+        rootfs.mkdir()
+
+        firmware_inputs.install_firmware_inputs(rootfs, (firmware,))
+
+        installed = rootfs / "lib/firmware" / destination
+        assert installed.read_bytes() == contents
+        assert not installed.with_name(installed.name + ".xz").exists()
+        firmware_inputs.verify_installed_firmware_inputs(rootfs, (firmware,))

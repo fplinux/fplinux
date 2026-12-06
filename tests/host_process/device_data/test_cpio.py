@@ -188,3 +188,33 @@ def test_duplicate_firmware_destinations_are_rejected() -> None:
                 "fm-radio": (_firmware("shared.bin", b"radio"),),
             }
         )
+
+
+def test_unsupported_usb_transport_is_rejected() -> None:
+    with pytest.raises(SystemExit, match="unsupported USB transport"):
+        create_device_data_initramfs({}, usb_transport="unknown")
+
+
+@pytest.mark.parametrize(
+    "destination",
+    [
+        "ums9117/gsm_dsp.bin",
+        "ums9117/lte_dsp.bin",
+        "fplinux/inoi244-lte-calibration-downloaded.bin",
+        "fplinux/inoi244-lte-calibration-protect.bin",
+    ],
+)
+def test_request_firmware_direct_destinations_stay_uncompressed_in_capsule(
+    tmp_path: Path, cpio: str, destination: str
+) -> None:
+    """The runtime capsule keeps request_firmware_direct() firmware plain even when it would shrink."""
+    # Highly compressible so firmware_storage() would pick .xz without the exclusion.
+    contents = bytes(range(256)) * 32
+    groups = {"lte-calibration": (_firmware(destination, contents),)}
+
+    archive = create_device_data_initramfs(groups)
+    _extract(archive, tmp_path, cpio)
+
+    installed = tmp_path / "lib/firmware" / destination
+    assert installed.read_bytes() == contents
+    assert not installed.with_name(installed.name + ".xz").exists()
