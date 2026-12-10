@@ -91,15 +91,6 @@ public final class JitRegressionMIDlet extends MIDlet {
         return b + a + p;
     }
 
-    private static int copied(int[] a, int d, int n, int p, int q) {
-        int u = p * 3, v = q * 5, w = p ^ q, x = p + q, y = p - q, z = u ^ v;
-        try {
-            System.arraycopy(a, 7, a, d, n);
-        } catch (RuntimeException e) {
-        }
-        return u + v * 3 + w * 5 + x * 7 + y * 11 + z * 13;
-    }
-
     private static int copiedExpected(int p, int q) {
         return p * 3 + q * 15 + (p ^ q) * 5 + (p + q) * 7 + (p - q) * 11 +
             ((p * 3) ^ (q * 5)) * 13;
@@ -125,6 +116,7 @@ public final class JitRegressionMIDlet extends MIDlet {
         Holder holder = new Holder();
         Derived derived = new Derived();
         String text = new String("x");
+        int copiedCalls = 0, copiedValid = 0, copiedInvalid = 0;
         for (int i = 0; i < ROUNDS; i++) {
             speed = i & 3;
             frame = 5;
@@ -142,9 +134,33 @@ public final class JitRegressionMIDlet extends MIDlet {
             if (remainder(2f, 7f, 4f) != 2f * 2.5f + 3f * 2.5f) bad[5]++;
             if (zeroOrOneAndAHalf((i & 1) == 0) != ((i & 1) == 0 ? 0.0 : 1.5)) bad[6]++;
             if (mixed(0.125f, 3f, 5.0) != 10.0 + 6.0 + 0.125) bad[6]++;
-            if ((i & 7) == 0 &&
-                    copied(ARRAY, 15, 1 + (i & 3), i, i + 7) != copiedExpected(i, i + 7)) {
-                bad[7]++;
+            if ((i & 7) == 0) {
+                // Keep the arraycopy in startApp: the trace requires this
+                // method to be compiled, while a short separate callee can
+                // finish without a compiler tick sampling it. n cycles 1..4;
+                // only n=1 is valid for destination 15 of a 16-element array.
+                if (i == ROUNDS - 32) {
+                    System.out.println("PM-JIT-REGRESSION copy-tail");
+                }
+                int p = i, q = i + 7;
+                int n = 1 + ((i >>> 3) & 3);
+                int source = 0x1000 + i;
+                ARRAY[7] = source;
+                ARRAY[15] = 0x7fff;
+                copiedCalls++;
+                int u = p * 3, v = q * 5, w = p ^ q, x = p + q, y = p - q, z = u ^ v;
+                try {
+                    System.arraycopy(ARRAY, 7, ARRAY, 15, n);
+                    copiedValid++;
+                    if (n != 1 || ARRAY[15] != source) bad[7]++;
+                } catch (IndexOutOfBoundsException e) {
+                    copiedInvalid++;
+                    if (n == 1 || ARRAY[15] != 0x7fff) bad[7]++;
+                }
+                if (u + v * 3 + w * 5 + x * 7 + y * 11 + z * 13 !=
+                        copiedExpected(p, q)) {
+                    bad[7]++;
+                }
             }
             if (isString(text) != 1 || storeIsString(this, text) != 1 ||
                     isString(null) != 0) {
@@ -152,6 +168,9 @@ public final class JitRegressionMIDlet extends MIDlet {
             }
             derived.alias(derived, false);
         }
+        System.out.println("PM-JIT-REGRESSION loop-done");
+        System.out.println("PM-JIT-REGRESSION copies=" + copiedCalls +
+            " valid=" + copiedValid + " invalid=" + copiedInvalid);
         derived.x = 10;
         if (derived.alias(derived, true) != 11) bad[9]++;
         int total = 0;

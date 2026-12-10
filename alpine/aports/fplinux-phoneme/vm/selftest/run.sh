@@ -109,6 +109,9 @@ awk '
 }
 
 for kind in LongMath FloatBits Regression; do
+	regression=0
+	counts=''
+	copy_marker=''
 	case ${kind} in
 	LongMath)
 		expected='PM-JIT-LONG hash=5564715207957261824'
@@ -119,9 +122,16 @@ for kind in LongMath FloatBits Regression; do
 		methods='floatFlows doubleFlows'
 		;;
 	Regression)
+		regression=1
 		expected='PM-JIT-REGRESSION bad=0'
-		# magnitude and zeroOrOneAndAHalf are inlined into startApp.
-		methods='startApp step update pick remainder mixed copied isString storeIsString'
+		counts='PM-JIT-REGRESSION copies=2500 valid=625 invalid=1875'
+		copy_marker='PM-JIT-REGRESSION copy-tail'
+		# magnitude and zeroOrOneAndAHalf are inlined into startApp; the
+		# arraycopy-in-try check is in its loop because a short separate
+		# method can finish without a compiler tick sampling it. The loop
+		# alternates valid and out-of-bounds destination lengths. Alias
+		# must compile before the loop's store branch ever runs.
+		methods='startApp step update pick remainder mixed isString storeIsString alias'
 		;;
 	esac
 	fixture="fplinux.fixtures.jit.Jit${kind}MIDlet"
@@ -132,23 +142,81 @@ for kind in LongMath FloatBits Regression; do
 			cat "${output}" >&2
 			fail "${kind} result differs with JIT=${mode:-0}"
 		}
+		if [ -n "${counts}" ]; then
+			grep -Fqx "${counts}" "${output}" || {
+				cat "${output}" >&2
+				fail "${kind} copy counts differ with JIT=${mode:-0}"
+			}
+		fi
 	done
 	trace="${work}/jit-${kind}-trace.txt"
 	run_jit_fixture 1 1 "${trace}" "${fixture}"
-	awk -v fixture="Jit${kind}MIDlet" -v methods="${methods}" '
-		BEGIN { n = split(methods, names, " "); for (i = 1; i <= n; i++) pending[names[i]] = 1 }
-		/Compiling / {
-			method = ""
-			if ($(NF) ~ ("/" fixture "\\.")) {
-				method = $(NF)
-				sub(/^.*\./, "", method)
+	awk -v prefix="fplinux/fixtures/jit/Jit${kind}MIDlet" \
+		-v methods="${methods}" -v bad_line="${expected}" \
+		-v counts="${counts}" -v copy_marker="${copy_marker}" \
+		-v regression="${regression}" '
+		BEGIN {
+			regression = (regression == 1)
+			n = split(methods, names, " ")
+			for (i = 1; i <= n; i++) {
+				full = (names[i] == "alias") ? (prefix "$Derived.alias") : (prefix "." names[i])
+				pending[full] = 1
 			}
 		}
-		method && /<done [1-9][0-9]*>/ { delete pending[method]; method = "" }
-		END { for (name in pending) exit 1 }
+		regression && $0 == copy_marker {
+			if (!startapp_done) copy_marker_before_start = 1
+			if (loop_done) copy_marker_after_loop = 1
+			copy_marker_seen = 1
+			next
+		}
+		regression && $0 == "PM-JIT-REGRESSION loop-done" {
+			if (!alias_done) alias_after_loop = 1
+			loop_done = 1
+			next
+		}
+		regression && $0 == counts {
+			if (!loop_done) counts_before_loop = 1
+			counts_seen = 1
+			next
+		}
+		regression && $0 == bad_line {
+			if (!loop_done) bad_before_loop = 1
+			bad_seen = 1
+			next
+		}
+		/Compiling / {
+			full = $(NF)
+			method = full in pending ? full : ""
+		}
+		method && /<done [1-9][0-9]*>/ {
+			if (method == prefix ".startApp") {
+				if (copy_marker_seen) startapp_after_copy = 1
+				startapp_done = 1
+			}
+			if (method == prefix "$Derived.alias") {
+				if (loop_done) alias_after_loop = 1
+				alias_done = 1
+			}
+			delete pending[method]
+			method = ""
+		}
+		END {
+			fail = 0
+			for (full in pending) fail = 1
+			if (regression) {
+				if (!startapp_done || startapp_after_copy) fail = 1
+				if (!copy_marker_seen || copy_marker_before_start ||
+				    copy_marker_after_loop) fail = 1
+				if (!alias_done || alias_after_loop) fail = 1
+				if (!loop_done) fail = 1
+				if (!counts_seen || counts_before_loop) fail = 1
+				if (!bad_seen || bad_before_loop) fail = 1
+			}
+			exit fail
+		}
 	' "${trace}" || {
 		cat "${trace}" >&2
-		fail "JIT did not compile all ${kind} methods"
+		fail "JIT did not compile the ${kind} methods before their checks"
 	}
 done
 
