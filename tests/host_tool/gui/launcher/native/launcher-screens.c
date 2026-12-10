@@ -2052,6 +2052,16 @@ static void quick_settings(struct capture *capture)
 	wait_label(capture, "Turning on");
 	wait_legends(capture, "", "", "Back");
 	press(capture, KEY_OK);
+	/*
+	 * The queued OK is disabled while STARTING. A later DOWN/UP pair
+	 * reaches Bluetooth (distinct Turn off) and returns to the WiFi
+	 * STARTING row (blank action); those legends prove the earlier OK
+	 * was already consumed before the OFF status is published.
+	 */
+	press(capture, KEY_DOWN);
+	wait_legends(capture, "", "Turn off", "Back");
+	press(capture, KEY_UP);
+	wait_legends(capture, "", "", "Back");
 	assert(!capture->wifi_on);
 	publish_wifi(capture, FPLINUX_UI_WIFI_DISCONNECTED, "");
 	wait_legends(capture, "", "Turn on", "Back");
