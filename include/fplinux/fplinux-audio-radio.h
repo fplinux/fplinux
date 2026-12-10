@@ -4,11 +4,15 @@
 
 #define FPLINUX_AUDIO_FM_LOW_100KHZ 875U
 #define FPLINUX_AUDIO_FM_HIGH_100KHZ 1080U
+#define FPLINUX_AUDIO_FM_CHANNEL_COUNT \
+	(FPLINUX_AUDIO_FM_HIGH_100KHZ - FPLINUX_AUDIO_FM_LOW_100KHZ + 1U)
 
 /*
- * One request and one reply per lease. SCAN reserves the tuner silently,
+ * SCAN and SEEK return a terminal reply and close the lease. SCAN returns
+ * candidates found before an error. CANCEL requests worker cancellation.
  * PLAY waits for the service to apply the FM route. An active clock may
- * interrupt FM; playback resumes at the original station. Close releases FM.
+ * interrupt FM; playback resumes at the current station. A ready PLAY lease
+ * accepts another PLAY, SCAN or SEEK. Close releases FM.
  * Each packet contains the array defined in fplinux-audio-radio.cddl.
  */
 enum fplinux_audio_radio_type {
@@ -16,6 +20,10 @@ enum fplinux_audio_radio_type {
 	FPLINUX_AUDIO_RADIO_PLAY = 2, /* frequency in 100 kHz units */
 	FPLINUX_AUDIO_RADIO_READY = 3,
 	FPLINUX_AUDIO_RADIO_ERROR = 4, /* positive errno */
+	FPLINUX_AUDIO_RADIO_SCANNED = 5,
+	FPLINUX_AUDIO_RADIO_SEEK = 6,
+	FPLINUX_AUDIO_RADIO_FOUND = 7,
+	FPLINUX_AUDIO_RADIO_CANCEL = 8,
 };
 
 enum fplinux_audio_radio_direction {
@@ -28,6 +36,15 @@ struct fplinux_audio_radio {
 	union {
 		unsigned int frequency;
 		int error;
+		struct {
+			unsigned int frequency;
+			unsigned int upward;
+		} seek;
+		struct {
+			unsigned int count;
+			unsigned int frequencies[FPLINUX_AUDIO_FM_CHANNEL_COUNT];
+			int error; /* zero on completion, otherwise positive errno */
+		} scanned;
 	};
 };
 

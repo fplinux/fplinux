@@ -6,26 +6,15 @@
 #include "fplinux-audio-radio.h"
 
 #include <errno.h>
-#include <fcntl.h>
-#include <limits.h>
 #include <time.h>
-#include <linux/videodev2.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
-
-#define RADIO_DEVICE "/dev/radio0"
-#define FM_V4L2_UNITS_PER_100KHZ 1600U
-#define FM_SEEK_SPACING_HZ 100000U
-#define FM_CHANNEL_COUNT \
-	(FPLINUX_AUDIO_FM_HIGH_100KHZ - FPLINUX_AUDIO_FM_LOW_100KHZ + 1U)
 
 enum command { COMMAND_SCAN, COMMAND_PLAY, COMMAND_NONE };
 
@@ -164,136 +153,8 @@ static int parse_arguments(int argc, char **argv, struct arguments *arguments)
 	return fplinux_cli_parse(selected, argc - 1, argv + 1);
 }
 
-static int open_radio(bool seek)
-{
-	struct v4l2_capability capability = { 0 };
-	struct v4l2_tuner tuner = { .index = 0 };
-	unsigned int device_caps;
-	int fd = open(RADIO_DEVICE, O_RDWR | O_CLOEXEC);
-
-	if (fd < 0) {
-		fprintf(stderr, "fplinux-fm: open %s: %s\n", RADIO_DEVICE,
-			strerror(errno));
-		return -1;
-	}
-	if (ioctl(fd, VIDIOC_QUERYCAP, &capability) < 0) {
-		fprintf(stderr, "fplinux-fm: VIDIOC_QUERYCAP: %s\n",
-			strerror(errno));
-		goto fail;
-	}
-	device_caps = capability.capabilities & V4L2_CAP_DEVICE_CAPS ?
-			      capability.device_caps :
-			      capability.capabilities;
-	if (!(device_caps & V4L2_CAP_RADIO) ||
-	    (seek && !(device_caps & V4L2_CAP_HW_FREQ_SEEK))) {
-		fputs("fplinux-fm: radio does not support requested FM operation\n",
-		      stderr);
-		goto fail;
-	}
-	if (ioctl(fd, VIDIOC_G_TUNER, &tuner) < 0) {
-		fprintf(stderr, "fplinux-fm: VIDIOC_G_TUNER: %s\n",
-			strerror(errno));
-		goto fail;
-	}
-	if (tuner.type != V4L2_TUNER_RADIO ||
-	    !(tuner.capability & V4L2_TUNER_CAP_LOW) ||
-	    (seek && !(tuner.capability & V4L2_TUNER_CAP_HWSEEK_BOUNDED))) {
-		fputs("fplinux-fm: incompatible FM tuner capabilities\n",
-		      stderr);
-		goto fail;
-	}
-	return fd;
-
-fail:
-	close(fd);
-	return -1;
-}
-
-static int set_frequency(int fd, unsigned int frequency_100khz)
-{
-	struct v4l2_frequency frequency = {
-		.tuner = 0,
-		.type = V4L2_TUNER_RADIO,
-		.frequency = frequency_100khz * FM_V4L2_UNITS_PER_100KHZ,
-	};
-
-	if (ioctl(fd, VIDIOC_S_FREQUENCY, &frequency) < 0) {
-		fprintf(stderr, "fplinux-fm: VIDIOC_S_FREQUENCY: %s\n",
-			strerror(errno));
-		return -1;
-	}
-	return 0;
-}
-
-static int scan(int fd)
-{
-	uint32_t seen[FM_CHANNEL_COUNT];
-	size_t count = 0;
-	struct v4l2_hw_freq_seek seek = {
-		.tuner = 0,
-		.type = V4L2_TUNER_RADIO,
-		.seek_upward = 1,
-		.wrap_around = 0,
-		.spacing = FM_SEEK_SPACING_HZ,
-		.rangelow =
-			FPLINUX_AUDIO_FM_LOW_100KHZ * FM_V4L2_UNITS_PER_100KHZ,
-		.rangehigh =
-			FPLINUX_AUDIO_FM_HIGH_100KHZ * FM_V4L2_UNITS_PER_100KHZ,
-	};
-
-	if (set_frequency(fd, FPLINUX_AUDIO_FM_LOW_100KHZ) < 0)
-		return 1;
-	while (count < FM_CHANNEL_COUNT) {
-		struct v4l2_frequency frequency = {
-			.tuner = 0,
-			.type = V4L2_TUNER_RADIO,
-		};
-		size_t i;
-
-		if (ioctl(fd, VIDIOC_S_HW_FREQ_SEEK, &seek) < 0) {
-			if (errno == ENODATA || errno == ENOENT)
-				break;
-			fprintf(stderr,
-				"fplinux-fm: VIDIOC_S_HW_FREQ_SEEK: %s\n",
-				strerror(errno));
-			return 1;
-		}
-		if (ioctl(fd, VIDIOC_G_FREQUENCY, &frequency) < 0) {
-			fprintf(stderr, "fplinux-fm: VIDIOC_G_FREQUENCY: %s\n",
-				strerror(errno));
-			return 1;
-		}
-		for (i = 0; i < count; ++i) {
-			if (seen[i] == frequency.frequency)
-				break;
-		}
-		if (i < count)
-			break;
-		if (frequency.frequency < seek.rangelow ||
-		    frequency.frequency > seek.rangehigh ||
-		    frequency.frequency % FM_V4L2_UNITS_PER_100KHZ) {
-			fputs("fplinux-fm: seek returned an invalid frequency\n",
-			      stderr);
-			return 1;
-		}
-		seen[count++] = frequency.frequency;
-		printf("candidate %u.%u MHz\n",
-		       frequency.frequency / FM_V4L2_UNITS_PER_100KHZ / 10U,
-		       frequency.frequency / FM_V4L2_UNITS_PER_100KHZ % 10U);
-		if (frequency.frequency == seek.rangehigh)
-			break;
-		/* The receiver includes the supplied frequency in each seek. */
-		if (set_frequency(fd, frequency.frequency /
-						      FM_V4L2_UNITS_PER_100KHZ +
-					      1U) < 0)
-			return 1;
-	}
-	if (!count)
-		puts("No FM candidates found.");
-	return 0;
-}
-
-static int claim_audio(const struct arguments *arguments)
+static int claim_audio(const struct arguments *arguments,
+		       struct fplinux_audio_radio *reply)
 {
 	struct sockaddr_un address = {
 		.sun_family = AF_UNIX,
@@ -305,9 +166,8 @@ static int claim_audio(const struct arguments *arguments)
 				FPLINUX_AUDIO_RADIO_PLAY,
 		.frequency = arguments->frequency_100khz,
 	};
-	struct fplinux_audio_radio reply;
 	struct pollfd ready;
-	int error;
+	int error, result;
 	int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
 
 	if (fd < 0)
@@ -317,18 +177,30 @@ static int claim_audio(const struct arguments *arguments)
 	if (fplinux_audio_radio_send(fd, &command) < 0)
 		goto fail;
 	ready = (struct pollfd){ .fd = fd, .events = POLLIN };
-	if (poll(&ready, 1, 2000) <= 0) {
-		errno = ETIMEDOUT;
+	do {
+		result = poll(&ready, 1,
+			      arguments->command == COMMAND_SCAN ? -1 : 2000);
+	} while (result < 0 && errno == EINTR && !stop_signal);
+	if (result <= 0) {
+		if (!result)
+			errno = ETIMEDOUT;
 		goto fail;
 	}
-	if (fplinux_audio_radio_receive(fd, FPLINUX_AUDIO_RADIO_REPLY, &reply) >
-	    0) {
-		if (reply.type == FPLINUX_AUDIO_RADIO_READY)
+	result = fplinux_audio_radio_receive(fd, FPLINUX_AUDIO_RADIO_REPLY,
+					     reply);
+	if (result > 0) {
+		if ((arguments->command == COMMAND_PLAY &&
+		     reply->type == FPLINUX_AUDIO_RADIO_READY) ||
+		    (arguments->command == COMMAND_SCAN &&
+		     reply->type == FPLINUX_AUDIO_RADIO_SCANNED))
 			return fd;
-		errno = reply.error;
+		errno = reply->type == FPLINUX_AUDIO_RADIO_ERROR ?
+				reply->error :
+				EBUSY;
 		goto fail;
 	}
-	errno = EBUSY;
+	if (result == 0 || errno == EPROTO)
+		errno = EBUSY;
 fail:
 	error = errno;
 	close(fd);
@@ -370,6 +242,7 @@ static int wait_for_stop(int fd, unsigned int seconds)
 static int play(const struct arguments *arguments)
 {
 	struct sigaction action = { .sa_handler = request_stop };
+	struct fplinux_audio_radio reply;
 	int fd;
 	int status = 1;
 
@@ -380,7 +253,7 @@ static int play(const struct arguments *arguments)
 			strerror(errno));
 		return 1;
 	}
-	fd = claim_audio(arguments);
+	fd = claim_audio(arguments, &reply);
 	if (fd < 0) {
 		fprintf(stderr, "fplinux-fm: audio service: %s\n",
 			strerror(errno));
@@ -402,10 +275,37 @@ out:
 	return status;
 }
 
+static int scan(const struct arguments *arguments)
+{
+	struct fplinux_audio_radio reply;
+	int fd;
+
+	fd = claim_audio(arguments, &reply);
+	if (fd < 0) {
+		fprintf(stderr, "fplinux-fm: audio service: %s\n",
+			strerror(errno));
+		return 1;
+	}
+	close(fd);
+	for (unsigned int i = 0; i < reply.scanned.count; ++i) {
+		unsigned int frequency = reply.scanned.frequencies[i];
+
+		printf("candidate %u.%u MHz\n", frequency / 10U,
+		       frequency % 10U);
+	}
+	if (reply.scanned.error) {
+		fprintf(stderr, "fplinux-fm: scan: %s\n",
+			strerror(reply.scanned.error));
+		return 1;
+	}
+	if (!reply.scanned.count)
+		puts("No FM candidates found.");
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	struct arguments arguments = { 0 };
-	int fd, lease;
 	int status;
 
 	status = parse_arguments(argc, argv, &arguments);
@@ -413,19 +313,5 @@ int main(int argc, char **argv)
 		return status;
 	if (arguments.command == COMMAND_PLAY)
 		return play(&arguments);
-	lease = claim_audio(&arguments);
-	if (lease < 0) {
-		fprintf(stderr, "fplinux-fm: audio service: %s\n",
-			strerror(errno));
-		return 1;
-	}
-	fd = open_radio(true);
-	if (fd < 0)
-		status = 1;
-	else {
-		status = scan(fd);
-		close(fd);
-	}
-	close(lease);
-	return status;
+	return scan(&arguments);
 }

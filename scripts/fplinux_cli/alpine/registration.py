@@ -515,6 +515,7 @@ LOCAL_BUILD_DEPENDENCIES: dict[str, tuple[str | AvailableAport, ...]] = {
     "fplinux-debug-tools": ("fplinux-libdrm-dev", "fplinux-mesa-headers"),
     "fplinux-example-apidemo": ("fplinux-ui-dev",),
     "fplinux-files": ("fplinux-ui-dev",),
+    "fplinux-fm": ("fplinux-ui-dev",),
     "fplinux-gpu-probe": ("fplinux-mesa-dev", "fplinux-libdrm-dev"),
     "fplinux-launcher": ("fplinux-ui-dev",),
     "fplinux-lvgl": ("fplinux-text-shaping-dev",),

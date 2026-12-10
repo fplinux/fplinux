@@ -6,12 +6,17 @@ pkgdesc="FM radio tuning and playback for FPLinux"
 url="https://github.com/fplinux/fplinux"
 arch="armv7"
 license="GPL-2.0-only"
-depends="fplinux-audiod libtinycbor"
-makedepends_build="clang23 lld23 llvm23"
-makedepends_host="musl-dev linux-headers tinycbor-dev"
+depends="fplinux-audiod fplinux-ui libtinycbor"
+makedepends_build="clang23 lld23 llvm23 pkgconf gettext"
+makedepends_host="musl-dev musl-libintl linux-headers tinycbor-dev fplinux-ui-dev"
 options="!check"
 source="
 	fplinux-fm.c
+	fplinux-fm-radio.c
+	fm-stations.c
+	fm-stations.h
+	org.fplinux.radio.desktop
+	ru.po
 	fplinux-audio-protocol.h
 	fplinux-audio-route.h
 	fplinux-audio-radio.c
@@ -29,23 +34,42 @@ build() {
 	export LDFLAGS="$LDFLAGS -flto=thin -Wl,--thinlto-jobs=2 -Wl,--icf=safe"
 	export AR=/usr/lib/llvm23/bin/llvm-ar
 	export RANLIB=/usr/lib/llvm23/bin/llvm-ranlib
+	export PKG_CONFIG_SYSROOT_DIR="$CBUILDROOT"
+	export PKG_CONFIG_LIBDIR="$CBUILDROOT/usr/lib/pkgconfig:$CBUILDROOT/usr/share/pkgconfig"
 	"$CC" $CPPFLAGS $CFLAGS -std=c11 -Wall -Wextra -Werror \
 		-I"$srcdir" "$srcdir/fplinux-fm.c" "$srcdir/fplinux-cli.c" \
 		"$srcdir/fplinux-audio-radio.c" \
 		$LDFLAGS -Wl,--gc-sections -ltinycbor -o fplinux-fm
+	"$CC" $CPPFLAGS $CFLAGS -std=c11 -Wall -Wextra -Werror \
+		-I"$srcdir" $(pkg-config --cflags fplinux-ui) \
+		"$srcdir/fplinux-fm-radio.c" "$srcdir/fplinux-cli.c" \
+		"$srcdir/fplinux-audio-radio.c" "$srcdir/fm-stations.c" \
+		$(pkg-config --libs fplinux-ui) $LDFLAGS \
+		-Wl,--gc-sections -ltinycbor -o fplinux-fm-radio
+	msgfmt --check --output-file=ru.mo ru.po
 }
 
 package() {
 	install -Dm755 "$builddir/fplinux-fm" "$pkgdir/usr/bin/fplinux-fm"
+	install -Dm755 "$builddir/fplinux-fm-radio" "$pkgdir/usr/bin/fplinux-fm-radio"
+	install -Dm644 "$srcdir/org.fplinux.radio.desktop" \
+		"$pkgdir/usr/share/applications/org.fplinux.radio.desktop"
+	install -Dm644 "$builddir/ru.mo" \
+		"$pkgdir/usr/share/locale/ru/LC_MESSAGES/org.fplinux.radio.mo"
 }
 
 sha512sums="
-d51133487721103d25b8a354b0853afbdc7730bbf738aa43029be6de8f8713c98dd2e96801bbfe329133eecf104436ea0c46fc76a52c1a3a4a6277099ead37db  fplinux-fm.c
-2fda8920077e0075210e1e45b31f81e9ab0d048b09306c3df2902ebf068be45e92a1096bc18b46045c4b4e4fa170fdea7fca8279f4ccf5e9e7667d5cb31e8406  fplinux-audio-protocol.h
+1a6bbeabfd576483b5000b9e8003f8184c5428f38799c86cba91676f706ccd7aacd87422f7ebb479d01729586b4cfb72f72968711e3159c259eda30d715fb2a7  fplinux-fm.c
+da95f983e54da618b7507269ad06aaa5d3ea939b3b64fbc3cf4ffaf545266ddd14a4c4397e0b720a7495c5a947fbece189eef761a04306d89fb260819f83174d  fplinux-fm-radio.c
+34f70f5f84abcd155a57c0870a8f0e4d595c665578915f3b074f846205c1cf8905d21e3dea716a19b6626db6c5db4551d69c1e13dd2f490ce3664a45cf07217f  fm-stations.c
+1f06ae5b93fdda8df4d74410e369134e77b2deed065fb2c13262750b94eadcf78a5325217b00405ac3a9a91fec5515c4f1ba2596927e6904a95d0bb75e0051cd  fm-stations.h
+b1998ee97a8373d54dbbcf6c278e6490aecd64fd69e8d3504ffc35cc2ab6737c8ae9d8f5c0a0ecac548440fc38be37cca677a507d2940a53716cec5132c77699  org.fplinux.radio.desktop
+ec325a5d60d9fc260d897caaf92a4b58287705f77af4c4516d0412a5c1495b352385f9ed4a24535690ed42a3ea69b973cdf2019d3a8e7d4e132e80c024407750  ru.po
+bcbe4070a7ffe4c011178004f159d2bf1d47822650415ece7e3efd9cac8deb93d6f2d08aac16a5a85cf2553a5528edce78785cd750c60f9454cfda08784d8c16  fplinux-audio-protocol.h
 a96e2469b4ae5cbe7723b46fdfc735ec2807717437fdc121e6566c01a532de439f881c4cc0b7de4aa35fcb7253bc21f4c98407b5cb12d79c06655907a7e43857  fplinux-audio-route.h
-b69a882476230a18c03a0f9dbc3a5504316afe90638e20c95974d46af465d8672897094732c69c5b56d2d1a99aab61868b455c1247881733e79e1bb1b2bfe38c  fplinux-audio-radio.c
-090d08e016cb17d7260a22e2def3a91a96e67f96a02898a93aacb5f893d5d20fa54d55aea4aca5fa259ab75e962052d0ec7d951913f402157aa15e9f5a705d9c  fplinux-audio-radio.h
-5c4170bb78ead0a1fb57b5aedbe156846d057791af221832a5398c1d4c1c0bc600710dabb9099f36505438bd944cc1403418259fc860761f0d48d05601bbe3af  fplinux-audio-radio.cddl
+bef317ead484f6ccc60c4c679941deddc2f2ad07fde682e56bb35ddfc1808c6efc3d81d3db6583913153204bbdaaeaed76eedd72a790db88ba48984ed49c4b48  fplinux-audio-radio.c
+78a7bc699323c211a381fcc0d533a66a7abca59910b055c6b8824677fc495fb10d5571d70775820a7979cea5bbb7845e23d11e525401c083fe34816b103beeaa  fplinux-audio-radio.h
+a7fb59c7d55492c08b327b73b106c33583002978fb97258f18e07a7aea5d00805fcd561b5566a66de5cbe0955fae195fc227486f059ac848f1c84792c6489625  fplinux-audio-radio.cddl
 919789a7325840555e4175defe485bbfc785e7f8ac075fdd96c301d32b4b2d562034e69b72b39f180e2c0fb749c8954d9bb079e7c238dea83d3ce7d35f093b48  fplinux-audio-cbor.h
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h

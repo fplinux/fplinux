@@ -1,12 +1,16 @@
 ; SPDX-License-Identifier: LGPL-2.1-or-later
-; One request and one reply per tuner lease, one definite-length array each.
+; Each packet is one definite-length array.
 
 audio-radio = request / reply
 
 request =
   [1] /                              ; Scan
-  [2, frequency-100khz: 875..1080]   ; Play
+  [2, frequency-100khz: 875..1080] / ; Play
+  [6, frequency-100khz: 875..1080, upward: 0..1] /
+  [8]                                ; Cancel search
 
 reply =
   [3] /                              ; Ready
-  [4, error: 1..2147483647]
+  [4, error: 1..2147483647] /
+  [5, frequencies: [* 206 875..1080], scan-error: 0..2147483647] /
+  [7, frequency-100khz: 875..1080]   ; Found

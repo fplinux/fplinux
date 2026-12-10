@@ -1,0 +1,208 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: fplinux-fm 1\n"
+"Language: ru\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Radio busy"
+msgstr "Радио занято"
+
+msgid "Radio unavailable"
+msgstr "Радио недоступно"
+
+msgid "Radio error"
+msgstr "Ошибка радио"
+
+msgid "Busy"
+msgstr "Занято"
+
+msgid "No radio"
+msgstr "Нет радио"
+
+msgid "Error"
+msgstr "Ошибка"
+
+msgid "Cancelled"
+msgstr "Отменено"
+
+msgid "Cannot save stations"
+msgstr "Не удалось сохранить станции"
+
+msgid "MHz"
+msgstr "МГц"
+
+#, c-format
+msgid "%s MHz"
+msgstr "%s МГц"
+
+msgid "Cancelling..."
+msgstr "Отменяем..."
+
+msgid "Cancelling"
+msgstr "Отмена"
+
+msgid "Searching stations..."
+msgstr "Поиск станций..."
+
+msgid "Searching..."
+msgstr "Поиск..."
+
+msgid "Searching"
+msgstr "Поиск"
+
+msgid "Tuning..."
+msgstr "Настройка..."
+
+msgid "Tuning"
+msgstr "Настройка"
+
+msgid "Tune"
+msgstr "Настройка"
+
+msgid "Playing"
+msgstr "Играет"
+
+msgid "Stopped"
+msgstr "Остановлено"
+
+msgid "Stop"
+msgstr "Стоп"
+
+msgid "No stations"
+msgstr "Станций нет"
+
+msgid "Cannot load stations"
+msgstr "Ошибка загрузки станций"
+
+msgid "Enter a frequency"
+msgstr "Можно ввести частоту"
+
+msgid "Cancel"
+msgstr "Отмена"
+
+msgid "Frequency"
+msgstr "Частота"
+
+msgid "Stations"
+msgstr "Станции"
+
+msgid "Search"
+msgstr "Поиск"
+
+msgid "Save"
+msgstr "Сохранить"
+
+msgid "Arrows: stations"
+msgstr "Стрелки: станции"
+
+msgid "Arrows: frequency"
+msgstr "Стрелки: частота"
+
+msgid "Help"
+msgstr "Справка"
+
+msgid "Stations found"
+msgstr "Станции найдены"
+
+msgid "No stations; list kept"
+msgstr "Станций нет; список сохранён"
+
+msgid "Cannot show stations"
+msgstr "Ошибка списка"
+
+msgid "Remove"
+msgstr "Удалить"
+
+msgid "Rename"
+msgstr "Переименовать"
+
+msgid "Listen"
+msgstr "Слушать"
+
+msgid "Station removed"
+msgstr "Станция удалена"
+
+#, c-format
+msgid "Remove %s MHz?"
+msgstr "Удалить %s МГц?"
+
+msgid "Remove station?"
+msgstr "Удалить станцию?"
+
+msgid "Cannot remove station"
+msgstr "Не удалось удалить станцию"
+
+msgid "Name too long"
+msgstr "Слишком длинное имя"
+
+msgid "Station renamed"
+msgstr "Станция переименована"
+
+msgid "Rename station"
+msgstr "Переименовать станцию"
+
+msgid "Name"
+msgstr "Название"
+
+msgid "Cannot rename station"
+msgstr "Не удалось переименовать станцию"
+
+msgid "Use 87.5 - 108.0"
+msgstr "Введите 87,5–108,0"
+
+msgid "Enter frequency"
+msgstr "Ввести частоту"
+
+msgid "Cannot enter frequency"
+msgstr "Ошибка ввода частоты"
+
+msgid "Arrows"
+msgstr "Стрелки"
+
+msgid "Cannot change arrows"
+msgstr "Не удалось изменить стрелки"
+
+msgid ""
+"Left and Right: the previous or next station. In Frequency mode they move by "
+"0.1 MHz.\n"
+"\n"
+"Centre: listen to the selected frequency, or stop. Up and Down change the "
+"media volume.\n"
+"\n"
+"Options: stations, frequency, search, save, arrow mode and this help. In the "
+"frequency field, * enters the decimal separator.\n"
+"\n"
+"If reception is weak, a cable in the headphone socket can help on some "
+"phones. Available outputs depend on the phone."
+msgstr ""
+"Стрелки ←/→: предыдущая или следующая станция. В режиме «Частота» — шаг "
+"0,1 МГц.\n"
+"\n"
+"Центр: слушать выбранную частоту или остановить. Стрелки ↑/↓ меняют "
+"громкость Media.\n"
+"\n"
+"«Опции»: станции, частота, поиск, сохранить, режим стрелок и эта справка. "
+"В поле частоты * вводит десятичный разделитель.\n"
+"\n"
+"Если приём слабый, на некоторых телефонах помогает кабель в разъёме "
+"наушников. Доступные выходы зависят от телефона."
+
+msgid "Cannot show help"
+msgstr "Не удалось открыть справку"
+
+msgid "Choose a station"
+msgstr "Выберите станцию"
+
+msgid "Already saved"
+msgstr "Уже сохранена"
+
+msgid "Stations full"
+msgstr "Список полон"
+
+msgid "Station saved"
+msgstr "Станция сохранена"
+
+msgid "FM Radio"
+msgstr "FM-радио"

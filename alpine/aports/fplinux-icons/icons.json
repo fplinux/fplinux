@@ -745,6 +745,11 @@
       "glyph": "music",
       "install": true
     },
+    "org.fplinux.radio": {
+      "tile": "clock",
+      "glyph": "radio",
+      "install": true
+    },
     "org.fplinux.mre": {
       "tile": "snake",
       "glyph": "cpu",

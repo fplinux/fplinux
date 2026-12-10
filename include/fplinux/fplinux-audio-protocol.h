@@ -26,7 +26,8 @@
  *   descriptor from an application.
  * - FPLINUX_AUDIO_STATUS_SOCKET, mode 0660: one read-only snapshot at
  *   connection, then EOF. See fplinux-audio-status.h.
- * - FPLINUX_AUDIO_RADIO_SOCKET, mode 0600: one root FM frontend lease.
+ * - FPLINUX_AUDIO_RADIO_SOCKET, mode 0660: one FM frontend lease for root or
+ *   the fplinux account.
  *   See fplinux-audio-radio.h.
  *
  * In every poll round audiod serves the control socket before the stream

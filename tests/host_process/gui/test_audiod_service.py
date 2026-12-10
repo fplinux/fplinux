@@ -374,6 +374,7 @@ def audiod_executable(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path
                 "-Wextra",
                 "-Werror",
                 "-Os",
+                "-DFPLINUX_AUDIOD_TEST_CREDENTIALS",
                 "-I",
                 str(FIXTURE),
                 "-I",
@@ -390,6 +391,8 @@ def audiod_executable(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path
                 str(FIXTURE / "boundary.c"),
                 str(FIXTURE / "board-profile.c"),
                 "-Wl,--wrap=fopen",
+                "-Wl,--wrap=getpwnam",
+                "-Wl,--wrap=getsockopt",
                 "-pthread",
                 "-ltinycbor",
             ],
@@ -542,7 +545,7 @@ def test_sockets_have_manager_and_application_permissions(audiod: AudioService) 
             ("control.sock", 0o600),
             ("stream.sock", 0o660),
             ("status.sock", 0o660),
-            ("radio.sock", 0o600),
+            ("radio.sock", 0o660),
         ):
             path = audiod.work / name
             with connect_unix_seqpacket(path):
@@ -550,6 +553,15 @@ def test_sockets_have_manager_and_application_permissions(audiod: AudioService) 
         assert audiod.count("open ") == 0
 
     audiod.run(exercise)
+
+
+def test_radio_rejects_other_uid_even_with_socket_access(audiod: AudioService) -> None:
+    def exercise() -> None:
+        with connect_unix_seqpacket(audiod.work / "radio.sock") as radio:
+            assert audiod.closed(radio)
+        assert audiod.count("radio open") == 0
+
+    audiod.run(exercise, FPLINUX_AUDIOD_FAKE_OTHER_UID="1")
 
 
 def test_hello_rejects_unannounced_pid_and_wrong_uid(audiod: AudioService) -> None:
@@ -1264,6 +1276,11 @@ def test_fm_rejects_invalid_packets_and_reports_device_error_before_releasing(
             b"\x82\x02\x19\x03\xe7" + bytes(32),
             b"\x82\x02\x19\x03\x6a",
             b"\x81\x03",
+            cbor2.dumps([6, 999, 2]),
+            cbor2.dumps([6, 999, True]),
+            cbor2.dumps([6, 874, 1]),
+            cbor2.dumps([7, 999]),
+            cbor2.dumps([8, 0]),
         ):
             with connect_unix_seqpacket(path) as radio:
                 radio.send(packet)
@@ -1274,16 +1291,146 @@ def test_fm_rejects_invalid_packets_and_reports_device_error_before_releasing(
             assert radio.recv(32) == b""
         with connect_unix_seqpacket(path) as scan:
             scan.send(b"\x81\x01")
-            assert scan.recv(32) == b"\x81\x03"
-            with connect_unix_seqpacket(path) as competing:
-                assert competing.recv(32) == b""
+            assert scan.recv(32) == b"\x83\x05\x80\x02"
+            assert scan.recv(32) == b""
 
     audiod.run(exercise)
 
 
-def test_fm_frontend_reports_refusal_and_releases_playback_lease(
-    audiod: AudioService, tmp_path: Path
+def test_fm_retune_keeps_the_lease_and_applied_route(audiod: AudioService) -> None:
+    def exercise() -> None:
+        audiod.radio_ready.touch()
+        control = audiod.manager()
+        audiod.set_volume(control, "MEDIA", 7)
+        radio = audiod.radio()
+        before = len(audiod.card_events())
+        radio.send(audio_wire.radio_play(1034))
+        assert radio.recv(32) == audio_wire.RADIO_READY
+        events = [event for _, event in audiod.card_events()[before:]]
+        assert [event for event in events if event.startswith(("radio mute ", "radio tune "))] == [
+            "radio mute 1",
+            "radio tune 1034",
+            "radio mute 0",
+        ]
+        assert "radio levels 6 9 9" in events
+        assert "fm off" not in events
+        assert audiod.count("radio open") == 1
+        assert audiod.status()["fm_active"] == 1
+        with connect_unix_seqpacket(audiod.work / "radio.sock") as competing:
+            competing.send(audio_wire.radio_play(975))
+            assert cbor2.loads(competing.recv(32)) == [4, errno.EBUSY]
+
+    audiod.run(exercise)
+
+
+@pytest.mark.parametrize(
+    ("seed", "upward", "expected"),
+    [
+        (975, 1, 1034),
+        (1034, 0, 975),
+        (1034, 1, 975),
+        (975, 0, 1034),
+        (1080, 1, 975),
+        (875, 0, 1034),
+    ],
+)
+def test_fm_seek_moves_strictly_in_direction_with_one_wrap(
+    audiod: AudioService, seed: int, upward: int, expected: int
 ) -> None:
+    def exercise() -> None:
+        audiod.radio_ready.touch()
+        with connect_unix_seqpacket(audiod.work / "radio.sock") as radio:
+            radio.send(cbor2.dumps([6, seed, upward]))
+            assert cbor2.loads(radio.recv(32)) == [7, expected]
+            assert radio.recv(1) == b""
+        assert audiod.count("radio seek") <= 2
+
+    audiod.run(exercise)
+
+
+@pytest.mark.parametrize("upward", [0, 1])
+def test_fm_seek_with_only_seed_station_reports_no_other_station(
+    audiod: AudioService, upward: int
+) -> None:
+    def exercise() -> None:
+        audiod.radio_ready.touch()
+        with connect_unix_seqpacket(audiod.work / "radio.sock") as radio:
+            radio.send(cbor2.dumps([6, 975, upward]))
+            assert cbor2.loads(radio.recv(32)) == [4, errno.ENODATA]
+            assert radio.recv(1) == b""
+        assert audiod.count("radio seek") == 2
+
+    audiod.run(exercise, FPLINUX_AUDIOD_FAKE_SCAN_MODE="single")
+
+
+@pytest.mark.parametrize("search_request", [[1], [6, 999, 1]])
+def test_fm_playback_search_cancel_keeps_socket_until_terminal_reply(
+    audiod: AudioService, search_request: list[int]
+) -> None:
+    hold = audiod.work / "scan-hold"
+    hold.touch()
+
+    def exercise() -> None:
+        audiod.radio_ready.touch()
+        radio = audiod.radio()
+        try:
+            radio.send(cbor2.dumps(search_request))
+            audiod.wait(lambda: audiod.count("radio seek") == 1, "search did not start")
+            assert audiod.status()["fm_active"] == 0
+            radio.send(cbor2.dumps([8]))
+            assert not select.select([radio], [], [], 0.1)[0]
+        finally:
+            hold.unlink()
+        reply = cbor2.loads(radio.recv(1024))
+        assert reply == (
+            [5, [], errno.ECANCELED] if search_request == [1] else [4, errno.ECANCELED]
+        )
+        assert radio.recv(1) == b""
+        with connect_unix_seqpacket(audiod.work / "radio.sock") as next_radio:
+            next_radio.send(audio_wire.radio_play(999))
+            assert next_radio.recv(32) == audio_wire.RADIO_READY
+
+    audiod.run(exercise, FPLINUX_AUDIOD_FAKE_SCAN_HOLD=str(hold))
+
+
+@pytest.mark.parametrize(
+    ("mode", "reply", "seek_count"),
+    [
+        ("edges", [5, [875, 881, 934, 1080], 0], 4),
+        ("wrap", [5, [975, 1034], 0], 3),
+        ("invalid-low", [5, [], errno.EPROTO], 1),
+        ("invalid-high", [5, [], errno.EPROTO], 1),
+        ("unaligned", [5, [], errno.EPROTO], 1),
+        ("seek-error", [5, [], errno.EIO], 1),
+        ("partial-error", [5, [975], errno.EIO], 2),
+        ("read-error", [5, [], errno.EIO], 1),
+    ],
+)
+def test_scan_handles_tuner_boundaries_and_terminal_errors(
+    audiod: AudioService, mode: str, reply: list[object], seek_count: int
+) -> None:
+    def exercise() -> None:
+        audiod.radio_ready.touch()
+        with connect_unix_seqpacket(audiod.work / "radio.sock") as scan:
+            scan.send(b"\x81\x01")
+            assert cbor2.loads(scan.recv(1024)) == reply
+            assert scan.recv(1) == b""
+        assert audiod.count("radio seek") == seek_count
+        assert audiod.count("fm on") == 0
+        if mode == "edges":
+            tunes = [event for _, event in audiod.card_events() if event.startswith("radio tune ")]
+            assert tunes == [
+                "radio tune 875",
+                "radio tune 876",
+                "radio tune 882",
+                "radio tune 935",
+            ]
+
+    audiod.run(exercise, FPLINUX_AUDIOD_FAKE_SCAN_MODE=mode)
+
+
+@pytest.fixture
+def fm_frontend(tmp_path: Path) -> Path:
     frontend = tmp_path / "fplinux-fm"
     compile_c(
         frontend,
@@ -1302,6 +1449,14 @@ def test_fm_frontend_reports_refusal_and_releases_playback_lease(
         ],
         name="compile FM frontend with the audiod fixture socket path",
     )
+    return frontend
+
+
+def test_fm_frontend_reports_refusal_and_releases_playback_lease(
+    audiod: AudioService, fm_frontend: Path
+) -> None:
+    frontend = fm_frontend
+    empty = audiod.work / "empty-scan"
 
     def exercise() -> None:
         socket_path = audiod.work / "radio.sock"
@@ -1320,13 +1475,215 @@ def test_fm_frontend_reports_refusal_and_releases_playback_lease(
         assert refused.stdout == ""
         assert refused.stderr == f"fplinux-fm: audio service: {os.strerror(errno.ENOENT)}\n"
         audiod.radio_ready.touch()
+        scanned = run_process(
+            [str(frontend), "scan"],
+            name="scan FM candidates through the real audiod",
+            timeout=4,
+            env={"FPLINUX_TEST_RADIO_SOCKET": str(socket_path)},
+        )
+        assert scanned.returncode == 0, scanned.stderr
+        assert scanned.stdout == "candidate 97.5 MHz\ncandidate 103.4 MHz\n"
+        empty.touch()
+        scanned = run_process(
+            [str(frontend), "scan"],
+            name="scan an empty FM band through the real audiod",
+            timeout=4,
+            env={"FPLINUX_TEST_RADIO_SOCKET": str(socket_path)},
+        )
+        assert scanned.returncode == 0, scanned.stderr
+        assert scanned.stdout == "No FM candidates found.\n"
+        empty.unlink()
         playing = play()
         assert playing.returncode == 0, playing.stderr
         assert playing.stdout == "Playing 98.3 MHz; press Ctrl-C to stop.\n"
         audiod.wait(lambda: audiod.status()["fm_active"] == 0, "FM lease did not close")
         assert audiod.count("radio tune 983") == 1
 
+    audiod.run(exercise, FPLINUX_AUDIOD_FAKE_SCAN_EMPTY=str(empty))
+
+
+def test_scan_frontend_prints_candidates_before_a_seek_error(
+    audiod: AudioService, fm_frontend: Path
+) -> None:
+    def exercise() -> None:
+        audiod.radio_ready.touch()
+        path = audiod.work / "radio.sock"
+        audiod.wait(path.exists, "audiod did not open the FM socket")
+        result = run_process(
+            [str(fm_frontend), "scan"],
+            name="scan a station before a tuner error",
+            timeout=4,
+            env={"FPLINUX_TEST_RADIO_SOCKET": str(path)},
+        )
+        assert result.returncode == 1
+        assert result.stdout == "candidate 97.5 MHz\n"
+        assert result.stderr == f"fplinux-fm: scan: {os.strerror(errno.EIO)}\n"
+        assert audiod.count("radio seek") == 2
+
+    audiod.run(exercise, FPLINUX_AUDIOD_FAKE_SCAN_MODE="partial-error")
+
+
+def test_closed_scan_request_is_not_dispatched(audiod: AudioService) -> None:
+    def exercise() -> None:
+        audiod.radio_ready.touch()
+        path = audiod.work / "radio.sock"
+        audiod.wait(path.exists, "audiod did not open the FM socket")
+        assert audiod.process is not None
+        process = audiod.process
+        process.send_signal(signal.SIGSTOP)
+        try:
+            audiod.wait(
+                lambda: "\nState:\tT" in Path(f"/proc/{process.pid}/status").read_text(),
+                "audiod did not stop",
+            )
+            with connect_unix_seqpacket(path) as scan:
+                scan.send(b"\x81\x01")
+        finally:
+            process.send_signal(signal.SIGCONT)
+
+        def play_when_available() -> bool:
+            with connect_unix_seqpacket(path) as radio:
+                radio.send(audio_wire.radio_play(999))
+                reply = radio.recv(32)
+                if reply == b"\x82\x04\x10":
+                    return False
+                assert reply == audio_wire.RADIO_READY
+                return True
+
+        audiod.wait(play_when_available, "closed request kept the tuner")
+        assert audiod.count("radio seek") == 0
+        assert audiod.count("radio tune 875") == 0
+        assert audiod.count("radio tune 999") == 1
+
     audiod.run(exercise)
+
+
+def test_cancel_during_tuner_query_prevents_initial_tune(audiod: AudioService) -> None:
+    hold = audiod.work / "query-hold"
+    hold.touch()
+
+    def exercise() -> None:
+        audiod.radio_ready.touch()
+        path = audiod.work / "radio.sock"
+        try:
+            with connect_unix_seqpacket(path) as scan:
+                scan.send(b"\x81\x01")
+                audiod.wait(lambda: audiod.count("radio query") == 1, "tuner query did not start")
+            with connect_unix_seqpacket(path) as competing:
+                competing.send(audio_wire.radio_play(999))
+                assert competing.recv(32) == b"\x82\x04\x10"
+        finally:
+            hold.unlink()
+
+        def play_when_released() -> bool:
+            with connect_unix_seqpacket(path) as radio:
+                radio.send(audio_wire.radio_play(999))
+                reply = radio.recv(32)
+                if reply == b"\x82\x04\x10":
+                    return False
+                assert reply == audio_wire.RADIO_READY
+                return True
+
+        audiod.wait(play_when_released, "cancelled scan did not release the tuner")
+        assert audiod.count("radio tune 875") == 0
+        assert audiod.count("radio seek") == 0
+
+    audiod.run(exercise, FPLINUX_AUDIOD_FAKE_QUERY_HOLD=str(hold))
+
+
+def test_terminated_scan_client_releases_tuner_after_inflight_seek(
+    audiod: AudioService, fm_frontend: Path
+) -> None:
+    hold = audiod.work / "scan-hold"
+    hold.touch()
+
+    def exercise() -> None:
+        audiod.radio_ready.touch()
+        path = audiod.work / "radio.sock"
+        audiod.wait(path.exists, "audiod did not open the FM socket")
+        with subprocess.Popen(
+            [str(fm_frontend), "scan"],
+            env={"FPLINUX_TEST_RADIO_SOCKET": str(path)},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as client:
+            try:
+                audiod.wait(lambda: audiod.count("radio seek") == 1, "scan did not start")
+                client.send_signal(signal.SIGTERM)
+                stdout, stderr = client.communicate(timeout=3)
+                assert client.returncode == -signal.SIGTERM
+                assert stdout == stderr == ""
+                with connect_unix_seqpacket(path) as competing:
+                    competing.send(audio_wire.radio_play(999))
+                    assert competing.recv(32) == b"\x82\x04\x10"
+            finally:
+                hold.unlink()
+
+        def play_when_released() -> bool:
+            with connect_unix_seqpacket(path) as radio:
+                radio.send(audio_wire.radio_play(999))
+                reply = radio.recv(32)
+                if reply == b"\x82\x04\x10":
+                    return False
+                assert reply == audio_wire.RADIO_READY
+                return True
+
+        audiod.wait(play_when_released, "terminated scan did not release the tuner")
+        assert audiod.count("radio seek") == 1
+
+    audiod.run(exercise, FPLINUX_AUDIOD_FAKE_SCAN_HOLD=str(hold))
+
+
+def test_scan_stays_busy_after_client_closes_until_seek_finishes(audiod: AudioService) -> None:
+    hold = audiod.work / "scan-hold"
+    hold.touch()
+
+    def exercise() -> None:
+        audiod.radio_ready.touch()
+        control = audiod.manager()
+        path = audiod.work / "radio.sock"
+        try:
+            with connect_unix_seqpacket(path) as scan:
+                scan.send(b"\x81\x01")
+                audiod.wait(lambda: audiod.count("radio seek") == 1, "scan did not start")
+            audiod.set_volume(control, "MEDIA", 4)
+            with connect_unix_seqpacket(path) as competing:
+                competing.send(audio_wire.radio_play(999))
+                assert competing.recv(32) == b"\x82\x04\x10"
+            assert audiod.count("radio tune 999") == 0
+        finally:
+            hold.unlink()
+        audiod.wait(lambda: audiod.count("radio seek") == 1, "unexpected second seek")
+
+        # The worker closes the tuner before it announces completion.
+        def play_when_released() -> bool:
+            with connect_unix_seqpacket(path) as client:
+                client.send(audio_wire.radio_play(999))
+                reply = client.recv(32)
+                if reply == b"\x82\x04\x10":
+                    return False
+                assert reply == audio_wire.RADIO_READY
+                return True
+
+        audiod.wait(play_when_released, "scan did not release the tuner")
+        assert audiod.count("radio seek") == 1
+
+    audiod.run(exercise, FPLINUX_AUDIOD_FAKE_SCAN_HOLD=str(hold))
+
+
+def test_shutdown_does_not_wait_for_a_blocked_fm_seek(audiod: AudioService) -> None:
+    hold = audiod.work / "scan-hold"
+    hold.touch()
+
+    def exercise() -> None:
+        audiod.radio_ready.touch()
+        with connect_unix_seqpacket(audiod.work / "radio.sock") as scan:
+            scan.send(b"\x81\x01")
+            audiod.wait(lambda: audiod.count("radio seek") == 1, "scan did not start")
+
+    audiod.run(exercise, FPLINUX_AUDIOD_FAKE_SCAN_HOLD=str(hold))
+    assert not (audiod.work / "radio.sock").exists()
 
 
 def test_pcm_maximum_reference_and_fm_volume_survive_routes_alarm_and_cleanup(

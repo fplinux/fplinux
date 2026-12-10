@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=FM Radio
+Name[ru]=FM-радио
+Exec=/usr/bin/fplinux-fm-radio
+Icon=org.fplinux.radio
+Categories=Audio;
+X-FPLinux-Mode=integrated

@@ -4,7 +4,7 @@
  * manager allows to play, opens the card on the first audible frame and releases it
  * after a while of silence, so that FM radio and root tools find it free.
  * The mixer and policy share one poll loop. Only opening the Bluetooth PCM
- * runs on a worker, since it can wait for D-Bus.
+ * and FM scanning run on workers because they can block.
  */
 #define _GNU_SOURCE
 
@@ -18,17 +18,22 @@
 #include "fplinux-cli.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <linux/videodev2.h>
 #include <poll.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <sched.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/eventfd.h>
+#include <sys/ioctl.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -53,6 +58,8 @@
 /* While something wants to play, a busy card is tried again this often. */
 #define RETRY_MS 1000U
 #define PRIORITY 5
+#define FM_V4L2_UNITS_PER_100KHZ 1600U
+#define FM_SEEK_SPACING_HZ 100000U
 /* An underrun burst ends after a second of output without one. */
 #define NEVER UINT64_MAX
 
@@ -76,9 +83,11 @@ enum {
 	POLL_STATUS,
 	POLL_RADIO_LISTEN,
 	POLL_RADIO,
+	POLL_RADIO_SCAN,
 	POLL_CONTROLS,
 	POLL_BLUETOOTH_OPEN,
-	POLL_CONNECTIONS,
+	POLL_RADIO_BUSY,
+	POLL_CONNECTIONS = POLL_RADIO_BUSY + FPLINUX_AUDIO_CONNECTIONS,
 	POLL_DEVICE = POLL_CONNECTIONS + FPLINUX_AUDIO_CONNECTIONS,
 	POLL_COUNT = POLL_DEVICE + FPLINUX_AUDIO_DEVICE_FDS,
 };
@@ -99,6 +108,16 @@ struct bluetooth_open {
 	bool running;
 };
 
+struct radio_scan {
+	pthread_t thread;
+	int event;
+	int result;
+	bool running;
+	atomic_bool cancel;
+	struct fplinux_audio_radio request;
+	struct fplinux_audio_radio reply;
+};
+
 struct audio_service {
 	char control_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 	char stream_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
@@ -112,8 +131,12 @@ struct audio_service {
 	int status;
 	int radio_listen;
 	int radio;
+	int radio_busy[FPLINUX_AUDIO_CONNECTIONS];
 	bool radio_requested;
 	bool radio_announced;
+	uid_t radio_uid;
+	bool radio_uid_valid;
+	struct radio_scan radio_scan;
 	uint64_t timer_ms;
 	struct fplinux_audio_device device;
 	struct bluetooth_open bluetooth_open;
@@ -590,10 +613,242 @@ static void drop_radio(struct audio_service *service)
 	service->radio = -1;
 	service->radio_requested = false;
 	service->radio_announced = false;
+	if (service->radio_scan.running)
+		atomic_store(&service->radio_scan.cancel, true);
 	service->streams.fm_active = false;
 	error = fplinux_audio_device_radio_close(&service->device);
 	if (error < 0)
 		service->device_error = error;
+}
+
+static int scan_frequency(int fd, unsigned int frequency)
+{
+	struct v4l2_frequency tune = {
+		.type = V4L2_TUNER_RADIO,
+		.frequency = frequency * FM_V4L2_UNITS_PER_100KHZ,
+	};
+
+	return ioctl(fd, VIDIOC_S_FREQUENCY, &tune) < 0 ? -errno : 0;
+}
+
+static int seek_radio(struct radio_scan *job, int fd,
+		      struct v4l2_hw_freq_seek *seek)
+{
+	unsigned int seed = job->request.seek.frequency;
+	bool upward = job->request.seek.upward;
+
+	seek->seek_upward = upward;
+	for (unsigned int pass = 0; pass < 2; ++pass) {
+		struct v4l2_frequency frequency = { .type = V4L2_TUNER_RADIO };
+		unsigned int start, channel;
+		int result;
+
+		if (!pass &&
+		    ((upward && seed == FPLINUX_AUDIO_FM_HIGH_100KHZ) ||
+		     (!upward && seed == FPLINUX_AUDIO_FM_LOW_100KHZ)))
+			continue;
+		start = pass ? (upward ? FPLINUX_AUDIO_FM_LOW_100KHZ :
+					 FPLINUX_AUDIO_FM_HIGH_100KHZ) :
+			       (upward ? seed + 1U : seed - 1U);
+		if (atomic_load(&job->cancel))
+			return -ECANCELED;
+		result = scan_frequency(fd, start);
+		if (result < 0)
+			return result;
+		if (atomic_load(&job->cancel))
+			return -ECANCELED;
+		if (ioctl(fd, VIDIOC_S_HW_FREQ_SEEK, seek) < 0) {
+			if (errno == ENODATA || errno == ENOENT)
+				continue;
+			return -errno;
+		}
+		if (atomic_load(&job->cancel))
+			return -ECANCELED;
+		if (ioctl(fd, VIDIOC_G_FREQUENCY, &frequency) < 0)
+			return -errno;
+		if (atomic_load(&job->cancel))
+			return -ECANCELED;
+		if (frequency.frequency < seek->rangelow ||
+		    frequency.frequency > seek->rangehigh ||
+		    frequency.frequency % FM_V4L2_UNITS_PER_100KHZ)
+			return -EPROTO;
+		channel = frequency.frequency / FM_V4L2_UNITS_PER_100KHZ;
+		if ((upward && channel < start) || (!upward && channel > start))
+			return -EPROTO;
+		if (pass && ((upward && channel >= seed) ||
+			     (!upward && channel <= seed)))
+			return -ENODATA;
+		job->reply.frequency = channel;
+		return 0;
+	}
+	return atomic_load(&job->cancel) ? -ECANCELED : -ENODATA;
+}
+
+static int scan_radio(struct radio_scan *job)
+{
+	struct v4l2_capability capability = { 0 };
+	struct v4l2_tuner tuner = { .index = 0 };
+	struct v4l2_hw_freq_seek seek = {
+		.type = V4L2_TUNER_RADIO,
+		.seek_upward = 1,
+		.spacing = FM_SEEK_SPACING_HZ,
+		.rangelow =
+			FPLINUX_AUDIO_FM_LOW_100KHZ * FM_V4L2_UNITS_PER_100KHZ,
+		.rangehigh =
+			FPLINUX_AUDIO_FM_HIGH_100KHZ * FM_V4L2_UNITS_PER_100KHZ,
+	};
+	unsigned int capabilities;
+	int fd, result = 0;
+
+	if (atomic_load(&job->cancel))
+		return -ECANCELED;
+	fd = open("/dev/radio0", O_RDWR | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+	if (atomic_load(&job->cancel)) {
+		result = -ECANCELED;
+		goto done;
+	}
+	if (ioctl(fd, VIDIOC_QUERYCAP, &capability) < 0) {
+		result = -errno;
+		goto done;
+	}
+	if (atomic_load(&job->cancel)) {
+		result = -ECANCELED;
+		goto done;
+	}
+	if (ioctl(fd, VIDIOC_G_TUNER, &tuner) < 0) {
+		result = -errno;
+		goto done;
+	}
+	capabilities = capability.capabilities & V4L2_CAP_DEVICE_CAPS ?
+			       capability.device_caps :
+			       capability.capabilities;
+	if (!(capabilities & V4L2_CAP_RADIO) ||
+	    !(capabilities & V4L2_CAP_HW_FREQ_SEEK) ||
+	    tuner.type != V4L2_TUNER_RADIO ||
+	    !(tuner.capability & V4L2_TUNER_CAP_LOW) ||
+	    !(tuner.capability & V4L2_TUNER_CAP_HWSEEK_BOUNDED)) {
+		result = -ENOTSUP;
+		goto done;
+	}
+	if (atomic_load(&job->cancel)) {
+		result = -ECANCELED;
+		goto done;
+	}
+	if (job->request.type == FPLINUX_AUDIO_RADIO_SEEK) {
+		result = seek_radio(job, fd, &seek);
+		goto done;
+	}
+	result = scan_frequency(fd, FPLINUX_AUDIO_FM_LOW_100KHZ);
+	while (!result &&
+	       job->reply.scanned.count < FPLINUX_AUDIO_FM_CHANNEL_COUNT) {
+		struct v4l2_frequency frequency = { .type = V4L2_TUNER_RADIO };
+		unsigned int channel, i;
+
+		if (atomic_load(&job->cancel)) {
+			result = -ECANCELED;
+			break;
+		}
+		if (ioctl(fd, VIDIOC_S_HW_FREQ_SEEK, &seek) < 0) {
+			result = errno == ENODATA || errno == ENOENT ? 0 :
+								       -errno;
+			break;
+		}
+		if (atomic_load(&job->cancel)) {
+			result = -ECANCELED;
+			break;
+		}
+		if (ioctl(fd, VIDIOC_G_FREQUENCY, &frequency) < 0) {
+			result = -errno;
+			break;
+		}
+		if (atomic_load(&job->cancel)) {
+			result = -ECANCELED;
+			break;
+		}
+		if (frequency.frequency < seek.rangelow ||
+		    frequency.frequency > seek.rangehigh ||
+		    frequency.frequency % FM_V4L2_UNITS_PER_100KHZ) {
+			result = -EPROTO;
+			break;
+		}
+		channel = frequency.frequency / FM_V4L2_UNITS_PER_100KHZ;
+		for (i = 0; i < job->reply.scanned.count; ++i)
+			if (job->reply.scanned.frequencies[i] == channel)
+				break;
+		if (i < job->reply.scanned.count)
+			break;
+		job->reply.scanned.frequencies[job->reply.scanned.count++] =
+			channel;
+		if (frequency.frequency == seek.rangehigh)
+			break;
+		if (atomic_load(&job->cancel)) {
+			result = -ECANCELED;
+			break;
+		}
+		/* The receiver includes the supplied frequency in each seek. */
+		result = scan_frequency(fd, channel + 1U);
+	}
+done:
+	close(fd);
+	return result;
+}
+
+static void *run_radio_scan(void *data)
+{
+	struct radio_scan *job = data;
+	struct sched_param parameter = { 0 };
+	int notified;
+
+	pthread_setschedparam(pthread_self(), SCHED_OTHER, &parameter);
+	job->result = scan_radio(job);
+	do {
+		notified = eventfd_write(job->event, 1);
+	} while (notified < 0 && errno == EINTR);
+	return NULL;
+}
+
+static int start_radio_scan(struct audio_service *service,
+			    const struct fplinux_audio_radio *request)
+{
+	struct radio_scan *job = &service->radio_scan;
+	int error;
+
+	job->request = *request;
+	job->reply = (struct fplinux_audio_radio){
+		.type = request->type == FPLINUX_AUDIO_RADIO_SCAN ?
+				FPLINUX_AUDIO_RADIO_SCANNED :
+				FPLINUX_AUDIO_RADIO_FOUND,
+	};
+	atomic_store(&job->cancel, false);
+	error = pthread_create(&job->thread, NULL, run_radio_scan, job);
+	job->running = error == 0;
+	return -error;
+}
+
+static void finish_radio_scan(struct audio_service *service)
+{
+	struct radio_scan *job = &service->radio_scan;
+	eventfd_t ready;
+
+	if (eventfd_read(job->event, &ready) < 0)
+		return;
+	pthread_join(job->thread, NULL);
+	job->running = false;
+	if (service->radio < 0)
+		return;
+	if (atomic_load(&job->cancel))
+		job->result = -ECANCELED;
+	if (job->request.type == FPLINUX_AUDIO_RADIO_SCAN)
+		job->reply.scanned.error = -job->result;
+	else if (job->result < 0)
+		job->reply = (struct fplinux_audio_radio){
+			.type = FPLINUX_AUDIO_RADIO_ERROR,
+			.error = -job->result,
+		};
+	fplinux_audio_radio_send(service->radio, &job->reply);
+	drop_radio(service);
 }
 
 static void radio_ready(struct audio_service *service)
@@ -625,9 +880,24 @@ static void accept_radio(struct audio_service *service)
 
 	while ((fd = accept4(service->radio_listen, NULL, NULL,
 			     SOCK_CLOEXEC | SOCK_NONBLOCK)) >= 0) {
-		if (!peer(fd, &credentials) || credentials.uid != geteuid() ||
-		    service->radio >= 0) {
+		if (!peer(fd, &credentials) ||
+		    (credentials.uid != 0 &&
+		     (!service->radio_uid_valid ||
+		      credentials.uid != service->radio_uid))) {
 			close(fd);
+			continue;
+		}
+		if (service->radio >= 0 || service->radio_scan.running) {
+			unsigned int i;
+
+			for (i = 0; i < FPLINUX_AUDIO_CONNECTIONS; ++i) {
+				if (service->radio_busy[i] < 0) {
+					service->radio_busy[i] = fd;
+					break;
+				}
+			}
+			if (i == FPLINUX_AUDIO_CONNECTIONS)
+				close(fd);
 			continue;
 		}
 		service->radio = fd;
@@ -654,12 +924,35 @@ static void read_radio(struct audio_service *service)
 
 	if (result < 0 && (errno == EAGAIN || errno == EINTR))
 		return;
-	if (result <= 0 || service->radio_announced) {
+	if (result <= 0) {
 		drop_radio(service);
 		return;
 	}
-	if (command.type == FPLINUX_AUDIO_RADIO_SCAN) {
-		radio_ready(service);
+	if (service->radio_scan.running) {
+		if (command.type == FPLINUX_AUDIO_RADIO_CANCEL)
+			atomic_store(&service->radio_scan.cancel, true);
+		else
+			drop_radio(service);
+		return;
+	}
+	if (service->radio_requested && !service->radio_announced) {
+		drop_radio(service);
+		return;
+	}
+	if (command.type == FPLINUX_AUDIO_RADIO_SCAN ||
+	    command.type == FPLINUX_AUDIO_RADIO_SEEK) {
+		service->radio_requested = false;
+		service->radio_announced = false;
+		service->streams.fm_active = false;
+		error = fplinux_audio_device_radio_close(&service->device);
+		if (error >= 0)
+			error = start_radio_scan(service, &command);
+		if (error < 0)
+			radio_error(service, error);
+		return;
+	}
+	if (command.type != FPLINUX_AUDIO_RADIO_PLAY) {
+		drop_radio(service);
 		return;
 	}
 	if (service->bluetooth_address[0] || service->bluetooth_requested[0] ||
@@ -675,6 +968,7 @@ static void read_radio(struct audio_service *service)
 		return;
 	}
 	service->radio_requested = true;
+	service->radio_announced = false;
 }
 
 static void close_device(struct audio_service *service)
@@ -1056,10 +1350,15 @@ static void watch(struct audio_service *service, struct pollfd *fds)
 	fds[POLL_RADIO_LISTEN] =
 		(struct pollfd){ service->radio_listen, POLLIN, 0 };
 	fds[POLL_RADIO] = (struct pollfd){ service->radio, POLLIN, 0 };
+	fds[POLL_RADIO_SCAN] =
+		(struct pollfd){ service->radio_scan.event, POLLIN, 0 };
 	fds[POLL_CONTROLS] =
 		(struct pollfd){ service->device.control_fd, POLLIN, 0 };
 	fds[POLL_BLUETOOTH_OPEN] =
 		(struct pollfd){ service->bluetooth_open.event, POLLIN, 0 };
+	for (i = 0; i < FPLINUX_AUDIO_CONNECTIONS; ++i)
+		fds[POLL_RADIO_BUSY + i] =
+			(struct pollfd){ service->radio_busy[i], POLLIN, 0 };
 	for (i = 0; i < FPLINUX_AUDIO_CONNECTIONS; ++i) {
 		const struct fplinux_audio_connection *connection =
 			&service->streams.connections[i];
@@ -1113,13 +1412,35 @@ static int serve(struct audio_service *service)
 		if (fds[POLL_STATUS].revents & POLLIN)
 			diagnostic(service);
 		if (fds[POLL_RADIO].revents) {
-			if (fds[POLL_RADIO].revents & POLLIN)
+			if (fds[POLL_RADIO].revents &
+			    (POLLHUP | POLLERR | POLLNVAL))
+				drop_radio(service);
+			else if (fds[POLL_RADIO].revents & POLLIN)
 				read_radio(service);
 			else
 				drop_radio(service);
 		}
+		if (fds[POLL_RADIO_SCAN].revents & POLLIN)
+			finish_radio_scan(service);
 		if (fds[POLL_RADIO_LISTEN].revents & POLLIN)
 			accept_radio(service);
+		for (i = 0; i < FPLINUX_AUDIO_CONNECTIONS; ++i) {
+			int fd = service->radio_busy[i];
+			struct fplinux_audio_radio request;
+			const struct fplinux_audio_radio busy = {
+				.type = FPLINUX_AUDIO_RADIO_ERROR,
+				.error = EBUSY,
+			};
+
+			if (fd < 0 || !fds[POLL_RADIO_BUSY + i].revents)
+				continue;
+			if (fplinux_audio_radio_receive(
+				    fd, FPLINUX_AUDIO_RADIO_REQUEST, &request) >
+			    0)
+				fplinux_audio_radio_send(fd, &busy);
+			close(fd);
+			service->radio_busy[i] = -1;
+		}
 		if (fds[POLL_CONTROLS].revents) {
 			bool plugged = service->device.jack_present;
 			bool private_output =
@@ -1215,8 +1536,13 @@ static int start(struct audio_service *service, const char *directory)
 	const char *stream = strrchr(FPLINUX_AUDIO_STREAM_SOCKET, '/');
 	const char *status = strrchr(FPLINUX_AUDIO_STATUS_SOCKET, '/');
 	const char *radio = strrchr(FPLINUX_AUDIO_RADIO_SOCKET, '/');
+	struct passwd *account = getpwnam("fplinux");
 	sigset_t stops;
 
+	if (account) {
+		service->radio_uid = account->pw_uid;
+		service->radio_uid_valid = true;
+	}
 	snprintf(service->control_path, sizeof(service->control_path), "%s%s",
 		 directory, control);
 	snprintf(service->stream_path, sizeof(service->stream_path), "%s%s",
@@ -1234,20 +1560,21 @@ static int start(struct audio_service *service, const char *directory)
 	service->timer =
 		timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
 	service->bluetooth_open.event = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+	service->radio_scan.event = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
 	service->mix = calloc((size_t)service->device.period * 2,
 			      sizeof(*service->mix));
 	service->output = calloc((size_t)service->device.period * 2,
 				 sizeof(*service->output));
 	if (service->signals < 0 || service->timer < 0 ||
-	    service->bluetooth_open.event < 0 || !service->mix ||
-	    !service->output)
+	    service->bluetooth_open.event < 0 ||
+	    service->radio_scan.event < 0 || !service->mix || !service->output)
 		return -1;
 	service->control = listen_at(service->control_path, 0600);
 	if (service->control < 0)
 		return -1;
 	service->stream = listen_at(service->stream_path, 0660);
 	service->status = listen_at(service->status_path, 0660);
-	service->radio_listen = listen_at(service->radio_path, 0600);
+	service->radio_listen = listen_at(service->radio_path, 0660);
 	return service->stream < 0 || service->status < 0 ||
 			       service->radio_listen < 0 ?
 		       -1 :
@@ -1307,6 +1634,7 @@ int main(int argc, char **argv)
 		.radio_listen = -1,
 		.radio = -1,
 		.bluetooth_open.event = -1,
+		.radio_scan.event = -1,
 		.timer_ms = NEVER,
 	};
 	enum fplinux_cli_result parsed = fplinux_cli_parse(&cli, argc, argv);
@@ -1357,6 +1685,8 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	signal(SIGPIPE, SIG_IGN);
 	umask(077);
+	for (unsigned int i = 0; i < FPLINUX_AUDIO_CONNECTIONS; ++i)
+		service.radio_busy[i] = -1;
 	fplinux_audio_streams_init(&service.streams);
 	device_error = fplinux_audio_device_init(&service.device);
 	if (device_error < 0) {
@@ -1387,6 +1717,9 @@ done:
 	/* Ending the streams hangs up on every application. */
 	fplinux_audio_streams_stop(&service.streams);
 	drop_radio(&service);
+	for (unsigned int i = 0; i < FPLINUX_AUDIO_CONNECTIONS; ++i)
+		if (service.radio_busy[i] >= 0)
+			close(service.radio_busy[i]);
 	fplinux_audio_device_cleanup(&service.device);
 	if (service.manager >= 0)
 		close(service.manager);
@@ -1413,9 +1746,11 @@ done:
 	free(service.mix);
 	free(service.output);
 	/* The process can exit while a disconnected service delays its D-Bus reply. */
-	if (service.bluetooth_open.running)
+	if (service.bluetooth_open.running || service.radio_scan.running)
 		_Exit(result);
 	if (service.bluetooth_open.event >= 0)
 		close(service.bluetooth_open.event);
+	if (service.radio_scan.event >= 0)
+		close(service.radio_scan.event);
 	return result;
 }

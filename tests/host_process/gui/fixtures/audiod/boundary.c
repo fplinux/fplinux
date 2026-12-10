@@ -31,6 +31,7 @@
 #include <limits.h>
 #include <time.h>
 #include <linux/videodev2.h>
+#include <pwd.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -38,6 +39,7 @@
 #include <stdlib.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/timerfd.h>
 #include <unistd.h>
 
@@ -72,7 +74,34 @@ struct _snd_ctl {
 };
 static struct _snd_ctl control_card;
 static int radio_fd = -1;
+static unsigned int radio_frequency;
 static void event(const char *format, ...);
+
+#ifdef FPLINUX_AUDIOD_TEST_CREDENTIALS
+struct passwd *__wrap_getpwnam(const char *name)
+{
+	static struct passwd account;
+
+	if (strcmp(name, "fplinux"))
+		return NULL;
+	account.pw_uid = geteuid();
+	return &account;
+}
+
+int __real_getsockopt(int fd, int level, int option, void *value,
+		      socklen_t *length);
+
+int __wrap_getsockopt(int fd, int level, int option, void *value,
+		      socklen_t *length)
+{
+	int result = __real_getsockopt(fd, level, option, value, length);
+
+	if (!result && level == SOL_SOCKET && option == SO_PEERCRED &&
+	    getenv("FPLINUX_AUDIOD_FAKE_OTHER_UID"))
+		((struct ucred *)value)->uid = geteuid() + 1;
+	return result;
+}
+#endif
 
 enum {
 	HEADPHONE_SWITCH = 1,
@@ -140,17 +169,124 @@ int ioctl(int fd, int request, ...)
 	va_start(arguments, request);
 	data = va_arg(arguments, void *);
 	va_end(arguments);
-	if (operation == VIDIOC_QUERYCAP)
-		((struct v4l2_capability *)data)->capabilities = V4L2_CAP_RADIO;
-	else if (operation == VIDIOC_G_TUNER) {
+	if (operation == VIDIOC_QUERYCAP) {
+		const char *hold = getenv("FPLINUX_AUDIOD_FAKE_QUERY_HOLD");
+
+		if (hold) {
+			event("radio query");
+			while (access(hold, F_OK) == 0)
+				usleep(5000);
+		}
+		((struct v4l2_capability *)data)->capabilities =
+			V4L2_CAP_RADIO | V4L2_CAP_HW_FREQ_SEEK;
+	} else if (operation == VIDIOC_G_TUNER) {
 		struct v4l2_tuner *tuner = data;
 
 		tuner->type = V4L2_TUNER_RADIO;
-		tuner->capability = V4L2_TUNER_CAP_LOW;
+		tuner->capability = V4L2_TUNER_CAP_LOW |
+				    V4L2_TUNER_CAP_HWSEEK_BOUNDED;
 	} else if (operation == VIDIOC_S_FREQUENCY) {
 		struct v4l2_frequency *frequency = data;
 
 		event("radio tune %u", frequency->frequency / 1600U);
+		radio_frequency = frequency->frequency;
+	} else if (operation == VIDIOC_S_HW_FREQ_SEEK) {
+		const char *hold = getenv("FPLINUX_AUDIOD_FAKE_SCAN_HOLD");
+		const char *empty = getenv("FPLINUX_AUDIOD_FAKE_SCAN_EMPTY");
+		const char *mode = getenv("FPLINUX_AUDIOD_FAKE_SCAN_MODE");
+		const struct v4l2_hw_freq_seek *seek = data;
+
+		event("radio seek");
+		if (seek->type != V4L2_TUNER_RADIO || seek->seek_upward > 1 ||
+		    seek->wrap_around || seek->spacing != 100000 ||
+		    seek->rangelow != 1400000 || seek->rangehigh != 1728000) {
+			errno = EINVAL;
+			return -1;
+		}
+		while (hold && access(hold, F_OK) == 0)
+			usleep(5000);
+		if (empty && access(empty, F_OK) == 0) {
+			errno = ENODATA;
+			return -1;
+		}
+		if (mode && !strcmp(mode, "seek-error")) {
+			errno = EIO;
+			return -1;
+		}
+		if (mode && !strcmp(mode, "partial-error") &&
+		    radio_frequency > 975U * 1600U) {
+			errno = EIO;
+			return -1;
+		}
+		if (mode && !strcmp(mode, "wrap")) {
+			if (radio_frequency > 975U * 1600U &&
+			    radio_frequency <= 1034U * 1600U)
+				radio_frequency = 1034U * 1600U;
+			else
+				radio_frequency = 975U * 1600U;
+			return 0;
+		}
+		if (mode && !strcmp(mode, "invalid-low")) {
+			radio_frequency = 874U * 1600U;
+			return 0;
+		}
+		if (mode && !strcmp(mode, "invalid-high")) {
+			radio_frequency = 1081U * 1600U;
+			return 0;
+		}
+		if (mode && !strcmp(mode, "unaligned")) {
+			radio_frequency = 975U * 1600U + 1;
+			return 0;
+		}
+		if (mode && !strcmp(mode, "single")) {
+			if ((seek->seek_upward &&
+			     radio_frequency <= 975U * 1600U) ||
+			    (!seek->seek_upward &&
+			     radio_frequency >= 975U * 1600U)) {
+				radio_frequency = 975U * 1600U;
+				return 0;
+			}
+			errno = ENODATA;
+			return -1;
+		}
+		if (!seek->seek_upward) {
+			if (radio_frequency >= 1034U * 1600U)
+				radio_frequency = 1034U * 1600U;
+			else if (radio_frequency >= 975U * 1600U)
+				radio_frequency = 975U * 1600U;
+			else {
+				errno = ENODATA;
+				return -1;
+			}
+			return 0;
+		}
+		if (mode && !strcmp(mode, "edges")) {
+			if (radio_frequency <= 875U * 1600U)
+				radio_frequency = 875U * 1600U;
+			else if (radio_frequency <= 881U * 1600U)
+				radio_frequency = 881U * 1600U;
+			else if (radio_frequency <= 934U * 1600U)
+				radio_frequency = 934U * 1600U;
+			else
+				radio_frequency = 1080U * 1600U;
+			return 0;
+		}
+		if (radio_frequency <= 975U * 1600U)
+			radio_frequency = 975U * 1600U;
+		else if (radio_frequency <= 1034U * 1600U)
+			radio_frequency = 1034U * 1600U;
+		else {
+			errno = ENODATA;
+			return -1;
+		}
+	} else if (operation == VIDIOC_G_FREQUENCY) {
+		const char *mode = getenv("FPLINUX_AUDIOD_FAKE_SCAN_MODE");
+
+		if (mode && !strcmp(mode, "read-error")) {
+			errno = EIO;
+			return -1;
+		}
+		((struct v4l2_frequency *)data)->frequency = radio_frequency;
 	} else if (operation == VIDIOC_S_CTRL) {
 		const struct v4l2_control *control = data;
 

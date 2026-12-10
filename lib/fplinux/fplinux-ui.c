@@ -2249,6 +2249,8 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 		size_t watch_count;
 		uint32_t timeout_ms;
 		short audio_events;
+		short session_events;
+		short wayland_events;
 		int received;
 
 		if (stop_signal) {
@@ -2346,8 +2348,23 @@ int fplinux_ui_run(struct fplinux_ui *ui)
 			ui->failed = true;
 			break;
 		}
+		wayland_events = descriptors[0].revents;
+		session_events = descriptors[1].revents;
 		audio_events = descriptors[2].revents;
-		if ((descriptors[0].revents & POLLIN) && !read_wayland(ui))
+		/*
+		 * A manager message that arrived in this pass owns the state that
+		 * watched work is about to observe. Drain it before any callback;
+		 * a close, background or retry must not race a radio/audio reply.
+		 * The descriptors and watch generations were captured before the
+		 * session callbacks, so a callback that changes them is skipped.
+		 */
+		if ((session_events & POLLIN) && !receive_session(ui)) {
+			ui->failed = true;
+			break;
+		}
+		if (ui->quit || ui->failed)
+			break;
+		if ((wayland_events & POLLIN) && !read_wayland(ui))
 			ui->failed = true;
 		if (ui->quit || ui->failed)
 			break;

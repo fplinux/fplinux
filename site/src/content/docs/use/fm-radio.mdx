@@ -1,6 +1,6 @@
 ---
 title: FM radio
-description: Scan for FM stations and listen through headphones or the speaker.
+description: Scan for FM stations, keep one station list and listen through the selected outputs.
 source:
   - alpine/aports/fplinux-fm
 ---
@@ -9,7 +9,7 @@ import { Steps } from '@astrojs/starlight/components';
 import FeatureStatus from '../../../components/FeatureStatus.astro';
 import Key from '../../../components/Key.astro';
 
-Run `fplinux-fm` from the [USB shell](/fplinux/use/connect/#open-a-shell) so it can access the audio service's administrative socket. FM uses the same outputs as other [sound](/fplinux/use/audio/). Check [support status](/fplinux/phones/#support-status) and your [phone page](/fplinux/phones/) for FM support, available outputs and boot profiles before following this guide.
+Open **FM Radio** from the [application catalog](/fplinux/use/session/#home-and-applications), or run `fplinux-fm-radio` from the [USB shell](/fplinux/use/connect/#open-a-shell). FM uses the same outputs as other [sound](/fplinux/use/audio/). Check [support status](/fplinux/phones/#support-status) and your [phone page](/fplinux/phones/) for FM support, available outputs and boot profiles before following this guide.
 
 These procedures apply to supported [UMS9117](/fplinux/platforms/ums9117/) phones. FM radio is unsupported on the [SC9820E Xiaomi Qin 1s+](/fplinux/platforms/sc9820e/).
 
@@ -32,11 +32,54 @@ These settings also affect later file playback. Restore them only for a configur
 
 ## Listen to a station
 
+On a clean profile the app makes one automatic station search when it first becomes visible and starts the first station it finds. Later visits keep the last successfully played frequency and do not search or start sound by themselves.
+
+The main screen shows the fixed 87.5–108.0 MHz dial with a red pointer, the selected frequency, and three buttons in the order of the phone's <Key>Left</Key>, centre and <Key>Right</Key> keys. The centre button shows play or stop; it shows **Search** when no frequency is selected. A search hides the pointer and frequency until it finishes.
+
+| Key on the radio screen | Action |
+| --- | --- |
+| <Key>Centre</Key> | Play the selected frequency, stop playback, or search when no frequency is selected |
+| <Key>Left</Key> / <Key>Right</Key> | The previous or next station in the station list, or a 0.1 MHz step in Frequency mode |
+| <Key>Up</Key> / <Key>Down</Key> | Adjust system Media volume |
+| <Key>Options</Key> | Open the radio menu |
+
+Arrows move through the entire station list and wrap at its ends. When the selected frequency is not in the list, the next station in the chosen direction is selected. In Frequency mode the arrows move by 0.1 MHz and stop at 87.5 and 108.0 MHz. The button for a direction with no action stays in place but looks unavailable. Holding an arrow does not add steps.
+
+### Stations and frequency
+
+**Options → Stations** shows one list sorted by frequency, with manual names where you set them. Choose **Listen** to tune and return to the main screen. The list can hold the whole band, up to 206 different 0.1 MHz frequencies; use <Key>Up</Key> and <Key>Down</Key> to scroll. **Rename** and **Remove** act on the focused row. Removing the current station does not stop it or change the selected frequency.
+
+**Options → Frequency** opens the MHz field. Enter a value from 87.5 to 108.0 with no decimal place or exactly one; `1 0 4 * 5` enters 104,5 in Russian and 104.5 in English. The app accepts the field only within the band; an invalid value keeps the form open. **Listen** tunes the frequency without adding it to the list.
+
+**Options → Save** adds the selected frequency as a personal entry or marks an already found entry as personal. A personal entry keeps its name and stays in the list after later searches. **Rename** also makes an entry personal. A search replaces only automatic entries; an empty, cancelled, failed or partial search leaves the whole list as it was.
+
+**Options → Arrows: stations / Arrows: frequency** chooses how <Key>Left</Key> and <Key>Right</Key> work. The choice is remembered. The menu never changes the output route or volume.
+
+**Options → Help** repeats the keys and the `*` entry, and explains that a cable in the headphone socket can help on some phones when reception is weak.
+
+If a search is already running, **Cancel** appears on the right. The app shows **Cancelling...** until the receiver finishes; a late result is ignored. A search with a selected frequency restores that frequency afterwards, including when the result is empty, cancelled or failed. If that frequency was playing, playback resumes; otherwise it stays stopped.
+
+## Volume and outputs
+
+The audio service coordinates FM with application playback and alarms. Leave `fplinux-audiod` running while using FM. The `fplinux-fm` command also works without the graphical interface. FM follows the current [Media level](/fplinux/use/audio/#limitations).
+
+Use **Settings → Sound → Output** to choose a supported speaker or headphones. In Automatic mode, inserting a cable selects headphones where plug detection is supported. If you need the cable for reception, leave it plugged in when selecting the speaker.
+
+## FM and Bluetooth
+
+FM radio and [Bluetooth](/fplinux/use/bluetooth/) share a controller. FM works while Bluetooth is off, turning Bluetooth off does not stop FM, and stopping FM leaves Bluetooth on if it was on.
+
+## The station list and closing
+
+The app keeps one station list and the last successfully played frequency in its [home directory](/fplinux/use/files/). They survive closing the app in RAM, and survive a normal shutdown when the system runs from a microSD card. A RAM boot keeps them only until power-off. Choosing **Exit** or closing the task releases the receiver; a late search result is then discarded.
+
+A search that completes while the app is in the background still saves a complete result and does not start new playback. A station that was playing before the search may resume after you return; otherwise the screen shows the selected station with the play button.
+
+## From the shell
+
 <Steps>
 
-1. Plug wired headphones or another 3.5 mm cable into the headphone socket. The cable is the antenna, so it must stay plugged in even if you listen on the speaker.
-
-2. Scan the band:
+1. Scan the band:
 
    ```sh title="Phone"
    fplinux-fm scan
@@ -44,7 +87,7 @@ These settings also affect later file playback. Restore them only for a configur
 
    The scan covers 87.5 to 108.0 MHz in 0.1 MHz steps and prints candidate frequencies. A candidate is not always an audible station; listen to confirm it.
 
-3. Play a frequency:
+2. Play a frequency:
 
    ```sh title="Phone"
    fplinux-fm play 100.0
@@ -56,18 +99,6 @@ These settings also affect later file playback. Restore them only for a configur
 
 Run `fplinux-fm --help` for the full syntax.
 
-## Volume and outputs
-
-The audio service coordinates FM with application playback and alarms. Leave `fplinux-audiod` running when using `fplinux-fm`. The command also works without the graphical interface. FM follows the current [Media level](/fplinux/use/audio/#limitations).
-
-Use **Settings → Sound → Output** to choose a supported speaker or headphones. In Automatic mode, inserting the antenna cable selects headphones where detection is supported. Keep the cable plugged in when selecting the speaker.
-
-Unplugging the cable removes the antenna, even if automatic output switching moves the sound to the speaker.
-
-## FM and Bluetooth
-
-FM radio and [Bluetooth](/fplinux/use/bluetooth/) share a controller. FM works while Bluetooth is off, turning Bluetooth off does not stop FM, and stopping FM leaves Bluetooth on if it was on.
-
 ## If the receiver stops responding
 
 If an `fplinux-fm` command reports a timeout, stop using FM and cold-boot the phone: power it off completely as described in [End the session safely](/fplinux/use/power/), then load FPLinux again. Until then, the phone cannot go to sleep.
@@ -75,7 +106,7 @@ If an `fplinux-fm` command reports a timeout, stop using FM and cold-boot the ph
 ## Limitations
 
 - FM and PCM cannot use the card simultaneously. Starting FM pauses application PCM; an alarm interrupts FM and the previous station resumes afterwards. Recording still requires releasing the hardware path.
-- No station names and no calibrated signal strength are available.
+- Station names are entered by hand; the receiver provides no name or calibrated signal strength.
 - FM radio cannot be recorded.
 - The phone cannot [sleep](/fplinux/use/power/) while the receiver is on, including during a scan.
 - Use the equalizer only where your phone page lists support for FM with it enabled.

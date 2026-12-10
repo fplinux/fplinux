@@ -362,29 +362,38 @@ int fplinux_audio_device_tune(struct fplinux_audio_device *device,
 		.frequency = frequency * 1600U,
 	};
 	unsigned int capabilities;
+	bool restore_unmuted = device->radio_fd >= 0 && !device->fm_muted;
 	int result;
 
 	if (!device->fm_id || frequency < FPLINUX_AUDIO_FM_LOW_100KHZ ||
 	    frequency > FPLINUX_AUDIO_FM_HIGH_100KHZ)
 		return -ENOTSUP;
-	device->radio_fd = open("/dev/radio0", O_RDWR | O_CLOEXEC);
-	if (device->radio_fd < 0)
-		return -errno;
-	if (ioctl(device->radio_fd, VIDIOC_QUERYCAP, &capability) < 0 ||
-	    ioctl(device->radio_fd, VIDIOC_G_TUNER, &tuner) < 0)
-		return -errno;
-	capabilities = capability.capabilities & V4L2_CAP_DEVICE_CAPS ?
-			       capability.device_caps :
-			       capability.capabilities;
-	if (!(capabilities & V4L2_CAP_RADIO) ||
-	    tuner.type != V4L2_TUNER_RADIO ||
-	    !(tuner.capability & V4L2_TUNER_CAP_LOW))
-		return -ENOTSUP;
+	if (device->radio_fd < 0) {
+		device->radio_fd = open("/dev/radio0", O_RDWR | O_CLOEXEC);
+		if (device->radio_fd < 0)
+			return -errno;
+		if (ioctl(device->radio_fd, VIDIOC_QUERYCAP, &capability) < 0 ||
+		    ioctl(device->radio_fd, VIDIOC_G_TUNER, &tuner) < 0)
+			return -errno;
+		capabilities = capability.capabilities & V4L2_CAP_DEVICE_CAPS ?
+				       capability.device_caps :
+				       capability.capabilities;
+		if (!(capabilities & V4L2_CAP_RADIO) ||
+		    tuner.type != V4L2_TUNER_RADIO ||
+		    !(tuner.capability & V4L2_TUNER_CAP_LOW))
+			return -ENOTSUP;
+	}
 	result = radio_mute(device, true);
-	device->fm_muted = true;
+	if (result >= 0)
+		device->fm_muted = true;
 	if (result >= 0 &&
 	    ioctl(device->radio_fd, VIDIOC_S_FREQUENCY, &tune) < 0)
 		result = -errno;
+	if (result >= 0 && restore_unmuted) {
+		result = radio_mute(device, false);
+		if (result >= 0)
+			device->fm_muted = false;
+	}
 	return result;
 }
 
