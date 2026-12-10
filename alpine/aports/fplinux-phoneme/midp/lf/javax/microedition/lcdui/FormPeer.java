@@ -15,8 +15,22 @@ final class FormPeer {
 
     /* PEER_CHANGED subtypes (FACTORY.md section 4). */
     static final int PEER_ITEM_CHANGED = 1;
-    /* An item command: index = item, hint = command id (its slot in Item.commands). */
+    /* An item command: index = stable item identity, hint = registration and slot. */
     static final int PEER_ITEM_COMMAND = 16;
+    /* A custom row needs pixels: index = item, hint = its generation tag. */
+    static final int PEER_ITEM_PAINT = 32;
+    /* A custom row became visible/invisible: hint = its generation tag. */
+    static final int PEER_ITEM_SHOW = 33;
+    static final int PEER_ITEM_HIDE = 34;
+
+    /* Generic item layout bits of fplinux-ui-screen.h. */
+    static final int ITEM_NEWLINE_BEFORE = 1 << 0;
+    static final int ITEM_NEWLINE_AFTER = 1 << 1;
+    static final int ITEM_INLINE = 1 << 2;
+    static final int ITEM_EXPAND = 1 << 3;
+    static final int ITEM_ALIGN_LEFT = 1 << 4;
+    static final int ITEM_ALIGN_CENTER = 1 << 5;
+    static final int ITEM_ALIGN_RIGHT = 1 << 6;
 
     /* enum fplinux_ui_text_constraint */
     static final int TEXT_ANY = 0;
@@ -73,6 +87,37 @@ final class FormPeer {
         System.out.println("[lcdui] form: " + text);
     }
 
+    /** Translate MIDP layout directives to the runtime's generic bits. */
+    static int itemLayout(int layout, boolean inline) {
+        int result = 0;
+        if ((layout & Item.LAYOUT_NEWLINE_BEFORE) != 0) {
+            result |= ITEM_NEWLINE_BEFORE;
+        }
+        if ((layout & Item.LAYOUT_NEWLINE_AFTER) != 0) {
+            result |= ITEM_NEWLINE_AFTER;
+        }
+        if ((layout & Item.LAYOUT_EXPAND) != 0) {
+            result |= ITEM_EXPAND;
+        }
+        switch (layout & (Item.LAYOUT_LEFT | Item.LAYOUT_RIGHT)) {
+        case Item.LAYOUT_RIGHT:
+            result |= ITEM_ALIGN_RIGHT;
+            break;
+        case Item.LAYOUT_CENTER:
+            result |= ITEM_ALIGN_CENTER;
+            break;
+        case Item.LAYOUT_LEFT:
+            result |= ITEM_ALIGN_LEFT;
+            break;
+        default:
+            break;
+        }
+        if (inline) {
+            result |= ITEM_INLINE;
+        }
+        return result;
+    }
+
     /* Screens: an unstacked peer, 0 headless or on failure. */
     static native int createForm0(String title);
     static native int createTextBox0(String title, String text, int maxChars,
@@ -94,6 +139,41 @@ final class FormPeer {
                                    ImageData image);
     /* A hidden empty item that keeps the indices of an unsupported item. */
     static native int appendPlaceholder0(int form);
+    /*
+     * An application-drawn row; tag identifies this item generation.
+     * layout is a combination of ITEM_* bits, width/height are the
+     * requested content size (-1 for automatic).
+     */
+    static native int appendCustom0(int form, String label, int tag,
+                                    int layout, int width, int height);
+    static native boolean setCustomImage0(int form, int index, int tag,
+                                          ImageData image);
+    static native boolean setCustomSize0(int form, int index, int tag,
+                                         int width, int height);
+    static native boolean invalidateCustom0(int form, int index, int tag);
+    /* The granted content size, width << 16 | height; -1 on failure. */
+    static native int customContentSize0(int form, int index, int tag);
+    static native boolean setCustomLockedSize0(int form, int index, int tag,
+                                               int totalWidth,
+                                               int totalHeight);
+    static native boolean customIsVisible0(int form, int index, int tag);
+    /* 0 none, 1 active, 2 cancelled by a hide; -1 invalid. */
+    static native int customPaintState0(int form, int index, int tag);
+    static native boolean customPaintDone0(int form, int index, int tag,
+                                          boolean painted);
+    /* Terminal paint error: keep the row dirty, do not retry by itself. */
+    static native boolean customPaintFailed0(int form, int index, int tag);
+
+    /* Opt-in MIDP row flow; the form keeps one item per row without it. */
+    static native void setFormFlow0(int form, boolean flow);
+    static native void setItemLayout0(int form, int index, int layout);
+    static native void setItemSize0(int form, int index, int width,
+                                    int height);
+    /* Total measured size, width << 16 | height; -1 on failure. */
+    static native int itemPreferredSize0(int form, int index, int maxWidth);
+    /* Native label size of the custom row with this tag; -1 on failure. */
+    static native int customLabelSize0(int form, int index, int tag,
+                                       int maxWidth);
 
     static native boolean moveItem0(int form, int from, int to);
     static native void deleteItem0(int form, int index);
@@ -102,11 +182,15 @@ final class FormPeer {
     static native void setFocus0(int form, int index);
     /* Item.PLAIN, HYPERLINK and BUTTON equal enum fplinux_ui_appearance. */
     static native boolean setAppearance0(int form, int index, int appearance);
-    /* type is a LFNative.CMD_* value. */
+    /* type is a LFNative.CMD_* value; version is the LF registration. */
     static native boolean addItemCommand0(int form, int index, int id,
                                           int type, String label,
-                                          int priority);
+                                          int priority, int version);
     static native void removeItemCommand0(int form, int index, int id);
+    /* The stored item's identity in its form; 0 when it has none. */
+    static native int itemIdentity0(int form, int index);
+    /* margin << 16 | border << 8 | gap; -1 without a form profile. */
+    static native int itemInsets0(int form);
 
     static native boolean setString0(int form, int index, String text);
     static native String getText0(int form, int index);

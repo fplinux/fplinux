@@ -24,6 +24,7 @@ enum item_kind {
 	ITEM_DATE,
 	ITEM_DURATION,
 	ITEM_IMAGE,
+	ITEM_CUSTOM,
 };
 
 /* How focus enters a choice's rows. */
@@ -86,7 +87,42 @@ struct form_item {
 	lv_draw_buf_t *image;
 	lv_draw_buf_t *fitted;
 	bool image_fitting;
+	/* Generic row-flow directives and an application-locked size. */
+	unsigned int layout;
+	int locked_width;
+	int locked_height;
+	/* Application-drawn content; see fplinux_ui_form_append_custom(). */
+	fplinux_ui_form_custom_paint_cb custom_paint;
+	fplinux_ui_form_custom_visibility_cb custom_visibility;
+	void *custom_context;
+	int identity;
+	int custom_tag;
+	int custom_content_width;
+	int custom_content_height;
+	int custom_locked_width;
+	int custom_locked_height;
+	int custom_width;
+	int custom_height;
+	lv_draw_buf_t *custom_image;
+	bool custom_dirty;
+	bool custom_paint_pending;
+	bool custom_paint_cancelled;
+	bool custom_paint_again;
+	bool custom_visible;
+	/* Horizontal alignment inherited from earlier items in flow mode. */
+	unsigned int flow_alignment;
 };
+
+static bool item_visible(const struct form_item *item);
+static const char *string_text(const struct form_item *item);
+static bool render_string(struct form_item *item);
+static void show_string(struct form_item *string);
+static void update_form_boundaries(struct fplinux_ui_screen *form);
+static void custom_invalidate(struct form_item *item);
+static void form_custom_refresh(struct fplinux_ui_screen *form);
+static void custom_visibility_update(struct form_item *item);
+static void form_flow_resized(lv_event_t *event);
+static void view_area(lv_obj_t *content, lv_area_t *view);
 
 static struct form_item *focused_item(const struct fplinux_ui_screen *screen)
 {
@@ -131,12 +167,404 @@ static lv_obj_t *marquee_label(const struct form_item *item)
  */
 static bool actionable(const struct form_item *item)
 {
-	if (item->kind == ITEM_VALUE)
+	if (item->kind == ITEM_VALUE || item->kind == ITEM_CUSTOM)
 		return fplinux_ui_screen_has_item_commands(item->form,
 							   item->index);
 	return (item->kind == ITEM_STRING || item->kind == ITEM_IMAGE) &&
 	       item->appearance != FPLINUX_UI_APPEARANCE_PLAIN &&
 	       fplinux_ui_screen_has_item_commands(item->form, item->index);
+}
+
+/* The text starts or ends with a newline, which breaks a MIDP row there. */
+static bool multiline(const struct form_item *item)
+{
+	const char *text;
+
+	if (item->kind != ITEM_STRING || !item->value)
+		return false;
+	text = string_text(item);
+	return strchr(text, '\n') != NULL;
+}
+
+static bool ends_newline(const struct form_item *item)
+{
+	const char *text;
+	size_t length;
+
+	if (item->kind != ITEM_STRING || !item->value)
+		return false;
+	text = string_text(item);
+	length = strlen(text);
+	return length && text[length - 1] == '\n';
+}
+
+/*
+ * Whether an item may share a row with its neighbours under the selected
+ * MIDP flow policy. Read-only plain strings without a label or a locked
+ * width are the only inline content; labels, controls and explicit row
+ * breaks keep the native one-item rows.
+ */
+static bool inline_item(const struct form_item *item)
+{
+	if (!item->form->form.flow || item->hidden ||
+	    item->kind != ITEM_STRING ||
+	    item->appearance != FPLINUX_UI_APPEARANCE_PLAIN || item->label ||
+	    item->locked_width >= 0 ||
+	    (item->layout &
+	     (FPLINUX_UI_ITEM_NEWLINE_BEFORE | FPLINUX_UI_ITEM_INLINE)) !=
+		    FPLINUX_UI_ITEM_INLINE ||
+	    (item->flow_alignment &
+	     (FPLINUX_UI_ITEM_ALIGN_CENTER | FPLINUX_UI_ITEM_ALIGN_RIGHT)) ||
+	    fplinux_ui_screen_has_item_commands(item->form, item->index) ||
+	    multiline(item))
+		return false;
+	return true;
+}
+
+/* The previous item ended a row, so this one starts a new one. */
+static bool row_break_before(const struct form_item *item)
+{
+	const struct form_item *previous;
+
+	if (item->index == 0)
+		return false;
+	previous = item->form->form.items[item->index - 1];
+	return (previous->layout & FPLINUX_UI_ITEM_NEWLINE_AFTER) ||
+	       ends_newline(previous);
+}
+
+static bool alignment_right(const struct form_item *item)
+{
+	return item->flow_alignment & FPLINUX_UI_ITEM_ALIGN_RIGHT;
+}
+
+static bool alignment_center(const struct form_item *item)
+{
+	return item->flow_alignment & FPLINUX_UI_ITEM_ALIGN_CENTER;
+}
+
+/* The content width the form gives its items. */
+static int32_t form_content_width(const struct fplinux_ui_screen *form)
+{
+	return lv_obj_get_content_width(form->content);
+}
+
+/* A label's wrapped text size at max_width; negative means unwrapped. */
+static void label_text_size(const struct form_item *item, int32_t max_width,
+			    lv_point_t *size)
+{
+	const lv_font_t *font;
+
+	if (!item->label) {
+		*size = (lv_point_t){ 0, 0 };
+		return;
+	}
+	font = lv_obj_get_style_text_font(item->label, LV_PART_MAIN);
+	lv_text_get_size(
+		size, lv_label_get_text(item->label), font,
+		lv_obj_get_style_text_letter_space(item->label, LV_PART_MAIN),
+		lv_obj_get_style_text_line_space(item->label, LV_PART_MAIN),
+		max_width < 0 ? LV_COORD_MAX : max_width, LV_TEXT_FLAG_NONE);
+}
+
+/*
+ * Applies the row-flow policy to one item. It only touches geometry and
+ * label wrapping; the item's object, index, commands, focus and text stay
+ * the same, so delete, insert, move and updates keep their identity.
+ */
+static void apply_flow_item(struct form_item *item)
+{
+	struct fplinux_ui_screen *form = item->form;
+	const struct fplinux_ui_profile_spec *spec =
+		fplinux_ui_screen_spec(form);
+	bool inline_row = inline_item(item);
+	bool newline = (item->layout & FPLINUX_UI_ITEM_NEWLINE_BEFORE) ||
+		       row_break_before(item);
+	int32_t width = LV_SIZE_CONTENT;
+	int32_t height = LV_SIZE_CONTENT;
+
+	if (!form->form.flow) {
+		lv_obj_set_width(item->box, lv_pct(100));
+		lv_obj_set_height(item->box, LV_SIZE_CONTENT);
+		lv_obj_set_flex_in_new_track(item->box, false);
+		/* A ChoiceGroup row keeps its own zero outer inset. */
+		int32_t pad = item->kind == ITEM_CHOICE ? 0 : spec->margin;
+
+		lv_obj_set_style_pad_left(item->box, pad, 0);
+		lv_obj_set_style_pad_right(item->box, pad, 0);
+		if (item->kind == ITEM_STRING) {
+			lv_obj_set_width(item->value, lv_pct(100));
+			lv_obj_set_style_max_width(item->value, LV_COORD_MAX,
+						   0);
+		}
+		return;
+	}
+	if (inline_row) {
+		width = LV_SIZE_CONTENT;
+		lv_obj_set_flex_in_new_track(item->box, newline);
+		lv_obj_set_style_pad_left(item->box, 0, 0);
+		lv_obj_set_style_pad_right(item->box, 0, 0);
+		lv_obj_set_style_max_width(item->box, lv_pct(100), 0);
+		lv_obj_set_width(item->value, LV_SIZE_CONTENT);
+		lv_obj_set_style_max_width(item->value, lv_pct(100), 0);
+		lv_obj_set_style_text_align(item->value, LV_TEXT_ALIGN_LEFT, 0);
+	} else {
+		int32_t available = form_content_width(form);
+		int32_t wanted = item->locked_width >= 0 ? item->locked_width :
+							   available;
+		int32_t pad = item->kind == ITEM_CHOICE ? 0 : spec->margin;
+
+		if (available > 0 && wanted > available)
+			wanted = available;
+		if (wanted > 0)
+			width = wanted;
+		else
+			width = lv_pct(100);
+		/*
+		 * A control or labelled item starts its own row. A newline
+		 * before it is therefore already satisfied. ChoiceGroup rows
+		 * keep their own inner insets; only the outer placement is
+		 * flow's business.
+		 */
+		lv_obj_set_flex_in_new_track(item->box, true);
+		lv_obj_set_style_pad_left(item->box, pad, 0);
+		lv_obj_set_style_pad_right(item->box, pad, 0);
+		lv_obj_set_style_max_width(item->box, LV_COORD_MAX, 0);
+		if (item->kind == ITEM_STRING) {
+			lv_obj_set_style_text_align(
+				item->value,
+				alignment_right(item)  ? LV_TEXT_ALIGN_RIGHT :
+				alignment_center(item) ? LV_TEXT_ALIGN_CENTER :
+							 LV_TEXT_ALIGN_LEFT,
+				0);
+			lv_obj_set_width(item->value, lv_pct(100));
+			lv_obj_set_style_max_width(item->value, LV_COORD_MAX,
+						   0);
+		}
+	}
+	if (item->kind == ITEM_CUSTOM) {
+		int32_t available = form_content_width(form);
+		int32_t margin = spec->margin;
+		int32_t border = spec->focus_width;
+		int32_t gap = item->label ? spec->gap_small : 0;
+		int32_t frame_width;
+		int32_t frame_height;
+		int32_t total_width;
+		int32_t total_height;
+		int32_t inner;
+		int32_t natural;
+		lv_point_t label_size;
+
+		/*
+		 * The row width includes the box margins and the frame border.
+		 * The frame itself fills the box content, so the image and the
+		 * reported content rectangle cannot extend into the margins.
+		 */
+		label_text_size(item, -1, &label_size);
+		natural = item->custom_content_width >= 0 ?
+				  item->custom_content_width :
+			  available > 2 * (margin + border) ?
+				  available - 2 * (margin + border) :
+				  available;
+		if (label_size.x > natural)
+			natural = label_size.x;
+		total_width = item->custom_locked_width >= 0 ?
+				      item->custom_locked_width :
+				      natural + 2 * (margin + border);
+		if (available > 0 && total_width > available)
+			total_width = available;
+		if (total_width <= 0)
+			total_width = available > 0 ? available : lv_pct(100);
+		inner = total_width - 2 * margin;
+		if (inner <= 2 * border)
+			inner = 2 * border + 1;
+		frame_width = inner;
+
+		/* Measure the label at the width it will actually be laid out. */
+		if (item->label) {
+			lv_obj_set_width(item->label, inner);
+			label_text_size(item, inner, &label_size);
+		}
+		total_height = item->custom_locked_height >= 0 ?
+				       item->custom_locked_height :
+			       item->custom_content_height >= 0 ?
+				       item->custom_content_height +
+					       2 * border + label_size.y + gap :
+				       LV_SIZE_CONTENT;
+		if (item->custom_locked_height >= 0) {
+			frame_height = total_height - label_size.y - gap;
+			if (frame_height < 2 * border)
+				frame_height = 2 * border;
+		} else if (item->custom_content_height >= 0) {
+			frame_height = item->custom_content_height + 2 * border;
+		} else {
+			frame_height = LV_SIZE_CONTENT;
+		}
+		if (total_height != LV_SIZE_CONTENT) {
+			height = total_height;
+		} else {
+			height = LV_SIZE_CONTENT;
+		}
+		width = total_width;
+		lv_obj_set_width(item->frame, frame_width);
+		lv_obj_set_height(item->frame, frame_height);
+	} else if (item->locked_height >= 0) {
+		height = item->locked_height;
+	}
+	lv_obj_set_width(item->box, width);
+	lv_obj_set_height(item->box, height);
+	if (item->layout & FPLINUX_UI_ITEM_EXPAND)
+		lv_obj_set_flex_grow(item->box, 1);
+	else
+		lv_obj_set_flex_grow(item->box, 0);
+	lv_obj_update_layout(form->content);
+}
+
+static void custom_paint_request(struct form_item *item)
+{
+	int32_t width;
+	int32_t height;
+
+	if (item->kind != ITEM_CUSTOM || !item->custom_paint ||
+	    item->custom_paint_pending || !item->custom_visible)
+		return;
+	width = lv_obj_get_content_width(item->frame);
+	height = lv_obj_get_content_height(item->frame);
+	if (width <= 0 || height <= 0)
+		return;
+	item->custom_width = width;
+	item->custom_height = height;
+	item->custom_paint_pending = true;
+	item->custom_paint(item->form->ui, item->form, item->index,
+			   item->custom_tag, item->custom_width,
+			   item->custom_height, item->custom_context);
+}
+
+/* The custom row area changed: ask for pixels, keeping a pending request. */
+static void custom_invalidate(struct form_item *item)
+{
+	if (item->kind != ITEM_CUSTOM)
+		return;
+	item->custom_dirty = true;
+	if (item->custom_paint_pending)
+		item->custom_paint_again = true;
+	else
+		custom_paint_request(item);
+}
+
+/*
+ * An overlay hides the row only when its opaque panel covers the whole
+ * visible part of the row. A partly covered row still shows its own pixels;
+ * the alert's margins and the row's own content inset decide the edges.
+ */
+static bool custom_row_covered(const struct form_item *item,
+			       const lv_area_t *view)
+{
+	struct fplinux_ui_screen *above =
+		fplinux_ui_screens_active(item->form->layer);
+	lv_area_t opaque;
+	lv_area_t visible;
+
+	if (!above || above == item->form || !above->box ||
+	    lv_obj_is_hidden(above->box))
+		return false;
+	lv_obj_get_coords(item->frame ? item->frame : item->box, &visible);
+	visible.x1 = LV_MAX(visible.x1, view->x1);
+	visible.x2 = LV_MIN(visible.x2, view->x2);
+	visible.y1 = LV_MAX(visible.y1, view->y1);
+	visible.y2 = LV_MIN(visible.y2, view->y2);
+	if (visible.x1 > visible.x2 || visible.y1 > visible.y2)
+		return false;
+	lv_obj_get_coords(above->box, &opaque);
+	return opaque.x1 <= visible.x1 && opaque.x2 >= visible.x2 &&
+	       opaque.y1 <= visible.y1 && opaque.y2 >= visible.y2;
+}
+
+/* The row part that the view actually shows; input focus is not visibility. */
+static bool custom_item_visible(const struct form_item *item)
+{
+	lv_area_t area;
+	lv_area_t view;
+
+	if (!item->form->layer->visible || lv_obj_is_hidden(item->form->root) ||
+	    !item_visible(item))
+		return false;
+	lv_obj_get_coords(item->box, &area);
+	view_area(item->form->content, &view);
+	if (area.y1 > view.y2 || area.y2 < view.y1)
+		return false;
+	return !custom_row_covered(item, &view);
+}
+
+static void custom_visibility_update(struct form_item *item)
+{
+	bool visible = custom_item_visible(item);
+
+	if (visible == item->custom_visible)
+		return;
+	item->custom_visible = visible;
+	if (item->custom_visibility)
+		item->custom_visibility(item->form->ui, item->form, item->index,
+					item->custom_tag, visible,
+					item->custom_context);
+	if (!visible) {
+		/*
+		 * Keep the one request until the VM acknowledges it. The
+		 * acknowledgement without paint requeues it if the row is
+		 * visible again by then.
+		 */
+		if (item->custom_paint_pending)
+			item->custom_paint_cancelled = true;
+	} else if ((!item->custom_image || item->custom_dirty) &&
+		   !item->custom_paint_pending) {
+		custom_invalidate(item);
+	}
+}
+
+/*
+ * Applies the row-flow policy to every item after an insertion, removal,
+ * move or a form size change.
+ */
+static void form_reflow(struct fplinux_ui_screen *form)
+{
+	unsigned int alignment = FPLINUX_UI_ITEM_ALIGN_LEFT;
+
+	if (!form->form.flow || form->form.reflowing)
+		return;
+	form->form.reflowing = true;
+	for (size_t i = 0; i < form->form.item_count; ++i) {
+		struct form_item *item = form->form.items[i];
+		unsigned int explicit = item->layout &
+					(FPLINUX_UI_ITEM_ALIGN_LEFT |
+					 FPLINUX_UI_ITEM_ALIGN_CENTER |
+					 FPLINUX_UI_ITEM_ALIGN_RIGHT);
+
+		if (explicit)
+			alignment = explicit;
+		item->flow_alignment = alignment;
+		if (item->kind == ITEM_STRING) {
+			render_string(item);
+			show_string(item);
+		}
+		apply_flow_item(item);
+	}
+	update_form_boundaries(form);
+	form->form.reflowing = false;
+	form_custom_refresh(form);
+}
+
+/* A scroll can change a custom row's visibility or bring it into view. */
+static void form_custom_refresh(struct fplinux_ui_screen *form)
+{
+	for (size_t i = 0; i < form->form.item_count; ++i) {
+		struct form_item *item = form->form.items[i];
+
+		if (item->kind != ITEM_CUSTOM)
+			continue;
+		custom_visibility_update(item);
+		if (item->custom_dirty && item->custom_visible)
+			custom_paint_request(item);
+	}
 }
 
 /*
@@ -148,6 +576,14 @@ static void show_appearance_focus(struct form_item *item, bool focused)
 	const struct fplinux_ui_theme *theme = fplinux_ui_theme(item->form->ui);
 	lv_color_t colour = focused ? theme->accent_text : theme->accent;
 
+	if (item->kind == ITEM_CUSTOM) {
+		lv_obj_set_style_border_color(
+			item->frame,
+			focused ? theme->focus : theme->control_border, 0);
+		lv_obj_set_style_border_opa(
+			item->frame, focused ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+		return;
+	}
 	if (item->kind == ITEM_VALUE) {
 		lv_obj_set_style_bg_color(item->box, theme->accent, 0);
 		lv_obj_set_style_bg_opa(
@@ -241,6 +677,7 @@ void fplinux_ui_form_apply_focus(struct fplinux_ui_screen *form, bool active)
 		else if (label)
 			fplinux_ui_marquee_blur(form->ui, label);
 	}
+	form_custom_refresh(form);
 	if (marquee)
 		fplinux_ui_marquee_focus(form->ui, marquee, NULL);
 }
@@ -307,6 +744,7 @@ static void scroll_form(struct fplinux_ui_screen *form, int32_t dy)
 {
 	lv_obj_scroll_by_bounded(form->content, 0, dy, LV_ANIM_OFF);
 	settle_form_text_edge(form, dy < 0);
+	form_custom_refresh(form);
 }
 
 /* Scrolls the least that shows area, or its top when it is taller. */
@@ -573,6 +1011,8 @@ static void free_item(struct form_item *item)
 	/* The image object, deleted before, owned item->image. */
 	if (item->fitted)
 		lv_draw_buf_destroy(item->fitted);
+	if (item->custom_image)
+		lv_draw_buf_destroy(item->custom_image);
 	free(item);
 }
 
@@ -703,7 +1143,11 @@ static void update_form_boundaries(struct fplinux_ui_screen *form)
 			     previous->kind == ITEM_VALUE) &&
 			    starts_with_row(item);
 		lv_obj_set_style_margin_top(
-			item->box, !previous || rows_meet ? 0 : spec->spacing,
+			item->box,
+			(form->form.flow && inline_item(item)) || !previous ||
+					rows_meet ?
+				0 :
+				spec->spacing,
 			0);
 		if (!previous)
 			top = starts_with_row(item) ? 0 : spec->content_padding;
@@ -750,6 +1194,8 @@ struct fplinux_ui_screen *fplinux_ui_form_new(struct fplinux_ui *ui,
 	fplinux_ui_screen_style_scrollbar(content, ui);
 	lv_obj_add_event_cb(content, form_images_resized, LV_EVENT_SIZE_CHANGED,
 			    form);
+	lv_obj_add_event_cb(content, form_flow_resized, LV_EVENT_SIZE_CHANGED,
+			    form);
 	return form;
 }
 
@@ -788,7 +1234,14 @@ static struct form_item *add_item(struct fplinux_ui_screen *form,
 		return NULL;
 	item->form = form;
 	item->index = form->form.item_count;
+	item->identity = ++form->form.next_identity;
 	item->kind = kind;
+	item->locked_width = -1;
+	item->locked_height = -1;
+	item->custom_content_width = -1;
+	item->custom_content_height = -1;
+	item->custom_locked_width = -1;
+	item->custom_locked_height = -1;
 	item->box = fplinux_ui_screen_plain_object(form->content);
 	lv_obj_set_size(item->box, lv_pct(100), LV_SIZE_CONTENT);
 	lv_obj_set_flex_flow(item->box, LV_FLEX_FLOW_COLUMN);
@@ -817,12 +1270,85 @@ static size_t drop_item(struct fplinux_ui_screen *form, int error)
 
 static size_t appended(struct fplinux_ui_screen *form, struct form_item *item)
 {
-	update_form_boundaries(form);
+	if (form->form.flow)
+		form_reflow(form);
+	else
+		update_form_boundaries(form);
 	fplinux_ui_screen_changed(form);
 	return item->index;
 }
 
 static void show_string(struct form_item *string);
+
+/* A string's raw text; the rendered label may drop one row-break newline. */
+static const char *string_text(const struct form_item *item)
+{
+	return item->content ? item->content : "";
+}
+
+static bool render_string(struct form_item *item)
+{
+	const char *raw = string_text(item);
+	size_t length = strlen(raw);
+	size_t start = 0;
+	size_t newlines = 0;
+	bool flow = item->form->form.flow;
+	bool followed = item->index + 1 < item->form->form.item_count;
+	bool previous_newline = false;
+	char *rendered;
+
+	for (size_t i = 0; i < length; ++i)
+		if (raw[i] == '\n')
+			++newlines;
+	/*
+	 * In opt-in MIDP flow, one newline at an item boundary is the row
+	 * break to the next item, not an additional blank line. Both the
+	 * trailing newline of the previous text and a leading newline of this
+	 * text can represent that same break; consume at most one of them.
+	 * A default native Form (flow off) keeps its full raw text.
+	 */
+	if (flow && item->index > 0) {
+		const struct form_item *previous =
+			item->form->form.items[item->index - 1];
+
+		if (previous->kind == ITEM_STRING) {
+			const char *text = string_text(previous);
+			size_t count = strlen(text);
+
+			previous_newline = count && text[count - 1] == '\n';
+		}
+		if (!previous_newline && length && raw[0] == '\n')
+			start = 1;
+	}
+	if (flow && followed && length > start && raw[length - 1] == '\n')
+		--length;
+	if (length < start)
+		length = start;
+	if (flow && length == start && raw[0]) {
+		/*
+		 * A break-only item keeps a line as the first item's initial
+		 * blank, for a second boundary newline inside this item, or when
+		 * the previous item already ended with a newline. A single
+		 * newline after ordinary content is only that row break.
+		 */
+		bool blank =
+			newlines > 1 || item->index == 0 ||
+			ends_newline(item->form->form.items[item->index - 1]);
+
+		rendered = strdup(blank ? " " : "");
+		if (!rendered)
+			return false;
+	} else {
+		rendered = malloc(length - start + 1);
+		if (!rendered)
+			return false;
+		memcpy(rendered, raw + start, length - start);
+		rendered[length - start] = '\0';
+	}
+	lv_label_set_text(item->value, rendered);
+	free(rendered);
+	return true;
+}
 
 static size_t append_string(struct fplinux_ui_screen *form, const char *label,
 			    const char *text, bool property)
@@ -843,7 +1369,9 @@ static size_t append_string(struct fplinux_ui_screen *form, const char *label,
 	item->value = lv_label_create(item->box);
 	lv_obj_set_width(item->value, lv_pct(100));
 	lv_label_set_long_mode(item->value, LV_LABEL_LONG_MODE_WRAP);
-	lv_label_set_text(item->value, text ? text : "");
+	item->content = strdup(text ? text : "");
+	if (!item->content || !render_string(item))
+		return drop_item(form, ENOMEM);
 	show_string(item);
 	return appended(form, item);
 }
@@ -985,11 +1513,12 @@ bool fplinux_ui_form_set_value_text(struct fplinux_ui_screen *form,
 	return true;
 }
 
-/* An empty text takes no space, except in the box of a link or button. */
+/* An empty rendered text takes no space, except in a link or button box. */
 static void show_string(struct form_item *string)
 {
-	bool empty = !lv_label_get_text(string->value)[0] &&
-		     !actionable(string);
+	const char *text = string->value ? lv_label_get_text(string->value) :
+					   "";
+	bool empty = !text[0] && !actionable(string);
 	bool caption = string->label && lv_label_get_text(string->label)[0];
 
 	lv_obj_set_hidden(string->value, empty);
@@ -1001,16 +1530,29 @@ bool fplinux_ui_form_set_string(struct fplinux_ui_screen *form, size_t item,
 				const char *text)
 {
 	struct form_item *string = form_item(form, item, ITEM_STRING);
+	char *copy;
 	bool visible;
 
 	if (!string) {
 		errno = EINVAL;
 		return false;
 	}
+	copy = strdup(text ? text : "");
+	if (!copy) {
+		errno = ENOMEM;
+		return false;
+	}
 	visible = item_visible(string);
-	lv_label_set_text(string->value, text ? text : "");
+	free(string->content);
+	string->content = copy;
+	if (!render_string(string)) {
+		errno = ENOMEM;
+		return false;
+	}
 	show_string(string);
-	if (item_visible(string) != visible)
+	if (form->form.flow)
+		form_reflow(form);
+	else if (item_visible(string) != visible)
 		update_form_boundaries(form);
 	/* A focused link or button keeps its new text in view too. */
 	if (item <= form->form.focus)
@@ -1156,7 +1698,7 @@ const char *fplinux_ui_form_get_text(const struct fplinux_ui_screen *form,
 	if (field)
 		return is_decimal(field) ? decimal_text(field) :
 					   fplinux_ui_text_get(field->field);
-	return string ? lv_label_get_text(string->value) : NULL;
+	return string ? string_text(string) : NULL;
 }
 
 bool fplinux_ui_form_set_text(struct fplinux_ui_screen *form, size_t item,
@@ -1948,7 +2490,10 @@ bool fplinux_ui_form_move_item(struct fplinux_ui_screen *form, size_t from,
 	if (form->form.focus != NONE)
 		form->form.focus = moved_index(form->form.focus, from, to);
 	fplinux_ui_screen_item_commands_moved(form, moved_index, from, to);
-	update_form_boundaries(form);
+	if (form->form.flow)
+		form_reflow(form);
+	else
+		update_form_boundaries(form);
 	fplinux_ui_form_keep_focus_visible(form);
 	fplinux_ui_screen_changed(form);
 	return true;
@@ -1973,7 +2518,10 @@ bool fplinux_ui_form_delete(struct fplinux_ui_screen *form, size_t item)
 	free_item(deleted);
 	renumber(form, item);
 	fplinux_ui_screen_item_commands_deleted(form, item, 1);
-	update_form_boundaries(form);
+	if (form->form.flow)
+		form_reflow(form);
+	else
+		update_form_boundaries(form);
 	if (focused) {
 		pass_focus(form, item);
 	} else {
@@ -2027,7 +2575,12 @@ bool fplinux_ui_form_set_hidden(struct fplinux_ui_screen *form, size_t item,
 		show_string(target);
 	else
 		lv_obj_set_hidden(target->box, hidden);
-	update_form_boundaries(form);
+	if (form->form.flow)
+		form_reflow(form);
+	else
+		update_form_boundaries(form);
+	if (!hidden && target->kind == ITEM_CUSTOM)
+		custom_invalidate(target);
 	if (hidden && form->form.focus == item)
 		pass_focus(form, item);
 	else
@@ -2126,6 +2679,16 @@ static void form_images_resized(lv_event_t *event)
 			show_image(form->form.items[i]);
 }
 
+/* A width change can change row packing and the width of a custom row. */
+static void form_flow_resized(lv_event_t *event)
+{
+	struct fplinux_ui_screen *form = lv_event_get_user_data(event);
+
+	if (!form->form.flow)
+		return;
+	form_reflow(form);
+}
+
 /*
  * A link or button with item commands shows its value in a box with a
  * frame of focus_width and frame_padding inside. A
@@ -2150,6 +2713,13 @@ static bool apply_appearance(struct form_item *item)
 				      fplinux_ui_screen_is_top(item->form) &&
 				      item->form->form.focus == item->index);
 		return true;
+	}
+	if (item->kind == ITEM_CUSTOM) {
+		show_appearance_focus(
+			item, actionable(item) &&
+				      fplinux_ui_screen_is_top(item->form) &&
+				      item->form->form.focus == item->index);
+		return false;
 	}
 	if (!actionable(item)) {
 		if ((item->kind != ITEM_STRING && !image) || !item->frame)
@@ -2229,8 +2799,20 @@ void fplinux_ui_form_update_appearance(struct fplinux_ui_screen *screen,
 	if (!is_form(screen))
 		return;
 	item = screen->form.items[index];
+	if (item->kind == ITEM_CUSTOM) {
+		apply_appearance(item);
+		update_form_boundaries(screen);
+		if (screen->form.focus == index && !focusable(item))
+			pass_focus(screen, index);
+		else
+			fplinux_ui_form_keep_focus_visible(screen);
+		return;
+	}
 	resized = apply_appearance(item);
-	update_form_boundaries(screen);
+	if (screen->form.flow)
+		form_reflow(screen);
+	else
+		update_form_boundaries(screen);
 	if (!resized)
 		return;
 	if (screen->form.focus == index && !focusable(item))
@@ -2260,12 +2842,533 @@ bool fplinux_ui_form_set_appearance(struct fplinux_ui_screen *form, size_t item,
 	return true;
 }
 
+bool fplinux_ui_form_set_flow(struct fplinux_ui_screen *form, bool flow)
+{
+	if (!is_form(form)) {
+		errno = EINVAL;
+		return false;
+	}
+	if (form->form.flow == flow)
+		return true;
+	form->form.flow = flow;
+	if (flow) {
+		lv_obj_set_flex_flow(form->content, LV_FLEX_FLOW_ROW_WRAP);
+		lv_obj_set_style_pad_row(form->content, 0, 0);
+		lv_obj_set_style_pad_column(form->content, 0, 0);
+		lv_obj_set_flex_align(form->content, LV_FLEX_ALIGN_START,
+				      LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+	} else {
+		lv_obj_set_flex_flow(form->content, LV_FLEX_FLOW_COLUMN);
+		lv_obj_set_style_pad_row(form->content, 0, 0);
+		lv_obj_set_style_pad_column(form->content, 0, 0);
+		for (size_t i = 0; i < form->form.item_count; ++i) {
+			struct form_item *item = form->form.items[i];
+
+			/* The default form shows the full raw text again. */
+			if (item->kind == ITEM_STRING) {
+				if (!render_string(item))
+					return false;
+				show_string(item);
+			}
+			apply_flow_item(item);
+		}
+		update_form_boundaries(form);
+		form_custom_refresh(form);
+	}
+	if (flow)
+		form_reflow(form);
+	fplinux_ui_form_keep_focus_visible(form);
+	fplinux_ui_screen_changed(form);
+	return true;
+}
+
+bool fplinux_ui_form_set_item_layout(struct fplinux_ui_screen *form,
+				     size_t item_index, unsigned int layout)
+{
+	struct form_item *item;
+
+	if (!is_form(form) || item_index >= form->form.item_count) {
+		errno = EINVAL;
+		return false;
+	}
+	item = form->form.items[item_index];
+	if (item->layout == layout)
+		return true;
+	item->layout = layout;
+	if (form->form.flow)
+		form_reflow(form);
+	else {
+		apply_flow_item(item);
+		update_form_boundaries(form);
+	}
+	fplinux_ui_form_keep_focus_visible(form);
+	fplinux_ui_screen_changed(form);
+	return true;
+}
+
+bool fplinux_ui_form_set_item_size(struct fplinux_ui_screen *form,
+				   size_t item_index, int width, int height)
+{
+	struct form_item *item;
+
+	if (!is_form(form) || item_index >= form->form.item_count ||
+	    width < -1 || height < -1) {
+		errno = EINVAL;
+		return false;
+	}
+	item = form->form.items[item_index];
+	if (item->locked_width == width && item->locked_height == height)
+		return true;
+	item->locked_width = width;
+	item->locked_height = height;
+	if (form->form.flow)
+		form_reflow(form);
+	else {
+		apply_flow_item(item);
+		update_form_boundaries(form);
+	}
+	fplinux_ui_form_keep_focus_visible(form);
+	fplinux_ui_screen_changed(form);
+	return true;
+}
+
+/* The custom row's granted content size may change with the form. */
+static void custom_resized(lv_event_t *event)
+{
+	struct form_item *item = lv_event_get_user_data(event);
+	int32_t width = lv_obj_get_content_width(item->frame);
+	int32_t height = lv_obj_get_content_height(item->frame);
+
+	if (width != item->custom_width || height != item->custom_height) {
+		item->custom_width = width;
+		item->custom_height = height;
+		custom_visibility_update(item);
+		custom_invalidate(item);
+	}
+}
+
+size_t
+fplinux_ui_form_append_custom(struct fplinux_ui_screen *form, const char *label,
+			      int tag, unsigned int layout, int width,
+			      int height, fplinux_ui_form_custom_paint_cb paint,
+			      fplinux_ui_form_custom_visibility_cb visibility,
+			      void *context)
+{
+	const struct fplinux_ui_theme *theme;
+	const struct fplinux_ui_profile_spec *spec;
+	struct form_item *item;
+
+	if (!is_form(form) || width < -1 || height < 0) {
+		errno = EINVAL;
+		return NONE;
+	}
+	theme = fplinux_ui_theme(form->ui);
+	spec = fplinux_ui_screen_spec(form);
+	item = add_item(form, ITEM_CUSTOM, label);
+	if (!item)
+		return NONE;
+	item->layout = layout;
+	item->custom_content_width = width;
+	item->custom_content_height = height;
+	item->custom_paint = paint;
+	item->custom_visibility = visibility;
+	item->custom_context = context;
+	item->custom_tag = tag;
+	item->custom_width = 0;
+	item->custom_height = 0;
+	item->frame = fplinux_ui_screen_plain_object(item->box);
+	lv_obj_set_flex_flow(item->frame, LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_all(item->frame, 0, 0);
+	lv_obj_set_style_bg_opa(item->frame, LV_OPA_TRANSP, 0);
+	lv_obj_set_style_border_width(item->frame, spec->focus_width, 0);
+	lv_obj_set_style_border_color(item->frame, theme->control_border, 0);
+	lv_obj_set_style_border_opa(item->frame, LV_OPA_TRANSP, 0);
+	item->value = lv_image_create(item->frame);
+	lv_obj_set_pos(item->value, 0, 0);
+	lv_obj_add_event_cb(item->frame, custom_resized, LV_EVENT_SIZE_CHANGED,
+			    item);
+	lv_obj_update_layout(form->content);
+	return appended(form, item);
+}
+
+bool fplinux_ui_form_set_custom_image(struct fplinux_ui_screen *form,
+				      size_t item_index, int tag,
+				      const void *src)
+{
+	struct form_item *item;
+	lv_draw_buf_t *buffer;
+
+	if (!is_form(form) || item_index >= form->form.item_count) {
+		errno = EINVAL;
+		return false;
+	}
+	item = form->form.items[item_index];
+	if (item->kind != ITEM_CUSTOM || item->custom_tag != tag || !src) {
+		errno = EINVAL;
+		return false;
+	}
+	buffer = fplinux_ui_image_decode(src, INT_MAX, INT_MAX, false);
+	if (!buffer) {
+		/* The VM acknowledges the request; a visible row asks again. */
+		return false;
+	}
+	lv_image_set_src(item->value, buffer);
+	lv_obj_set_size(item->value, buffer->header.w, buffer->header.h);
+	lv_draw_buf_destroy(item->custom_image);
+	item->custom_image = buffer;
+	item->custom_dirty = false;
+	lv_obj_update_layout(form->content);
+	lv_obj_invalidate(item->frame);
+	return true;
+}
+
+bool fplinux_ui_form_set_custom_size(struct fplinux_ui_screen *form,
+				     size_t item_index, int tag, int width,
+				     int height)
+{
+	struct form_item *item;
+
+	if (!is_form(form) || item_index >= form->form.item_count ||
+	    width < -1 || height < 0) {
+		errno = EINVAL;
+		return false;
+	}
+	item = form->form.items[item_index];
+	if (item->kind != ITEM_CUSTOM || item->custom_tag != tag) {
+		errno = EINVAL;
+		return false;
+	}
+	if (item->custom_content_width == width &&
+	    item->custom_content_height == height)
+		return true;
+	item->custom_content_width = width;
+	item->custom_content_height = height;
+	form_reflow(form);
+	fplinux_ui_form_keep_focus_visible(form);
+	custom_invalidate(item);
+	fplinux_ui_screen_changed(form);
+	return true;
+}
+
+bool fplinux_ui_form_set_custom_locked_size(struct fplinux_ui_screen *form,
+					    size_t item_index, int tag,
+					    int total_width, int total_height)
+{
+	struct form_item *item;
+
+	if (!is_form(form) || item_index >= form->form.item_count ||
+	    total_width < -1 || total_height < -1) {
+		errno = EINVAL;
+		return false;
+	}
+	item = form->form.items[item_index];
+	if (item->kind != ITEM_CUSTOM || item->custom_tag != tag) {
+		errno = EINVAL;
+		return false;
+	}
+	if (item->custom_locked_width == total_width &&
+	    item->custom_locked_height == total_height)
+		return true;
+	item->custom_locked_width = total_width;
+	item->custom_locked_height = total_height;
+	form_reflow(form);
+	fplinux_ui_form_keep_focus_visible(form);
+	custom_invalidate(item);
+	fplinux_ui_screen_changed(form);
+	return true;
+}
+
+bool fplinux_ui_form_invalidate_custom(struct fplinux_ui_screen *form,
+				       size_t item_index, int tag)
+{
+	struct form_item *item;
+
+	if (!is_form(form) || item_index >= form->form.item_count) {
+		errno = EINVAL;
+		return false;
+	}
+	item = form->form.items[item_index];
+	if (item->kind != ITEM_CUSTOM || item->custom_tag != tag) {
+		errno = EINVAL;
+		return false;
+	}
+	custom_invalidate(item);
+	return true;
+}
+
+bool fplinux_ui_form_get_custom_content_size(
+	const struct fplinux_ui_screen *form, size_t item_index, int tag,
+	int *width, int *height)
+{
+	const struct form_item *item;
+
+	if (!is_form(form) || item_index >= form->form.item_count || !width ||
+	    !height) {
+		errno = EINVAL;
+		return false;
+	}
+	item = form->form.items[item_index];
+	if (item->kind != ITEM_CUSTOM || item->custom_tag != tag) {
+		errno = EINVAL;
+		return false;
+	}
+	*width = item->custom_width;
+	*height = item->custom_height;
+	return true;
+}
+
+bool fplinux_ui_form_custom_is_visible(const struct fplinux_ui_screen *form,
+				       size_t item_index, int tag)
+{
+	const struct form_item *item;
+
+	if (!is_form(form) || item_index >= form->form.item_count)
+		return false;
+	item = form->form.items[item_index];
+	return item->kind == ITEM_CUSTOM && item->custom_tag == tag &&
+	       item->custom_visible;
+}
+
+bool fplinux_ui_form_custom_paint_done(struct fplinux_ui_screen *form,
+				       size_t item_index, int tag, bool painted)
+{
+	struct form_item *item;
+
+	if (!is_form(form) || item_index >= form->form.item_count) {
+		errno = EINVAL;
+		return false;
+	}
+	item = form->form.items[item_index];
+	if (item->kind != ITEM_CUSTOM || item->custom_tag != tag) {
+		errno = EINVAL;
+		return false;
+	}
+	item->custom_paint_pending = false;
+	item->custom_paint_cancelled = false;
+	if (painted) {
+		item->custom_dirty = false;
+		if (item->custom_paint_again) {
+			item->custom_paint_again = false;
+			item->custom_dirty = true;
+			custom_paint_request(item);
+		}
+	} else {
+		item->custom_paint_again = false;
+		item->custom_dirty = true;
+		if (item->custom_visible)
+			custom_invalidate(item);
+	}
+	return true;
+}
+
+/* A paint callback failed: keep the row dirty without an immediate retry. */
+bool fplinux_ui_form_custom_paint_failed(struct fplinux_ui_screen *form,
+					 size_t item_index, int tag)
+{
+	struct form_item *item;
+
+	if (!is_form(form) || item_index >= form->form.item_count) {
+		errno = EINVAL;
+		return false;
+	}
+	item = form->form.items[item_index];
+	if (item->kind != ITEM_CUSTOM || item->custom_tag != tag) {
+		errno = EINVAL;
+		return false;
+	}
+	item->custom_paint_pending = false;
+	item->custom_paint_cancelled = false;
+	item->custom_paint_again = false;
+	item->custom_dirty = true;
+	return true;
+}
+
+bool fplinux_ui_form_custom_paint_state(const struct fplinux_ui_screen *form,
+					size_t item_index, int tag, int *state)
+{
+	const struct form_item *item;
+
+	if (!is_form(form) || !state) {
+		errno = EINVAL;
+		return false;
+	}
+	if (item_index >= form->form.item_count ||
+	    form->form.items[item_index]->kind != ITEM_CUSTOM ||
+	    form->form.items[item_index]->custom_tag != tag) {
+		/* The queued index is a hint; the generation tag is identity. */
+		item_index = SIZE_MAX;
+		for (size_t i = 0; i < form->form.item_count; ++i) {
+			if (form->form.items[i]->kind == ITEM_CUSTOM &&
+			    form->form.items[i]->custom_tag == tag) {
+				item_index = i;
+				break;
+			}
+		}
+	}
+	if (item_index == SIZE_MAX) {
+		errno = EINVAL;
+		return false;
+	}
+	item = form->form.items[item_index];
+	*state = !item->custom_paint_pending  ? 0 :
+		 item->custom_paint_cancelled ? 2 :
+						1;
+	return true;
+}
+
+/* The row's horizontal margin, frame border and label gap in its profile. */
+bool fplinux_ui_form_item_insets(const struct fplinux_ui_screen *form,
+				 int *margin, int *border, int *gap)
+{
+	const struct fplinux_ui_profile_spec *spec;
+
+	if (!is_form(form) || !margin || !border || !gap) {
+		errno = EINVAL;
+		return false;
+	}
+	spec = fplinux_ui_screen_spec(form);
+	*margin = spec->margin;
+	*border = spec->focus_width;
+	*gap = spec->gap_small;
+	return true;
+}
+
+/* The stored item's identity within its form; 0 when out of range. */
+int fplinux_ui_form_item_identity(const struct fplinux_ui_screen *form,
+				  size_t item_index)
+{
+	if (!is_form(form) || item_index >= form->form.item_count)
+		return 0;
+	return form->form.items[item_index]->identity;
+}
+
+bool fplinux_ui_form_get_item_preferred_size(
+	const struct fplinux_ui_screen *form, size_t item_index, int max_width,
+	int *width, int *height)
+{
+	const struct form_item *item;
+	const struct fplinux_ui_profile_spec *spec;
+	const lv_font_t *font;
+	lv_point_t text_natural;
+	lv_point_t text_wrapped;
+	lv_point_t label_natural;
+	lv_point_t label_wrapped;
+	const char *text;
+	int32_t inner;
+	int32_t total_width;
+	int32_t total_height;
+	bool has_label;
+
+	if (!is_form(form) || item_index >= form->form.item_count || !width ||
+	    !height) {
+		errno = EINVAL;
+		return false;
+	}
+	item = form->form.items[item_index];
+	if (item->hidden) {
+		*width = 0;
+		*height = 0;
+		return true;
+	}
+	if (item->kind != ITEM_STRING) {
+		errno = EINVAL;
+		return false;
+	}
+	spec = fplinux_ui_screen_spec(form);
+	inner = max_width < 0 ? -1 : max_width - 2 * spec->margin;
+	if (inner < 0 && max_width >= 0)
+		inner = 0;
+	text = lv_label_get_text(item->value);
+	font = lv_obj_get_style_text_font(item->value, LV_PART_MAIN);
+	lv_text_get_size(
+		&text_natural, text, font,
+		lv_obj_get_style_text_letter_space(item->value, LV_PART_MAIN),
+		lv_obj_get_style_text_line_space(item->value, LV_PART_MAIN),
+		LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+	lv_text_get_size(
+		&text_wrapped, text, font,
+		lv_obj_get_style_text_letter_space(item->value, LV_PART_MAIN),
+		lv_obj_get_style_text_line_space(item->value, LV_PART_MAIN),
+		inner < 0 ? LV_COORD_MAX : inner, LV_TEXT_FLAG_NONE);
+	has_label = item->label != NULL;
+	if (has_label) {
+		font = lv_obj_get_style_text_font(item->label, LV_PART_MAIN);
+		lv_text_get_size(&label_natural, lv_label_get_text(item->label),
+				 font,
+				 lv_obj_get_style_text_letter_space(
+					 item->label, LV_PART_MAIN),
+				 lv_obj_get_style_text_line_space(item->label,
+								  LV_PART_MAIN),
+				 LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+		lv_text_get_size(
+			&label_wrapped, lv_label_get_text(item->label), font,
+			lv_obj_get_style_text_letter_space(item->label,
+							   LV_PART_MAIN),
+			lv_obj_get_style_text_line_space(item->label,
+							 LV_PART_MAIN),
+			inner < 0 ? LV_COORD_MAX : inner, LV_TEXT_FLAG_NONE);
+	} else {
+		label_natural = (lv_point_t){ 0, 0 };
+		label_wrapped = (lv_point_t){ 0, 0 };
+	}
+	total_width = (text_natural.x > label_natural.x ? text_natural.x :
+							  label_natural.x) +
+		      2 * spec->margin;
+	if (max_width >= 0 && total_width > max_width)
+		total_width = max_width;
+	total_height = text_wrapped.y + label_wrapped.y;
+	if (has_label && text[0])
+		total_height += spec->gap_small;
+	*width = total_width;
+	*height = total_height;
+	return true;
+}
+
+bool fplinux_ui_form_get_custom_label_size(const struct fplinux_ui_screen *form,
+					   size_t item_index, int tag,
+					   int max_width, int *width,
+					   int *height)
+{
+	const struct form_item *item;
+	const lv_font_t *font;
+	lv_point_t size;
+	const char *text;
+
+	if (!is_form(form) || item_index >= form->form.item_count || !width ||
+	    !height) {
+		errno = EINVAL;
+		return false;
+	}
+	item = form->form.items[item_index];
+	if (item->kind != ITEM_CUSTOM || item->custom_tag != tag) {
+		errno = EINVAL;
+		return false;
+	}
+	if (!item->label) {
+		*width = 0;
+		*height = 0;
+		return true;
+	}
+	text = lv_label_get_text(item->label);
+	font = lv_obj_get_style_text_font(item->label, LV_PART_MAIN);
+	lv_text_get_size(
+		&size, text, font,
+		lv_obj_get_style_text_letter_space(item->label, LV_PART_MAIN),
+		0, max_width < 0 ? LV_COORD_MAX : max_width, LV_TEXT_FLAG_NONE);
+	*width = size.x;
+	*height = size.y;
+	return true;
+}
+
 /* OK on the focused item. */
 void fplinux_ui_form_ok(struct fplinux_ui_screen *form)
 {
 	struct form_item *item = focused_item(form);
 	size_t row;
 
+	/* A custom row's first command is its OK action, fired by name. */
+	if (!item || item->kind == ITEM_CUSTOM)
+		return;
 	if (segmented(item)) {
 		begin_date_edit(item, &form->form.edit);
 		form->form.editing = true;
@@ -2302,6 +3405,7 @@ static bool form_page(struct fplinux_ui_screen *form,
 		settle_form_text_edge(form, key->code == KEY_RIGHT);
 	if (item)
 		blur_scrolled_item(form, item, area.y1);
+	form_custom_refresh(form);
 	return true;
 }
 

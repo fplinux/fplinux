@@ -506,6 +506,20 @@ public class FormCheckMIDlet extends MIDlet implements Runnable {
     private void checkP2() {
         p("spacer.append", spacerIndex);
         p("custom.append", customIndex);
+        p("custom.modes", custom.interactionModes() == 0);
+        p("custom.sizes", custom.usableSizes());
+        {
+            TinyItem early = new TinyItem(null);
+            p("custom.pre.min", early.getMinimumWidth());
+            p("custom.pre.pref", early.getPreferredWidth());
+            early.setPreferredSize(4, -1);
+            p("custom.pre.clamp", early.getPreferredWidth());
+        }
+        custom.setLayout(Item.LAYOUT_NEWLINE_AFTER);
+        p("custom.layout",
+          (custom.getLayout() & Item.LAYOUT_NEWLINE_AFTER) != 0);
+        /* No peer exists headless: this checks only the model calls. */
+        custom.invalidateAndRepaint();
         Command c = new Command("C", Command.ITEM, 1);
         try {
             spacer.setLabel("x");

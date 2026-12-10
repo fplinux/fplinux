@@ -21,6 +21,7 @@
 #include "fplinux-ui.h"
 #include "ui-frame-peer.h"
 #include "ui-form-boundaries.h"
+#include "ui-form-flow.h"
 #include "ui-screen-navigation.h"
 #include "ui-screen-wait.h"
 #include "xdg-shell-server-protocol.h"
@@ -4920,6 +4921,7 @@ int main(int argc, char **argv)
 		view_settings;
 	bool cold_activation;
 	bool form_boundaries;
+	bool form_flow;
 	int surface_height = 320;
 
 	assert(argc == 3 || argc == 4);
@@ -4942,6 +4944,7 @@ int main(int argc, char **argv)
 	damage = !strncmp(argv[1], "damage-", 7);
 	view_settings = !strcmp(argv[1], "view-settings");
 	form_boundaries = !strncmp(argv[1], "form-boundaries-", 16);
+	form_flow = !strcmp(argv[1], "form-flow");
 	if (form_boundaries) {
 		const struct fplinux_ui_profile_spec *profile;
 
@@ -4955,7 +4958,7 @@ int main(int argc, char **argv)
 	}
 	cold_activation = !strcmp(argv[1], "activation-cold");
 	assert((repeat || audio || navigation || view_settings ||
-		form_boundaries) == (argc == 4));
+		form_boundaries || form_flow) == (argc == 4));
 	if (audio)
 		audio_listener = fplinux_ui_frame_listen_session(argv[3]);
 	listener = fplinux_ui_frame_listen_session(argv[2]);
@@ -4985,6 +4988,8 @@ int main(int argc, char **argv)
 		if (form_boundaries)
 			return fplinux_ui_test_form_boundaries_client(
 				control[1]);
+		if (form_flow)
+			return fplinux_ui_test_form_flow_client(control[1]);
 		if (!strncmp(argv[1], "runtime-", 8))
 			return run_runtime_application(control[1], argv[1]);
 		if (marquee)
@@ -5013,6 +5018,7 @@ int main(int argc, char **argv)
 	}
 	compositor.release_frames = repeat || media || navigation || marquee ||
 				    view_settings || form_boundaries ||
+				    form_flow ||
 				    !strcmp(argv[1], "system-levels") ||
 				    !strncmp(argv[1], "runtime-", 8) ||
 				    !strcmp(argv[1], "legends") ||
@@ -5032,7 +5038,7 @@ int main(int argc, char **argv)
 		strcpy(config.locale, "ru");
 	if (!strcmp(argv[1], "storage-api") || !strcmp(argv[1], "legends") ||
 	    !strcmp(argv[1], "damage-mode-hold") || navigation ||
-	    view_settings || form_boundaries)
+	    view_settings || form_boundaries || form_flow)
 		config.mode = FPLINUX_UI_SESSION_INTEGRATED;
 	if (!strcmp(argv[1], "softkeys-fullscreen"))
 		config.mode = FPLINUX_UI_SESSION_FULLSCREEN;
@@ -5069,13 +5075,18 @@ int main(int argc, char **argv)
 	}
 	/* READY must be next, including after a rejected SYSTEM_LEVELS send. */
 	wait_message(&compositor, session, FPLINUX_UI_SESSION_READY);
-	wait_commits(&compositor, 1);
-	if (!form_boundaries)
+	if (!form_flow)
+		wait_commits(&compositor, 1);
+	if (!form_boundaries && !form_flow)
 		assert_colour(&compositor,
 			      cold_activation || !strcmp(argv[1],
 							 "system-levels") ?
 				      0x07e0 :
 				      0xf800);
+	if (form_flow) {
+		wait_application(&compositor, child, 0);
+		goto cleanup;
+	}
 	if (!strncmp(argv[1], "runtime-", 8)) {
 		check_runtime(&compositor, session, control[0], child, argv[1]);
 		assert(close(session) == 0);

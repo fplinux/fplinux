@@ -61,6 +61,11 @@ struct screen_form {
 	size_t focus;
 	bool settled;
 	bool editing;
+	/* Pack inline items into rows; see fplinux_ui_form_set_flow(). */
+	bool flow;
+	/* A size callback is already laying the rows out again. */
+	bool reflowing;
+	int next_identity;
 	struct fplinux_ui_date_edit edit;
 	fplinux_ui_change_cb on_edit;
 	void *edit_context;
@@ -97,6 +102,8 @@ struct fplinux_ui_screen {
 	void *item_context;
 	/* The item whose command is being reported, else SIZE_MAX. */
 	size_t command_item;
+	/* Registration generation of the item command being reported. */
+	int command_version;
 	void *data;
 	lv_obj_t *root;
 	lv_obj_t *band;

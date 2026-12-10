@@ -24,7 +24,8 @@
 #include "../app/fplinux-pm-app.h"
 #include "../lf-screens/fplinux-pm-lf.h"
 
-/* FormPeer.PEER_ITEM_COMMAND: index = item, hint = command id. */
+/* FormPeer.PEER_ITEM_COMMAND: index = stable item identity,
+ * hint = command registration << 16 | slot. */
 #define PEER_ITEM_COMMAND 16
 /* Command labels are printable text shorter than 128 bytes. */
 #define LABEL_MAX 127
@@ -164,12 +165,15 @@ static void item_command(struct fplinux_ui *ui, struct fplinux_ui_screen *form,
 			 size_t index, int command_id, void *context)
 {
 	int serial = fplinux_pm_lf_serial(form);
+	int identity = fplinux_ui_form_item_identity(form, index);
+	int version = fplinux_ui_screen_get_command_version(form) & 0x7fff;
 
 	(void)ui;
 	(void)context;
-	if (serial && index <= INT_MAX)
-		fplinux_pm_lf_post_peer_changed(serial, PEER_ITEM_COMMAND,
-						(int)index, command_id);
+	if (serial && identity)
+		fplinux_pm_lf_post_peer_changed(
+			serial, PEER_ITEM_COMMAND, identity,
+			(version << 16) | (command_id & 0xffff));
 }
 
 /* ---- screens ---- */
@@ -422,6 +426,284 @@ Java_javax_microedition_lcdui_FormPeer_appendPlaceholder0(void)
 	KNI_ReturnInt(index_result(index));
 }
 
+/* ---- row flow, item layout and application-drawn rows ---- */
+
+KNIEXPORT KNI_RETURNTYPE_VOID
+Java_javax_microedition_lcdui_FormPeer_setFormFlow0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+
+	if (form)
+		fplinux_ui_form_set_flow(form, KNI_GetParameterAsBoolean(2));
+	KNI_ReturnVoid();
+}
+
+KNIEXPORT KNI_RETURNTYPE_VOID
+Java_javax_microedition_lcdui_FormPeer_setItemLayout0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+
+	if (form && index >= 0)
+		fplinux_ui_form_set_item_layout(
+			form, (size_t)index,
+			(unsigned int)KNI_GetParameterAsInt(3));
+	KNI_ReturnVoid();
+}
+
+KNIEXPORT KNI_RETURNTYPE_VOID
+Java_javax_microedition_lcdui_FormPeer_setItemSize0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+
+	if (form && index >= 0)
+		fplinux_ui_form_set_item_size(form, (size_t)index,
+					      KNI_GetParameterAsInt(3),
+					      KNI_GetParameterAsInt(4));
+	KNI_ReturnVoid();
+}
+
+/* The runtime asks for pixels; Java paints in a VM slice and returns them. */
+static void custom_paint(struct fplinux_ui *ui, struct fplinux_ui_screen *form,
+			 size_t index, int tag, int width, int height,
+			 void *context)
+{
+	int serial = fplinux_pm_lf_serial(form);
+
+	(void)ui;
+	(void)width;
+	(void)height;
+	(void)context;
+	if (serial && index <= INT_MAX)
+		fplinux_pm_lf_post_peer_changed(serial, 32, (int)index, tag);
+}
+
+static void custom_visibility(struct fplinux_ui *ui,
+			      struct fplinux_ui_screen *form, size_t index,
+			      int tag, bool visible, void *context)
+{
+	int serial = fplinux_pm_lf_serial(form);
+
+	(void)ui;
+	(void)context;
+	if (serial && index <= INT_MAX)
+		fplinux_pm_lf_post_peer_changed(serial, visible ? 33 : 34,
+						(int)index, tag);
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_javax_microedition_lcdui_FormPeer_appendCustom0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	size_t index = SIZE_MAX;
+	jint tag = KNI_GetParameterAsInt(3);
+	jint layout = KNI_GetParameterAsInt(4);
+	jint width = KNI_GetParameterAsInt(5);
+	jint height = KNI_GetParameterAsInt(6);
+	char *label;
+
+	KNI_StartHandles(1);
+	KNI_DeclareHandle(label_handle);
+	KNI_GetParameterAsObject(2, label_handle);
+	if (form) {
+		label = fplinux_pm_lf_utf8(label_handle);
+		index = fplinux_ui_form_append_custom(
+			form, label, tag, (unsigned int)layout, width, height,
+			custom_paint, custom_visibility, NULL);
+		free(label);
+	}
+	KNI_EndHandles();
+	KNI_ReturnInt(index_result(index));
+}
+
+KNIEXPORT KNI_RETURNTYPE_BOOLEAN
+Java_javax_microedition_lcdui_FormPeer_setCustomImage0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+	jint tag = KNI_GetParameterAsInt(3);
+	bool done = false;
+	lv_image_dsc_t image;
+	void *pixels;
+
+	KNI_StartHandles(1);
+	KNI_DeclareHandle(image_handle);
+	KNI_GetParameterAsObject(4, image_handle);
+	if (form && index >= 0) {
+		pixels = fplinux_pm_lf_image(image_handle, &image);
+		if (pixels) {
+			done = fplinux_ui_form_set_custom_image(
+				form, (size_t)index, tag, &image);
+			free(pixels);
+		}
+	}
+	KNI_EndHandles();
+	KNI_ReturnBoolean(done);
+}
+
+KNIEXPORT KNI_RETURNTYPE_BOOLEAN
+Java_javax_microedition_lcdui_FormPeer_setCustomSize0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+	bool done = form && index >= 0 &&
+		    fplinux_ui_form_set_custom_size(form, (size_t)index,
+						    KNI_GetParameterAsInt(3),
+						    KNI_GetParameterAsInt(4),
+						    KNI_GetParameterAsInt(5));
+
+	KNI_ReturnBoolean(done);
+}
+
+KNIEXPORT KNI_RETURNTYPE_BOOLEAN
+Java_javax_microedition_lcdui_FormPeer_invalidateCustom0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+	bool done = form && index >= 0 &&
+		    fplinux_ui_form_invalidate_custom(form, (size_t)index,
+						      KNI_GetParameterAsInt(3));
+
+	KNI_ReturnBoolean(done);
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_javax_microedition_lcdui_FormPeer_customContentSize0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+	int width;
+	int height;
+
+	if (!form || index < 0 ||
+	    !fplinux_ui_form_get_custom_content_size(form, (size_t)index,
+						     KNI_GetParameterAsInt(3),
+						     &width, &height))
+		KNI_ReturnInt(-1);
+	KNI_ReturnInt(width << 16 | (height & 0xffff));
+}
+
+KNIEXPORT KNI_RETURNTYPE_BOOLEAN
+Java_javax_microedition_lcdui_FormPeer_setCustomLockedSize0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+	bool done = form && index >= 0 &&
+		    fplinux_ui_form_set_custom_locked_size(
+			    form, (size_t)index, KNI_GetParameterAsInt(3),
+			    KNI_GetParameterAsInt(4), KNI_GetParameterAsInt(5));
+
+	KNI_ReturnBoolean(done);
+}
+
+KNIEXPORT KNI_RETURNTYPE_BOOLEAN
+Java_javax_microedition_lcdui_FormPeer_customIsVisible0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+	bool visible = form && index >= 0 &&
+		       fplinux_ui_form_custom_is_visible(
+			       form, (size_t)index, KNI_GetParameterAsInt(3));
+
+	KNI_ReturnBoolean(visible);
+}
+
+KNIEXPORT KNI_RETURNTYPE_BOOLEAN
+Java_javax_microedition_lcdui_FormPeer_customPaintDone0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+	bool done = form && index >= 0 &&
+		    fplinux_ui_form_custom_paint_done(
+			    form, (size_t)index, KNI_GetParameterAsInt(3),
+			    KNI_GetParameterAsBoolean(4));
+
+	KNI_ReturnBoolean(done);
+}
+
+KNIEXPORT KNI_RETURNTYPE_BOOLEAN
+Java_javax_microedition_lcdui_FormPeer_customPaintFailed0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+	bool failed = form && index >= 0 &&
+		      fplinux_ui_form_custom_paint_failed(
+			      form, (size_t)index, KNI_GetParameterAsInt(3));
+
+	KNI_ReturnBoolean(failed);
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_javax_microedition_lcdui_FormPeer_itemIdentity0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+
+	if (!form || index < 0)
+		KNI_ReturnInt(0);
+	KNI_ReturnInt(fplinux_ui_form_item_identity(form, (size_t)index));
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_javax_microedition_lcdui_FormPeer_itemInsets0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	int margin;
+	int border;
+	int gap;
+
+	if (!form || !fplinux_ui_form_item_insets(form, &margin, &border, &gap))
+		KNI_ReturnInt(-1);
+	KNI_ReturnInt(margin << 16 | border << 8 | gap);
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_javax_microedition_lcdui_FormPeer_customPaintState0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+	int state;
+
+	if (!form || index < 0 ||
+	    !fplinux_ui_form_custom_paint_state(
+		    form, (size_t)index, KNI_GetParameterAsInt(3), &state))
+		KNI_ReturnInt(-1);
+	KNI_ReturnInt(state);
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_javax_microedition_lcdui_FormPeer_itemPreferredSize0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+	int width;
+	int height;
+
+	if (!form || index < 0 ||
+	    !fplinux_ui_form_get_item_preferred_size(form, (size_t)index,
+						     KNI_GetParameterAsInt(3),
+						     &width, &height))
+		KNI_ReturnInt(-1);
+	KNI_ReturnInt(width << 16 | (height & 0xffff));
+}
+
+KNIEXPORT KNI_RETURNTYPE_INT
+Java_javax_microedition_lcdui_FormPeer_customLabelSize0(void)
+{
+	struct fplinux_ui_screen *form = screen_of(KNI_GetParameterAsInt(1));
+	jint index = KNI_GetParameterAsInt(2);
+	int width;
+	int height;
+
+	if (!form || index < 0 ||
+	    !fplinux_ui_form_get_custom_label_size(
+		    form, (size_t)index, KNI_GetParameterAsInt(3),
+		    KNI_GetParameterAsInt(4), &width, &height))
+		KNI_ReturnInt(-1);
+	KNI_ReturnInt(width << 16 | (height & 0xffff));
+}
+
 /* ---- rows, focus and item commands ---- */
 
 KNIEXPORT KNI_RETURNTYPE_BOOLEAN
@@ -515,7 +797,8 @@ Java_javax_microedition_lcdui_FormPeer_addItemCommand0(void)
 		    (command.type == FPLINUX_UI_COMMAND_ITEM ||
 		     command.type == FPLINUX_UI_COMMAND_SCREEN))
 			command.label = "\xe2\x80\xa6";
-		done = fplinux_ui_form_add_item_command(form, index, &command);
+		done = fplinux_ui_form_add_item_command_version(
+			form, index, &command, KNI_GetParameterAsInt(7));
 		free(label);
 	}
 	KNI_EndHandles();

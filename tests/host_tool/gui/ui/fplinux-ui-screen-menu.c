@@ -81,6 +81,7 @@ struct object_geometry {
 	int width, height, x, y;
 	int pad_right, pad_row;
 	bool hidden, deleted, title_scrolling;
+	bool flex_new_track;
 	const lv_font_t *font;
 	const void *image_src;
 	lv_label_long_mode_t long_mode;
@@ -366,6 +367,16 @@ NOTHING(lv_obj_set_flex_align, lv_obj_t *obj, lv_flex_align_t main_place,
 	lv_flex_align_t cross_place, lv_flex_align_t track_place)
 NOTHING(lv_obj_set_flex_flow, lv_obj_t *obj, lv_flex_flow_t flow)
 NOTHING(lv_obj_set_flex_grow, lv_obj_t *obj, uint8_t grow)
+void lv_obj_set_flex_in_new_track(lv_obj_t *obj, bool enable)
+{
+	geometry(obj)->flex_new_track = enable;
+}
+lv_result_t lv_obj_invalidate(const lv_obj_t *obj)
+{
+	(void)obj;
+	/* This boundary models layout and commands, not a render pass. */
+	return LV_RESULT_OK;
+}
 void lv_obj_set_height(lv_obj_t *obj, int32_t h)
 {
 	geometry(obj)->height = h;

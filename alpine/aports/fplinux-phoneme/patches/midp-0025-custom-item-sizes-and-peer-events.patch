@@ -1,0 +1,113 @@
+Measure CustomItem sizes before the public API takes LCDUILock, so the
+application size callbacks never run with that lock held. The cached sizes
+are then read under the lock. A CustomItem returned by a public getter,
+appended, inserted or set after the form is shown therefore has real
+minimum/preferred sizes, and setPreferredSize() clamps against the measured
+minimum.
+
+Route a peer state event to the form that owns the event's serial, not only
+to the current displayable. A form behind an Alert keeps its peer; a custom
+row's paint request must not be dropped while that form is not current.
+
+--- a/midp/src/highlevelui/lcdui/reference/classes/javax/microedition/lcdui/Item.java
++++ b/midp/src/highlevelui/lcdui/reference/classes/javax/microedition/lcdui/Item.java
+@@ -683,6 +683,9 @@
+      * @see #setPreferredSize
+      */
+     public int getPreferredWidth() {
++	if (itemLF instanceof CustomItemLF) {
++	    ((CustomItemLF)itemLF).uCallSizeRefresh();
++	}
+ 	synchronized (Display.LCDUILock) {
+ 	    if (lockedWidth != -1) {
+ 		return lockedWidth;
+@@ -707,6 +710,9 @@
+      * @see #setPreferredSize
+      */
+     public int getPreferredHeight() {
++	if (itemLF instanceof CustomItemLF) {
++	    ((CustomItemLF)itemLF).uCallSizeRefresh();
++	}
+ 	synchronized (Display.LCDUILock) {
+ 	    if (lockedHeight != -1) {
+ 		return lockedHeight;
+@@ -751,6 +757,9 @@
+             throw new IllegalArgumentException();
+         }
+ 
++	if (itemLF instanceof CustomItemLF) {
++	    ((CustomItemLF)itemLF).uCallSizeRefresh();
++	}
+         synchronized (Display.LCDUILock) {
+ 
+             if (owner != null && owner instanceof Alert) {
+@@ -797,6 +806,9 @@
+      * @return the minimum width of the item
+      */
+     public int getMinimumWidth() {
++	if (itemLF instanceof CustomItemLF) {
++	    ((CustomItemLF)itemLF).uCallSizeRefresh();
++	}
+ 	synchronized (Display.LCDUILock) {
+ 	    return itemLF.lGetMinimumWidth();
+ 	}
+@@ -811,6 +823,9 @@
+      * @return the minimum height of the item
+      */
+     public int getMinimumHeight() {
++	if (itemLF instanceof CustomItemLF) {
++	    ((CustomItemLF)itemLF).uCallSizeRefresh();
++	}
+ 	synchronized (Display.LCDUILock) {
+ 	    return itemLF.lGetMinimumHeight();
+ 	}
+--- a/midp/src/highlevelui/lcdui/reference/classes/javax/microedition/lcdui/Form.java
++++ b/midp/src/highlevelui/lcdui/reference/classes/javax/microedition/lcdui/Form.java
+@@ -510,6 +510,9 @@
+      * @throws NullPointerException if item is <code>null</code>
+      */
+     public int append(Item item) {
++	if (item != null && item.itemLF instanceof CustomItemLF) {
++	    ((CustomItemLF)item.itemLF).uCallSizeRefresh();
++	}
+         synchronized (Display.LCDUILock) {
+             // NullPointerException will be thrown
+             // by item.owner if item == null
+@@ -601,6 +604,9 @@
+      * <code>null</code>
+      */
+     public void insert(int itemNum, Item item) {
++	if (item != null && item.itemLF instanceof CustomItemLF) {
++	    ((CustomItemLF)item.itemLF).uCallSizeRefresh();
++	}
+         synchronized (Display.LCDUILock) {
+             // NullPointerException will be thrown
+             // by item.owner if item == null
+@@ -715,6 +721,9 @@
+      * <code>null</code>
+      */
+     public void set(int itemNum, Item item) {
++	if (item != null && item.itemLF instanceof CustomItemLF) {
++	    ((CustomItemLF)item.itemLF).uCallSizeRefresh();
++	}
+         synchronized (Display.LCDUILock) {
+             // NullPointerException will be thrown
+             // by item.owner if item == null
+--- a/midp/src/highlevelui/lcdui/reference/classes/javax/microedition/lcdui/Display.jpp
++++ b/midp/src/highlevelui/lcdui/reference/classes/javax/microedition/lcdui/Display.jpp
+@@ -3578,6 +3578,15 @@
+                                                 int itemPeerId, int hint) {
+             DisplayableLF currentCopy = Display.this.current;
+ 
++            if (DisplayableLFImpl.basePeer != null &&
++                DisplayableLFImpl.basePeer.peerSerial == modelVersion) {
++                currentCopy = DisplayableLFImpl.basePeer;
++            } else if (currentCopy instanceof DisplayableLFImpl &&
++                       ((DisplayableLFImpl)currentCopy).peerSerial !=
++                           modelVersion) {
++                currentCopy = null;
++            }
++
+             if (currentCopy instanceof FormLF) {
+                 ((FormLF)currentCopy).uCallPeerStateChanged(modelVersion, subType,
+                                                             itemPeerId, hint);

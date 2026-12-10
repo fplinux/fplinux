@@ -41,6 +41,8 @@ struct command {
 /* A list row's or form item's own command; index follows its row. */
 struct item_command {
 	size_t index;
+	/* The LF registration generation; commands from an older one are stale. */
+	int version;
 	struct command command;
 };
 
@@ -650,8 +652,10 @@ static size_t row_count(const struct fplinux_ui_screen *screen)
 	return screen->kind == SCREEN_FORM ? screen->form.item_count : 0;
 }
 
-static bool add_item_command(struct fplinux_ui_screen *screen, size_t index,
-			     const struct fplinux_ui_command *command)
+static bool add_item_command_version(struct fplinux_ui_screen *screen,
+				     size_t index,
+				     const struct fplinux_ui_command *command,
+				     int version)
 {
 	size_t at;
 	struct command copy;
@@ -670,6 +674,7 @@ static bool add_item_command(struct fplinux_ui_screen *screen, size_t index,
 		free_command(&screen->item_commands[at].command);
 	screen->item_commands[at] = (struct item_command){
 		.index = index,
+		.version = version,
 		.command = copy,
 	};
 	fplinux_ui_form_update_appearance(screen, index);
@@ -685,7 +690,7 @@ bool fplinux_ui_list_add_item_command(struct fplinux_ui_screen *list,
 		errno = EINVAL;
 		return false;
 	}
-	return add_item_command(list, index, command);
+	return add_item_command_version(list, index, command, 0);
 }
 
 bool fplinux_ui_form_add_item_command(struct fplinux_ui_screen *form,
@@ -696,7 +701,18 @@ bool fplinux_ui_form_add_item_command(struct fplinux_ui_screen *form,
 		errno = EINVAL;
 		return false;
 	}
-	return add_item_command(form, item, command);
+	return add_item_command_version(form, item, command, 0);
+}
+
+bool fplinux_ui_form_add_item_command_version(
+	struct fplinux_ui_screen *form, size_t item,
+	const struct fplinux_ui_command *command, int version)
+{
+	if (!form || form->kind != SCREEN_FORM) {
+		errno = EINVAL;
+		return false;
+	}
+	return add_item_command_version(form, item, command, version);
 }
 
 static void drop_item_command(struct fplinux_ui_screen *screen, size_t at)
@@ -737,6 +753,12 @@ size_t
 fplinux_ui_screen_get_command_item(const struct fplinux_ui_screen *screen)
 {
 	return screen ? screen->command_item : NONE;
+}
+
+/* Registration generation of the item command being reported, else 0. */
+int fplinux_ui_screen_get_command_version(const struct fplinux_ui_screen *screen)
+{
+	return screen ? screen->command_version : 0;
 }
 
 /*
@@ -1430,7 +1452,10 @@ bool fplinux_ui_screen_is_alive(const struct fplinux_ui_screens *layer,
 static void fire_item(struct fplinux_ui_screen *screen, size_t index, int id)
 {
 	struct fplinux_ui_screens *layer = screen->layer;
+	size_t at = find_item_command(screen, index, id);
 
+	screen->command_version =
+		at != NONE ? screen->item_commands[at].version : 0;
 	if (screen->on_item) {
 		screen->on_item(screen->ui, screen, index, id,
 				screen->item_context);

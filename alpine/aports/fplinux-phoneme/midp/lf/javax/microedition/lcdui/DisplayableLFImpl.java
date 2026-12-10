@@ -43,6 +43,8 @@ abstract class DisplayableLFImpl implements DisplayableLF {
 
     Displayable owner;
     Display currentDisplay;
+    /* The last non-null Display, kept after Display clears currentDisplay. */
+    Display lastDisplay;
     int width, height;
     int state; // = HIDDEN
     boolean deferredSizeChange = true;
@@ -146,6 +148,17 @@ abstract class DisplayableLFImpl implements DisplayableLF {
     void lCallHide() {
     }
 
+    /**
+     * Runs before this Displayable's first peer is created, outside
+     * LCDUILock: a callback may measure application content here.
+     */
+    void uPreparePeer() {
+    }
+
+    /** Runs after the peer is shown, outside LCDUILock. */
+    void uCallShown() {
+    }
+
     /** Called with the peer kept when the app goes to the background. */
     void lCallFreeze() {
     }
@@ -160,6 +173,10 @@ abstract class DisplayableLFImpl implements DisplayableLF {
         if (LFNative.HEADLESS) {
             return false;
         }
+        /*
+         * The peer build reads only measured caches: the caller prepared
+         * them in uPreparePeer(), outside LCDUILock, before this point.
+         */
         createNativeResource();
         if (nativeId == 0) {
             return false;
@@ -186,8 +203,20 @@ abstract class DisplayableLFImpl implements DisplayableLF {
      * the app's loading alert).
      */
     final boolean lShowAsBase() {
+        return lShowAsBase(currentDisplay);
+    }
+
+    /**
+     * The base peer is built with the Display that owns the stack. An
+     * Alert's return Form is created before that Form becomes current, so
+     * it takes the alert's Display for its later hide.
+     */
+    final boolean lShowAsBase(Display display) {
         if (!lEnsurePeer()) {
             return LFNative.HEADLESS;
+        }
+        if (display != null) {
+            lastDisplay = display;
         }
         if (alertPeer != null && alertPeer != this) {
             if (!alertPeer.lRemoveAlertPeer()) {
@@ -434,6 +463,7 @@ abstract class DisplayableLFImpl implements DisplayableLF {
         if (d != null) {
             StubLog.line("setCurrent " + StubLog.name(owner) + " title="
                          + StubLog.quote(owner.title) + describe());
+            lastDisplay = d;
         }
         currentDisplay = d;
     }
@@ -461,6 +491,13 @@ abstract class DisplayableLFImpl implements DisplayableLF {
                 }
             }
         }
+        /*
+         * The size callout may have invalidated application sizes. Measure
+         * here, still outside LCDUILock, and before lCallShow() enters it:
+         * the peer build reads the ready cache and never calls the app.
+         */
+        uPreparePeer();
+        boolean shown;
         synchronized (Display.LCDUILock) {
             if (!lCallShow()) {
                 return;
@@ -468,6 +505,10 @@ abstract class DisplayableLFImpl implements DisplayableLF {
             if (pendingInvalidate || sizeChange) {
                 lRequestInvalidate();
             }
+            shown = true;
+        }
+        if (shown) {
+            uCallShown();
         }
     }
 

@@ -100,6 +100,7 @@ def client_frames(
             f"-I{directory}",
             str(ROOT / "tests/host_tool/gui/ui/ui-client-frames.c"),
             str(ROOT / "tests/host_tool/gui/ui/ui-form-boundaries.c"),
+            str(ROOT / "tests/host_tool/gui/ui/ui-form-flow.c"),
             str(ROOT / "tests/host_tool/gui/ui/ui-screen-navigation.c"),
             str(ROOT / "tests/host_tool/gui/ui/ui-screen-wait.c"),
             str(ROOT / "tests/host_tool/gui/screens/ui-frame-peer.c"),
@@ -1167,3 +1168,23 @@ def test_canvas_repeat_cancellation_never_revives_the_old_wayland_hold(
 ) -> None:
     """Focus, modal, lifetime and compositor changes stop the actual held key."""
     assert_repeat_scenario(client_frames, tmp_path, scenario)
+
+
+def test_midp_form_flow_joins_text_and_keeps_custom_pixels(
+    client_frames: Path, tmp_path: Path
+) -> None:
+    """Adjacent messages share a row; custom pixels, sizing and hide repaint."""
+    output = tmp_path / "form-flow"
+    output.mkdir()
+    result = run_process(
+        [
+            str(client_frames),
+            "form-flow",
+            str(output / "session.sock"),
+            str(output),
+        ],
+        name="lay out MIDP form flow and custom rows",
+        timeout=15,
+        check=True,
+    )
+    assert result.stdout.endswith("form-flow: ok\n")

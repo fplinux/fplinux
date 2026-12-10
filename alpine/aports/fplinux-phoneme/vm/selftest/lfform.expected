@@ -191,6 +191,12 @@ PM-LFFORM df.badmode IAE
 PM-LFFORM df.new.badmode IAE
 PM-LFFORM spacer.append 23
 PM-LFFORM custom.append 24
+PM-LFFORM custom.modes true
+PM-LFFORM custom.sizes true
+PM-LFFORM custom.pre.min 16
+PM-LFFORM custom.pre.pref 32
+PM-LFFORM custom.pre.clamp 16
+PM-LFFORM custom.layout true
 PM-LFFORM spacer.label ISE
 PM-LFFORM spacer.command ISE
 PM-LFFORM spacer.new.neg IAE

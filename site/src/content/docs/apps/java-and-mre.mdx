@@ -78,6 +78,8 @@ Support depends on the APIs each program uses. A JAR or VXP extension alone does
 
 PhoneME supports common Nokia drawing and sound operations, AMR-NB speech effects through MMAPI, MascotCapsule micro3D v3 rendering, and a subset of JSR 184 Mobile 3D Graphics (M3G) 1.1. M3G support covers cameras, textured meshes with two texture units, automatic mipmap levels with nearest, linear and trilinear filtering, animated bones, morphing vertex positions and normals, and camera-facing sprites. Compatibility and frame rate vary by game.
 
+On a `Form`, plain read-only `StringItem`s without labels can share a row, so a program that appends a message in several pieces reads as one line. Labels, controls and explicit line breaks keep their own rows. A `CustomItem` is drawn by the program and repainted while visible; it can take focus and offer item commands, but phoneME does not deliver the optional key, pointer or internal-traversal events to it. A `StringItem` font is a preference: the form draws its own theme font, and `getFont()` still returns the font the program selected.
+
 Selected Samsung, Sprint and Vodafone audio methods play supported formats through MMAPI. Vendor vibration and backlight calls use the available device feedback services. The Samsung MMF format is unavailable. Siemens image helpers decode images through MIDP.
 
 PhoneME provides Bluetooth UUID and SDP value types and the JSR 120 messaging interfaces. MIDlets receive the standard unavailable errors for Bluetooth connections or discovery, SMS and cell broadcasts. The compatibility APIs for background push, serial ports, video, PIM and sensors report those services as unavailable to Java.

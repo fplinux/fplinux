@@ -187,7 +187,8 @@ class AlertLFImpl extends DisplayableLFImpl implements AlertLF {
         Displayable next = alert.getReturnScreen();
         if (next != null && next.displayableLF instanceof DisplayableLFImpl
             && next.displayableLF != this) {
-            if (!((DisplayableLFImpl) next.displayableLF).lShowAsBase()) {
+            if (!((DisplayableLFImpl) next.displayableLF)
+                .lShowAsBase(currentDisplay)) {
                 return false;
             }
         }
@@ -260,6 +261,24 @@ class AlertLFImpl extends DisplayableLFImpl implements AlertLF {
     void lCallFreeze() {
         cancelTimer();
         super.lCallFreeze();
+    }
+
+    /** The return Form measures before the alert's locked peer build. */
+    void uPreparePeer() {
+        Displayable next = alert.getReturnScreen();
+        if (next != null
+            && next.displayableLF instanceof DisplayableLFImpl
+            && next.displayableLF != this) {
+            ((DisplayableLFImpl) next.displayableLF).uPreparePeer();
+        }
+    }
+
+    /** After the base and alert exist, refresh the return Form's metrics. */
+    void uCallShown() {
+        Displayable next = alert.getReturnScreen();
+        if (next != null && next.displayableLF instanceof FormLFImpl) {
+            ((FormLFImpl) next.displayableLF).uCallShown();
+        }
     }
 
     public boolean uIsScrollNative() {
@@ -363,9 +382,18 @@ class AlertLFImpl extends DisplayableLFImpl implements AlertLF {
 
         public void run() {
             synchronized (Display.LCDUILock) {
-                if (state == SHOWN && !lPeerAlive()) {
-                    lShowAsAlert();
+                if (state != SHOWN || lPeerAlive()) {
+                    return;
                 }
+            }
+            /*
+             * Both run outside LCDUILock: the return Form measures before
+             * its base peer is reused or created, and refreshes its metrics
+             * after the alert is back on the stack.
+             */
+            uPreparePeer();
+            if (lShowAsAlert()) {
+                uCallShown();
             }
         }
     }

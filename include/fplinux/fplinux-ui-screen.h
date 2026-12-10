@@ -150,6 +150,10 @@ bool fplinux_ui_list_add_item_command(struct fplinux_ui_screen *list,
 bool fplinux_ui_form_add_item_command(struct fplinux_ui_screen *form,
 				      size_t item,
 				      const struct fplinux_ui_command *command);
+/* The same command with an LF registration generation; 0 is unversioned. */
+bool fplinux_ui_form_add_item_command_version(
+	struct fplinux_ui_screen *form, size_t item,
+	const struct fplinux_ui_command *command, int version);
 void fplinux_ui_screen_remove_item_command(struct fplinux_ui_screen *screen,
 					   size_t index, int id);
 typedef void (*fplinux_ui_item_command_cb)(struct fplinux_ui *ui,
@@ -166,6 +170,9 @@ void fplinux_ui_screen_set_item_listener(struct fplinux_ui_screen *screen,
 /* During a command callback: the item whose command fired, else SIZE_MAX. */
 size_t
 fplinux_ui_screen_get_command_item(const struct fplinux_ui_screen *screen);
+/* During a command callback: the fired item command's registration, else 0. */
+int fplinux_ui_screen_get_command_version(
+	const struct fplinux_ui_screen *screen);
 bool fplinux_ui_screen_set_title(struct fplinux_ui_screen *screen,
 				 const char *title);
 /*
@@ -566,6 +573,143 @@ enum fplinux_ui_appearance {
 
 bool fplinux_ui_form_set_appearance(struct fplinux_ui_screen *form, size_t item,
 				    enum fplinux_ui_appearance appearance);
+
+/*
+ * MIDP-style row flow for a Form, off by default. A form that enables it
+ * packs adjacent inline items that fit into the same row; the default
+ * one-item-per-row layout of every other form is unchanged.
+ *
+ * An item is inline only while it is a plain StringItem without a label,
+ * commands or a locked width, and it does not start with a newline. A
+ * trailing newline breaks the row after it. Items with labels, other kinds,
+ * explicit row breaks, alignment changes and the first item of a row start
+ * a new row. This policy keeps the existing labels above their content and
+ * lets every item keep its own object, index, commands and focus.
+ */
+bool fplinux_ui_form_set_flow(struct fplinux_ui_screen *form, bool flow);
+
+/*
+ * Generic layout directives of one form item; an application translates
+ * its own toolkit's values. NEWLINE_BEFORE/AFTER force a row break;
+ * INLINE permits sharing a row with adjacent items; EXPAND lets an item
+ * take the remaining row width. An alignment other than LEFT starts a new
+ * row and positions the item's content.
+ */
+enum fplinux_ui_item_layout {
+	FPLINUX_UI_ITEM_NEWLINE_BEFORE = 1 << 0,
+	FPLINUX_UI_ITEM_NEWLINE_AFTER = 1 << 1,
+	FPLINUX_UI_ITEM_INLINE = 1 << 2,
+	FPLINUX_UI_ITEM_EXPAND = 1 << 3,
+	FPLINUX_UI_ITEM_ALIGN_LEFT = 1 << 4,
+	FPLINUX_UI_ITEM_ALIGN_CENTER = 1 << 5,
+	FPLINUX_UI_ITEM_ALIGN_RIGHT = 1 << 6,
+};
+
+bool fplinux_ui_form_set_item_layout(struct fplinux_ui_screen *form,
+				     size_t item, unsigned int layout);
+
+/*
+ * A size the application locked for one item; -1 leaves a dimension
+ * unlocked. In flow mode a locked width places the item on its own row and
+ * wraps its text; a locked height fixes the row height. The runtime still
+ * clamps both to the form width. Unlocked items keep the size their content
+ * and the form policy give them.
+ */
+bool fplinux_ui_form_set_item_size(struct fplinux_ui_screen *form, size_t item,
+				   int width, int height);
+
+/*
+ * An application-drawn form row. The application paints its content when
+ * paint runs and later supplies the pixels with set_custom_image(); the
+ * runtime owns the label, placement, clipping, focus and scrolling. paint
+ * runs on the runtime thread, outside the application's own painter; it
+ * must only arrange later work, not call back into the VM or mutate the
+ * form. tag identifies this generation of the row and is repeated in every
+ * callback; a result for another tag is stale.
+ *
+ * The row takes focus and offers its item commands while it has any. This
+ * runtime does not deliver optional key, pointer or internal-traversal
+ * events to such a row.
+ */
+typedef void (*fplinux_ui_form_custom_paint_cb)(struct fplinux_ui *ui,
+						struct fplinux_ui_screen *form,
+						size_t item, int tag, int width,
+						int height, void *context);
+typedef void (*fplinux_ui_form_custom_visibility_cb)(
+	struct fplinux_ui *ui, struct fplinux_ui_screen *form, size_t item,
+	int tag, bool visible, void *context);
+
+/*
+ * Appends a custom row. width and height are the requested content size;
+ * -1 uses the form width and the minimum height. layout is a combination
+ * of FPLINUX_UI_ITEM_* values. paint and visibility may be NULL; the row
+ * then keeps its placeholder. Returns the item index, or SIZE_MAX with
+ * errno.
+ */
+size_t
+fplinux_ui_form_append_custom(struct fplinux_ui_screen *form, const char *label,
+			      int tag, unsigned int layout, int width,
+			      int height, fplinux_ui_form_custom_paint_cb paint,
+			      fplinux_ui_form_custom_visibility_cb visibility,
+			      void *context);
+
+/* Replaces the custom row's pixels; tag must match the row's generation. */
+bool fplinux_ui_form_set_custom_image(struct fplinux_ui_screen *form,
+				      size_t item, int tag, const void *src);
+/* Updates the requested content size; -1 leaves a dimension as it is. */
+bool fplinux_ui_form_set_custom_size(struct fplinux_ui_screen *form,
+				     size_t item, int tag, int width,
+				     int height);
+/*
+ * An application-locked total Item size: label, border and padding are
+ * included, as MIDP setPreferredSize() defines. The runtime derives and
+ * reports the actual content rectangle.
+ */
+bool fplinux_ui_form_set_custom_locked_size(struct fplinux_ui_screen *form,
+					    size_t item, int tag,
+					    int total_width, int total_height);
+/* The actual visibility of the row, after clipping and scrolling. */
+bool fplinux_ui_form_custom_is_visible(const struct fplinux_ui_screen *form,
+				       size_t item, int tag);
+/* The application finished (or abandoned) a paint request. */
+bool fplinux_ui_form_custom_paint_done(struct fplinux_ui_screen *form,
+				       size_t item, int tag, bool painted);
+/* A terminal paint error: keep the row dirty, do not retry immediately. */
+bool fplinux_ui_form_custom_paint_failed(struct fplinux_ui_screen *form,
+					 size_t item, int tag);
+/*
+ * The pending paint request's state: 0 none, 1 active, 2 cancelled by a
+ * hide but not yet acknowledged by the VM.
+ */
+bool fplinux_ui_form_custom_paint_state(const struct fplinux_ui_screen *form,
+					size_t item, int tag, int *state);
+/* The row's horizontal margin, frame border and label gap in its profile. */
+bool fplinux_ui_form_item_insets(const struct fplinux_ui_screen *form,
+				 int *margin, int *border, int *gap);
+/* The stored item's identity within its form; 0 when out of range. */
+int fplinux_ui_form_item_identity(const struct fplinux_ui_screen *form,
+				  size_t item);
+/*
+ * Total preferred size of a stored item, measured by the runtime with its
+ * own font, shaping and label metrics; -1 width means unwrapped.
+ */
+bool fplinux_ui_form_get_item_preferred_size(
+	const struct fplinux_ui_screen *form, size_t item, int max_width,
+	int *width, int *height);
+/* The native label size of the custom row with this tag, at max_width. */
+bool fplinux_ui_form_get_custom_label_size(const struct fplinux_ui_screen *form,
+					   size_t item, int tag, int max_width,
+					   int *width, int *height);
+/*
+ * Asks for a paint when the row is visible. Requests coalesce; one that
+ * arrives while a paint is pending makes the next paint necessary too.
+ */
+bool fplinux_ui_form_invalidate_custom(struct fplinux_ui_screen *form,
+				       size_t item, int tag);
+/* The content area currently granted, for a paint request. */
+bool fplinux_ui_form_get_custom_content_size(
+	const struct fplinux_ui_screen *form, size_t item, int tag, int *width,
+	int *height);
 
 /*
  * The item at from moves to index to and the items between shift by one;
