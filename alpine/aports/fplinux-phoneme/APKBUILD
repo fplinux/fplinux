@@ -172,7 +172,7 @@ _build_midp_java() {
 		"$cldc/dist/bin/romgen" =HeapCapacity256M \
 			-cp "$srcdir/midp-build/classes.zip" -romconfig rom.cfg \
 			-RemoveDeadMethods -EnableROMCompilation -RemoveROMUnusedStaticFields \
-			-RemoveUnusedSymbols -CompactROMBytecodes -SimpleROMInliner \
+			-RemoveUnusedSymbols +CompactROMBytecodes -SimpleROMInliner \
 			+RemoveDuplicatedROMStackmaps +GenerateROMStructs -romize
 	)
 	cp "$srcdir/romstructs/ROMStructs.h" "$srcdir/midp-build/c/"
