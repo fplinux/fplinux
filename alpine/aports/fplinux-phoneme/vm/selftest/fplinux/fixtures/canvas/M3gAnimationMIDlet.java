@@ -303,7 +303,7 @@ public class M3gAnimationMIDlet extends MIDlet {
         Appearance look = new Appearance();
         look.setTexture(0, texture((byte) 255, (byte) 0));
         look.setTexture(1, texture((byte) 0, (byte) 255));
-        check("first texture unit draws", center(quad(look), new Camera()) == 0xffff0000);
+        check("two texture units draw in order", center(quad(look), new Camera()) == 0xff0000ff);
     }
 
     private void imageCopyAndZeroBone() {

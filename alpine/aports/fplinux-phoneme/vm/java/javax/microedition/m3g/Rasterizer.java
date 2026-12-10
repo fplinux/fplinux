@@ -4,8 +4,9 @@ package javax.microedition.m3g;
 import java.util.Vector;
 
 final class Rasterizer {
-    // Shared with fplinux-pm-m3g.c: xyzw, uv, alpha, front RGB, back RGB, fog.
-    private static final int COMPONENTS = 14;
+    // Shared with fplinux-pm-m3g.c: xyzw, both texture coordinate pairs, alpha,
+    // front RGB, back RGB, fog, and the two texture projective divisors.
+    private static final int COMPONENTS = 18;
     private static final CompositingMode DEFAULT_COMPOSITING = new CompositingMode();
     private static final PolygonMode DEFAULT_POLYGON = new PolygonMode();
     private static final int[] SPRITE_STRIPS = { 4 };
@@ -19,10 +20,12 @@ final class Rasterizer {
     // Shared with fplinux-pm-m3g.c: image size, viewport, and the bits of the
     // floats that depth 0 and 1 map to.
     private final int[] view = new int[8];
-    private final int[] state = new int[16];
+    private final int[] state = new int[17];
+    private final int[] secondState = new int[17];
     private final int[] backgroundView = new int[8];
     // Per-draw scratch storage; draw does not keep it after returning.
     private final Transform scratchTexture = new Transform();
+    private final Transform scratchSecondTexture = new Transform();
     private final Transform scratchFog = new Transform();
     private final Transform scratchNormals = new Transform();
     private final float[] scratchDirection = new float[4];
@@ -106,14 +109,33 @@ final class Rasterizer {
         SkinnedMesh skin = mesh instanceof SkinnedMesh ? (SkinnedMesh) mesh : null;
         MorphingMesh morph = mesh instanceof MorphingMesh ? (MorphingMesh) mesh : null;
         boolean deformed = skin != null || morph != null;
-        Transform texture = null;
-        // This renderer uses the first texture unit even when content sets a second.
         Texture2D texture0 = look.textures[0];
+        Texture2D texture1 = look.textures[1];
+        // One image reference per unit for the whole draw: a concurrent
+        // setImage may replace the texture's image, but the levels, state and
+        // pixel array used here must stay the same one.
+        Image2D image0 = texture0 == null ? null : texture0.image;
+        Image2D image1 = texture1 == null ? null : texture1.image;
+        Transform texture = null;
+        int[] mipmaps = null;
         if (texture0 != null) {
             texture = scratchTexture;
             texture0.getCompositeTransform(texture);
+            if (texture0.getLevelFilter() != Texture2D.FILTER_BASE_LEVEL) {
+                mipmaps = image0.levels();
+            }
+        }
+        Transform secondTexture = null;
+        int[] secondMipmaps = null;
+        if (texture1 != null) {
+            secondTexture = scratchSecondTexture;
+            texture1.getCompositeTransform(secondTexture);
+            if (texture1.getLevelFilter() != Texture2D.FILTER_BASE_LEVEL) {
+                secondMipmaps = image1.levels();
+            }
         }
         VertexArray texCoords = texture0 == null ? null : buffer.texCoords[0];
+        VertexArray secondCoords = texture1 == null ? null : buffer.texCoords[1];
         PolygonMode polygon = look.polygon == null ? DEFAULT_POLYGON : look.polygon;
         boolean local = look.material != null && polygon.localCameraLighting;
         boolean backLighting = look.material != null && polygon.twoSidedLighting;
@@ -143,8 +165,13 @@ final class Rasterizer {
                          buffer.position, projection.matrix,
                          texCoords == null ? null : texCoords.data,
                          texCoords == null ? 0 : texCoords.components, buffer.texTransform[0],
-                         texture == null ? null : texture.matrix, constantColor,
-                         buffer.defaultColor, alpha, first, ranges);
+                         texture == null ? null : texture.matrix,
+                         secondCoords == null ? null : secondCoords.data,
+                         secondCoords == null ? 0 : secondCoords.components,
+                         buffer.texTransform[1],
+                         secondTexture == null ? null : secondTexture.matrix,
+                         constantColor, buffer.defaultColor, alpha, first, ranges,
+                         polygon.perspective);
         if (skin != null) skin.prepareSkinning();
         if (morph != null) morph.prepareMorphing();
         boolean shaded = inverse != null && !deformed && fogPoint == null && !local &&
@@ -194,24 +221,23 @@ final class Rasterizer {
                     Graphics3D.normalize(normal);
                 }
                 if (backLighting) {
-                    rgb(offset + 10, light(color, look.material, normal, direction, lights, scope, -1));
+                    rgb(offset + 12, light(color, look.material, normal, direction, lights, scope, -1));
                 }
                 color = light(color, look.material, normal, direction, lights, scope, 1);
             }
-            vertices[offset + 6] = channel(color, 24) * alpha;
-            rgb(offset + 7, color);
+            vertices[offset + 8] = channel(color, 24) * alpha;
+            rgb(offset + 9, color);
             if (fogTransform != null) {
                 fogTransform.apply(point[0], point[1], point[2], 1, fogPoint);
-                vertices[offset + 13] = look.fog.visibility(Math.abs(fogPoint[2] / fogPoint[3]));
+                vertices[offset + 15] = look.fog.visibility(Math.abs(fogPoint[2] / fogPoint[3]));
             }
         }
         setupState(look, polygon, backLighting);
-        if (texture0 != null) {
-            setupTexture(texture0.image, texture0.wrapS, texture0.wrapT,
-                         texture0.blending, texture0.blendColor, texture0.imageFilter);
-        }
+        if (texture0 != null) setupTexture(state, texture0, image0);
+        if (texture1 != null) setupTexture(secondState, texture1, image1);
         draw0(pixels, view, vertices, count, triangles.strips, triangles.indices,
-              texture0 == null ? null : texture0.image.pixels(), state);
+              image0 == null ? null : image0.pixels(), state, mipmaps,
+              image1 == null ? null : image1.pixels(), secondState, secondMipmaps);
     }
 
     void drawSprite(Sprite3D sprite, Appearance look, Transform modelView,
@@ -279,10 +305,11 @@ final class Rasterizer {
         spriteVertex(2, (float) x1, (float) y0, depth, u1, v0, alpha, fog);
         spriteVertex(3, (float) x1, (float) y1, depth, u1, v1, alpha, fog);
         setupState(look, DEFAULT_POLYGON, false);
-        setupTexture(image, Texture2D.WRAP_CLAMP, Texture2D.WRAP_CLAMP,
-                     Texture2D.FUNC_MODULATE, 0, Texture2D.FILTER_NEAREST);
+        setupTexture(state, image, Texture2D.WRAP_CLAMP, Texture2D.WRAP_CLAMP,
+                     Texture2D.FUNC_MODULATE, 0, Texture2D.FILTER_NEAREST,
+                     Texture2D.FILTER_BASE_LEVEL);
         draw0(pixels, view, vertices, 4, SPRITE_STRIPS, SPRITE_INDICES,
-              image.pixels(), state);
+              image.pixels(), state, null, null, secondState, null);
     }
 
     private static double distance(float[] a, float[] b) {
@@ -302,9 +329,11 @@ final class Rasterizer {
         vertices[offset + 3] = 1;
         vertices[offset + 4] = u;
         vertices[offset + 5] = v;
-        vertices[offset + 6] = alpha * 255;
-        rgb(offset + 7, 0xffffff);
-        vertices[offset + 13] = fog;
+        vertices[offset + 8] = alpha * 255;
+        rgb(offset + 9, 0xffffff);
+        vertices[offset + 15] = fog;
+        vertices[offset + 16] = 1;
+        vertices[offset + 17] = 1;
     }
 
     private void rgb(int offset, int color) {
@@ -330,16 +359,25 @@ final class Rasterizer {
         if (look.fog != null) state[15] = look.fog.getColor();
     }
 
-    private void setupTexture(Image2D image, int wrapS, int wrapT,
-                              int function, int color, int filter) {
-        state[6] = image.getWidth();
-        state[7] = image.getHeight();
-        state[8] = wrapS;
-        state[9] = wrapT;
-        state[10] = function;
-        state[11] = color;
-        state[13] = image.format;
-        state[14] = filter;
+    private void setupTexture(int[] target, Texture2D texture, Image2D image) {
+        setupTexture(target, image, texture.wrapS, texture.wrapT,
+                     texture.blending, texture.blendColor, texture.imageFilter,
+                     texture.getLevelFilter());
+    }
+
+    // Layout shared with fplinux-pm-m3g.c. The second texture unit uses the
+    // same fields in its own array; shared rendering flags stay in state.
+    private static void setupTexture(int[] target, Image2D image, int wrapS, int wrapT,
+                                     int function, int color, int filter, int levelFilter) {
+        target[6] = image.getWidth();
+        target[7] = image.getHeight();
+        target[8] = wrapS;
+        target[9] = wrapT;
+        target[10] = function;
+        target[11] = color;
+        target[13] = image.format;
+        target[14] = filter;
+        target[16] = levelFilter;
     }
 
     private boolean shadeDirectional(VertexBuffer buffer, int count, int first, int end, int[] ranges,
@@ -440,8 +478,12 @@ final class Rasterizer {
                                                float[] positionScaleBias, float[] projection,
                                                short[] texCoords, int texComponents,
                                                float[] texScaleBias, float[] textureMatrix,
+                                               short[] secondTexCoords, int secondTexComponents,
+                                               float[] secondTexScaleBias,
+                                               float[] secondTextureMatrix,
                                                boolean constantColor, int color, float alpha,
-                                               int first, int[] ranges);
+                                               int first, int[] ranges,
+                                               boolean perspectiveCorrection);
 
     private static native boolean shadeDirectional0(float[] vertices, int end, short[] normals,
                                                     float[] inverse, int emissive, int ambient,
@@ -452,7 +494,8 @@ final class Rasterizer {
 
     private static native void draw0(int[] pixels, int[] view,
                                     float[] vertices, int vertexCount, int[] strips, int[] indices,
-                                    int[] texture, int[] state);
+                                    int[] texture, int[] state, int[] mipmaps,
+                                    int[] secondTexture, int[] secondState, int[] secondMipmaps);
 
     private static native float pow0(float value, float exponent);
 }

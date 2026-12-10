@@ -34,6 +34,10 @@
             Value=""
             Scope="system"
             Comment="No serial ports."/>
+  <property Key="microedition.m3g.version"
+            Value="1.1"
+            Scope="system"
+            Comment="Mobile 3D Graphics API version; the package is present."/>
   <property Key="file.separator" Value="/" Scope="system"/>
   <property Key="supports.mixing" Value="true" Scope="system"/>
   <property Key="supports.audio.capture" Value="false" Scope="system"/>

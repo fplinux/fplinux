@@ -14,8 +14,13 @@ public class Image2D extends Object3D {
     private final int width, height;
     private final boolean mutable;
     // ARGB texels as the renderer reads them: ALPHA keeps only the alpha channel,
-    // luminance formats repeat the level in the color channels.
-    private final int[] pixels;
+    // luminance formats repeat the level in the color channels. When mipmaps
+    // have been generated, the base level stays at offset zero and the smaller
+    // levels follow it in the same array.
+    private int[] pixels;
+    // { width, height, offset } of every level, or null until a texture samples
+    // this image with mipmap filtering.
+    private int[] levels;
 
     public Image2D(int format, Object provider) {
         if (format < ALPHA || format > RGBA || !(provider instanceof Image)) {
@@ -33,6 +38,17 @@ public class Image2D extends Object3D {
         if (format == RGB) {
             for (int i = 0; i < pixels.length; i++) {
                 pixels[i] |= 0xff000000;
+            }
+        } else if (format == LUMINANCE || format == LUMINANCE_ALPHA) {
+            for (int i = 0; i < pixels.length; i++) {
+                int argb = pixels[i];
+                int alpha = format == LUMINANCE_ALPHA ? argb >>> 24 : 0xff;
+                int gray = ((argb >>> 16 & 255) + (argb >>> 8 & 255) + (argb & 255)) / 3;
+                pixels[i] = alpha << 24 | gray * 0x010101;
+            }
+        } else if (format == ALPHA) {
+            for (int i = 0; i < pixels.length; i++) {
+                pixels[i] = pixels[i] & 0xff000000 | 0x00ffffff;
             }
         }
     }
@@ -81,6 +97,9 @@ public class Image2D extends Object3D {
                 (long) w * h * stride > values.length) {
             throw new IllegalArgumentException("image region");
         }
+        // The generated levels describe the previous texels; the next mipmap
+        // sample regenerates them from the new base level.
+        levels = null;
         for (int row = 0; row < h; row++) {
             for (int column = 0; column < w; column++) {
                 pixels[(y + row) * width + x + column] =
@@ -91,6 +110,78 @@ public class Image2D extends Object3D {
 
     int[] pixels() {
         return pixels;
+    }
+
+    // Returns { width, height, offset } for the base level and every smaller
+    // level, generating them with a 2x2 box filter on first use. The levels are
+    // part of this image, so every Texture2D that references it shares them.
+    int[] levels() {
+        if (levels == null) generateLevels();
+        return levels;
+    }
+
+    private void generateLevels() {
+        int count = 1;
+        int levelWidth = width, levelHeight = height;
+        while (levelWidth > 1 || levelHeight > 1) {
+            levelWidth = (levelWidth + 1) / 2;
+            levelHeight = (levelHeight + 1) / 2;
+            count++;
+        }
+        int[] sizes = new int[count * 3];
+        int base = width * height;
+        int total = base;
+        sizes[0] = width;
+        sizes[1] = height;
+        sizes[2] = 0;
+        levelWidth = width;
+        levelHeight = height;
+        for (int level = 1; level < count; level++) {
+            levelWidth = (levelWidth + 1) / 2;
+            levelHeight = (levelHeight + 1) / 2;
+            sizes[level * 3] = levelWidth;
+            sizes[level * 3 + 1] = levelHeight;
+            sizes[level * 3 + 2] = total;
+            total += levelWidth * levelHeight;
+        }
+        if (pixels.length < total) {
+            int[] chain = new int[total];
+            System.arraycopy(pixels, 0, chain, 0, base);
+            pixels = chain;
+        }
+        int sourceOffset = 0;
+        int sourceWidth = width, sourceHeight = height;
+        for (int level = 1; level < count; level++) {
+            int targetWidth = sizes[level * 3];
+            int targetHeight = sizes[level * 3 + 1];
+            int targetOffset = sizes[level * 3 + 2];
+            for (int y = 0; y < targetHeight; y++) {
+                int top = Math.min(sourceHeight - 1, y * 2) * sourceWidth;
+                int bottom = Math.min(sourceHeight - 1, y * 2 + 1) * sourceWidth;
+                for (int x = 0; x < targetWidth; x++) {
+                    int left = Math.min(sourceWidth - 1, x * 2);
+                    int right = Math.min(sourceWidth - 1, x * 2 + 1);
+                    pixels[targetOffset + y * targetWidth + x] = average(
+                        pixels[sourceOffset + top + left], pixels[sourceOffset + top + right],
+                        pixels[sourceOffset + bottom + left],
+                        pixels[sourceOffset + bottom + right]);
+                }
+            }
+            sourceOffset = targetOffset;
+            sourceWidth = targetWidth;
+            sourceHeight = targetHeight;
+        }
+        levels = sizes;
+    }
+
+    private static int average(int a, int b, int c, int d) {
+        int alpha = ((a >>> 24) + (b >>> 24) + (c >>> 24) + (d >>> 24) + 2) >> 2;
+        int red = ((a >>> 16 & 255) + (b >>> 16 & 255) + (c >>> 16 & 255) +
+            (d >>> 16 & 255) + 2) >> 2;
+        int green = ((a >>> 8 & 255) + (b >>> 8 & 255) + (c >>> 8 & 255) +
+            (d >>> 8 & 255) + 2) >> 2;
+        int blue = ((a & 255) + (b & 255) + (c & 255) + (d & 255) + 2) >> 2;
+        return alpha << 24 | red << 16 | green << 8 | blue;
     }
 
     private static int bytesPerPixel(int format) {
@@ -172,8 +263,9 @@ public class Image2D extends Object3D {
     Object3D newCopy() {
         int[] copy = pixels;
         if (mutable) {
-            copy = new int[pixels.length];
-            System.arraycopy(pixels, 0, copy, 0, pixels.length);
+            // A copy of a mutable image starts without generated levels.
+            copy = new int[width * height];
+            System.arraycopy(pixels, 0, copy, 0, copy.length);
         }
         return new Image2D(format, width, height, copy, mutable);
     }

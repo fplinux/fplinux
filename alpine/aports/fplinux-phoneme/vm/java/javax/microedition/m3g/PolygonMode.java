@@ -15,7 +15,7 @@ public class PolygonMode extends Object3D {
     int culling = CULL_BACK;
     int shading = SHADE_SMOOTH;
     int winding = WINDING_CCW;
-    boolean perspective = true;
+    boolean perspective;
     boolean twoSidedLighting, localCameraLighting;
 
     public void setPerspectiveCorrectionEnable(boolean enabled) {

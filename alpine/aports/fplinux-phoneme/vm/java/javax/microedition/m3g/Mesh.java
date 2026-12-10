@@ -182,7 +182,7 @@ public class Mesh extends Node {
             best.normal[2] = e1x * e2y - e1y * e2x;
         }
         Graphics3D.normalize(best.normal);
-        float[] corners = new float[6];
+        float[] corners = new float[9];
         for (int unit = 0; unit < 2; unit++) {
             VertexArray coordinates = vertices.texCoords[unit];
             if (coordinates == null) {
@@ -197,32 +197,37 @@ public class Mesh extends Node {
             }
             float[] scaleBias = vertices.texTransform[unit];
             textureCorner(coordinates, scaleBias, transform, a, corners, 0);
-            textureCorner(coordinates, scaleBias, transform, b, corners, 2);
-            textureCorner(coordinates, scaleBias, transform, c, corners, 4);
-            best.textureS[unit] = wa * corners[0] + u * corners[2] + v * corners[4];
-            best.textureT[unit] = wa * corners[1] + u * corners[3] + v * corners[5];
+            textureCorner(coordinates, scaleBias, transform, b, corners, 3);
+            textureCorner(coordinates, scaleBias, transform, c, corners, 6);
+            float s = wa * corners[0] + u * corners[3] + v * corners[6];
+            float t = wa * corners[1] + u * corners[4] + v * corners[7];
+            float q = wa * corners[2] + u * corners[5] + v * corners[8];
+            best.textureS[unit] = s / q;
+            best.textureT[unit] = t / q;
         }
     }
 
-    // S and T of one vertex as the renderer computes them before it
-    // interpolates across the triangle: scaled and biased, then transformed
-    // with R (0 for two components) and divided by Q at the vertex.
+    // Homogeneous S', T' and Q' of one vertex after scale, bias and the
+    // texture matrix. The intersection interpolates these and divides by the
+    // interpolated Q, as required for the coordinates after projection.
     private static void textureCorner(VertexArray coordinates, float[] scaleBias,
-                                      Transform transform, int vertex, float[] st,
+                                      Transform transform, int vertex, float[] stq,
                                       int offset) {
         float s = scaleBias[0] * coordinates.get(vertex, 0) + scaleBias[1];
         float t = scaleBias[0] * coordinates.get(vertex, 1) + scaleBias[2];
         if (transform == null) {
-            st[offset] = s;
-            st[offset + 1] = t;
+            stq[offset] = s;
+            stq[offset + 1] = t;
+            stq[offset + 2] = 1;
             return;
         }
         float r = coordinates.components > 2 ?
             scaleBias[0] * coordinates.get(vertex, 2) + scaleBias[3] : 0;
-        float[] stq = new float[4];
-        transform.apply(s, t, r, 1, stq, 0);
-        st[offset] = stq[0] / stq[3];
-        st[offset + 1] = stq[1] / stq[3];
+        float[] transformed = new float[4];
+        transform.apply(s, t, r, 1, transformed, 0);
+        stq[offset] = transformed[0];
+        stq[offset + 1] = transformed[1];
+        stq[offset + 2] = transformed[3];
     }
 
     void references(Vector objects) {

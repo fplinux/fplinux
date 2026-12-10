@@ -159,7 +159,7 @@ public final class Graphics3D {
         properties.put("supportAntialiasing", Boolean.FALSE);
         properties.put("supportTrueColor", Boolean.TRUE);
         properties.put("supportDithering", Boolean.FALSE);
-        properties.put("supportMipmapping", Boolean.FALSE);
+        properties.put("supportMipmapping", Boolean.TRUE);
         properties.put("supportPerspectiveCorrection", Boolean.TRUE);
         properties.put("supportLocalCameraLighting", Boolean.TRUE);
         properties.put("maxLights", new Integer(8));
@@ -169,7 +169,7 @@ public final class Graphics3D {
         properties.put("maxTextureDimension", new Integer(MAX_DIMENSION));
         properties.put("maxSpriteCropDimension", new Integer(Sprite3D.MAX_CROP_DIMENSION));
         properties.put("maxTransformsPerVertex", new Integer(4));
-        properties.put("numTextureUnits", new Integer(1));
+        properties.put("numTextureUnits", new Integer(2));
         return properties;
     }
 

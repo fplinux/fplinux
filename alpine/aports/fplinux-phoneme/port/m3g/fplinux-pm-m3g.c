@@ -15,6 +15,8 @@ enum {
 	W,
 	U,
 	V,
+	U2,
+	V2,
 	A,
 	R,
 	G,
@@ -23,6 +25,8 @@ enum {
 	BACK_G,
 	BACK_B,
 	FOG,
+	TEX_Q,
+	TEX_Q2,
 	VERTEX_COMPONENTS,
 };
 
@@ -56,6 +60,7 @@ enum {
 	TEXTURE_FORMAT,
 	IMAGE_FILTER,
 	FOG_COLOR,
+	LEVEL_FILTER,
 	STATE_FIELDS,
 };
 
@@ -80,6 +85,8 @@ enum {
 	IMAGE_LUMINANCE = 97,
 	IMAGE_RGB = 99,
 	FILTER_LINEAR = 209,
+	FILTER_NEAREST = 210,
+	FILTER_BASE_LEVEL = 208,
 	BACKGROUND_REPEAT = 33,
 	ALPHA = 64,
 	ALPHA_ADD = 65,
@@ -103,6 +110,21 @@ struct target {
 struct surface {
 	const jint *texture;
 	const jint *state;
+	/* { width, height, offset } per level, or NULL for base level only. */
+	const jint *mip;
+	int levels;
+	const jint *texture2;
+	const jint *state2;
+	const jint *mip2;
+	int levels2;
+};
+
+struct texture_unit {
+	const jint *texture;
+	const jint *state;
+	const jint *mip;
+	int levels;
+	bool has_color, has_alpha;
 };
 
 struct vertex {
@@ -323,10 +345,9 @@ static float sample_position(float value, int extent, int mode)
 	return value * extent - .5f;
 }
 
-static uint32_t sample_linear(const struct surface *surface, float u, float v)
+static uint32_t sample_linear(const jint *texture, const jint *state, int width,
+			      int height, float u, float v)
 {
-	const jint *state = surface->state;
-	int width = state[TEXTURE_WIDTH], height = state[TEXTURE_HEIGHT];
 	int mode_s = state[WRAP_S], mode_t = state[WRAP_T];
 	float x = sample_position(u, width, mode_s);
 	float y = sample_position(v, height, mode_t);
@@ -340,33 +361,223 @@ static uint32_t sample_linear(const struct surface *surface, float u, float v)
 	uint32_t value = 0;
 
 	for (unsigned int shift = 0; shift <= 24; shift += 8) {
-		unsigned int a =
-			mix(channel(surface->texture[top + left], shift),
-			    channel(surface->texture[top + right], shift), fx);
-		unsigned int b = mix(
-			channel(surface->texture[bottom + left], shift),
-			channel(surface->texture[bottom + right], shift), fx);
+		unsigned int a = mix(channel(texture[top + left], shift),
+				     channel(texture[top + right], shift), fx);
+		unsigned int b = mix(channel(texture[bottom + left], shift),
+				     channel(texture[bottom + right], shift),
+				     fx);
 
 		value |= mix(a, b, fy) << shift;
 	}
 	return value;
 }
 
+static uint32_t sample_nearest(const jint *texture, const jint *state,
+			       int width, int height, float u, float v)
+{
+	int s = texture_coordinate(u, width, state[WRAP_S]);
+	int t = texture_coordinate(v, height, state[WRAP_T]);
+
+	return (uint32_t)texture[t * width + s];
+}
+
+/* Samples one level with this unit's image filter. */
+static uint32_t sample_level(const struct texture_unit *unit, int level,
+			     float u, float v)
+{
+	int width = unit->state[TEXTURE_WIDTH];
+	int height = unit->state[TEXTURE_HEIGHT];
+	int offset = 0;
+
+	if (level > 0) {
+		width = unit->mip[level * 3];
+		height = unit->mip[level * 3 + 1];
+		offset = unit->mip[level * 3 + 2];
+	}
+	const jint *texture = unit->texture + offset;
+
+	if (unit->state[IMAGE_FILTER] == FILTER_LINEAR)
+		return sample_linear(texture, unit->state, width, height, u, v);
+	return sample_nearest(texture, unit->state, width, height, u, v);
+}
+
+static uint32_t mix_argb(uint32_t from, uint32_t to, unsigned int weight)
+{
+	uint32_t result = 0;
+
+	for (unsigned int shift = 0; shift <= 24; shift += 8)
+		result |= mix(channel(from, shift), channel(to, shift), weight)
+			  << shift;
+	return result;
+}
+
+/*
+ * The level filter of this unit: the base level, the closest level, or a
+ * weighted average of the two levels around the continuous level of detail.
+ */
+static uint32_t sample_texture(const struct texture_unit *unit, float u,
+			       float v, float lod)
+{
+	int filter = unit->state[LEVEL_FILTER];
+	int last = unit->levels - 1;
+
+	if (filter == FILTER_BASE_LEVEL || last < 1)
+		return sample_level(unit, 0, u, v);
+	if (filter == FILTER_NEAREST) {
+		int level = (int)floorf(lod + .5f);
+
+		if (level < 0)
+			level = 0;
+		else if (level > last)
+			level = last;
+		return sample_level(unit, level, u, v);
+	}
+	if (!(lod > 0))
+		lod = 0;
+	if (!(lod < (float)last))
+		return sample_level(unit, last, u, v);
+	int level = (int)lod;
+	unsigned int weight = (unsigned int)((lod - level) * 255 + .5f);
+
+	return mix_argb(sample_level(unit, level, u, v),
+			sample_level(unit, level + 1, u, v), weight);
+}
+
+/*
+ * Level of detail from the screen-space change of the final texture
+ * coordinates s = U/Q, t = V/Q. The gradient holds dU/dx, dV/dx, dQ/dx,
+ * dU/dy, dV/dy, dQ/dy of the homogeneous coordinates; divisor is the camera
+ * perspective 1/D of this fragment. For affine texture coordinates Q is 1 and
+ * the Q derivatives are zero.
+ */
+static float texture_lod(const struct texture_unit *unit,
+			 const float gradient[6], float u, float v, float q,
+			 float divisor)
+{
+	float pu = u / divisor, pv = v / divisor, pq = q / divisor;
+
+	if (!(pq != 0))
+		return 0;
+	float du_dx = (gradient[0] * pq - pu * gradient[2]) / (pq * pq);
+	float dv_dx = (gradient[1] * pq - pv * gradient[2]) / (pq * pq);
+	float du_dy = (gradient[3] * pq - pu * gradient[5]) / (pq * pq);
+	float dv_dy = (gradient[4] * pq - pv * gradient[5]) / (pq * pq);
+	float width = unit->state[TEXTURE_WIDTH];
+	float height = unit->state[TEXTURE_HEIGHT];
+	float x =
+		du_dx * du_dx * width * width + dv_dx * dv_dx * height * height;
+	float y =
+		du_dy * du_dy * width * width + dv_dy * dv_dy * height * height;
+	float rho2 = x > y ? x : y;
+
+	if (!(rho2 > 0))
+		return 0;
+	float lod = .5f * log2f(rho2);
+
+	return lod > 0 ? lod : 0;
+}
+
+/*
+ * Per-triangle numerators for the coordinate gradients. The weights are
+ * perspective corrected by the corner 1/w values; without perspective they
+ * are the affine barycentric steps. u_index selects the coordinate pair and
+ * q_index its projective divisor; out holds du/dx, dv/dx, dq/dx, du/dy,
+ * dv/dy, dq/dy.
+ */
+static void texture_gradients(float out[6], const struct projected *pa,
+			      const struct projected *pb,
+			      const struct projected *pc,
+			      const struct vertex *a, const struct vertex *b,
+			      const struct vertex *c, float step_a,
+			      float step_b, float step_c, float row_a,
+			      float row_b, float row_c, unsigned int u_index,
+			      unsigned int q_index, bool perspective)
+{
+	unsigned int v_index = u_index + 1;
+
+	if (!perspective) {
+		out[0] = step_a * a->values[u_index] +
+			 step_b * b->values[u_index] +
+			 step_c * c->values[u_index];
+		out[1] = step_a * a->values[v_index] +
+			 step_b * b->values[v_index] +
+			 step_c * c->values[v_index];
+		out[2] = 0;
+		out[3] = row_a * a->values[u_index] +
+			 row_b * b->values[u_index] +
+			 row_c * c->values[u_index];
+		out[4] = row_a * a->values[v_index] +
+			 row_b * b->values[v_index] +
+			 row_c * c->values[v_index];
+		out[5] = 0;
+		return;
+	}
+	float wa = pa->inv_w, wb = pb->inv_w, wc = pc->inv_w;
+
+	out[0] = step_a * wa * a->values[u_index] +
+		 step_b * wb * b->values[u_index] +
+		 step_c * wc * c->values[u_index];
+	out[1] = step_a * wa * a->values[v_index] +
+		 step_b * wb * b->values[v_index] +
+		 step_c * wc * c->values[v_index];
+	out[2] = step_a * wa * a->values[q_index] +
+		 step_b * wb * b->values[q_index] +
+		 step_c * wc * c->values[q_index];
+	out[3] = row_a * wa * a->values[u_index] +
+		 row_b * wb * b->values[u_index] +
+		 row_c * wc * c->values[u_index];
+	out[4] = row_a * wa * a->values[v_index] +
+		 row_b * wb * b->values[v_index] +
+		 row_c * wc * c->values[v_index];
+	out[5] = row_a * wa * a->values[q_index] +
+		 row_b * wb * b->values[q_index] +
+		 row_c * wc * c->values[q_index];
+}
+
+/* True when the unit's homogeneous divisor is 1 on every corner. */
+static bool unit_q_identity(const struct vertex *a, const struct vertex *b,
+			    const struct vertex *c, unsigned int q_index)
+{
+	return a->values[q_index] == 1 && b->values[q_index] == 1 &&
+	       c->values[q_index] == 1;
+}
+
+/* One sampled texel of a unit, with its level filter if levels exist. */
+static uint32_t unit_texel(const struct texture_unit *unit, float u_h,
+			   float v_h, float q_h, const float gradient[6],
+			   float divisor, bool projective)
+{
+	float u = projective ? u_h / q_h : u_h;
+	float v = projective ? v_h / q_h : v_h;
+
+	if (!unit->mip) {
+		int width = unit->state[TEXTURE_WIDTH];
+		int height = unit->state[TEXTURE_HEIGHT];
+
+		if (unit->state[IMAGE_FILTER] == FILTER_LINEAR)
+			return sample_linear(unit->texture, unit->state, width,
+					     height, u, v);
+		return sample_nearest(unit->texture, unit->state, width, height,
+				      u, v);
+	}
+	return sample_texture(unit, u, v,
+			      texture_lod(unit, gradient, u_h, v_h, q_h,
+					  divisor));
+}
+
 static uint32_t texture_color(uint32_t color, const struct surface *surface,
 			      float u, float v)
 {
 	const jint *state = surface->state;
-	int width = state[TEXTURE_WIDTH];
+	int width = state[TEXTURE_WIDTH], height = state[TEXTURE_HEIGHT];
 	uint32_t texel;
 
 	if (state[IMAGE_FILTER] == FILTER_LINEAR) {
-		texel = sample_linear(surface, u, v);
+		texel = sample_linear(surface->texture, state, width, height, u,
+				      v);
 	} else {
-		int s = texture_coordinate(u, width, state[WRAP_S]);
-		int t = texture_coordinate(v, state[TEXTURE_HEIGHT],
-					   state[WRAP_T]);
-
-		texel = (uint32_t)surface->texture[t * width + s];
+		texel = sample_nearest(surface->texture, state, width, height,
+				       u, v);
 	}
 	unsigned int alpha = channel(color, 24), tex_alpha = channel(texel, 24);
 	int function = state[TEXTURE_FUNCTION];
@@ -499,6 +710,11 @@ static bool includes_edge(const struct projected *a, const struct projected *b,
 	return dy < 0 || (dy == 0 && dx > 0);
 }
 
+/* Combines one texel with the incoming color per the texture table. */
+static inline __attribute__((always_inline)) uint32_t
+texture_blend(uint32_t color, uint32_t texel, int function, bool has_color,
+	      bool has_alpha, uint32_t blend_color);
+
 static void rasterize_reference(struct target *target,
 				const struct surface *surface,
 				const struct vertex *a, const struct vertex *b,
@@ -536,6 +752,41 @@ static void rasterize_reference(struct target *target,
 	float step_a = (pb.y - pc.y) * inv_area;
 	float step_b = (pc.y - pa.y) * inv_area;
 	float step_c = (pa.y - pb.y) * inv_area;
+	float row_a = (pc.x - pb.x) * inv_area;
+	float row_b = (pa.x - pc.x) * inv_area;
+	float row_c = (pb.x - pa.x) * inv_area;
+	float gradient0[6] = { 0 }, gradient1[6] = { 0 };
+	struct texture_unit first = {
+		.texture = surface->texture,
+		.state = state,
+		.mip = surface->mip,
+		.levels = surface->levels,
+		.has_color = state[TEXTURE_FORMAT] != IMAGE_ALPHA,
+		.has_alpha = state[TEXTURE_FORMAT] != IMAGE_LUMINANCE &&
+			     state[TEXTURE_FORMAT] != IMAGE_RGB,
+	};
+	struct texture_unit second = {
+		.texture = surface->texture2,
+		.state = surface->state2,
+		.mip = surface->mip2,
+		.levels = surface->levels2,
+		.has_color = surface->state2 &&
+			     surface->state2[TEXTURE_FORMAT] != IMAGE_ALPHA,
+		.has_alpha = surface->state2 &&
+			     surface->state2[TEXTURE_FORMAT] !=
+				     IMAGE_LUMINANCE &&
+			     surface->state2[TEXTURE_FORMAT] != IMAGE_RGB,
+	};
+	bool perspective = (flags & PERSPECTIVE) != 0;
+
+	if (surface->mip)
+		texture_gradients(gradient0, &pa, &pb, &pc, a, b, c, step_a,
+				  step_b, step_c, row_a, row_b, row_c, U, TEX_Q,
+				  perspective);
+	if (surface->mip2)
+		texture_gradients(gradient1, &pa, &pb, &pc, a, b, c, step_a,
+				  step_b, step_c, row_a, row_b, row_c, U2,
+				  TEX_Q2, perspective);
 	float offset = state_float(state[DEPTH_UNITS]) / 65535.0f;
 	if (state[DEPTH_FACTOR]) {
 		float dx = pa.z * step_a + pb.z * step_b + pc.z * step_c;
@@ -602,7 +853,7 @@ static void rasterize_reference(struct target *target,
 						 wc * c->values[rgb_start + i];
 				color = argb(alpha, rgb);
 			}
-			if (surface->texture) {
+			if (surface->texture || surface->texture2) {
 				float ua = wa, ub = wb, uc = wc;
 
 				if (flags & PERSPECTIVE) {
@@ -613,16 +864,74 @@ static void rasterize_reference(struct target *target,
 				float divisor = flags & PERSPECTIVE ?
 							1 / (ua + ub + uc) :
 							1;
-				float u =
-					(ua * a->values[U] + ub * b->values[U] +
-					 uc * c->values[U]) *
-					divisor;
-				float v =
-					(ua * a->values[V] + ub * b->values[V] +
-					 uc * c->values[V]) *
-					divisor;
 
-				color = texture_color(color, surface, u, v);
+				if (surface->texture) {
+					float u_h = (ua * a->values[U] +
+						     ub * b->values[U] +
+						     uc * c->values[U]) *
+						    divisor;
+					float v_h = (ua * a->values[V] +
+						     ub * b->values[V] +
+						     uc * c->values[V]) *
+						    divisor;
+					float q_h = 1;
+
+					if (flags & PERSPECTIVE)
+						q_h = (ua * a->values[TEX_Q] +
+						       ub * b->values[TEX_Q] +
+						       uc * c->values[TEX_Q]) *
+						      divisor;
+					float u = u_h / q_h;
+					float v = v_h / q_h;
+
+					if (surface->mip)
+						color = texture_blend(
+							color,
+							sample_texture(
+								&first, u, v,
+								texture_lod(
+									&first,
+									gradient0,
+									u_h,
+									v_h,
+									q_h,
+									divisor)),
+							state[TEXTURE_FUNCTION],
+							first.has_color,
+							first.has_alpha,
+							(uint32_t)state
+								[BLEND_COLOR]);
+					else
+						color = texture_color(
+							color, surface, u, v);
+				}
+				if (surface->texture2) {
+					float u_h = (ua * a->values[U2] +
+						     ub * b->values[U2] +
+						     uc * c->values[U2]) *
+						    divisor;
+					float v_h = (ua * a->values[V2] +
+						     ub * b->values[V2] +
+						     uc * c->values[V2]) *
+						    divisor;
+					float q_h = 1;
+
+					if (flags & PERSPECTIVE)
+						q_h = (ua * a->values[TEX_Q2] +
+						       ub * b->values[TEX_Q2] +
+						       uc * c->values[TEX_Q2]) *
+						      divisor;
+					color = texture_blend(
+						color,
+						unit_texel(&second, u_h, v_h,
+							   q_h, gradient1,
+							   divisor, true),
+						second.state[TEXTURE_FUNCTION],
+						second.has_color,
+						second.has_alpha,
+						(uint32_t)second
+							.state[BLEND_COLOR]);
+				}
 			}
 			if ((int)channel(color, 24) < state[THRESHOLD])
 				continue;
@@ -670,6 +979,16 @@ enum {
 	MODE_MODULATE = 512,
 	/* Both axes repeat and their extents fit in the exact sampler. */
 	MODE_REPEAT = 1024,
+	/* The first unit filters between generated levels. */
+	MODE_MIP = 2048,
+	/* The second texture unit is enabled. */
+	MODE_TEXTURE2 = 4096,
+	/* A unit's interpolated Q differs from 1 on this triangle. */
+	MODE_TEXTURE_Q = 8192,
+	MODE_TEXTURE2_Q = 16384,
+	/* The bits raster_runtime passes through; the rest are tested there. */
+	MODE_RUNTIME = MODE_BASE | MODE_MIP | MODE_TEXTURE2 | MODE_TEXTURE_Q |
+		MODE_TEXTURE2_Q,
 };
 
 /* Everything the pixel loop needs, so that it can keep it in locals. */
@@ -689,6 +1008,8 @@ struct raster {
 	bool has_color, has_alpha, wide;
 	int kind;
 	uint32_t texel_mask;
+	struct texture_unit unit[2];
+	float gradient[2][6];
 };
 
 INLINE float floor_float(float value)
@@ -886,6 +1207,10 @@ INLINE void raster_rows(const struct raster *r, const int mode)
 	const float fog_a = va[FOG], fog_b = vb[FOG], fog_c = vc[FOG];
 	const float u_a = va[U], u_b = vb[U], u_c = vc[U];
 	const float v_a = va[V], v_b = vb[V], v_c = vc[V];
+	const float u2_a = va[U2], u2_b = vb[U2], u2_c = vc[U2];
+	const float v2_a = va[V2], v2_b = vb[V2], v2_c = vc[V2];
+	const float q_a = va[TEX_Q], q_b = vb[TEX_Q], q_c = vc[TEX_Q];
+	const float q2_a = va[TEX_Q2], q2_b = vb[TEX_Q2], q2_c = vc[TEX_Q2];
 	const float inv_w_a = pa.inv_w, inv_w_b = pb.inv_w, inv_w_c = pc.inv_w;
 	const int width = r->width, height = r->height;
 	const float limit_s = (float)(width - 1), limit_t = (float)(height - 1);
@@ -895,6 +1220,10 @@ INLINE void raster_rows(const struct raster *r, const int mode)
 	const bool has_color = r->has_color, has_alpha = r->has_alpha;
 	const uint32_t blend_color = r->blend_color;
 	const uint32_t texel_mask = r->texel_mask;
+	const struct texture_unit *const first_unit = &r->unit[0];
+	const struct texture_unit *const second_unit = &r->unit[1];
+	const float *const first_gradient = r->gradient[0];
+	const float *const second_gradient = r->gradient[1];
 	const int kind = (mode & MODE_TEXEL)	? BLEND_TEXEL :
 			 (mode & MODE_MASKED)	? BLEND_MASKED :
 			 (mode & MODE_MODULATE) ? BLEND_MODULATE :
@@ -1046,14 +1375,34 @@ INLINE void raster_rows(const struct raster *r, const int mode)
 				float divisor = (mode & MODE_PERSPECTIVE) ?
 							1 / (ua + ub + uc) :
 							1;
-				float u = (ua * u_a + ub * u_b + uc * u_c) *
-					  divisor;
-				float v = (ua * v_a + ub * v_b + uc * v_c) *
-					  divisor;
+				float u_h = (ua * u_a + ub * u_b + uc * u_c) *
+					    divisor;
+				float v_h = (ua * v_a + ub * v_b + uc * v_c) *
+					    divisor;
+				float q_h = 1;
+				float u = u_h;
+				float v = v_h;
+
+				if (mode & MODE_TEXTURE_Q) {
+					if (mode & MODE_PERSPECTIVE)
+						q_h = (ua * q_a + ub * q_b +
+						       uc * q_c) *
+						      divisor;
+					u = u_h / q_h;
+					v = v_h / q_h;
+				}
 				uint32_t texel;
 
-				if (linear) {
-					texel = sample_linear(r->surface, u, v);
+				if (mode & MODE_MIP) {
+					texel = unit_texel(
+						first_unit, u_h, v_h, q_h,
+						first_gradient, divisor,
+						mode & MODE_TEXTURE_Q);
+				} else if (linear) {
+					texel = sample_linear(texture,
+							      r->surface->state,
+							      width, height, u,
+							      v);
 				} else {
 					int s, t;
 
@@ -1093,6 +1442,42 @@ INLINE void raster_rows(const struct raster *r, const int mode)
 							      blend_color);
 					break;
 				}
+			}
+			if (mode & MODE_TEXTURE2) {
+				float ua = wa, ub = wb, uc = wc;
+
+				if (mode & MODE_PERSPECTIVE) {
+					ua *= inv_w_a;
+					ub *= inv_w_b;
+					uc *= inv_w_c;
+				}
+				float divisor = (mode & MODE_PERSPECTIVE) ?
+							1 / (ua + ub + uc) :
+							1;
+				float u_h =
+					(ua * u2_a + ub * u2_b + uc * u2_c) *
+					divisor;
+				float v_h =
+					(ua * v2_a + ub * v2_b + uc * v2_c) *
+					divisor;
+				float q_h = 1;
+
+				if (mode & MODE_TEXTURE2_Q &&
+				    (mode & MODE_PERSPECTIVE)) {
+					q_h = (ua * q2_a + ub * q2_b +
+					       uc * q2_c) *
+					      divisor;
+				}
+				color = texture_blend(
+					color,
+					unit_texel(second_unit, u_h, v_h, q_h,
+						   second_gradient, divisor,
+						   mode & MODE_TEXTURE2_Q),
+					second_unit->state[TEXTURE_FUNCTION],
+					second_unit->has_color,
+					second_unit->has_alpha,
+					(uint32_t)second_unit
+						->state[BLEND_COLOR]);
 			}
 			if (threshold > 0 &&
 			    (int)channel(color, 24) < threshold)
@@ -1224,6 +1609,10 @@ static void rasterize(struct target *target, const struct surface *surface,
 	float step_a = (pb.y - pc.y) * inv_area;
 	float step_b = (pc.y - pa.y) * inv_area;
 	float step_c = (pa.y - pb.y) * inv_area;
+	float row_a = (pc.x - pb.x) * inv_area;
+	float row_b = (pa.x - pc.x) * inv_area;
+	float row_c = (pb.x - pa.x) * inv_area;
+	float gradient_first[6] = { 0 }, gradient_second[6] = { 0 };
 	/* Every sum is then finite or infinite, never undefined. */
 	if (!(fabsf(pa.x) + fabsf(pa.y) + fabsf(pb.x) + fabsf(pb.y) +
 		      fabsf(pc.x) + fabsf(pc.y) <
@@ -1233,6 +1622,15 @@ static void rasterize(struct target *target, const struct surface *surface,
 		rasterize_reference(target, surface, a, b, c, flat);
 		return;
 	}
+	bool perspective = (flags & PERSPECTIVE) != 0;
+	if (surface->mip)
+		texture_gradients(gradient_first, &pa, &pb, &pc, a, b, c,
+				  step_a, step_b, step_c, row_a, row_b, row_c,
+				  U, TEX_Q, perspective);
+	if (surface->mip2)
+		texture_gradients(gradient_second, &pa, &pb, &pc, a, b, c,
+				  step_a, step_b, step_c, row_a, row_b, row_c,
+				  U2, TEX_Q2, perspective);
 	float offset = state_float(state[DEPTH_UNITS]) / 65535.0f;
 	if (state[DEPTH_FACTOR]) {
 		float dx = pa.z * step_a + pb.z * step_b + pc.z * step_c;
@@ -1347,6 +1745,28 @@ static void rasterize(struct target *target, const struct surface *surface,
 		blend_kind(raster.function, raster.has_color, raster.has_alpha);
 	raster.texel_mask = (raster.has_alpha ? 0xff000000U : 0) |
 			    (raster.has_color ? 0x00ffffffU : 0);
+	raster.unit[0] = (struct texture_unit){
+		.texture = surface->texture,
+		.state = state,
+		.mip = surface->mip,
+		.levels = surface->levels,
+		.has_color = raster.has_color,
+		.has_alpha = raster.has_alpha,
+	};
+	raster.unit[1] = (struct texture_unit){
+		.texture = surface->texture2,
+		.state = surface->state2,
+		.mip = surface->mip2,
+		.levels = surface->levels2,
+		.has_color = surface->state2 &&
+			     surface->state2[TEXTURE_FORMAT] != IMAGE_ALPHA,
+		.has_alpha = surface->state2 &&
+			     surface->state2[TEXTURE_FORMAT] !=
+				     IMAGE_LUMINANCE &&
+			     surface->state2[TEXTURE_FORMAT] != IMAGE_RGB,
+	};
+	memcpy(raster.gradient[0], gradient_first, sizeof(gradient_first));
+	memcpy(raster.gradient[1], gradient_second, sizeof(gradient_second));
 	int mode = ((flags & DEPTH_TEST) ? MODE_TEST : 0) |
 		   ((flags & DEPTH_WRITE) ? MODE_WRITE : 0) |
 		   (smooth ? MODE_SMOOTH : 0);
@@ -1355,9 +1775,16 @@ static void rasterize(struct target *target, const struct surface *surface,
 		mode |= MODE_REPLACE;
 	if (!raster.fog && raster.threshold <= 0 && !raster.linear)
 		mode |= MODE_PLAIN;
+	if (surface->texture || surface->texture2) {
+		if (flags & PERSPECTIVE)
+			mode |= MODE_PERSPECTIVE;
+	}
+	if (surface->texture && !unit_q_identity(a, b, c, TEX_Q))
+		mode |= MODE_TEXTURE_Q;
+	if (surface->texture2 && !unit_q_identity(a, b, c, TEX_Q2))
+		mode |= MODE_TEXTURE2_Q;
 	if (surface->texture) {
-		mode |= MODE_TEXTURE |
-			((flags & PERSPECTIVE) ? MODE_PERSPECTIVE : 0);
+		mode |= MODE_TEXTURE;
 		if (raster.repeat_s && raster.repeat_t &&
 		    raster.width <= MAX_REPEAT_EXTENT &&
 		    raster.height <= MAX_REPEAT_EXTENT)
@@ -1369,6 +1796,10 @@ static void rasterize(struct target *target, const struct surface *surface,
 		else if (raster.kind == BLEND_MODULATE)
 			mode |= MODE_MODULATE;
 	}
+	if (surface->mip)
+		mode |= MODE_MIP;
+	if (surface->texture2)
+		mode |= MODE_TEXTURE2;
 	raster.wide = right - left >= 16 && right - left <= 1024;
 	switch (mode) {
 #define RUN_VARIANT(name, bits) \
@@ -1377,7 +1808,7 @@ static void rasterize(struct target *target, const struct surface *surface,
 		return;
 		VARIANTS(RUN_VARIANT)
 	}
-	raster_runtime(&raster, mode & MODE_BASE);
+	raster_runtime(&raster, mode & MODE_RUNTIME);
 }
 
 static float distance(const struct vertex *vertex, unsigned int plane)
@@ -1804,7 +2235,9 @@ static void
 prepare_vertices(jfloat *vertices, const struct vertex_ranges *ranges,
 		 const struct coordinates *positions, const jfloat *projection,
 		 const struct coordinates *tex_coords, const jfloat *texture,
-		 bool constant_color, uint32_t color, float alpha)
+		 const struct coordinates *tex_coords2, const jfloat *texture2,
+		 bool constant_color, uint32_t color, float alpha,
+		 bool perspective)
 {
 	/* Match the separate float operations in the Java transforms. */
 #pragma STDC FP_CONTRACT OFF
@@ -1814,7 +2247,9 @@ prepare_vertices(jfloat *vertices, const struct vertex_ranges *ranges,
 	 */
 	const struct coordinates position_input = *positions;
 	const struct coordinates tex_input = *tex_coords;
+	const struct coordinates tex_input2 = *tex_coords2;
 	float position[4], matrix[16], tex_matrix[16], tex_bias[4];
+	float tex_matrix2[16], tex_bias2[4];
 
 	memcpy(position, position_input.scale_bias, sizeof(position));
 	memcpy(matrix, projection, sizeof(matrix));
@@ -1822,6 +2257,10 @@ prepare_vertices(jfloat *vertices, const struct vertex_ranges *ranges,
 		memcpy(tex_matrix, texture, sizeof(tex_matrix));
 	if (texture && tex_input.values)
 		memcpy(tex_bias, tex_input.scale_bias, sizeof(tex_bias));
+	if (texture2)
+		memcpy(tex_matrix2, texture2, sizeof(tex_matrix2));
+	if (texture2 && tex_input2.values)
+		memcpy(tex_bias2, tex_input2.scale_bias, sizeof(tex_bias2));
 	float a = (color >> 24) * alpha;
 	float r = (color >> 16) & 255U;
 	float g = (color >> 8) & 255U;
@@ -1833,9 +2272,12 @@ prepare_vertices(jfloat *vertices, const struct vertex_ranges *ranges,
 		const jshort *points = position_input.values +
 				       first * position_input.components;
 		const jshort *tex_points = tex_input.values;
+		const jshort *tex_points2 = tex_input2.values;
 
 		if (tex_points)
 			tex_points += first * tex_input.components;
+		if (tex_points2)
+			tex_points2 += first * tex_input2.components;
 		for (int i = 0; i < end - first;
 		     ++i, vertex += VERTEX_COMPONENTS) {
 			const jshort *point =
@@ -1874,11 +2316,51 @@ prepare_vertices(jfloat *vertices, const struct vertex_ranges *ranges,
 				float q =
 					transform_row(tex_matrix + 12, s, t, p);
 
-				vertex[U] = u / q;
-				vertex[V] = v / q;
+				if (perspective) {
+					vertex[U] = u;
+					vertex[V] = v;
+					vertex[TEX_Q] = q;
+				} else {
+					vertex[U] = u / q;
+					vertex[V] = v / q;
+					vertex[TEX_Q] = 1;
+				}
 			} else {
 				vertex[U] = 0;
 				vertex[V] = 0;
+				vertex[TEX_Q] = 1;
+			}
+			if (texture2) {
+				float s = 0, t = 0, p = 0;
+
+				if (tex_points2) {
+					const jshort *coords =
+						tex_points2 +
+						i * tex_input2.components;
+
+					s = coords[0] * tex_bias2[0] +
+					    tex_bias2[1];
+					t = coords[1] * tex_bias2[0] +
+					    tex_bias2[2];
+					if (tex_input2.components > 2)
+						p = coords[2] * tex_bias2[0] +
+						    tex_bias2[3];
+				}
+				float u = transform_row(tex_matrix2, s, t, p);
+				float v =
+					transform_row(tex_matrix2 + 4, s, t, p);
+				float q = transform_row(tex_matrix2 + 12, s, t,
+							p);
+
+				if (perspective) {
+					vertex[U2] = u;
+					vertex[V2] = v;
+					vertex[TEX_Q2] = q;
+				} else {
+					vertex[U2] = u / q;
+					vertex[V2] = v / q;
+					vertex[TEX_Q2] = 1;
+				}
 			}
 			if (constant_color) {
 				vertex[A] = a;
@@ -1893,14 +2375,16 @@ prepare_vertices(jfloat *vertices, const struct vertex_ranges *ranges,
 KNIEXPORT KNI_RETURNTYPE_VOID
 KNIDECL(javax_microedition_m3g_Rasterizer_prepareVertices0)
 {
-	struct coordinates positions = { 0 }, tex_coords = { 0 };
+	struct coordinates positions = { 0 }, tex_coords = { 0 },
+			   tex_coords2 = { 0 };
 	int count = KNI_GetParameterAsInt(2);
-	int first = KNI_GetParameterAsInt(14);
+	int first = KNI_GetParameterAsInt(18);
 	const char *exception = "java/lang/IllegalArgumentException";
 
 	positions.components = KNI_GetParameterAsInt(4);
 	tex_coords.components = KNI_GetParameterAsInt(8);
-	KNI_StartHandles(8);
+	tex_coords2.components = KNI_GetParameterAsInt(12);
+	KNI_StartHandles(11);
 	KNI_DeclareHandle(vertices);
 	KNI_DeclareHandle(position_values);
 	KNI_DeclareHandle(position_scale_bias);
@@ -1908,6 +2392,9 @@ KNIDECL(javax_microedition_m3g_Rasterizer_prepareVertices0)
 	KNI_DeclareHandle(tex_values);
 	KNI_DeclareHandle(tex_scale_bias);
 	KNI_DeclareHandle(texture_matrix);
+	KNI_DeclareHandle(tex_values2);
+	KNI_DeclareHandle(tex_scale_bias2);
+	KNI_DeclareHandle(texture_matrix2);
 	KNI_DeclareHandle(ranges_array);
 	KNI_GetParameterAsObject(1, vertices);
 	KNI_GetParameterAsObject(3, position_values);
@@ -1916,7 +2403,10 @@ KNIDECL(javax_microedition_m3g_Rasterizer_prepareVertices0)
 	KNI_GetParameterAsObject(7, tex_values);
 	KNI_GetParameterAsObject(9, tex_scale_bias);
 	KNI_GetParameterAsObject(10, texture_matrix);
-	KNI_GetParameterAsObject(15, ranges_array);
+	KNI_GetParameterAsObject(11, tex_values2);
+	KNI_GetParameterAsObject(13, tex_scale_bias2);
+	KNI_GetParameterAsObject(14, texture_matrix2);
+	KNI_GetParameterAsObject(19, ranges_array);
 	if (count < 1 || first < 0 || first >= count ||
 	    KNI_IsNullHandle(vertices) ||
 	    count > KNI_GetArrayLength(vertices) / VERTEX_COMPONENTS ||
@@ -1931,6 +2421,8 @@ KNIDECL(javax_microedition_m3g_Rasterizer_prepareVertices0)
 
 	bool has_texture = !KNI_IsNullHandle(texture_matrix);
 	bool has_tex_coords = has_texture && !KNI_IsNullHandle(tex_values);
+	bool has_texture2 = !KNI_IsNullHandle(texture_matrix2);
+	bool has_tex_coords2 = has_texture2 && !KNI_IsNullHandle(tex_values2);
 
 	if (has_texture && KNI_GetArrayLength(texture_matrix) < 16)
 		goto done;
@@ -1945,6 +2437,19 @@ KNIDECL(javax_microedition_m3g_Rasterizer_prepareVertices0)
 			goto done;
 		}
 	}
+	if (has_texture2 && KNI_GetArrayLength(texture_matrix2) < 16)
+		goto done;
+	if (has_tex_coords2) {
+		if (tex_coords2.components < 2 || tex_coords2.components > 4 ||
+		    KNI_IsNullHandle(tex_scale_bias2) ||
+		    KNI_GetArrayLength(tex_scale_bias2) < 4)
+			goto done;
+		if (count >
+		    KNI_GetArrayLength(tex_values2) / tex_coords2.components) {
+			exception = "java/lang/ArrayIndexOutOfBoundsException";
+			goto done;
+		}
+	}
 
 	SNI_BEGIN_RAW_POINTERS
 	struct vertex_ranges ranges;
@@ -1953,21 +2458,31 @@ KNIDECL(javax_microedition_m3g_Rasterizer_prepareVertices0)
 		const jfloat *texture =
 			has_texture ? SNI_GetRawArrayPointer(texture_matrix) :
 				      NULL;
+		const jfloat *texture2 =
+			has_texture2 ? SNI_GetRawArrayPointer(texture_matrix2) :
+				       NULL;
 
 		if (has_tex_coords) {
 			tex_coords.values = SNI_GetRawArrayPointer(tex_values);
 			tex_coords.scale_bias =
 				SNI_GetRawArrayPointer(tex_scale_bias);
 		}
+		if (has_tex_coords2) {
+			tex_coords2.values =
+				SNI_GetRawArrayPointer(tex_values2);
+			tex_coords2.scale_bias =
+				SNI_GetRawArrayPointer(tex_scale_bias2);
+		}
 		positions.values = SNI_GetRawArrayPointer(position_values);
 		positions.scale_bias =
 			SNI_GetRawArrayPointer(position_scale_bias);
 		prepare_vertices(SNI_GetRawArrayPointer(vertices), &ranges,
 				 &positions, SNI_GetRawArrayPointer(projection),
-				 &tex_coords, texture,
-				 KNI_GetParameterAsBoolean(11),
-				 (uint32_t)KNI_GetParameterAsInt(12),
-				 KNI_GetParameterAsFloat(13));
+				 &tex_coords, texture, &tex_coords2, texture2,
+				 KNI_GetParameterAsBoolean(15),
+				 (uint32_t)KNI_GetParameterAsInt(16),
+				 KNI_GetParameterAsFloat(17),
+				 KNI_GetParameterAsBoolean(20));
 		exception = NULL;
 	}
 	SNI_END_RAW_POINTERS
@@ -2119,14 +2634,32 @@ KNIDECL(javax_microedition_m3g_Rasterizer_shadeDirectional0)
 	KNI_ReturnBoolean(shaded);
 }
 
+static bool mip_levels_valid(const jint *levels, int length, int texture_length,
+			     int width, int height)
+{
+	if (length < 3 || length % 3)
+		return false;
+	if (levels[0] != width || levels[1] != height || levels[2] != 0)
+		return false;
+	for (int i = 0; i < length; i += 3) {
+		int64_t level_width = levels[i], level_height = levels[i + 1];
+		int64_t offset = levels[i + 2];
+
+		if (level_width < 1 || level_height < 1 || offset < 0 ||
+		    offset + level_width * level_height > texture_length)
+			return false;
+	}
+	return true;
+}
+
 KNIEXPORT KNI_RETURNTYPE_VOID KNIDECL(javax_microedition_m3g_Rasterizer_draw0)
 {
 	struct target target;
-	struct surface surface;
+	struct surface surface = { 0 };
 	int vertex_count = KNI_GetParameterAsInt(4);
 	const char *error = NULL;
 
-	KNI_StartHandles(7);
+	KNI_StartHandles(11);
 	KNI_DeclareHandle(pixels);
 	KNI_DeclareHandle(view);
 	KNI_DeclareHandle(vertices);
@@ -2134,6 +2667,10 @@ KNIEXPORT KNI_RETURNTYPE_VOID KNIDECL(javax_microedition_m3g_Rasterizer_draw0)
 	KNI_DeclareHandle(indices);
 	KNI_DeclareHandle(texture);
 	KNI_DeclareHandle(state);
+	KNI_DeclareHandle(mip);
+	KNI_DeclareHandle(texture2);
+	KNI_DeclareHandle(state2);
+	KNI_DeclareHandle(mip2);
 	KNI_GetParameterAsObject(1, pixels);
 	KNI_GetParameterAsObject(2, view);
 	KNI_GetParameterAsObject(3, vertices);
@@ -2141,6 +2678,10 @@ KNIEXPORT KNI_RETURNTYPE_VOID KNIDECL(javax_microedition_m3g_Rasterizer_draw0)
 	KNI_GetParameterAsObject(6, indices);
 	KNI_GetParameterAsObject(7, texture);
 	KNI_GetParameterAsObject(8, state);
+	KNI_GetParameterAsObject(9, mip);
+	KNI_GetParameterAsObject(10, texture2);
+	KNI_GetParameterAsObject(11, state2);
+	KNI_GetParameterAsObject(12, mip2);
 
 	if (!target_init(&target, pixels, view) || KNI_IsNullHandle(vertices) ||
 	    KNI_IsNullHandle(strips) || KNI_IsNullHandle(indices) ||
@@ -2151,17 +2692,61 @@ KNIEXPORT KNI_RETURNTYPE_VOID KNIDECL(javax_microedition_m3g_Rasterizer_draw0)
 		goto done;
 	}
 	surface.state = SNI_GetRawArrayPointer(state);
-	surface.texture = NULL;
+	surface.levels = 1;
+	surface.levels2 = 1;
 	if (!KNI_IsNullHandle(texture)) {
 		int width = surface.state[TEXTURE_WIDTH];
 		int height = surface.state[TEXTURE_HEIGHT];
+		int length = KNI_GetArrayLength(texture);
 
 		if (width < 1 || height < 1 ||
-		    (int64_t)width * height > KNI_GetArrayLength(texture)) {
+		    (int64_t)width * height > length) {
 			error = "M3G texture";
 			goto done;
 		}
 		surface.texture = SNI_GetRawArrayPointer(texture);
+		if (!KNI_IsNullHandle(mip)) {
+			int mip_length = KNI_GetArrayLength(mip);
+			const jint *levels = SNI_GetRawArrayPointer(mip);
+
+			if (!mip_levels_valid(levels, mip_length, length, width,
+					      height)) {
+				error = "M3G texture levels";
+				goto done;
+			}
+			surface.mip = levels;
+			surface.levels = mip_length / 3;
+		}
+	}
+	if (!KNI_IsNullHandle(texture2)) {
+		if (KNI_IsNullHandle(state2) ||
+		    KNI_GetArrayLength(state2) != STATE_FIELDS) {
+			error = "M3G texture state";
+			goto done;
+		}
+		surface.state2 = SNI_GetRawArrayPointer(state2);
+		int width = surface.state2[TEXTURE_WIDTH];
+		int height = surface.state2[TEXTURE_HEIGHT];
+		int length = KNI_GetArrayLength(texture2);
+
+		if (width < 1 || height < 1 ||
+		    (int64_t)width * height > length) {
+			error = "M3G texture";
+			goto done;
+		}
+		surface.texture2 = SNI_GetRawArrayPointer(texture2);
+		if (!KNI_IsNullHandle(mip2)) {
+			int mip_length = KNI_GetArrayLength(mip2);
+			const jint *levels = SNI_GetRawArrayPointer(mip2);
+
+			if (!mip_levels_valid(levels, mip_length, length, width,
+					      height)) {
+				error = "M3G texture levels";
+				goto done;
+			}
+			surface.mip2 = levels;
+			surface.levels2 = mip_length / 3;
+		}
 	}
 	if (!empty(&target.clip))
 		depth_cleared = (struct rectangle){ 0 };

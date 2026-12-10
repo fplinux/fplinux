@@ -125,6 +125,19 @@ final class M3gProbe {
             " alphaAndHud=" + alphaAndHud + " skinning=" + skinning(renderer, pixels) +
             " sprite=" + sprite(renderer, pixels) + " morphing=" + morphing(renderer, pixels) +
             " poseAndTexture=" + poseAndTexture() + " textureFilters=" + textureFilters() +
+            " polygonMode=" + polygonModeDefaults() +
+            " m3gDiscovery=" + discovery(renderer, pixels) +
+            " mipmapLevels=" + mipmapLevels(renderer, pixels) +
+            " trilinear=" + trilinear(renderer, pixels) +
+            " trilinearLiteral=" + trilinearLiteral(renderer, pixels) +
+            " rectangularLod=" + rectangularLod(renderer, pixels) +
+            " unit1Perspective=" + unit1Perspective(renderer, pixels) +
+            " projectiveTexture=" + projectiveTexture(renderer, pixels) +
+            " providerFormats=" + providerFormats(renderer, pixels) +
+            " twoTextureUnits=" + twoTextureUnits(renderer, pixels) +
+            " secondTextureCoordinates=" + secondTextureCoordinates(renderer, pixels) +
+            " textureFormats=" + textureFormats(renderer, pixels) +
+            " clippedTextureUnits=" + clippedTextureUnits(renderer, pixels) +
             " picking=" + picking() + " lightColor=" + lightColor(renderer, pixels) +
             " imageData=" + imageData(renderer, pixels) +
             " paletteLoader=" + paletteLoader(renderer, pixels) +
@@ -136,6 +149,704 @@ final class M3gProbe {
             " stateAccessors=" + stateAccessors(renderer) +
             " nodeAccessors=" + nodeAccessors() + " vertexAccessors=" + vertexAccessors() +
             " wideRows=" + wideRows(renderer);
+    }
+
+    // The four texels of a 2x2 RGB image, row by row.
+    private static byte[] texels(int c0, int c1, int c2, int c3) {
+        return new byte[] {
+            (byte) (c0 >> 16), (byte) (c0 >> 8), (byte) c0,
+            (byte) (c1 >> 16), (byte) (c1 >> 8), (byte) c1,
+            (byte) (c2 >> 16), (byte) (c2 >> 8), (byte) c2,
+            (byte) (c3 >> 16), (byte) (c3 >> 8), (byte) c3,
+        };
+    }
+
+    private static Image2D pattern(int c0, int c1, int c2, int c3) {
+        return new Image2D(Image2D.RGB, 2, 2, texels(c0, c1, c2, c3));
+    }
+
+    // A 2x1 RGB image: the left texel and the right texel.
+    private static Image2D pair(int left, int right) {
+        return new Image2D(Image2D.RGB, 2, 1, new byte[] {
+            (byte) (left >> 16), (byte) (left >> 8), (byte) left,
+            (byte) (right >> 16), (byte) (right >> 8), (byte) right,
+        });
+    }
+
+    private static Image2D solid(int argb) {
+        return new Image2D(Image2D.RGBA, 1, 1, new byte[] {
+            (byte) (argb >> 16), (byte) (argb >> 8), (byte) argb,
+            (byte) (argb >>> 24),
+        });
+    }
+
+    private static Image2D alphaSolid(int alpha) {
+        return new Image2D(Image2D.ALPHA, 1, 1, new byte[] { (byte) alpha });
+    }
+
+    // A quad whose texture unit 1 samples with a 64x larger texture
+    // transformation, so its level of detail is several mipmap levels down.
+    private static Mesh levelQuad(Image2D image, float scale) {
+        Appearance look = new Appearance();
+        Texture2D texture = new Texture2D(image);
+        texture.setBlending(Texture2D.FUNC_REPLACE);
+        texture.setScale(scale, scale, 1);
+        look.setTexture(0, texture);
+        return cornerQuad(look);
+    }
+
+    // A quad showing the corners of the texture, first row at the top, with the
+    // given appearance.
+    private static Mesh cornerQuad(Appearance look) {
+        Mesh mesh = quad(0xffffffff, look);
+        VertexArray coordinates = new VertexArray(4, 2, 1);
+        coordinates.set(0, 4, new byte[] { 0, 0, 0, 1, 1, 0, 1, 1 });
+        mesh.getVertexBuffer().setTexCoords(0, coordinates, 1, null);
+        return mesh;
+    }
+
+    // A 4x1 RGB image.
+    private static Image2D row(int c0, int c1, int c2, int c3) {
+        return new Image2D(Image2D.RGB, 4, 1, new byte[] {
+            (byte) (c0 >> 16), (byte) (c0 >> 8), (byte) c0,
+            (byte) (c1 >> 16), (byte) (c1 >> 8), (byte) c1,
+            (byte) (c2 >> 16), (byte) (c2 >> 8), (byte) c2,
+            (byte) (c3 >> 16), (byte) (c3 >> 8), (byte) c3,
+        });
+    }
+
+    // Defines both texture coordinate arrays for the four quad corners.
+    private static void fillCoordinates(Mesh mesh) {
+        VertexArray zero = new VertexArray(4, 2, 1);
+        zero.set(0, 4, new byte[] { 0, 0, 0, 0, 0, 0, 0, 0 });
+        mesh.getVertexBuffer().setTexCoords(0, zero, 1, null);
+        mesh.getVertexBuffer().setTexCoords(1, zero, 1, null);
+    }
+
+    private static void renderCamera(Graphics3D renderer, Image target, Mesh mesh,
+                                     Camera camera, int[] pixels) {
+        renderer.bindTarget(target.getGraphics());
+        try {
+            renderer.clear(null);
+            renderer.setCamera(camera, null);
+            renderer.render(mesh, null);
+        } finally {
+            renderer.releaseTarget();
+        }
+        target.getRGB(pixels, 0, 10, 0, 0, 10, 10);
+    }
+
+    // The package property, the advertised limits and a minified sample of a
+    // two-unit appearance; the property is not checked apart from the renderer.
+    private static boolean discovery(Graphics3D renderer, int[] pixels) {
+        Hashtable properties = Graphics3D.getProperties();
+        boolean version = "1.1".equals(System.getProperty("microedition.m3g.version"));
+        boolean limits = Boolean.TRUE.equals(properties.get("supportMipmapping")) &&
+            ((Integer) properties.get("numTextureUnits")).intValue() == 2;
+        Appearance look = new Appearance();
+        Texture2D texture = new Texture2D(pattern(0xff000000, 0xff402010,
+            0xff804020, 0xffc06030));
+        texture.setBlending(Texture2D.FUNC_REPLACE);
+        texture.setFiltering(Texture2D.FILTER_NEAREST, Texture2D.FILTER_NEAREST);
+        texture.setScale(64, 64, 1);
+        look.setTexture(0, texture);
+        Texture2D second = new Texture2D(solid(0xffffffff));
+        second.setBlending(Texture2D.FUNC_MODULATE);
+        look.setTexture(1, second);
+        Image target = DirectUtils.createImage(10, 10, 0);
+        Mesh mesh = cornerQuad(look);
+        VertexArray secondCoordinates = new VertexArray(4, 2, 1);
+        secondCoordinates.set(0, 4, new byte[] { 0, 0, 0, 0, 0, 0, 0, 0 });
+        mesh.getVertexBuffer().setTexCoords(1, secondCoordinates, 1, null);
+        renderMesh(renderer, target, mesh, pixels);
+        return version && limits && pixels[45] == rgb565(0xff603018);
+    }
+
+    // The base pattern has four distinct texels; level 1 is their exact 2x2 box
+    // average. Point sampling of the nearest level must show only that average,
+    // the base level only the four texels.
+    private static boolean mipmapLevels(Graphics3D renderer, int[] pixels) {
+        int c0 = 0xff000000, c1 = 0xff402010, c2 = 0xff804020, c3 = 0xffc06030;
+        Image target = DirectUtils.createImage(10, 10, 0);
+        Mesh mesh = levelQuad(pattern(c0, c1, c2, c3), 64);
+        Texture2D texture = mesh.getAppearance(0).getTexture(0);
+
+        texture.setFiltering(Texture2D.FILTER_BASE_LEVEL, Texture2D.FILTER_NEAREST);
+        renderMesh(renderer, target, mesh, pixels);
+        boolean base = true, varied = false;
+        int first = pixels[0];
+        for (int i = 0; i < pixels.length; i++) {
+            int pixel = pixels[i];
+            base &= pixel == rgb565(c0) || pixel == rgb565(c1) ||
+                pixel == rgb565(c2) || pixel == rgb565(c3);
+            varied |= pixel != first;
+        }
+
+        texture.setFiltering(Texture2D.FILTER_NEAREST, Texture2D.FILTER_NEAREST);
+        renderMesh(renderer, target, mesh, pixels);
+        boolean nearest = true;
+        for (int i = 0; i < pixels.length; i++) {
+            nearest &= pixels[i] == rgb565(0xff603018);
+        }
+
+        // A mutable image regenerates its levels after every set. The second
+        // pattern averages to 0xff1e0a14.
+        Image2D mutable = new Image2D(Image2D.RGB, 2, 2);
+        mutable.set(0, 0, 2, 2, texels(c0, c1, c2, c3));
+        Mesh mutableMesh = levelQuad(mutable, 64);
+        mutableMesh.getAppearance(0).getTexture(0).setFiltering(
+            Texture2D.FILTER_NEAREST, Texture2D.FILTER_NEAREST);
+        renderMesh(renderer, target, mutableMesh, pixels);
+        boolean before = pixels[45] == rgb565(0xff603018);
+        mutable.set(0, 0, 2, 2, texels(0xff000408, 0xff140810,
+            0xff280c18, 0xff3c1020));
+        renderMesh(renderer, target, mutableMesh, pixels);
+        boolean after = pixels[45] == rgb565(0xff1e0a14);
+        return base && varied && nearest && before && after;
+    }
+
+    // Between levels 0 and 1 the linear level filter must blend the base
+    // sample with the level average; the nearest level filter returns only
+    // the average above. A factor of 8 puts the level of detail near 0.68.
+    private static boolean trilinear(Graphics3D renderer, int[] pixels) {
+        int c0 = 0xff000000, c1 = 0xff402010, c2 = 0xff804020, c3 = 0xffc06030;
+        Image target = DirectUtils.createImage(10, 10, 0);
+        Mesh mesh = levelQuad(pattern(c0, c1, c2, c3), 8);
+        mesh.getAppearance(0).getTexture(0).setFiltering(
+            Texture2D.FILTER_LINEAR, Texture2D.FILTER_LINEAR);
+        renderMesh(renderer, target, mesh, pixels);
+        int average = rgb565(0xff603018);
+        int minRed = 255, maxRed = 0, minGreen = 255, maxGreen = 0;
+        int minBlue = 255, maxBlue = 0;
+        int[] colors = { c0, c1, c2, c3 };
+        for (int i = 0; i < colors.length; i++) {
+            int color = rgb565(colors[i]);
+            minRed = Math.min(minRed, color >> 16 & 255);
+            maxRed = Math.max(maxRed, color >> 16 & 255);
+            minGreen = Math.min(minGreen, color >> 8 & 255);
+            maxGreen = Math.max(maxGreen, color >> 8 & 255);
+            minBlue = Math.min(minBlue, color & 255);
+            maxBlue = Math.max(maxBlue, color & 255);
+        }
+        minRed = Math.min(minRed, average >> 16 & 255);
+        maxRed = Math.max(maxRed, average >> 16 & 255);
+        minGreen = Math.min(minGreen, average >> 8 & 255);
+        maxGreen = Math.max(maxGreen, average >> 8 & 255);
+        minBlue = Math.min(minBlue, average & 255);
+        maxBlue = Math.max(maxBlue, average & 255);
+        boolean between = true, differs = false;
+        for (int i = 0; i < pixels.length; i++) {
+            int pixel = pixels[i];
+            int red = pixel >> 16 & 255, green = pixel >> 8 & 255, blue = pixel & 255;
+            between &= red >= minRed && red <= maxRed && green >= minGreen &&
+                green <= maxGreen && blue >= minBlue && blue <= maxBlue;
+            differs |= pixel != average;
+        }
+        return between && differs;
+    }
+
+    // A texture scale of 5*sqrt(2) puts the level of detail at 0.5 for the
+    // 10 pixel quad: the linear level filter must mix the base texel and the
+    // level average in equal parts. At pixel 0 the base texel is c0. The
+    // nearest level filter uses a separate scale with level of detail 0.75,
+    // away from the level boundary.
+    private static boolean trilinearLiteral(Graphics3D renderer, int[] pixels) {
+        int c0 = 0xff000000, c1 = 0xff402010, c2 = 0xff804020, c3 = 0xffc06030;
+        int average = 0xff603018;
+        Image target = DirectUtils.createImage(10, 10, 0);
+        Mesh mesh = levelQuad(pattern(c0, c1, c2, c3), (float) (5 * Math.sqrt(2)));
+        Texture2D texture = mesh.getAppearance(0).getTexture(0);
+
+        texture.setFiltering(Texture2D.FILTER_LINEAR, Texture2D.FILTER_NEAREST);
+        renderMesh(renderer, target, mesh, pixels);
+        int blend = pixels[0];
+        // Half of the base texel (0, 0, 0) and the exact level 1 average
+        // (96, 48, 24) is (48, 24, 12). The target keeps RGB565, which widens
+        // it to (49, 24, 8): 0xff311808. The 8-bit blend weight is 127 or
+        // 128, both of which round to the same channels.
+        boolean mixed = blend == 0xff311808 && blend != rgb565(c0) &&
+            blend != rgb565(average);
+
+        texture.setFiltering(Texture2D.FILTER_BASE_LEVEL, Texture2D.FILTER_NEAREST);
+        renderMesh(renderer, target, mesh, pixels);
+        boolean base = pixels[0] == rgb565(c0);
+
+        // LINEAR within both levels at the same level of detail: the base
+        // bilinear sample is (40,20,10), half of it and the level 1 average
+        // (96,48,24) is (68,34,17), widened by RGB565 to 0xff422010.
+        texture.setFiltering(Texture2D.FILTER_LINEAR, Texture2D.FILTER_LINEAR);
+        renderMesh(renderer, target, mesh, pixels);
+        boolean bilinear = pixels[0] == 0xff422010;
+
+        Mesh nearestMesh = levelQuad(pattern(c0, c1, c2, c3), 8.408964f);
+        nearestMesh.getAppearance(0).getTexture(0).setFiltering(
+            Texture2D.FILTER_NEAREST, Texture2D.FILTER_NEAREST);
+        renderMesh(renderer, target, nearestMesh, pixels);
+        boolean nearest = pixels[0] == rgb565(average);
+        boolean literal = mixed && base && bilinear && nearest;
+        if (!literal) {
+            System.out.println("PM-CANVAS m3g literal blend=0x" +
+                Integer.toHexString(blend) + " base=" + base + " nearest=" + nearest +
+                " nearestPixel=0x" + Integer.toHexString(pixels[0]));
+        }
+        return literal;
+    }
+
+    // The texture table keeps the incoming alpha when the texture format has
+    // no alpha channel: REPLACE of RGB or LUMINANCE keeps Af, while RGBA,
+    // LUMINANCE_ALPHA and ALPHA take At. The non-opaque unit 0 color makes a
+    // replaced Af visible in the target.
+    private static boolean textureFormats(Graphics3D renderer, int[] pixels) {
+        Appearance look = new Appearance();
+        Texture2D first = new Texture2D(solid(0x40ff0000));
+        Texture2D second = new Texture2D(rgbSolid(0x0000ff));
+        first.setBlending(Texture2D.FUNC_REPLACE);
+        look.setTexture(0, first);
+        look.setTexture(1, second);
+        Mesh mesh = quad(0xffffffff, look);
+        fillCoordinates(mesh);
+        Image target = DirectUtils.createImage(10, 10, 0);
+        int[] result = new int[100];
+
+        second.setBlending(Texture2D.FUNC_REPLACE);
+        renderMesh(renderer, target, mesh, result);
+        boolean rgbReplace = expect(result, 0x400000ff, "rgbReplace");
+        second.setImage(luminanceSolid(0x80));
+        renderMesh(renderer, target, mesh, result);
+        // 0x80 in RGB565 widens to R/B 0x84 and G 0x82.
+        boolean luminanceReplace = expect(result, 0x40848284, "luminanceReplace");
+        second.setImage(luminanceAlphaSolid(0xc8, 0x80));
+        renderMesh(renderer, target, mesh, result);
+        // 0xc8 widens to R/B 0xce and G 0xcb.
+        boolean luminanceAlphaReplace = expect(result, 0x80cecbce, "luminanceAlphaReplace");
+        second.setImage(alphaSolid(0x80));
+        renderMesh(renderer, target, mesh, result);
+        boolean alphaReplace = expect(result, 0x80ff0000, "alphaReplace");
+
+        second.setImage(rgbSolid(0x808080));
+        second.setBlending(Texture2D.FUNC_MODULATE);
+        renderMesh(renderer, target, mesh, result);
+        // Red 255 * 0x80 / 255 = 0x80, widened to RGB565 red 0x84.
+        boolean rgbModulate = expect(result, 0x40840000, "rgbModulate");
+        second.setImage(rgbSolid(0x0000ff));
+        second.setBlending(Texture2D.FUNC_ADD);
+        renderMesh(renderer, target, mesh, result);
+        boolean rgbAdd = expect(result, 0x40ff00ff, "rgbAdd");
+        second.setImage(solid(0x800000ff));
+        renderMesh(renderer, target, mesh, result);
+        boolean rgbaAdd = expect(result, 0x20ff00ff, "rgbaAdd");
+
+        // Independent channels and a non-opaque incoming alpha: only alpha
+        // comes from unit 0, all color channels from the RGB texture.
+        first.setImage(solid(0x40a05010));
+        second.setImage(rgbSolid(0x203040));
+        second.setBlending(Texture2D.FUNC_REPLACE);
+        renderMesh(renderer, target, mesh, result);
+        // (0x20, 0x30, 0x40) widens to (0x21, 0x30, 0x42); alpha comes from
+        // unit 0.
+        boolean channels = expect(result, 0x40213042, "channels");
+        first.setImage(solid(0x40ff0000));
+
+        // Unit 1 without unit 0 keeps the alpha of the vertex color.
+        look.setTexture(0, null);
+        second.setImage(rgbSolid(0xffffff));
+        second.setBlending(Texture2D.FUNC_MODULATE);
+        Mesh vertexMesh = quad(0x8000ff00, look);
+        fillCoordinates(vertexMesh);
+        renderMesh(renderer, target, vertexMesh, result);
+        boolean vertexAlpha = expect(result, 0x8000ff00, "vertexAlpha");
+        return rgbReplace && luminanceReplace && luminanceAlphaReplace && alphaReplace &&
+            rgbModulate && rgbAdd && rgbaAdd && channels && vertexAlpha;
+    }
+
+    private static boolean expect(int[] pixels, int value, String name) {
+        if (pixels[45] == value) {
+            return true;
+        }
+        System.out.println("PM-CANVAS m3g format " + name + "=0x" +
+            Integer.toHexString(pixels[45]) + " expected=0x" +
+            Integer.toHexString(value));
+        return false;
+    }
+
+    private static Image2D rgbSolid(int rgb) {
+        return new Image2D(Image2D.RGB, 1, 1, new byte[] {
+            (byte) (rgb >> 16), (byte) (rgb >> 8), (byte) rgb,
+        });
+    }
+
+    private static Image2D luminanceSolid(int level) {
+        return new Image2D(Image2D.LUMINANCE, 1, 1, new byte[] { (byte) level });
+    }
+
+    private static Image2D luminanceAlphaSolid(int level, int alpha) {
+        return new Image2D(Image2D.LUMINANCE_ALPHA, 1, 1,
+                           new byte[] { (byte) level, (byte) alpha });
+    }
+
+    // The two screen axes scale S/dU by the texture width and T/dV by the
+    // height. A 1x16 or 16x1 black/white strip under a 64x coordinate scale
+    // must reach the 1x1 gray level; the wrong per-axis scaling stops at a
+    // smaller level that still contains black and white.
+    private static boolean rectangularLod(Graphics3D renderer, int[] pixels) {
+        Image target = DirectUtils.createImage(10, 10, 0);
+
+        byte[] vertical = new byte[16 * 3];
+        for (int y = 8; y < 16; y++) {
+            vertical[y * 3] = vertical[y * 3 + 1] = vertical[y * 3 + 2] = -1;
+        }
+        Mesh tall = quad(0xffffffff, textureAppearance(
+            new Image2D(Image2D.RGB, 1, 16, vertical), 1, 64));
+        VertexArray tallCoordinates = new VertexArray(4, 2, 1);
+        tallCoordinates.set(0, 4, new byte[] { 0, 0, 0, 0, 0, 1, 0, 1 });
+        tall.getVertexBuffer().setTexCoords(0, tallCoordinates, 1,
+                                           new float[] { .5f, 0 });
+        renderMesh(renderer, target, tall, pixels);
+        boolean tallGray = allPixels(pixels, 0xff848284);
+
+        byte[] horizontal = new byte[16 * 3];
+        for (int x = 8; x < 16; x++) {
+            horizontal[x * 3] = horizontal[x * 3 + 1] = horizontal[x * 3 + 2] = -1;
+        }
+        Mesh wide = quad(0xffffffff, textureAppearance(
+            new Image2D(Image2D.RGB, 16, 1, horizontal), 64, 1));
+        VertexArray wideCoordinates = new VertexArray(4, 2, 1);
+        wideCoordinates.set(0, 4, new byte[] { 0, 0, 1, 0, 0, 0, 1, 0 });
+        wide.getVertexBuffer().setTexCoords(0, wideCoordinates, 1,
+                                            new float[] { 0, .5f });
+        renderMesh(renderer, target, wide, pixels);
+        boolean wideGray = allPixels(pixels, 0xff848284);
+        return tallGray && wideGray;
+    }
+
+    private static Appearance textureAppearance(Image2D image, float scaleS,
+                                                float scaleT) {
+        Appearance look = new Appearance();
+        Texture2D texture = new Texture2D(image);
+        texture.setBlending(Texture2D.FUNC_REPLACE);
+        texture.setFiltering(Texture2D.FILTER_NEAREST, Texture2D.FILTER_NEAREST);
+        texture.setScale(scaleS, scaleT, 1);
+        look.setTexture(0, texture);
+        return look;
+    }
+
+    private static boolean allPixels(int[] pixels, int value) {
+        for (int i = 0; i < pixels.length; i++) {
+            if (pixels[i] != value) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Unit 1 alone must still use the polygon's perspective correction. The
+    // interior pixel has barycentric weights 1/2, 5/16, 3/16 on vertices with
+    // W 4, 2, 2 and S 1, 0, 0: affine S = 1/2, perspective S = 1/3. A 2x1
+    // REPLACE texture therefore shows blue for affine and red for perspective.
+    private static boolean unit1Perspective(Graphics3D renderer, int[] pixels) {
+        VertexArray positions = new VertexArray(3, 3, 2);
+        positions.set(0, 3, new short[] {
+            -40, 40, 30, 12, 20, 10, -20, -12, 10,
+        });
+        VertexBuffer buffer = new VertexBuffer();
+        buffer.setPositions(positions, .1f, null);
+        buffer.setDefaultColor(0xffffffff);
+        VertexArray coordinates = new VertexArray(3, 2, 1);
+        coordinates.set(0, 3, new byte[] { 1, 0, 0, 0, 0, 0 });
+        buffer.setTexCoords(1, coordinates, 1, new float[] { 0, .5f });
+        Appearance look = new Appearance();
+        Texture2D texture = new Texture2D(pair(0xffff0000, 0xff0000ff));
+        texture.setBlending(Texture2D.FUNC_REPLACE);
+        look.setTexture(1, texture);
+        PolygonMode polygon = new PolygonMode();
+        polygon.setCulling(PolygonMode.CULL_NONE);
+        polygon.setPerspectiveCorrectionEnable(true);
+        look.setPolygonMode(polygon);
+        Mesh mesh = new Mesh(buffer,
+            new TriangleStripArray(new int[] { 0, 1, 2 }, new int[] { 3 }), look);
+        Image target = DirectUtils.createImage(10, 10, 0);
+        Camera camera = new Camera();
+        Transform projection = new Transform();
+        projection.set(new float[] {
+            1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
+        });
+        camera.setGeneric(projection);
+        renderCamera(renderer, target, mesh, camera, pixels);
+        boolean perspective = pixels[12] == 0xffff0000;
+
+        polygon.setPerspectiveCorrectionEnable(false);
+        renderCamera(renderer, target, mesh, camera, pixels);
+        boolean affine = pixels[12] == 0xff0000ff;
+
+        // A fully replacing unit 0 does not change the unit 1 result or hide
+        // its perspective correction. Unit 0 is enabled now, so it also needs
+        // finite coordinates; its 1x1 image samples the same texel anywhere.
+        VertexArray firstCoordinates = new VertexArray(3, 2, 1);
+        firstCoordinates.set(0, 3, new byte[] { 0, 0, 0, 0, 0, 0 });
+        buffer.setTexCoords(0, firstCoordinates, 1, null);
+        Texture2D first = new Texture2D(solid(0xff00ff00));
+        first.setBlending(Texture2D.FUNC_REPLACE);
+        look.setTexture(0, first);
+        polygon.setPerspectiveCorrectionEnable(true);
+        renderCamera(renderer, target, mesh, camera, pixels);
+        boolean both = pixels[12] == 0xffff0000;
+        return perspective && affine && both;
+    }
+
+    // A texture matrix with Q = 1 + S. At pixel x=4 the interpolated S is .45;
+    // the correct projected coordinate is .45/1.45 = .310, the fourth texel
+    // boundary, so the 4x1 REPLACE texture shows its second texel. Keeping the
+    // per-vertex divided value would give .225 and the first texel.
+    private static boolean projectiveTexture(Graphics3D renderer, int[] pixels) {
+        Image target = DirectUtils.createImage(10, 10, 0);
+        Image2D image = row(0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff);
+        Appearance look = new Appearance();
+        Texture2D texture = new Texture2D(image);
+        texture.setBlending(Texture2D.FUNC_REPLACE);
+        Transform projective = new Transform();
+        projective.set(new float[] {
+            1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1,
+        });
+        texture.setTransform(projective);
+        texture.setWrapping(Texture2D.WRAP_CLAMP, Texture2D.WRAP_CLAMP);
+        PolygonMode polygon = new PolygonMode();
+        polygon.setPerspectiveCorrectionEnable(true);
+        look.setPolygonMode(polygon);
+        look.setTexture(1, texture);
+        Mesh mesh = quad(0xffffffff, look);
+        VertexArray coordinates = new VertexArray(4, 2, 1);
+        coordinates.set(0, 4, new byte[] { 0, 0, 0, 0, 1, 0, 1, 0 });
+        mesh.getVertexBuffer().setTexCoords(1, coordinates, 1,
+                                            new float[] { 0, .5f });
+        renderMesh(renderer, target, mesh, pixels);
+        boolean projected = pixels[4 * 10 + 4] == 0xff00ff00;
+
+        // The homogeneous pair also survives clipping at the near plane.
+        VertexArray clipped = new VertexArray(4, 3, 2);
+        clipped.set(0, 4, new short[] {
+            -1, 1, -2, -1, -1, 0, 1, 1, -2, 1, -1, 0,
+        });
+        mesh.getVertexBuffer().setPositions(clipped, 1, null);
+        renderMesh(renderer, target, mesh, pixels);
+        // Pixel (6,5): S = .65, Q = 1.65, projected S = .394 (second texel,
+        // green). Keeping Q = 1 on the new clipped vertices would select the
+        // third (blue) texel; an unprojected Q would not be 1 either.
+        boolean clippedProjected = pixels[5 * 10 + 6] == 0xff00ff00;
+        return projected && clippedProjected;
+    }
+
+    // Provider images for luminance formats must use all RGB components and
+    // keep alpha. A 2x2 red/red/red/white provider turns each texel gray
+    // (85,85,85,255); its 1x1 level is 128. A LUMINANCE_ALPHA provider with
+    // red and alpha 128 gives gray 85 and alpha 128.
+    private static boolean providerFormats(Graphics3D renderer, int[] pixels) {
+        Image provider = DirectUtils.createImage(2, 2, 0);
+        Graphics graphics = provider.getGraphics();
+        graphics.setColor(0xff0000);
+        graphics.fillRect(0, 0, 2, 2);
+        graphics.setColor(0xffffff);
+        graphics.fillRect(1, 1, 1, 1);
+        Image2D luminance = new Image2D(Image2D.LUMINANCE, provider);
+        Image target = DirectUtils.createImage(10, 10, 0);
+        Mesh mesh = levelQuad(luminance, 64);
+        mesh.getAppearance(0).getTexture(0).setFiltering(
+            Texture2D.FILTER_NEAREST, Texture2D.FILTER_NEAREST);
+        renderMesh(renderer, target, mesh, pixels);
+        boolean luminanceLevel = pixels[45] == 0xff848284;
+
+        Image alphaSource = Image.createRGBImage(new int[] { 0x80ff0000 }, 1, 1, true);
+        Image2D luminanceAlpha = new Image2D(Image2D.LUMINANCE_ALPHA, alphaSource);
+        Appearance look = new Appearance();
+        Texture2D texture = new Texture2D(luminanceAlpha);
+        texture.setBlending(Texture2D.FUNC_REPLACE);
+        look.setTexture(1, texture);
+        Mesh second = quad(0xffffffff, look);
+        fillCoordinates(second);
+        renderMesh(renderer, target, second, pixels);
+        boolean alphaGray = pixels[45] == 0x80525552;
+
+        // Nokia's mutable ARGB image is an existing extension, not the JSR
+        // source used for the oracle above; the same conversion must hold.
+        Image2D nokiaAlphaImage = new Image2D(Image2D.LUMINANCE_ALPHA,
+                                              DirectUtils.createImage(1, 1, 0x80ff0000));
+        Texture2D nokiaTexture = new Texture2D(nokiaAlphaImage);
+        nokiaTexture.setBlending(Texture2D.FUNC_REPLACE);
+        look.setTexture(1, nokiaTexture);
+        renderMesh(renderer, target, second, pixels);
+        boolean nokiaAlpha = pixels[45] == 0x80525552;
+        return luminanceLevel && alphaGray && nokiaAlpha;
+    }
+
+    // Ordered unit 0 then unit 1: MODULATE, ADD and REPLACE per the texture
+    // blending table, alpha composition, a second unit without a first, and a
+    // unit that is cleared again between draws.
+    private static boolean twoTextureUnits(Graphics3D renderer, int[] pixels) {
+        Appearance look = new Appearance();
+        Texture2D first = new Texture2D(solid(0xff804020));
+        Texture2D second = new Texture2D(solid(0xff204060));
+        first.setBlending(Texture2D.FUNC_REPLACE);
+        look.setTexture(0, first);
+        look.setTexture(1, second);
+        Mesh mesh = quad(0xffffffff, look);
+        fillCoordinates(mesh);
+        Image target = DirectUtils.createImage(10, 10, 0);
+        int[] result = new int[100];
+
+        second.setBlending(Texture2D.FUNC_MODULATE);
+        renderMesh(renderer, target, mesh, result);
+        boolean modulate = result[45] == rgb565(0xff10100c);
+        second.setBlending(Texture2D.FUNC_ADD);
+        renderMesh(renderer, target, mesh, result);
+        boolean add = result[45] == rgb565(0xffa08080);
+        second.setBlending(Texture2D.FUNC_REPLACE);
+        renderMesh(renderer, target, mesh, result);
+        boolean replace = result[45] == rgb565(0xff204060);
+
+        first.setImage(solid(0xffff0000));
+        second.setImage(alphaSolid(0x80));
+        second.setBlending(Texture2D.FUNC_MODULATE);
+        renderMesh(renderer, target, mesh, result);
+        boolean alpha = result[45] == 0x80ff0000;
+
+        look.setTexture(0, null);
+        second.setImage(solid(0xff0000ff));
+        renderMesh(renderer, target, mesh, result);
+        boolean onlySecond = result[45] == rgb565(0xff0000ff);
+
+        look.setTexture(0, first);
+        first.setImage(solid(0xff00ff00));
+        second.setImage(solid(0xff0000ff));
+        second.setBlending(Texture2D.FUNC_REPLACE);
+        renderMesh(renderer, target, mesh, result);
+        boolean two = result[45] == rgb565(0xff0000ff);
+        look.setTexture(1, null);
+        renderMesh(renderer, target, mesh, result);
+        boolean cleared = result[45] == rgb565(0xff00ff00);
+        return modulate && add && replace && alpha && onlySecond && two && cleared;
+    }
+
+    // Unit 1 has its own coordinate array and transform: changing only that
+    // pair changes which texel replaces the unit 0 color, and its wrapping is
+    // independent of unit 0.
+    private static boolean secondTextureCoordinates(Graphics3D renderer, int[] pixels) {
+        int c0 = 0xff102030, c1 = 0xff405060, c2 = 0xff708090, c3 = 0xffa0b0c0;
+        Appearance look = new Appearance();
+        Texture2D first = new Texture2D(solid(0xffff0000));
+        Texture2D second = new Texture2D(pattern(c0, c1, c2, c3));
+        first.setBlending(Texture2D.FUNC_REPLACE);
+        second.setBlending(Texture2D.FUNC_REPLACE);
+        look.setTexture(0, first);
+        look.setTexture(1, second);
+        Mesh mesh = quad(0xffffffff, look);
+        VertexArray zero = new VertexArray(4, 2, 1);
+        zero.set(0, 4, new byte[] { 0, 0, 0, 0, 0, 0, 0, 0 });
+        VertexArray corner = new VertexArray(4, 2, 1);
+        corner.set(0, 4, new byte[] { 1, 1, 1, 1, 1, 1, 1, 1 });
+        VertexArray far = new VertexArray(4, 2, 1);
+        far.set(0, 4, new byte[] { 2, 2, 2, 2, 2, 2, 2, 2 });
+        mesh.getVertexBuffer().setTexCoords(0, zero, 1, null);
+        Image target = DirectUtils.createImage(10, 10, 0);
+
+        mesh.getVertexBuffer().setTexCoords(1, zero, 1, null);
+        renderMesh(renderer, target, mesh, pixels);
+        boolean atOrigin = pixels[45] == rgb565(c0);
+
+        // With CLAMP, the far texture corner is sampled; with REPEAT,
+        // coordinate 1 is the same texel as coordinate 0.
+        second.setWrapping(Texture2D.WRAP_CLAMP, Texture2D.WRAP_CLAMP);
+        mesh.getVertexBuffer().setTexCoords(1, corner, 1, null);
+        renderMesh(renderer, target, mesh, pixels);
+        boolean moved = pixels[45] == rgb565(c3);
+
+        // Coordinates outside the image repeat or clamp by the unit 1 mode.
+        second.setWrapping(Texture2D.WRAP_REPEAT, Texture2D.WRAP_REPEAT);
+        mesh.getVertexBuffer().setTexCoords(1, far, 1, null);
+        renderMesh(renderer, target, mesh, pixels);
+        boolean repeat = pixels[45] == rgb565(c0);
+        second.setWrapping(Texture2D.WRAP_CLAMP, Texture2D.WRAP_CLAMP);
+        renderMesh(renderer, target, mesh, pixels);
+        boolean clamp = pixels[45] == rgb565(c3);
+
+        // A unit 1 transform moves the origin sample to the far corner.
+        mesh.getVertexBuffer().setTexCoords(1, zero, 1, null);
+        second.setWrapping(Texture2D.WRAP_REPEAT, Texture2D.WRAP_REPEAT);
+        second.setTranslation(.5f, .5f, 0);
+        renderMesh(renderer, target, mesh, pixels);
+        boolean transformed = pixels[45] == rgb565(c3);
+        return atOrigin && moved && repeat && clamp && transformed;
+    }
+
+    private static boolean clippedTextureUnits(Graphics3D renderer, int[] pixels) {
+        Image2D firstImage = pair(0xffff0000, 0xff0000ff);
+        Image2D secondImage = pair(0xff00ff00, 0xffffffff);
+        Appearance look = new Appearance();
+        Texture2D first = new Texture2D(firstImage);
+        Texture2D second = new Texture2D(secondImage);
+        first.setBlending(Texture2D.FUNC_REPLACE);
+        second.setBlending(Texture2D.FUNC_ADD);
+        PolygonMode polygon = new PolygonMode();
+        polygon.setPerspectiveCorrectionEnable(true);
+        look.setPolygonMode(polygon);
+        look.setTexture(0, first);
+        look.setTexture(1, second);
+        VertexArray positions = new VertexArray(4, 3, 2);
+        positions.set(0, 4, new short[] {
+            -1, 1, -2, -1, -1, 0, 1, 1, -2, 1, -1, 0,
+        });
+        VertexBuffer buffer = new VertexBuffer();
+        buffer.setPositions(positions, 1, null);
+        buffer.setDefaultColor(0xffffffff);
+        Mesh mesh = new Mesh(buffer, strip(), look);
+        Image target = DirectUtils.createImage(10, 10, 0);
+
+        VertexArray unit0 = new VertexArray(4, 2, 1);
+        unit0.set(0, 4, new byte[] { 0, 0, 0, 0, 1, 0, 1, 0 });
+        buffer.setTexCoords(0, unit0, 1, null);
+        VertexArray unit1 = new VertexArray(4, 2, 1);
+        unit1.set(0, 4, new byte[] { 1, 0, 1, 0, 0, 0, 0, 0 });
+        buffer.setTexCoords(1, unit1, 1, null);
+        renderMesh(renderer, target, mesh, pixels);
+        // The near plane clips the upper half. Unit 0 goes red to blue across x,
+        // unit 1 goes white to green: ADD yields white on the left and cyan on
+        // the right. Losing the second pair can only give one of them.
+        boolean clipped = true;
+        for (int y = 0; y < 4; y++) {
+            for (int x = 0; x < 10; x++) {
+                clipped &= pixels[y * 10 + x] == 0;
+            }
+        }
+        boolean left = false, right = false;
+        for (int i = 0; i < pixels.length; i++) {
+            left |= pixels[i] == 0xffffffff;
+            right |= pixels[i] == rgb565(0xff00ffff);
+        }
+        // This interior pixel changes from white to yellow if the second UV
+        // pair is lost only on the new clipped vertices.
+        boolean interior = pixels[5 * 10 + 1] == 0xffffffff;
+        boolean clippedUnits = clipped && interior && left && right;
+
+        // The same quad with a perspective camera: the second pair still
+        // follows the vertices through the perspective divide.
+        Camera camera = new Camera();
+        camera.setPerspective(90, 1, 1, 10);
+        Transform placement = new Transform();
+        placement.postTranslate(0, 0, 3);
+        renderer.bindTarget(target.getGraphics());
+        try {
+            renderer.clear(null);
+            renderer.setCamera(camera, placement);
+            renderer.render(mesh, null);
+        } finally {
+            renderer.releaseTarget();
+        }
+        target.getRGB(pixels, 0, 10, 0, 0, 10, 10);
+        left = false;
+        right = false;
+        for (int i = 0; i < pixels.length; i++) {
+            left |= pixels[i] == 0xffffffff;
+            right |= pixels[i] == rgb565(0xff00ffff);
+        }
+        return clippedUnits && left && right;
     }
 
     // The color the target reports for an ARGB color drawn into it: the target
@@ -368,8 +1079,7 @@ final class M3gProbe {
         boolean nearest = root.pick(-1, 5, 3, 5, 0, 0, -1, hit) && hit.getIntersected() == front &&
             near(hit.getDistance(), 6) && hit.getSubmeshIndex() == 1 &&
             near(hit.getNormalX(), 0) && near(hit.getNormalY(), 0) && near(hit.getNormalZ(), 1) &&
-            near(hit.getTextureS(0), .5f) && near(hit.getTextureT(0), .25f) &&
-            near(hit.getTextureS(1), 0);
+            near(hit.getTextureS(0), .5f) && near(hit.getTextureT(0), .25f);
         float[] ray = new float[6];
         hit.getRay(ray);
         float[] sent = { 5, 3, 5, 0, 0, -1 };
@@ -413,11 +1123,10 @@ final class M3gProbe {
             leftSubmesh && scope && groupOff && arguments;
     }
 
-    // The renderer divides by Q at each corner and interpolates the results,
-    // so a pick reports those. The texture maps (s, t, r) to (s + r, t) / (s + 1).
-    // The ray hits the first triangle of the strip with weights 1/2, 1/4, 1/4
-    // for corners (0, 0, 2), (0, 4, 0) and (4, 0, 0), which give (2, 0), (0, 4)
-    // and (.8, 0): S = 1 + .2, T = 1.
+    // The texture maps (s, t, r) to (s + r, t) / (s + 1). The ray hits the
+    // first triangle with weights 1/2, 1/4, 1/4 for corners (0, 0, 2),
+    // (0, 4, 0) and (4, 0, 0). The weighted homogeneous coordinates are
+    // (S', T', Q') = (2, 1, 2), so RayIntersection reports S = 1, T = .5.
     private static boolean pickProjective() {
         Appearance look = new Appearance();
         Texture2D texture = new Texture2D(new Image2D(Image2D.RGB, 2, 2, new byte[12]));
@@ -433,7 +1142,7 @@ final class M3gProbe {
         root.addChild(mesh);
         RayIntersection hit = new RayIntersection();
         return root.pick(-1, -.5f, .5f, 5, 0, 0, -1, hit) &&
-            near(hit.getTextureS(0), 1.2f) && near(hit.getTextureT(0), 1);
+            near(hit.getTextureS(0), 1) && near(hit.getTextureT(0), .5f);
     }
 
     // Picking skips the faces the polygon mode culls as seen along the ray. The
@@ -598,18 +1307,18 @@ final class M3gProbe {
         boolean polygons = polygon.getCulling() == PolygonMode.CULL_BACK &&
             polygon.getShading() == PolygonMode.SHADE_SMOOTH &&
             polygon.getWinding() == PolygonMode.WINDING_CCW &&
-            polygon.isPerspectiveCorrectionEnabled() && !polygon.isLocalCameraLightingEnabled() &&
+            !polygon.isPerspectiveCorrectionEnabled() && !polygon.isLocalCameraLightingEnabled() &&
             !polygon.isTwoSidedLightingEnabled();
         polygon.setCulling(PolygonMode.CULL_FRONT);
         polygon.setShading(PolygonMode.SHADE_FLAT);
         polygon.setWinding(PolygonMode.WINDING_CW);
-        polygon.setPerspectiveCorrectionEnable(false);
+        polygon.setPerspectiveCorrectionEnable(true);
         polygon.setLocalCameraLightingEnable(true);
         polygon.setTwoSidedLightingEnable(true);
         polygons &= polygon.getCulling() == PolygonMode.CULL_FRONT &&
             polygon.getShading() == PolygonMode.SHADE_FLAT &&
             polygon.getWinding() == PolygonMode.WINDING_CW &&
-            !polygon.isPerspectiveCorrectionEnabled() && polygon.isLocalCameraLightingEnabled() &&
+            polygon.isPerspectiveCorrectionEnabled() && polygon.isLocalCameraLightingEnabled() &&
             polygon.isTwoSidedLightingEnabled();
 
         Background background = new Background();
@@ -1130,6 +1839,16 @@ final class M3gProbe {
         return translation && scale && texture.getImage() == replacement;
     }
 
+    private static boolean polygonModeDefaults() {
+        PolygonMode polygon = new PolygonMode();
+        boolean defaults = !polygon.isPerspectiveCorrectionEnabled();
+        polygon.setPerspectiveCorrectionEnable(true);
+        boolean enabled = polygon.isPerspectiveCorrectionEnabled();
+        polygon.setPerspectiveCorrectionEnable(false);
+        boolean disabled = !polygon.isPerspectiveCorrectionEnabled();
+        return defaults && enabled && disabled;
+    }
+
     private static boolean textureFilters() {
         Texture2D texture = new Texture2D(new Image2D(Image2D.RGBA,
             DirectUtils.createImage(1, 1, 0xffff0000)));
@@ -1497,10 +2216,11 @@ final class M3gProbe {
 
         // The highlight's intensity is cos(30 degrees)^4. Half-distance fog halves its red
         // component and adds half of the blue fog color. The reversed normal gets no highlight.
-        return Math.abs((front >>> 16 & 255) - 72) <= 8 &&
+        boolean values = Math.abs((front >>> 16 & 255) - 72) <= 8 &&
             Math.abs((front & 255) - 127) <= 8 &&
             (back & 0xffff0000) == 0xff000000 && (back & 255) == (front & 255) &&
             flatModel == 0xff00ff00 && singularCameraRejected;
+        return values;
     }
 
     private static int litPixel(Graphics3D renderer, Graphics graphics, Image target, int[] pixels,
