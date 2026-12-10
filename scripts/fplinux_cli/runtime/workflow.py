@@ -173,6 +173,9 @@ def _run_phone(  # noqa: PLR0913 -- progress and card operations have independen
     card_action = isinstance(request, CardRequest)
     prepare_only = isinstance(request, PrepareRequest)
     warm_restart = isinstance(request, RunRequest) and request.warm_restart
+    other_build_restart = (
+        isinstance(request, RunRequest) and request.warm_restart and request.allow_other_build
+    )
     restart_card_cid = (
         request.card_cid if isinstance(request, CardRequest) and request.warm_restart else None
     )
@@ -348,22 +351,37 @@ def _run_phone(  # noqa: PLR0913 -- progress and card operations have independen
     identity = phone_data_runtime.content_identity(contents)
     connection = None
     if restart_from is None:
-        log.message("Checking the saved phone connection...")
-        with log.capture():
-            connection = boot.reconnect_live_bundle(
+        if other_build_restart:
+            from .live import (  # noqa: PLC0415 -- same-scope build replacement.
+                select_other_build_restart_source,
+            )
+
+            log.message("Checking the live RAM session from another build...")
+            restart_from = select_other_build_restart_source(
                 admitted,
                 session_root=data / "session",
                 prepared_data_sha256=identity,
-                required=warm_restart,
                 features=mask,
-                boot_purpose=0,
             )
-        if warm_restart and connection is not None:
-            restart_from = boot.RestartSource(connection)
+        else:
+            log.message("Checking the saved phone connection...")
+            with log.capture():
+                connection = boot.reconnect_live_bundle(
+                    admitted,
+                    session_root=data / "session",
+                    prepared_data_sha256=identity,
+                    required=warm_restart,
+                    features=mask,
+                    boot_purpose=0,
+                )
+            if warm_restart and connection is not None:
+                restart_from = boot.RestartSource(connection)
     if restart_from is not None or connection is None:
         from_reader = restart_from is not None and restart_from.mode == "reader"
         if from_reader:
             log.message("Phone data is ready. Keep USB connected while FPLinux restarts.")
+        elif other_build_restart:
+            log.message("Restarting the live RAM session into the selected build...")
         elif warm_restart:
             log.message("Restarting FPLinux in RAM...")
         else:

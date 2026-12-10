@@ -61,6 +61,8 @@ def run_target(request: RunRequest, *, build_type: str = "release") -> None:
         arguments.append("--loader-trace")
     if request.warm_restart:
         arguments.append("--warm-restart")
+    if request.allow_other_build:
+        arguments.append("--allow-other-build")
     os.execv(sys.executable, arguments)
 
 

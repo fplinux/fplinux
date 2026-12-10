@@ -11,7 +11,12 @@ import pytest
 from fplinux_cli.runtime import cli, workflow
 from fplinux_cli.runtime import live as live_runtime
 from fplinux_cli.runtime.card_update import CardFeatureChange
-from fplinux_cli.runtime.operations import BundlePaths, CardRequest, execute_operation
+from fplinux_cli.runtime.operations import (
+    BundlePaths,
+    CardRequest,
+    RunRequest,
+    execute_operation,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -120,6 +125,48 @@ def test_warm_restart_rejects_nand_preparation_before_dispatch(
     assert stopped.value.code == 2
     assert "unrecognized arguments: --from-dump" in capsys.readouterr().err
     run.assert_not_called()
+
+
+def test_run_allows_other_build_only_with_warm_restart(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A live build replacement is a restart policy, not a general run selector."""
+    parser = cli.argument_parser(bundle_root=tmp_path)
+    options = parser.parse_args(["run", "--allow-other-build"])
+    with pytest.raises(SystemExit) as stopped:
+        cli.operation_request(parser, options)
+    assert stopped.value.code == 2
+    assert "--allow-other-build on run requires --warm-restart" in capsys.readouterr().err
+
+
+def test_run_other_build_restart_preserves_both_options(tmp_path: Path) -> None:
+    """The accepted pair reaches the typed request without changing other fields."""
+    parser = cli.argument_parser(bundle_root=tmp_path)
+    options = parser.parse_args(["run", "--warm-restart", "--allow-other-build"])
+    assert cli.operation_request(parser, options) == RunRequest(
+        warm_restart=True, allow_other_build=True
+    )
+
+
+def test_run_other_build_restart_rejects_the_system_card_profile(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The replacement policy remains limited to the existing RAM session."""
+    parser = cli.argument_parser(targets=["phone"], card_targets=["phone"])
+    options = parser.parse_args(
+        [
+            "run",
+            "phone",
+            "--profile",
+            "microsd-uboot",
+            "--warm-restart",
+            "--allow-other-build",
+        ]
+    )
+    with pytest.raises(SystemExit) as stopped:
+        cli.operation_request(parser, options)
+    assert stopped.value.code == 2
+    assert "requires the existing RAM session" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("allow_other_build", [False, True], ids=["strict", "diagnostic"])

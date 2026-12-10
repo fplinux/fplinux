@@ -90,6 +90,11 @@ def add_session_commands(
         action="store_true",
         help="restart a supported RAM session over USB on a Linux or Windows host",
     )
+    run.add_argument(
+        "--allow-other-build",
+        action="store_true",
+        help="replace the live RAM session from another build on this host",
+    )
     console.add_argument(
         "--allow-other-build",
         action="store_true",
@@ -142,6 +147,7 @@ def session_request(options: argparse.Namespace) -> RunRequest | LiveRequest:
             phone_data=options.phone_data,
             loader_trace=options.loader_trace,
             warm_restart=options.warm_restart,
+            allow_other_build=getattr(options, "allow_other_build", False),
         )
     return LiveRequest(
         target=target,

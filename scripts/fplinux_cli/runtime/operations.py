@@ -39,6 +39,7 @@ class RunRequest(_PhoneInputs):
     target: str | None = None
     profile: str | None = None
     warm_restart: bool = False
+    allow_other_build: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -129,6 +130,8 @@ def file_transfer_available() -> bool:
 
 def session_selection_error(request: RunRequest | LiveRequest) -> str | None:
     """Validate the selection before a frontend acquires state or a USB session."""
+    if isinstance(request, RunRequest) and request.allow_other_build and not request.warm_restart:
+        return "--allow-other-build on run requires --warm-restart"
     if isinstance(request, RunRequest) and request.warm_restart:
         if sys.platform not in {"linux", "win32"}:
             return "--warm-restart requires a Linux or Windows host"

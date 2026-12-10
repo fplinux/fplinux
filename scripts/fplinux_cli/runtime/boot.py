@@ -518,6 +518,26 @@ def reconnect_live_bundle(  # noqa: PLR0913 -- saved identity and boot policy ar
     )
 
 
+def other_build_restart_source(
+    connection: tuple[Any, dict[str, Any]],
+    *,
+    prepared_data_sha256: str | None,
+    features: int,
+) -> RestartSource:
+    """Authenticate a live RAM session saved by another build before replacing it."""
+    transport, session = connection
+    if session["prepared_data_sha256"] != prepared_data_sha256:
+        fail(
+            "the running phone uses different prepared phone data; "
+            "shut it down before using this data"
+        )
+    session = transport.reacquire_bound_session(session, expected_device_identity=None)
+    require_boot_features(
+        (transport, session), expected_features=features, expected_boot_purpose=0
+    )
+    return RestartSource((transport, session))
+
+
 CLOCK_STATUS = re.compile(r"system=(?P<system>[0-9]+) rtc=(?P<rtc>kept|written|failed)")
 
 

@@ -110,6 +110,14 @@ The USB launcher can restart a running UMS9117 phone in the default RAM profile 
 
 The launcher requests the restart through the current SSH session, reloads FPLinux in RAM on the same USB port, and authenticates the new session.
 
+When the running RAM session was started by another build in this launcher's installation, add `--allow-other-build` to replace it with the selected image:
+
+```sh title="Another build is running"
+./fplinux run TARGET --warm-restart --allow-other-build
+```
+
+The launcher selects the connected saved session, authenticates its retained USB and SSH identity, and requires the same prepared phone data, hardware feature mask and RAM purpose. Select the running session's store with `--phone-data` when it is not your default store. It then verifies the new session's target, kernel identity and a fresh boot ID. This option applies only to a RAM restart; `verify`, ordinary `console` and system-card workflows keep their own build checks.
+
 ## Sleep
 
 <FeatureStatus feature="suspend" />

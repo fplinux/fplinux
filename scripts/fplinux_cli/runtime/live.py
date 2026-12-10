@@ -186,6 +186,30 @@ def system_card_restart(admitted: ValidatedBundle, cid: str) -> boot.RestartSour
     return boot.RestartSource(card.connection, mode="system-card")
 
 
+def select_other_build_restart_source(
+    admitted: ValidatedBundle,
+    *,
+    session_root: Path,
+    prepared_data_sha256: str | None,
+    features: int,
+) -> boot.RestartSource:
+    """Select the live saved RAM session from this launcher's own scope."""
+    runtime = admitted.runtime
+    connection = select_connection(
+        load_connections(
+            runtime["target"],
+            session_root,
+            bundle_root=admitted.root,
+            runtime=runtime,
+        )
+    )
+    return boot.other_build_restart_source(
+        connection,
+        prepared_data_sha256=prepared_data_sha256,
+        features=features,
+    )
+
+
 def _prepared_identity(
     admitted: ValidatedBundle, phone_data: Path | None
 ) -> tuple[str | None, int]:

@@ -24,6 +24,8 @@ from tests.small.command_fixtures import (
 )
 
 if TYPE_CHECKING:
+    from typing import Literal
+
     from tests.small.command_fixtures import CommandBundleContext
 
 
@@ -67,6 +69,56 @@ class RunLifecycleTests:
         if loader_trace:
             expected.append("--loader-trace")
         execute.assert_called_once_with(sys.executable, expected)
+
+    def test_run_forwards_other_build_warm_restart(
+        self, command_bundle: CommandBundleContext
+    ) -> None:
+        """An explicit other-build restart keeps its flags on the selected generation."""
+        with (
+            mock.patch.object(common, "ROOT", command_bundle.root),
+            mock.patch.object(os, "execv") as execute,
+        ):
+            runner.run_target(
+                RunRequest(target="phone", warm_restart=True, allow_other_build=True)
+            )
+        arguments = execute.call_args.args[1]
+        assert arguments[-2:] == ["--warm-restart", "--allow-other-build"]
+
+    @pytest.mark.parametrize(
+        ("source_build_type", "destination_build_type"),
+        [("debug", "release"), ("release", "debug")],
+    )
+    def test_debug_and_release_runs_share_the_checkout_session_scope(
+        self,
+        command_bundle: CommandBundleContext,
+        *,
+        source_build_type: Literal["debug", "release"],
+        destination_build_type: Literal["debug", "release"],
+    ) -> None:
+        """Either build type can replace the other because the session scope is target-only."""
+        generations = {
+            "debug": command_bundle.create_generation("b" * 64, build_type="debug"),
+            "release": command_bundle.create_generation("c" * 64, build_type="release"),
+        }
+        for build_type, path in generations.items():
+            publish_current_bundle(command_bundle.output, "phone", path, build_type=build_type)
+        with (
+            mock.patch.object(common, "ROOT", command_bundle.root),
+            mock.patch.object(os, "execv") as execute,
+        ):
+            runner.run_target(
+                RunRequest(target="phone", warm_restart=True, allow_other_build=True),
+                build_type=destination_build_type,
+            )
+        arguments = execute.call_args.args[1]
+        assert arguments[arguments.index("--bundle") + 1] == str(
+            generations[destination_build_type]
+        )
+        assert arguments[arguments.index("--bundle") + 1] != str(generations[source_build_type])
+        assert arguments[arguments.index("--data-root") + 1] == str(
+            checkout_runtime_root(command_bundle.cache, command_bundle.root, "phone")
+        )
+        assert arguments[-2:] == ["--warm-restart", "--allow-other-build"]
 
     def test_phone_data_path_is_resolved_from_the_invoking_directory(
         self, command_bundle: CommandBundleContext
