@@ -2577,7 +2577,7 @@ static void damage_application_input(struct fplinux_ui *ui, int fd,
 static int run_damage_application(int control, const char *scenario)
 {
 	struct damage_application application = { 0 };
-	enum fplinux_ui_frame_mode mode = !strcmp(scenario, "damage-direct") ?
+	enum fplinux_ui_frame_mode mode = strstr(scenario, "-direct") ?
 						  FPLINUX_UI_FRAME_DIRECT :
 						  FPLINUX_UI_FRAME_STAGED;
 	struct fplinux_ui *ui = fplinux_ui_open("org.fplinux.damage-test",
@@ -5037,7 +5037,7 @@ int main(int argc, char **argv)
 	    strcmp(argv[1], "text-decimal-any"))
 		strcpy(config.locale, "ru");
 	if (!strcmp(argv[1], "storage-api") || !strcmp(argv[1], "legends") ||
-	    !strcmp(argv[1], "damage-mode-hold") || navigation ||
+	    !strncmp(argv[1], "damage-mode-hold", 16) || navigation ||
 	    view_settings || form_boundaries || form_flow)
 		config.mode = FPLINUX_UI_SESSION_INTEGRATED;
 	if (!strcmp(argv[1], "softkeys-fullscreen"))
@@ -5129,9 +5129,11 @@ int main(int argc, char **argv)
 		else if (marquee)
 			check_marquee(&compositor, session, control[0],
 				      !strcmp(argv[1], "marquee-list"));
-		else if (!strcmp(argv[1], "damage-resize"))
+		else if (!strcmp(argv[1], "damage-resize") ||
+			 !strcmp(argv[1], "damage-resize-direct"))
 			check_damage_resize(&compositor, control[0]);
-		else if (!strcmp(argv[1], "damage-mode-hold"))
+		else if (!strcmp(argv[1], "damage-mode-hold") ||
+			 !strcmp(argv[1], "damage-mode-hold-direct"))
 			check_mode_hold(&compositor, session, control[0]);
 		else if (damage)
 			check_damage_frames(&compositor, session, control[0]);

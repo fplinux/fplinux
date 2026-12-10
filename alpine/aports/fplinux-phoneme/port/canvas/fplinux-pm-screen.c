@@ -4,12 +4,15 @@
  *
  * fplinux-phoneme display port: the lcdlf_* interface of
  * highlevelui/lcdlf/include/lcdlf_export.h over a putpixel RGB565 buffer and
- * one STAGED software frame shared by every Canvas peer. The guest draws
+ * one DIRECT software frame shared by every Canvas peer. The guest draws
  * into a logical Canvas buffer; complete refreshes transform that buffer into
- * the physical frame. LVGL reads only its published image, including during
- * a system menu redraw inside paint(). Partial paints and GameCanvas flushes
- * retain the rest of the logical buffer. Nothing is rendered while hidden.
- * Headless needs only putpixel storage.
+ * the physical frame, whose buffer is the image LVGL reads, including during
+ * a system menu redraw inside paint(). While the UI is hidden it receives no
+ * guest frame: a new geometry shows an empty frame of that size, otherwise
+ * the last completed frame remains until the resume flush draws the newest.
+ * Partial paints and GameCanvas flushes retain the rest of the logical
+ * buffer. Nothing is rendered while hidden. Headless needs only putpixel
+ * storage.
  *
  * Canvas.setFullScreenMode() reaches lcdlf_set_fullscreen_mode() through
  * Display, which every Displayable passes when it is shown: the app asks
@@ -305,20 +308,46 @@ static void render(void)
 
 	if (!port.active || !port.pending || port.painting || !port.ui)
 		return;
-	start = monotonic_us();
 	width = fplinux_ui_width(port.ui);
 	height = fplinux_ui_height(port.ui) -
 		 (port.titled && !port.full_screen ?
 			  fplinux_ui_metrics(port.ui)->header_height :
 			  0);
-	if (width <= 0 || height <= 0 ||
-	    !fplinux_ui_frame_resize(port.frame, width, height))
+	if (width <= 0 || height <= 0)
 		return;
+	/*
+	 * A hidden UI publishes no guest frame. A new geometry still rebinds
+	 * the visible buffer and shows it empty, as a hidden STAGED resize
+	 * did; the same geometry keeps the last completed frame.
+	 */
+	if (!fplinux_ui_is_visible(port.ui)) {
+		int frame_width;
+		int frame_height;
+
+		if (!fplinux_ui_frame_pixels(port.frame, &frame_width,
+					     &frame_height))
+			return;
+		if (frame_width != width || frame_height != height) {
+			size_t count = (size_t)width * (size_t)height;
+
+			if (!fplinux_ui_frame_resize(port.frame, width, height))
+				return;
+			destination =
+				fplinux_ui_frame_pixels(port.frame, NULL, NULL);
+			if (destination)
+				memset(destination, 0,
+				       count * sizeof(*destination));
+		}
+		return;
+	}
+	start = monotonic_us();
 	settings = fplinux_pm_app_view_settings();
+	/* Validate the whole view before resizing the buffer LVGL reads. */
 	if (fplinux_rgb565_viewport_init(
 		    &viewport, gxj_system_screen_buffer.width,
 		    gxj_system_screen_buffer.height, width, height,
-		    settings.scale, settings.rotation))
+		    settings.scale, settings.rotation) ||
+	    !fplinux_ui_frame_resize(port.frame, width, height))
 		return;
 	destination = fplinux_ui_frame_pixels(port.frame, NULL, NULL);
 	if (viewport.x || viewport.y || viewport.width != width ||
@@ -499,7 +528,7 @@ int lcdlf_ui_init(void)
 		if (port.ui) {
 			port.frame = fplinux_ui_frame_new(
 				port.ui, (int)width, (int)height,
-				FPLINUX_UI_FRAME_STAGED);
+				FPLINUX_UI_FRAME_DIRECT);
 			if (port.frame) {
 				port.owner_ui = port.ui;
 				lv_obj_set_hidden(

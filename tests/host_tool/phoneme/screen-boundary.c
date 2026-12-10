@@ -10,6 +10,7 @@
 #include <gxj_screen_buffer.h>
 #include <midpEvents.h>
 #include <fplinux/fplinux-ui-frame.h>
+#include <fplinux/fplinux-ui-frame-private.h>
 #include <fplinux/fplinux-ui-screen.h>
 
 #include "fplinux-pm-app.h"
@@ -43,6 +44,7 @@ static fplinux_pm_app_resize_fn resize_handler;
 static void *resize_context;
 static unsigned int preset;
 static bool custom;
+static bool surface_visible = true;
 static MidpEvent last_event;
 static unsigned int event_count;
 static uint16_t draw[16];
@@ -104,7 +106,7 @@ int fplinux_ui_height(const struct fplinux_ui *value)
 bool fplinux_ui_is_visible(const struct fplinux_ui *value)
 {
 	(void)value;
-	return true;
+	return surface_visible;
 }
 bool fplinux_ui_is_fullscreen(const struct fplinux_ui *value)
 {
@@ -183,15 +185,23 @@ static void tick(void)
 	lv_timer_handler();
 }
 
-static void expect_published(const uint16_t expected[16])
+static void set_surface_visible(bool visible)
+{
+	surface_visible = visible;
+	fplinux_ui_frames_set_visible(&ui, visible);
+}
+
+static void expect_published(int width, int height, const uint16_t *expected)
 {
 	lv_obj_t *container = lv_obj_get_child(screen.object, 0);
 	lv_obj_t *canvas = lv_obj_get_child(container, 0);
 	const lv_image_dsc_t *image = lv_canvas_get_image(canvas);
 
-	assert(image->header.w == 4 && image->header.h == 4);
+	assert(image->header.w == (uint32_t)width);
+	assert(image->header.h == (uint32_t)height);
+	assert(image->header.stride == (uint32_t)width * 2);
 	assert(!memcmp(lv_canvas_get_buf(canvas), expected,
-		       16 * sizeof(uint16_t)));
+		       (size_t)width * (size_t)height * sizeof(uint16_t)));
 }
 
 static void test_native_resize(jint peer)
@@ -236,17 +246,17 @@ static void test_preset_paint(jint peer)
 				y < 64 ? (x < 64 ? 0xf800 : 0x07e0) :
 					 (x < 64 ? 0x001f : 0xffff);
 	lcdlf_refresh(0, 0, 0, 128, 128);
-	expect_published(first);
+	expect_published(4, 4, first);
 	set_parameter(1, javax_microedition_lcdui_CanvasLFImpl_painting0);
 	memset(pixels, 0, 128 * 128 * sizeof(*pixels));
 	lcdlf_refresh(0, 0, 0, 128, 128);
 	lv_obj_invalidate(ui.root);
 	lv_refr_now(ui.display);
-	expect_published(first);
+	expect_published(4, 4, first);
 	set_parameter(0, javax_microedition_lcdui_CanvasLFImpl_painting0);
 	lcdlf_refresh(0, 0, 0, 128, 128);
 	tick();
-	expect_published(second);
+	expect_published(4, 4, second);
 	set_parameter(peer, javax_microedition_lcdui_CanvasLFImpl_deactivate0);
 	ui.width = 3;
 	set_parameter(peer, javax_microedition_lcdui_CanvasLFImpl_activate0);
@@ -275,7 +285,124 @@ static void test_custom_size(void)
 		for (int x = 0; x < 640; ++x)
 			pixels[y * 640 + x] = y < 180 ? 0xf800 : 0x07e0;
 	lcdlf_refresh(0, 0, 0, 640, 360);
-	expect_published(expected);
+	expect_published(4, 4, expected);
+}
+
+/*
+ * A completed refresh while the surface is hidden must not reach the image
+ * LVGL shows: the show/flush handoff publishes it, exactly as a hidden
+ * present() retains its damage.
+ */
+static void test_hidden(void)
+{
+	const uint16_t placed[] = {
+		0xf800, 0x07e0, 0x001f, 0xffff, 0x001f, 0xffff, 0xf800, 0x07e0,
+		0x07e0, 0x001f, 0xffff, 0xf800, 0xffff, 0xf800, 0x07e0, 0x001f,
+	};
+	const uint16_t painted[] = {
+		0x1111, 0x2222, 0x3333, 0x4444, 0x5555, 0x6666, 0x7777, 0x8888,
+		0x9999, 0xaaaa, 0xbbbb, 0xcccc, 0xdddd, 0xeeee, 0x1234, 0x5678,
+	};
+	uint16_t *pixels = gxj_system_screen_buffer.pixelData;
+
+	for (int i = 0; i < 16; ++i)
+		pixels[i] = placed[i];
+	lcdlf_refresh(0, 0, 0, 4, 4);
+	expect_published(4, 4, placed);
+	/* End the slice so the next refresh renders at once, as after a flush. */
+	tick();
+	set_surface_visible(false);
+	for (int i = 0; i < 16; ++i)
+		pixels[i] = painted[i];
+	lcdlf_refresh(0, 0, 0, 4, 4);
+	expect_published(4, 4, placed);
+	tick();
+	expect_published(4, 4, placed);
+	set_surface_visible(true);
+	tick();
+	expect_published(4, 4, painted);
+}
+
+/* A shrink rewrites the whole new stride before the frame is shown. */
+static void test_shrink(void)
+{
+	const uint16_t wide[] = {
+		0x0101, 0x0202, 0x0303, 0x0404, 0x0505, 0x0606, 0x0707, 0x0808,
+		0x0909, 0x0a0a, 0x0b0b, 0x0c0c, 0x0d0d, 0x0e0e, 0x0f0f, 0x1010,
+	};
+	const uint16_t narrow[] = {
+		0xf001, 0xf002, 0xf003, 0xf004, 0xf005, 0xf006,
+		0xf007, 0xf008, 0xf009, 0xf00a, 0xf00b, 0xf00c,
+	};
+	uint16_t *pixels = gxj_system_screen_buffer.pixelData;
+
+	for (int i = 0; i < 16; ++i)
+		pixels[i] = wide[i];
+	lcdlf_refresh(0, 0, 0, 4, 4);
+	expect_published(4, 4, wide);
+	tick();
+	/* The runtime shrinks its surface to three columns. */
+	ui.width = 3;
+	assert(resize_handler);
+	resize_handler(resize_context);
+	assert(lcdlf_get_screen_width(0) == 3);
+	assert(lcdlf_get_screen_height(0) == 4);
+	assert(pixels == gxj_system_screen_buffer.pixelData);
+	for (int i = 0; i < 12; ++i)
+		pixels[i] = narrow[i];
+	lcdlf_refresh(0, 0, 0, 3, 4);
+	expect_published(3, 4, narrow);
+	tick();
+	expect_published(3, 4, narrow);
+}
+
+/*
+ * A hidden geometry change shows the new empty frame, as a hidden STAGED
+ * resize did, not the old image; the completed guest frame appears only
+ * after the paint and the flush.
+ */
+static void test_hidden_shrink(void)
+{
+	const uint16_t placed[] = {
+		0xf800, 0x07e0, 0x001f, 0xffff, 0x001f, 0xffff, 0xf800, 0x07e0,
+		0x07e0, 0x001f, 0xffff, 0xf800, 0xffff, 0xf800, 0x07e0, 0x001f,
+	};
+	const uint16_t painted[] = {
+		0x1111, 0x2222, 0x3333, 0x4444, 0x5555, 0x6666,
+		0x7777, 0x8888, 0x9999, 0xaaaa, 0xbbbb, 0xcccc,
+	};
+	const uint16_t empty[12] = { 0 };
+	uint16_t *pixels = gxj_system_screen_buffer.pixelData;
+
+	for (int i = 0; i < 16; ++i)
+		pixels[i] = placed[i];
+	lcdlf_refresh(0, 0, 0, 4, 4);
+	expect_published(4, 4, placed);
+	tick();
+	set_surface_visible(false);
+	/* The runtime changes the geometry while the app is hidden. */
+	ui.width = 3;
+	assert(resize_handler);
+	resize_handler(resize_context);
+	assert(lcdlf_get_screen_width(0) == 3);
+	assert(lcdlf_get_screen_height(0) == 4);
+	for (int i = 0; i < 12; ++i)
+		pixels[i] = painted[i];
+	lcdlf_refresh(0, 0, 0, 3, 4);
+	expect_published(3, 4, empty);
+	/* First show during a paint: LVGL already sees the new empty frame. */
+	set_surface_visible(true);
+	set_parameter(1, javax_microedition_lcdui_CanvasLFImpl_painting0);
+	tick();
+	lv_obj_invalidate(ui.root);
+	lv_refr_now(ui.display);
+	expect_published(3, 4, empty);
+	/* The paint ends and its refresh copies the complete guest frame. */
+	set_parameter(0, javax_microedition_lcdui_CanvasLFImpl_painting0);
+	lcdlf_refresh(0, 0, 0, 3, 4);
+	expect_published(3, 4, painted);
+	tick();
+	expect_published(3, 4, painted);
 }
 
 int main(int argc, char **argv)
@@ -309,6 +436,12 @@ int main(int argc, char **argv)
 		test_custom_size();
 	else if (preset)
 		test_preset_paint(peer);
+	else if (!strcmp(argv[1], "hidden"))
+		test_hidden();
+	else if (!strcmp(argv[1], "hidden-shrink"))
+		test_hidden_shrink();
+	else if (!strcmp(argv[1], "shrink"))
+		test_shrink();
 	else
 		test_native_resize(peer);
 	lcdlf_ui_finalize();

@@ -775,30 +775,32 @@ def test_partial_frames_damage_only_their_change_and_both_buffers_catch_up(
     assert result.stdout.endswith(f"damage-{scenario}: ok\n")
 
 
+@pytest.mark.parametrize("scenario", ["damage-resize", "damage-resize-direct"])
 def test_first_frame_and_new_size_damage_the_whole_surface(
-    client_frames: Path, tmp_path: Path
+    client_frames: Path, tmp_path: Path, scenario: str
 ) -> None:
     """A configured size replaces the surface before partial damage resumes in new buffers."""
     result = run_process(
-        [str(client_frames), "damage-resize", str(tmp_path / "session.sock")],
+        [str(client_frames), scenario, str(tmp_path / "session.sock")],
         name="damage the whole surface on the first frame and on a new size",
         timeout=10,
         check=True,
     )
-    assert result.stdout.endswith("damage-resize: ok\n")
+    assert result.stdout.endswith(f"{scenario}: ok\n")
 
 
+@pytest.mark.parametrize("scenario", ["damage-mode-hold", "damage-mode-hold-direct"])
 def test_frame_after_mode_request_waits_for_its_configure_at_most_one_second(
-    client_frames: Path, tmp_path: Path
+    client_frames: Path, tmp_path: Path, scenario: str
 ) -> None:
     """Without the requested configure, the held frame commits after about 1 s at the old size."""
     result = run_process(
-        [str(client_frames), "damage-mode-hold", str(tmp_path / "session.sock")],
+        [str(client_frames), scenario, str(tmp_path / "session.sock")],
         name="hold a frame drawn after MODE until the 1 s hold expires",
         timeout=15,
         check=True,
     )
-    assert result.stdout.endswith("damage-mode-hold: ok\n")
+    assert result.stdout.endswith(f"{scenario}: ok\n")
 
 
 def test_launcher_screens_keep_system_status_bar_visible(
