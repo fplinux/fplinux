@@ -181,6 +181,9 @@ class RunLog:
             "restart-requested": "The phone scheduled its restart.",
             "device-found": "Phone detected...",
             "ram-loader-start": "Loading the phone into RAM; keep USB connected...",
+            "ram-loader-retry": (
+                f"Loading the phone into RAM failed. Disconnect USB to retry. {invitation}"
+            ),
             "ram-loader-complete": "Phone loaded into RAM.",
             "bootstrap-handoff": "Connecting to the RAM bootstrap...",
             "linux-start": "Starting Linux...",

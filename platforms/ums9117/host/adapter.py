@@ -622,6 +622,8 @@ def run(  # noqa: PLR0913 -- runtime, session, handoff, user data and output are
                 file=sys.stderr,
                 flush=True,
             )
+            if events is not None:
+                events("ram-loader-retry")
             while bootrom_device.exists():
                 if time.monotonic() >= deadline:
                     fail("BootROM USB did not disconnect before the retry deadline")

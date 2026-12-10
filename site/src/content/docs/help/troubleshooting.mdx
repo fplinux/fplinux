@@ -37,7 +37,7 @@ Install the USB rules from [Allow USB access](/fplinux/start/run/#allow-usb-acce
 
 ### A load attempt fails
 
-Follow the loader's instructions. On Linux, the UMS9117 loader can print `RAM loader attempt N/3 exited with status …` and ask for a fresh connection. Disconnect the phone, power it off and reconnect in boot ROM mode when asked. These attempts share one deadline, so it can stop before all three are used. Qin and ordinary Windows upload failures stop the command instead; start the launcher again before connecting the powered-off phone. Keep the complete loader output for a [problem report](/fplinux/help/report/).
+Follow the loader's instructions. On Linux, a UMS9117 RAM load can fail during the transfer; the launcher then says `Loading the phone into RAM failed. Disconnect USB to retry.` and repeats your phone's boot instructions. These attempts share one deadline, so it can stop before all three are used. The detailed log keeps `RAM loader attempt N/3 exited with status …` and the USB diagnostics. Qin and ordinary Windows upload failures stop the command instead; start the launcher again before connecting the powered-off phone. Keep the complete loader output for a [problem report](/fplinux/help/report/).
 
 ### The loader stops after the phone was loaded
 
