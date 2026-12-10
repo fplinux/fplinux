@@ -6,6 +6,7 @@ import com.mascotcapsule.micro3d.v3.FigureLayout;
 import com.mascotcapsule.micro3d.v3.Graphics3D;
 import com.mascotcapsule.micro3d.v3.Light;
 import com.mascotcapsule.micro3d.v3.Texture;
+import com.mascotcapsule.micro3d.v3.Vector3D;
 import com.nokia.mid.ui.DirectGraphics;
 import com.nokia.mid.ui.DirectUtils;
 import com.nokia.mid.ui.FullCanvas;
@@ -108,6 +109,7 @@ public class CanvasProbeMIDlet extends MIDlet implements Runnable {
         vodafoneTypes();
         mascotPixels();
         mascotTexturedPixels();
+        mascotLitTexturePixels();
         say(M3gProbe.check());
         imageStream();
         font();
@@ -498,6 +500,110 @@ public class CanvasProbeMIDlet extends MIDlet implements Runnable {
         clipped &= row[8] == 0;
         say("mascot texture keyed=" + keyed + " rows=" + textureRows + " clipped=" + clipped +
             " zeroIndexDrawn=" + zeroIndexDrawn);
+    }
+
+    private void mascotLitTexturePixels() {
+        Image image = DirectUtils.createImage(12, 10, 0);
+        Graphics graphics = image.getGraphics();
+        Graphics3D engine = new Graphics3D();
+        FigureLayout layout = new FigureLayout();
+        layout.setScale(4096, 4096);
+        Light light = new Light();
+        light.setDirIntensity(4095);
+        light.setAmbientIntensity(0);
+        light.setDirection(new Vector3D(-4096, 0, 0));
+        Effect3D effect = new Effect3D();
+        effect.setLight(light);
+        Texture texture = solidTexture();
+        int command = Graphics3D.PRIMITVE_TRIANGLES | Graphics3D.PDATA_TEXURE_COORD |
+            Graphics3D.PDATA_NORMAL_PER_VERTEX | Graphics3D.PATTR_LIGHTING;
+        int[] vertices = { 0, 0, 32, 12, 0, 32, 0, 8, 32 };
+        int[] normals = { 4096, 0, 0, 2896, 2896, 0, 0, 0, 4096 };
+        int[] uv = { 0, 0, 0, 0, 0, 0 };
+        int[] row = new int[12];
+
+        engine.bind(graphics);
+        engine.renderPrimitives(texture, 0, 0, layout, effect, command,
+                                1, vertices, normals, uv, null);
+        engine.flush();
+        image.getRGB(row, 0, 12, 0, 1, 12, 1);
+        int a = row[1];
+        int b = row[6];
+        image.getRGB(row, 0, 12, 0, 6, 12, 1);
+        int c = row[1];
+        boolean lit = a == 0xffd60000 && b == 0xffb50000 && c == 0xff310000;
+        boolean[] uvCase = mascotLitTextureUvPixels();
+        say("mascot lit shades=" + lit + " keyed=" + uvCase[1] +
+            " clipped=" + uvCase[0] + " zeroIndexDrawn=" + uvCase[2]);
+
+        engine.dispose();
+        texture.dispose();
+    }
+
+    private boolean[] mascotLitTextureUvPixels() {
+        Image image = DirectUtils.createImage(12, 10, 0);
+        Graphics graphics = image.getGraphics();
+        graphics.setClip(2, 2, 6, 3);
+        Graphics3D engine = new Graphics3D();
+        FigureLayout layout = new FigureLayout();
+        layout.setScale(4096, 4096);
+        Light light = new Light();
+        light.setDirIntensity(4095);
+        light.setAmbientIntensity(0);
+        light.setDirection(new Vector3D(-4096, 0, 0));
+        Effect3D effect = new Effect3D();
+        effect.setLight(light);
+        Texture texture = indexedTexture();
+        int command = Graphics3D.PRIMITVE_TRIANGLES | Graphics3D.PDATA_TEXURE_COORD |
+            Graphics3D.PDATA_NORMAL_PER_VERTEX | Graphics3D.PATTR_LIGHTING;
+        int[] vertices = { 0, 0, 32, 12, 0, 32, 0, 8, 32 };
+        int[] normals = { 4096, 0, 0, 2896, 2896, 0, 0, 0, 4096 };
+        int[] uv = { 0, 0, 12, 0, 0, 8 };
+        int[] row = new int[12];
+
+        /* At y=2, x=2 is texture index 128 (blue) and x=3 is key index 0.
+           The per-vertex shade is level 21, which RGB565 rounds to 0xad. */
+        engine.bind(graphics);
+        engine.renderPrimitives(texture, 0, 0, layout, effect,
+                                command | Graphics3D.PATTR_COLORKEY,
+                                1, vertices, normals, uv, null);
+        engine.flush();
+        image.getRGB(row, 0, 12, 0, 2, 12, 1);
+        boolean clipped = row[1] == 0;
+        boolean keyed = row[2] == 0xff0000ad && row[3] == 0;
+
+        engine.renderPrimitives(texture, 0, 0, layout, effect, command,
+                                1, vertices, normals, uv, null);
+        engine.flush();
+        image.getRGB(row, 0, 12, 0, 2, 12, 1);
+        boolean zeroIndexDrawn = row[3] == 0xffad0000;
+
+        engine.dispose();
+        texture.dispose();
+        return new boolean[] { clipped, keyed, zeroIndexDrawn };
+    }
+
+    private Texture solidTexture() {
+        int paletteOffset = 54;
+        int rasterOffset = paletteOffset + 256 * 4;
+        byte[] bmp = new byte[rasterOffset + 8];
+        bmp[0] = 'B';
+        bmp[1] = 'M';
+        bmp[2] = (byte) bmp.length;
+        bmp[3] = (byte) (bmp.length >> 8);
+        bmp[10] = (byte) rasterOffset;
+        bmp[11] = (byte) (rasterOffset >> 8);
+        bmp[14] = 40;
+        bmp[18] = 4;
+        bmp[22] = 2;
+        bmp[26] = 1;
+        bmp[28] = 8;
+        bmp[46] = (byte) 0;
+        bmp[47] = 1;
+        bmp[paletteOffset + 128 * 4 + 2] = (byte) 255; // red at index 128
+        for (int i = 0; i < 8; i++)
+            bmp[rasterOffset + i] = (byte) 128;
+        return new Texture(bmp, true);
     }
 
     private void nokiaDecodedImage() throws IOException {
