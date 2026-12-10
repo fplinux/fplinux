@@ -96,6 +96,8 @@
 			};
 		};
 
+#include "ums9117-cm4-fm-lna-gpio90.dtsi"
+
 		display@20800000 {
 			reg = <0x20800000 0x00001000>,
 			      <0x20a00000 0x00001000>,
@@ -323,4 +325,10 @@
 	sprd,eic9-keycode = <FPLINUX_KEY_8>;
 
 	status = "okay";
+};
+
+&bluetooth {
+	fm-lna-gpios = <&ap_gpio 90 GPIO_ACTIVE_HIGH>;
+	pinctrl-0 = <&fm_lna_mux_pins &fm_lna_pad_pins>;
+	pinctrl-names = "default";
 };

@@ -17,11 +17,19 @@
 
 / {
 	soc {
+#include "ums9117-cm4-fm-lna-gpio90.dtsi"
+
 		display@20800000 {
 #include "fplinux-inoi-240-modern-4g-panel.dtsi"
 			fplinux,backlight-name = "inoi240-backlight";
 		};
 	};
+};
+
+&bluetooth {
+	fm-lna-gpios = <&ap_gpio 90 GPIO_ACTIVE_HIGH>;
+	pinctrl-0 = <&fm_lna_mux_pins &fm_lna_pad_pins>;
+	pinctrl-names = "default";
 };
 
 &audio {

@@ -65,6 +65,18 @@ properties:
       Firmware-loader name of this board's normalized 128-byte FM configuration.
       Its presence enables the V4L2 FM receiver for compatible fitted firmware.
 
+  fm-lna-gpios:
+    maxItems: 1
+    description: |
+      Optional FM low-noise amplifier enable line. The receiver drives it with
+      the selected antenna and releases it when FM stops.
+
+  pinctrl-names:
+    items:
+      - const: default
+
+  pinctrl-0: true
+
 required:
   - compatible
   - reg

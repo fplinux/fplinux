@@ -20,10 +20,10 @@ KERNEL_COMPAT = ROOT / "tests/fixtures/ums9117-kernel"
 class Ums9117FMHostTests:
     """Link the production driver; no V4L2 core or hardware is exercised."""
 
-    def test_close_restores_clock_or_retains_quarantined_hold(
+    def test_callbacks_preserve_clock_quarantine_and_board_antenna(
         self, tmp_path_factory: pytest.TempPathFactory
     ) -> None:
-        """Callbacks preserve RF bits, validate firmware replies and retain failed holds."""
+        """Callbacks preserve RF bits, retain failed holds and select the board antenna."""
         with c_build_directory(tmp_path_factory, "ums9117_fm") as temporary:
             executable = temporary / "fm"
             compile_c(
@@ -38,8 +38,10 @@ class Ums9117FMHostTests:
                     "-Wno-sign-compare",
                     "-UNDEBUG",
                     "-DCONFIG_RADIO_UMS9117_CM4=1",
+                    "-DCONFIG_SND_UMS9117=1",
                     f"-I{KERNEL_COMPAT / 'fm-compat'}",
                     f"-I{KERNEL_COMPAT / 'bluetooth-compat'}",
+                    f"-I{ROOT / 'platforms/ums9117/linux/overlay/include'}",
                     f"-I{KERNEL}",
                     str(FIXTURES / "ums9117-fm.c"),
                     str(KERNEL / "cm4-fm.c"),

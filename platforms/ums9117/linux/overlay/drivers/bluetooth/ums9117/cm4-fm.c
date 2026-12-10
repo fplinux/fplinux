@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <linux/bits.h>
+#include <linux/err.h>
 #include <linux/firmware.h>
+#include <linux/gpio/consumer.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/property.h>
 #include <linux/slab.h>
+#include <linux/soc/ums9117/jack-state.h>
 #include <linux/unaligned.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
@@ -33,11 +36,14 @@ struct ums9117_fm {
 	struct video_device video;
 	struct v4l2_ctrl_handler controls;
 	struct v4l2_ctrl *mute;
+	struct gpio_desc *lna;
 	struct mutex lock;
 	const char *config_name;
 	enum fm_state state;
 	u16 frequency_10khz;
 	bool opened;
+	bool antenna_short;
+	bool antenna_configured;
 };
 
 static int unknown_state(struct ums9117_fm *radio, u8 subcommand, int error)
@@ -81,6 +87,40 @@ static int set_byte(struct ums9117_fm *radio, u8 subcommand, u8 value)
 	return ret;
 }
 
+static int select_antenna(struct ums9117_fm *radio)
+{
+	bool short_antenna;
+	int lna_ret;
+	int ret;
+
+	if (!radio->lna)
+		return 0;
+	/* Only a confirmed empty jack selects the short antenna and its LNA. */
+	short_antenna = ums9117_jack_headphone_state() ==
+			UMS9117_JACK_UNPLUGGED;
+	if (radio->antenna_configured && radio->antenna_short == short_antenna)
+		return 0;
+	radio->antenna_configured = false;
+	ret = set_byte(radio, 0x1b, short_antenna);
+	if (ret)
+		return ret;
+	ret = gpiod_set_value_cansleep(radio->lna, short_antenna);
+	if (ret) {
+		dev_err(radio->v4l2.dev,
+			"cannot set FM LNA for %s antenna: %pe\n",
+			short_antenna ? "short" : "long", ERR_PTR(ret));
+		lna_ret = gpiod_set_value_cansleep(radio->lna, false);
+		if (lna_ret)
+			dev_err(radio->v4l2.dev,
+				"cannot turn FM LNA off after error: %pe\n",
+				ERR_PTR(lna_ret));
+		return ret;
+	}
+	radio->antenna_short = short_antenna;
+	radio->antenna_configured = true;
+	return 0;
+}
+
 static int enable(struct ums9117_fm *radio)
 {
 	const struct firmware *config;
@@ -114,9 +154,21 @@ static int enable(struct ums9117_fm *radio)
 	if (ret)
 		return ret;
 	radio->state = FM_ON;
+	if (radio->lna) {
+		ret = select_antenna(radio);
+		if (ret) {
+			/*
+			 * A live receiver is still unmuted after ENABLE.  Keep
+			 * the mute safety before returning the selection error.
+			 */
+			if (radio->state == FM_ON)
+				(void)set_byte(radio, 0x02, 1);
+			return ret;
+		}
+	}
 	/* ENABLE may unmute at its initial channel; userspace keeps ALSA closed. */
 	ret = set_byte(radio, 0x02, 1);
-	if (!ret)
+	if (!ret && !radio->lna)
 		ret = set_byte(radio, 0x1b, 0);
 	return ret;
 }
@@ -162,13 +214,16 @@ static int disable(struct ums9117_fm *radio)
 {
 	u8 payload = 0;
 	u8 reply[7];
-	int ret;
+	int ret = 0;
+	int lna_ret;
 
 	if (radio->state == FM_OFF)
-		return 0;
+		goto out;
 	/* An unbounded CM4 tune/seek cannot be cancelled by another command. */
-	if (radio->state == FM_UNKNOWN)
-		return -EIO;
+	if (radio->state == FM_UNKNOWN) {
+		ret = -EIO;
+		goto out;
+	}
 	ret = set_byte(radio, 0x02, 1);
 	if (!ret)
 		ret = restore_clock(radio);
@@ -179,6 +234,15 @@ static int disable(struct ums9117_fm *radio)
 		radio->frequency_10khz = 0;
 		ums9117_hci_fm_release();
 	}
+out:
+	radio->antenna_configured = false;
+	if (radio->lna) {
+		lna_ret = gpiod_set_value_cansleep(radio->lna, false);
+		if (lna_ret)
+			dev_err(radio->v4l2.dev,
+				"cannot turn FM LNA off: %pe\n",
+				ERR_PTR(lna_ret));
+	}
 	return ret;
 }
 
@@ -188,6 +252,11 @@ static int tune(struct ums9117_fm *radio, u16 frequency_10khz)
 	u8 reply[11];
 	int ret;
 
+	if (radio->lna) {
+		ret = select_antenna(radio);
+		if (ret)
+			return ret;
+	}
 	put_unaligned_le16(frequency_10khz, payload);
 	ret = command(radio, 0x01, payload, sizeof(payload), reply,
 		      sizeof(reply));
@@ -288,6 +357,11 @@ static int seek_frequency(struct file *file, void *priv,
 		return -EIO;
 	if (radio->state != FM_ON || !previous)
 		return -EPIPE;
+	if (radio->lna) {
+		ret = select_antenna(radio);
+		if (ret)
+			return ret;
+	}
 	/* CM4 includes the start; scans advance after each reported station. */
 	put_unaligned_le16(previous, payload);
 	payload[2] = !!seek->seek_upward;
@@ -400,6 +474,8 @@ static void release_radio(struct v4l2_device *v4l2)
 
 	v4l2_ctrl_handler_free(&radio->controls);
 	v4l2_device_unregister(&radio->v4l2);
+	if (radio->lna)
+		gpiod_put(radio->lna);
 	kfree(radio);
 }
 
@@ -417,9 +493,17 @@ struct ums9117_fm *ums9117_fm_register(struct device *dev)
 	if (!radio)
 		return ERR_PTR(-ENOMEM);
 	radio->config_name = config_name;
+	radio->lna = gpiod_get_optional(dev, "fm-lna", GPIOD_OUT_LOW);
+	if (IS_ERR(radio->lna)) {
+		ret = PTR_ERR(radio->lna);
+		kfree(radio);
+		return ERR_PTR(ret);
+	}
 	mutex_init(&radio->lock);
 	ret = v4l2_device_register(dev, &radio->v4l2);
 	if (ret) {
+		if (radio->lna)
+			gpiod_put(radio->lna);
 		kfree(radio);
 		return ERR_PTR(ret);
 	}

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <assert.h>
 #include <stdlib.h>
+#include <string.h>
 #include <linux/firmware.h>
+#include <linux/gpio/consumer.h>
 #include <linux/property.h>
+#include <linux/soc/ums9117/jack-state.h>
 #include <linux/unaligned.h>
 #include <media/v4l2-device.h>
 
@@ -31,6 +34,19 @@ static struct {
 	bool held;
 	int quarantine;
 	enum response_fault fault;
+	struct gpio_desc lna;
+	bool lna_supported;
+	bool lna_enabled;
+	bool lna_fail;
+	bool antenna_ready_for_mute;
+	int antenna;
+	int expected_antenna;
+	bool expected_lna;
+	unsigned int antenna_writes;
+	unsigned int lna_writes;
+	unsigned int tunes;
+	unsigned int seeks;
+	enum ums9117_jack_state jack_state;
 } fake;
 
 int device_property_read_string(struct device *dev, const char *name,
@@ -52,6 +68,36 @@ int request_firmware(const struct firmware **fw, const char *name,
 
 void release_firmware(const struct firmware *fw)
 {
+}
+
+struct gpio_desc *gpiod_get_optional(struct device *dev, const char *con_id,
+				     enum gpiod_flags flags)
+{
+	assert(!strcmp(con_id, "fm-lna"));
+	assert(flags == GPIOD_OUT_LOW);
+	return fake.lna_supported ? &fake.lna : NULL;
+}
+
+void gpiod_put(struct gpio_desc *desc)
+{
+	assert(desc == &fake.lna || desc == NULL);
+}
+
+int gpiod_set_value_cansleep(struct gpio_desc *desc, int value)
+{
+	assert(desc == &fake.lna);
+	fake.lna_writes++;
+	if (fake.lna_fail && value) {
+		fake.lna_fail = false;
+		return -EIO;
+	}
+	fake.lna_enabled = value;
+	return 0;
+}
+
+enum ums9117_jack_state ums9117_jack_headphone_state(void)
+{
+	return fake.jack_state;
 }
 
 int v4l2_device_register(struct device *dev, struct v4l2_device *v4l2)
@@ -192,30 +238,63 @@ int ums9117_hci_fm_command(u8 subcommand, const u8 *payload,
 			   size_t payload_bytes, u8 *reply, size_t reply_bytes,
 			   bool seek)
 {
-	assert(fake.held && !fake.quarantine && !seek);
+	assert(fake.held && !fake.quarantine);
 	memset(reply, 0, reply_bytes);
 	switch (subcommand) {
 	case 0x00:
+		assert(!seek);
 		fake.enabled = true;
 		break;
 	case 0x01:
+		assert(!seek);
 		assert(payload_bytes == 2 && reply_bytes == 11);
+		if (fake.lna_supported) {
+			assert(fake.antenna == fake.expected_antenna &&
+			       fake.lna_enabled == fake.expected_lna);
+			if (!fake.tunes)
+				assert(fake.muted);
+		}
+		fake.tunes++;
 		memcpy(reply + 9, payload, 2);
 		if (fake.fault == TUNE_ECHO)
 			reply[9]++;
 		break;
 	case 0x02:
+		assert(!seek);
 		if (fake.fault == MUTE_TIMEOUT)
 			return -ETIMEDOUT;
+		if (fake.lna_supported && payload[0])
+			fake.antenna_ready_for_mute =
+				fake.antenna == fake.expected_antenna &&
+				fake.lna_enabled == fake.expected_lna;
 		fake.muted = !!payload[0];
 		reply[7] = payload[0];
 		break;
+	case 0x04: {
+		u16 previous;
+
+		assert(seek);
+		assert(payload_bytes == 3 && reply_bytes == 9);
+		if (fake.lna_supported)
+			assert(fake.antenna == fake.expected_antenna &&
+			       fake.lna_enabled == fake.expected_lna);
+		fake.seeks++;
+		previous = get_unaligned_le16(payload);
+		put_unaligned_le16(previous + 1, reply + 7);
+		break;
+	}
 	case 0x1b:
+		assert(!seek);
+		fake.antenna = payload[0];
+		fake.antenna_ready_for_mute = false;
+		fake.antenna_writes++;
 		reply[7] = payload[0];
 		break;
 	case 0x22:
+		assert(!seek);
 		return clock_reply(payload, payload_bytes, reply, reply_bytes);
 	case 0x12:
+		assert(!seek);
 		assert(fake.clock == 0xa47b && fake.muted);
 		fake.enabled = false;
 		break;
@@ -223,6 +302,12 @@ int ums9117_hci_fm_command(u8 subcommand, const u8 *payload,
 		abort();
 	}
 	return reply_bytes;
+}
+
+static void expect_antenna(bool short_antenna)
+{
+	fake.expected_antenna = short_antenna;
+	fake.expected_lna = short_antenna;
 }
 
 static int tune(struct file *file)
@@ -236,18 +321,38 @@ static int tune(struct file *file)
 							  &frequency);
 }
 
-static struct ums9117_fm *open_radio(struct file *file, u32 clock)
+static int seek(struct file *file)
+{
+	const struct v4l2_hw_freq_seek request = {
+		.type = V4L2_TUNER_RADIO,
+		.seek_upward = 1,
+	};
+
+	return file->video->ioctl_ops->vidioc_s_hw_freq_seek(file, NULL,
+							     &request);
+}
+
+static struct ums9117_fm *open_radio_config(struct file *file, u32 clock,
+					    bool lna_supported,
+					    enum ums9117_jack_state jack_state)
 {
 	static struct device device;
 	struct ums9117_fm *radio;
 
 	memset(&fake, 0, sizeof(fake));
 	fake.clock = clock;
+	fake.lna_supported = lna_supported;
+	fake.jack_state = jack_state;
 	radio = ums9117_fm_register(&device);
 	assert(radio && fake.video);
 	*file = (struct file){ .video = fake.video };
 	assert(file->video->fops->open(file) == 0);
 	return radio;
+}
+
+static struct ums9117_fm *open_radio(struct file *file, u32 clock)
+{
+	return open_radio_config(file, clock, false, UMS9117_JACK_UNAVAILABLE);
 }
 
 static void normal_close_restores_clock_and_releases_hold(void)
@@ -318,11 +423,129 @@ static void failed_tune_stays_quarantined_on_close(void)
 	ums9117_fm_unregister(radio);
 }
 
+static void antenna_follows_jack_before_tune_and_seek(void)
+{
+	struct file file;
+	struct ums9117_fm *radio =
+		open_radio_config(&file, 0xa57b, true, UMS9117_JACK_UNPLUGGED);
+
+	expect_antenna(true);
+	assert(tune(&file) == 0);
+	assert(fake.tunes == 1 && fake.antenna_writes == 1);
+	assert(fake.antenna_ready_for_mute && fake.lna_enabled);
+
+	assert(tune(&file) == 0);
+	assert(fake.tunes == 2 && fake.antenna_writes == 1);
+
+	fake.jack_state = UMS9117_JACK_HEADPHONES;
+	expect_antenna(false);
+	assert(tune(&file) == 0);
+	assert(fake.tunes == 3 && fake.antenna_writes == 2);
+	assert(!fake.lna_enabled);
+
+	fake.jack_state = UMS9117_JACK_UNPLUGGED;
+	expect_antenna(true);
+	assert(seek(&file) == 0);
+	assert(fake.seeks == 1 && fake.antenna_writes == 3);
+	assert(fake.lna_enabled);
+
+	assert(seek(&file) == 0);
+	assert(fake.seeks == 2 && fake.antenna_writes == 3);
+
+	assert(file.video->fops->release(&file) == 0);
+	assert(!fake.lna_enabled);
+
+	assert(file.video->fops->open(&file) == 0);
+	expect_antenna(true);
+	assert(tune(&file) == 0);
+	assert(fake.antenna_writes == 4);
+	assert(fake.antenna_ready_for_mute && fake.lna_enabled);
+
+	assert(file.video->fops->release(&file) == 0);
+	assert(!fake.lna_enabled);
+	ums9117_fm_unregister(radio);
+}
+
+static void unavailable_jack_keeps_long_antenna(void)
+{
+	struct file file;
+	struct ums9117_fm *radio = open_radio_config(&file, 0xa57b, true,
+						     UMS9117_JACK_UNAVAILABLE);
+
+	expect_antenna(false);
+	assert(tune(&file) == 0);
+	assert(fake.tunes == 1 && fake.antenna_writes == 1);
+	assert(!fake.lna_enabled);
+
+	assert(tune(&file) == 0);
+	assert(fake.tunes == 2 && fake.antenna_writes == 1);
+
+	assert(file.video->fops->release(&file) == 0);
+	assert(!fake.lna_enabled);
+	ums9117_fm_unregister(radio);
+}
+
+static void failed_lna_selection_does_not_tune_or_cache(void)
+{
+	struct file file;
+	struct ums9117_fm *radio =
+		open_radio_config(&file, 0xa57b, true, UMS9117_JACK_UNPLUGGED);
+
+	expect_antenna(true);
+	fake.lna_fail = true;
+	assert(tune(&file) == -EIO);
+	assert(fake.tunes == 0);
+	assert(fake.antenna == 1 && fake.antenna_writes == 1);
+	assert(!fake.lna_enabled && !fake.antenna_ready_for_mute);
+	assert(fake.muted);
+
+	assert(tune(&file) == 0);
+	assert(fake.tunes == 1 && fake.antenna_writes == 2);
+	assert(fake.lna_enabled);
+
+	assert(file.video->fops->release(&file) == 0);
+	assert(!fake.lna_enabled);
+	ums9117_fm_unregister(radio);
+}
+
+static void lna_failure_does_not_keep_stale_antenna(void)
+{
+	struct file file;
+	struct ums9117_fm *radio =
+		open_radio_config(&file, 0xa57b, true, UMS9117_JACK_HEADPHONES);
+
+	expect_antenna(false);
+	assert(tune(&file) == 0);
+	assert(fake.tunes == 1 && fake.antenna_writes == 1);
+	assert(!fake.lna_enabled);
+
+	fake.jack_state = UMS9117_JACK_UNPLUGGED;
+	expect_antenna(true);
+	fake.lna_fail = true;
+	assert(tune(&file) == -EIO);
+	assert(fake.tunes == 1 && fake.antenna_writes == 2);
+	assert(fake.antenna == 1 && !fake.lna_enabled);
+
+	fake.jack_state = UMS9117_JACK_HEADPHONES;
+	expect_antenna(false);
+	assert(tune(&file) == 0);
+	assert(fake.tunes == 2 && fake.antenna_writes == 3);
+	assert(fake.antenna == 0 && !fake.lna_enabled);
+
+	assert(file.video->fops->release(&file) == 0);
+	assert(!fake.lna_enabled);
+	ums9117_fm_unregister(radio);
+}
+
 int main(void)
 {
 	normal_close_restores_clock_and_releases_hold();
 	clear_clock_closes_without_rf_write();
 	failed_close_keeps_hold_and_rejects_reopen_tune();
 	failed_tune_stays_quarantined_on_close();
+	antenna_follows_jack_before_tune_and_seek();
+	unavailable_jack_keeps_long_antenna();
+	failed_lna_selection_does_not_tune_or_cache();
+	lna_failure_does_not_keep_stale_antenna();
 	return 0;
 }

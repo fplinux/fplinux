@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include <linux/atomic.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/devm-helpers.h>
@@ -10,6 +11,8 @@
 #include <linux/pm_wakeup.h>
 #include <linux/property.h>
 #include <linux/workqueue.h>
+
+#include <linux/soc/ums9117/jack-state.h>
 
 #include <sound/core.h>
 #include <sound/jack.h>
@@ -42,12 +45,28 @@ struct ums9117_jack {
 	bool wake_armed;
 };
 
+/*
+ * The FM receiver shares this final jack state instead of requesting the
+ * detector line a second time.  The value is unavailable until the detector
+ * has been read and after the card stops reporting.
+ */
+static atomic_t headphone_state = ATOMIC_INIT(UMS9117_JACK_UNAVAILABLE);
+
+enum ums9117_jack_state ums9117_jack_headphone_state(void)
+{
+	return atomic_read(&headphone_state);
+}
+
 static int report_state(struct ums9117_jack *jack)
 {
 	int present = gpiod_get_value_cansleep(jack->gpiod);
 
-	if (present < 0)
+	if (present < 0) {
+		atomic_set(&headphone_state, UMS9117_JACK_UNAVAILABLE);
 		return present;
+	}
+	atomic_set(&headphone_state,
+		   present ? UMS9117_JACK_HEADPHONES : UMS9117_JACK_UNPLUGGED);
 	snd_jack_report(jack->jack, present ? SND_JACK_HEADPHONE : 0);
 	return 0;
 }
@@ -86,6 +105,7 @@ struct ums9117_jack *ums9117_jack_create(struct device *dev,
 	struct gpio_desc *gpiod;
 	int ret;
 
+	atomic_set(&headphone_state, UMS9117_JACK_UNAVAILABLE);
 	gpiod = devm_gpiod_get_optional(dev, "hp-det", GPIOD_IN);
 	if (IS_ERR(gpiod))
 		return ERR_PTR(
@@ -168,6 +188,7 @@ void ums9117_jack_stop(struct ums9117_jack *jack)
 		return;
 	disable_irq(jack->irq);
 	cancel_delayed_work_sync(&jack->report_work);
+	atomic_set(&headphone_state, UMS9117_JACK_UNAVAILABLE);
 }
 
 int ums9117_jack_suspend(struct ums9117_jack *jack)
@@ -185,6 +206,7 @@ int ums9117_jack_suspend(struct ums9117_jack *jack)
 		disable_irq(jack->irq);
 	}
 	cancel_delayed_work_sync(&jack->report_work);
+	atomic_set(&headphone_state, UMS9117_JACK_UNAVAILABLE);
 	return 0;
 }
 

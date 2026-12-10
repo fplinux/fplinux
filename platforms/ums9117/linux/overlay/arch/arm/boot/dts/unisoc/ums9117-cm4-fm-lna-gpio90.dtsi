@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/*
+ * FM LNA pin mux and pad settings for boards that route GPIO90 to the CM4
+ * FM low-noise amplifier. Each such board includes this file from its own
+ * /soc and keeps the matching &bluetooth pinctrl and fm-lna-gpios.
+ */
+
+fm_lna_mux: pinctrl@402a01c0 {
+	compatible = "pinctrl-single";
+	reg = <0x402a01c0 0x4>;
+	#pinctrl-cells = <1>;
+	pinctrl-single,function-mask = <0x30>;
+	pinctrl-single,register-width = <32>;
+
+	fm_lna_mux_pins: fm-lna-pins {
+		pinctrl-single,pins = <0x0 0x30>;
+	};
+};
+
+fm_lna_pad: pinctrl@402a05c0 {
+	compatible = "pinctrl-single";
+	reg = <0x402a05c0 0x4>;
+	#pinctrl-cells = <1>;
+	pinctrl-single,function-mask = <0x007bf8cf>;
+	pinctrl-single,register-width = <32>;
+
+	fm_lna_pad_pins: fm-lna-pins {
+		pinctrl-single,pins = <0x0 0x0008c001>;
+	};
+};
