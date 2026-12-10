@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+import fplinux_cli.build.__main__ as build_main
 import pytest
 from fplinux_cli.alpine import rootfs_state
 from fplinux_cli.build import process as process_build
@@ -102,11 +103,15 @@ class KernelCommandPeer:
                 path.write_bytes(content)
 
 
-def _ram_kernel_build(
+def _ram_kernel_build(  # noqa: PLR0913 -- explicit source, output and prepared-tree inputs.
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     target: str,
     boot_font: str,
+    *,
+    linux_base: str = "1" * 64,
+    output: Path | None = None,
+    prepared_linux: PreparedLinuxState | None = None,
 ) -> tuple[
     dict[str, Any], KernelCommandPeer, Callable[[], tuple[Path, Path, dict[str, str], str]]
 ]:
@@ -129,14 +134,14 @@ def _ram_kernel_build(
         path = source / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(contents)
-    output = tmp_path / "work/kernel"
+    output = tmp_path / "work/kernel" if output is None else output
     rootfs_output = tmp_path / "rootfs"
     rootfs_output.mkdir()
     rootfs = rootfs_output / "rootfs.cpio"
     rootfs.write_bytes(b"composition")
     initramfs = rootfs_output / "initramfs.cpio"
     initramfs.write_bytes(b"boot archive a")
-    prepared = PreparedLinuxState("a" * 64, "b" * 64)
+    prepared = PreparedLinuxState("a" * 64, "b" * 64) if prepared_linux is None else prepared_linux
     peer = KernelCommandPeer(
         source,
         output,
@@ -171,7 +176,7 @@ def _ram_kernel_build(
             bootstrap_recipe="f" * 64,
             linux_source=source,
             prepared_linux=prepared,
-            linux_base="1" * 64,
+            linux_base=linux_base,
             output=output,
             board_output=tmp_path,
             cross=platform["linux"]["cross_compile"],
@@ -397,3 +402,89 @@ def test_external_root_rebuilds_for_another_environment(  # noqa: PLR0913
     assert build()[2:] == (changed_receipt, changed_identity)
     assert len(peer.commands) == command_count
     assert changed_image.read_bytes() == image_bytes
+
+
+def test_kernel_output_is_isolated_by_upstream_archive_and_keeps_same_source_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new upstream archive cannot see another kernel's generated workspace."""
+    cache = tmp_path / "cache"
+    source_a = "a" * 64
+    source_b = "b" * 64
+    output_a = build_main.kernel_output_path(cache, "ums9117", "debug", source_a)
+    output_b = build_main.kernel_output_path(cache, "ums9117", "debug", source_b)
+    stale = "drivers/tty/vt/ucs_width_table.h"
+
+    def make_output(command: list[str], expected: Path) -> Path | None:
+        """Check the actual O= selected by every make invocation in the build."""
+        if not command or command[0] != "make":
+            return None
+        outputs = [argument[2:] for argument in command if argument.startswith("O=")]
+        assert outputs == [str(expected)]
+        return Path(outputs[0])
+
+    part_a = tmp_path / "a"
+    part_a.mkdir()
+    _config_a, _peer_a, build_a = _ram_kernel_build(
+        part_a,
+        monkeypatch,
+        "nokia-110-4g",
+        "6x8",
+        linux_base=source_a,
+        output=output_a,
+    )
+    build_a()
+    (output_a / stale).parent.mkdir(parents=True)
+    (output_a / stale).write_bytes(b"stale generated header\n")
+
+    part_b = tmp_path / "b"
+    part_b.mkdir()
+    _config_b, peer_b, build_b = _ram_kernel_build(
+        part_b,
+        monkeypatch,
+        "nokia-110-4g",
+        "6x8",
+        linux_base=source_b,
+        output=output_b,
+    )
+    peer_b_run = peer_b.run
+
+    def checked_b(command: list[str], **options: object) -> None:
+        actual = make_output(command, output_b)
+        if actual is not None:
+            assert not (actual / stale).exists()
+        peer_b_run(command, **options)
+
+    monkeypatch.setattr(process_build, "run", checked_b)
+    build_b()
+    assert (output_a / stale).read_bytes() == b"stale generated header\n"
+    assert not (output_b / stale).exists()
+
+    changed = PreparedLinuxState("c" * 64, "d" * 64)
+    part_c = tmp_path / "c"
+    part_c.mkdir()
+    _config_c, peer_c, build_c = _ram_kernel_build(
+        part_c,
+        monkeypatch,
+        "nokia-110-4g",
+        "6x8",
+        linux_base=source_a,
+        output=output_a,
+        prepared_linux=changed,
+    )
+    peer_c_run = peer_c.run
+
+    def checked_c(command: list[str], **options: object) -> None:
+        actual = make_output(command, output_a)
+        if actual is not None:
+            assert (actual / stale).read_bytes() == b"stale generated header\n"
+        peer_c_run(command, **options)
+
+    monkeypatch.setattr(process_build, "run", checked_c)
+    build_c()
+    assert peer_c.commands
+    assert (output_a / stale).read_bytes() == b"stale generated header\n"
+    command_count = len(peer_c.commands)
+    build_c()
+    assert len(peer_c.commands) == command_count
+    assert (output_a / stale).read_bytes() == b"stale generated header\n"

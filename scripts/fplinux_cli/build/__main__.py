@@ -60,6 +60,13 @@ if TYPE_CHECKING:
     from fplinux_cli.device_data.inputs import FirmwareInput
 
 
+def kernel_output_path(cache: Path, platform: str, build_type: str, linux_base: str) -> Path:
+    """Scope one Kbuild output to its platform, build type and upstream archive."""
+    if not common.is_sha256(linux_base):
+        fail("Linux base source must be a lowercase SHA-256 digest")
+    return cache / "linux" / "builds" / platform / build_type / linux_base / "kernel"
+
+
 def manual_card_feature_mask(
     target_config: dict[str, Any], dtb: Path, firmware: dict[str, tuple[FirmwareInput, ...]]
 ) -> int:
@@ -232,12 +239,11 @@ def main() -> None:
                 audio=early_payload,
             )
     cross = platform["linux"]["cross_compile"]
-    kernel_output = (
-        inputs_build.CACHE
-        / "linux/builds"
-        / target_config["platform"]
-        / args.build_type
-        / "kernel"
+    kernel_output = kernel_output_path(
+        inputs_build.CACHE,
+        target_config["platform"],
+        args.build_type,
+        linux_base,
     )
     with process_build.report_stage(reporter, "kernel"):
         try:

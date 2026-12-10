@@ -9,7 +9,7 @@ Use this contract when adding platform or target Linux inputs. Select the phone,
 
 Targets and platforms pinned to the same Linux archive SHA-256 share one prepared source tree. Their integrations must coexist even when building only one target.
 
-Targets on a platform share the kernel configuration and Kbuild output for each build type. Each target uses its own compiled Devicetree. The selected boot profile supplies the root filesystem settings.
+Targets on a platform share the kernel configuration and, when pinned to the same Linux upstream archive, the Kbuild output for each build type. A different upstream archive gets a separate Kbuild output. Each target uses its own compiled Devicetree. The selected boot profile supplies the root filesystem settings.
 
 On UMS9117, use `CONFIG_ARCH_UMS9117` for target DTB entries. Driver options select implementations for the shared kernel, not individual phones. An enabled node in a target's Devicetree binds the implementation it needs. Userspace services and packages are selected separately.
 
