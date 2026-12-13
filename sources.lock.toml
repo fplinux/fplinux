@@ -598,7 +598,7 @@ checksum = "95c1f360308a8c98639b901900a1e9bc81e9ac9c7c80051586ac550349266ad08a13
 [aport_freetype_2_14_3_tar_xz]
 version = "2.14.3"
 name = "freetype-2.14.3.tar.xz"
-url = "https://download.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.xz"
+url = "https://downloads.sourceforge.net/project/freetype/freetype2/2.14.3/freetype-2.14.3.tar.xz"
 algorithm = "sha512"
 checksum = "43de86ea70b4b47f6efaae67f3440f65a24ffac29dc6d11203a9764e4f1a749ce1ba7645acd23525220b3ba12ddad8687b962b9f1254e2c0a86070854e85d5a0"
 bytes = 2670220
