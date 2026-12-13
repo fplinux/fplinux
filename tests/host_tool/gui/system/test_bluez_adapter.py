@@ -88,6 +88,10 @@ def test_one_adapter_switches_and_follows_bluez_restarts(adapter_test: Path) -> 
             "bluez-adapter: real inventory properties and owned discovery sessions\n",
         ),
         (
+            "device-found",
+            "bluez-adapter: BR/EDR observations are signaled, inventory churn is not\n",
+        ),
+        (
             "pairing-agent",
             "bluez-adapter: authenticated pairing requests require real user replies\n",
         ),

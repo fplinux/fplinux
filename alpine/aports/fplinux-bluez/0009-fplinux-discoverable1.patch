@@ -1,0 +1,2752 @@
+diff -ruN patch-old/Makefile.am patch-new/Makefile.am
+--- patch-old/Makefile.am	2026-12-12 11:22:52.716747356 +0500
++++ patch-new/Makefile.am	2026-12-12 11:23:00.435129744 +0500
+@@ -325,6 +325,8 @@
+ 			src/adapter.h src/adapter.c \
+ 			src/profile.h src/profile.c \
+ 			src/fplinux-sdp-records.h src/fplinux-sdp-records.c \
++			src/fplinux-discoverable.h src/fplinux-discoverable.c \
++			src/fplinux-discoverable-state.h src/fplinux-discoverable-state.c \
+ 			src/service.h src/service.c \
+ 			src/gatt-client.h src/gatt-client.c \
+ 			src/device.h src/device.c \
+diff -ruN patch-old/src/adapter.c patch-new/src/adapter.c
+--- patch-old/src/adapter.c	2026-12-12 11:22:49.448784354 +0500
++++ patch-new/src/adapter.c	2026-12-12 13:39:33.279829648 +0500
+@@ -56,6 +56,7 @@
+ #include "device.h"
+ #include "profile.h"
+ #include "fplinux-sdp-records.h"
++#include "fplinux-discoverable.h"
+ #include "dbus-common.h"
+ #include "error.h"
+ #include "uuid-helper.h"
+@@ -235,6 +236,7 @@
+ 	char *owner;
+ 	guint watch;
+ 	struct discovery_filter *discovery_filter;
++	bool stopping;
+ };
+ 
+ struct service_auth {
+@@ -267,14 +269,15 @@
+ 	ADAPTER_POWER_STATE_OFF_BLOCKED,
+ };
+ 
++struct fplinux_discoverable_request;
++
+ struct btd_adapter {
+ 	int ref_count;
+ 
+ 	uint16_t dev_id;
+ 	struct mgmt *mgmt;
+ 
+-	bdaddr_t bdaddr;		/* controller Bluetooth address */
+-	uint8_t bdaddr_type;		/* address type */
++	bdaddr_t bdaddr;		/* controller Bluetooth address */	uint8_t bdaddr_type;		/* address type */
+ 	uint8_t version;                /* controller core spec version */
+ 	uint32_t dev_class;		/* controller class of device */
+ 	char *name;			/* controller device name */
+@@ -293,8 +296,12 @@
+ 	char *system_name;		/* configured system name */
+ 	char *modalias;			/* device id (modalias) */
+ 	bool stored_discoverable;	/* stored discoverable mode */
+-	uint32_t discoverable_timeout;	/* discoverable time(sec) */
++	uint32_t discoverable_timeout;	/* confirmed discoverable time(sec) */
++	uint32_t discoverable_timeout_seq;	/* latest Settings write */
++	uint32_t discoverable_timeout_committed_seq;	/* last committed ACK */
+ 	uint32_t pairable_timeout;	/* pairable time(sec) */
++	struct fplinux_discoverable_request *discoverable_request;
++					/* an unresolved private MGMT request */
+ 
+ 	char *current_alias;		/* current adapter name alias */
+ 	char *stored_alias;		/* stored adapter name alias */
+@@ -307,6 +314,7 @@
+ 	uint8_t discovery_enable;	/* discovery enabled/disabled */
+ 	bool discovery_suspended;	/* discovery has been suspended */
+ 	bool discovery_discoverable;	/* discoverable while discovering */
++	uint64_t discovery_visibility_generation;
+ 	GSList *discovery_list;		/* list of discovery clients */
+ 	GSList *set_filter_list;	/* list of clients that specified
+ 					 * filter, but don't scan yet
+@@ -587,6 +595,8 @@
+ 	char *str;
+ 	gsize length = 0;
+ 	gboolean discoverable;
++	uint8_t stored_mode;
++	uint16_t stored_timeout;
+ 
+ 	key_file = g_key_file_new();
+ 
+@@ -594,19 +604,38 @@
+ 		g_key_file_set_integer(key_file, "General", "PairableTimeout",
+ 					adapter->pairable_timeout);
+ 
+-	if ((adapter->current_settings & MGMT_SETTING_DISCOVERABLE) &&
+-						!adapter->discoverable_timeout)
+-		discoverable = TRUE;
+-	else
+-		discoverable = FALSE;
++	if (btd_fplinux_discoverable_stored(adapter, &stored_mode,
++					    &stored_timeout)) {
++		/*
++		 * A limited window or its restore is temporary.  Persist the
++		 * user's pre-window Adapter1 choice, even when this store was
++		 * triggered by Alias or PairableTimeout.  The configured
++		 * timeout is current: changing it is itself a user choice.
++		 */
++		stored_timeout = adapter->discoverable_timeout;
++		discoverable = stored_mode == FPLINUX_DISCOVERABLE_GENERAL &&
++			       !stored_timeout;
++		g_key_file_set_boolean(key_file, "General", "Discoverable",
++				       discoverable);
++		if (stored_timeout != btd_opts.discovto)
++			g_key_file_set_integer(key_file, "General",
++					       "DiscoverableTimeout",
++					       stored_timeout);
++	} else {
++		if ((adapter->current_settings & MGMT_SETTING_DISCOVERABLE) &&
++		    !adapter->discoverable_timeout)
++			discoverable = TRUE;
++		else
++			discoverable = FALSE;
+ 
+-	g_key_file_set_boolean(key_file, "General", "Discoverable",
+-							discoverable);
++		g_key_file_set_boolean(key_file, "General", "Discoverable",
++				       discoverable);
+ 
+-	if (adapter->discoverable_timeout != btd_opts.discovto)
+-		g_key_file_set_integer(key_file, "General",
+-					"DiscoverableTimeout",
+-					adapter->discoverable_timeout);
++		if (adapter->discoverable_timeout != btd_opts.discovto)
++			g_key_file_set_integer(key_file, "General",
++					       "DiscoverableTimeout",
++					       adapter->discoverable_timeout);
++	}
+ 
+ 	if (adapter->stored_alias)
+ 		g_key_file_set_string(key_file, "General", "Alias",
+@@ -673,9 +702,10 @@
+ 		g_dbus_emit_property_changed(dbus_conn, adapter->path,
+ 					ADAPTER_INTERFACE, "Discoverable");
+ 		/* Only persist discoverable setting if it was not set
+-		 * temporarily by discovery.
++		 * temporarily by discovery or by a private limited window.
+ 		 */
+-		if (!adapter->discovery_discoverable)
++		if (!adapter->discovery_discoverable &&
++		    !btd_fplinux_discoverable_temporary(adapter))
+ 			store_adapter_info(adapter);
+ 		btd_adv_manager_refresh(adapter->adv_manager);
+ 	}
+@@ -689,6 +719,11 @@
+ 
+ 		trigger_pairable_timeout(adapter);
+ 	}
++
++	if (changed_mask &
++	    (MGMT_SETTING_POWERED | MGMT_SETTING_DISCOVERABLE |
++	     MGMT_SETTING_CONNECTABLE))
++		btd_fplinux_discoverable_settings_changed(adapter);
+ }
+ 
+ static void adapter_set_power_state(struct btd_adapter *adapter, uint32_t value)
+@@ -935,6 +970,178 @@
+ 	return false;
+ }
+ 
++#define FPLINUX_DISCOVERABLE_MGMT_TIMEOUT 8
++
++struct fplinux_discoverable_request {
++	struct btd_adapter *adapter;
++	fplinux_discoverable_done done;
++	void *user_data;
++	void (*client_timeout)(void *client_timeout_data);
++	void *client_timeout_data;
++	guint timeout_id;
++	bool timed_out;
++	bool released;
++};
++
++static int fplinux_discoverable_status_error(uint8_t status)
++{
++	switch (status) {
++	case MGMT_STATUS_SUCCESS:
++		return 0;
++	case MGMT_STATUS_BUSY:
++		return EBUSY;
++	case MGMT_STATUS_NOT_POWERED:
++		return ENETDOWN;
++	case MGMT_STATUS_REJECTED:
++	case MGMT_STATUS_PERMISSION_DENIED:
++		return EACCES;
++	case MGMT_STATUS_INVALID_PARAMS:
++		return EINVAL;
++	case MGMT_STATUS_NOT_SUPPORTED:
++		return ENOTSUP;
++	case MGMT_STATUS_TIMEOUT:
++		return ETIMEDOUT;
++	case MGMT_STATUS_CANCELLED:
++		return ECANCELED;
++	default:
++		return EIO;
++	}
++}
++
++static void fplinux_discoverable_request_free(gpointer data)
++{
++	struct fplinux_discoverable_request *request = data;
++
++	if (request->timeout_id) {
++		g_source_remove(request->timeout_id);
++		request->timeout_id = 0;
++	}
++	if (!request->released && request->adapter &&
++	    request->adapter->discoverable_request == request)
++		request->adapter->discoverable_request = NULL;
++	g_free(request);
++}
++
++/*
++ * The D-Bus wait deadline is separate from the MGMT transition.  On expiry it
++ * only ends the client's wait; the request stays owned and the real ACK later
++ * completes the state exactly once.  BlueZ matches replies by opcode/index, so
++ * no second SET_DISCOVERABLE is issued before the first resolves.
++ */
++static gboolean fplinux_discoverable_timeout(gpointer data)
++{
++	struct fplinux_discoverable_request *request = data;
++
++	request->timeout_id = 0;
++	if (request->timed_out)
++		return G_SOURCE_REMOVE;
++
++	request->timed_out = true;
++	if (request->client_timeout)
++		request->client_timeout(request->client_timeout_data);
++	return G_SOURCE_REMOVE;
++}
++
++static void fplinux_discoverable_complete(uint8_t status, uint16_t length,
++					  const void *param, void *user_data)
++{
++	struct fplinux_discoverable_request *request = user_data;
++	struct btd_adapter *adapter = request->adapter;
++	bool applied = status == MGMT_STATUS_SUCCESS;
++	int error = fplinux_discoverable_status_error(status);
++
++	if (request->timeout_id) {
++		g_source_remove(request->timeout_id);
++		request->timeout_id = 0;
++	}
++
++	/*
++	 * Release the slot before the state callback.  mgmt.c calls the
++	 * completion before its destroy, so the state's deferred restore or
++	 * supersede would otherwise see the slot busy and be lost.  The destroy
++	 * uses the identity check in fplinux_discoverable_request_free().
++	 */
++	if (adapter->discoverable_request == request) {
++		adapter->discoverable_request = NULL;
++		request->released = true;
++	}
++
++	if (applied)
++		new_settings_callback(adapter->dev_id, length, param, adapter);
++	if (request->done)
++		request->done(applied, error, request->user_data);
++}
++
++bool btd_adapter_discoverable_settling(struct btd_adapter *adapter)
++{
++	return adapter && adapter->discoverable_request != NULL;
++}
++
++/*
++ * The JSR-82 path changes only discoverability.  It keeps Pairable as it is
++ * and never turns Connectable off.  Page scan is enabled by the caller when a
++ * visible mode is requested. A limited mode needs a non-zero kernel timeout;
++ * the discoverable-mode policy restores the previous mode on its deadline or
++ * an earlier kernel timeout. The enqueue-time timer above bounds both a queued
++ * and a written request; the slot stays occupied until its completion.
++ */
++bool btd_adapter_set_discoverable_mode(struct btd_adapter *adapter,
++				       uint8_t mode, uint16_t timeout,
++				       fplinux_discoverable_done done,
++				       void *user_data,
++				       void (*client_timeout)(void *data),
++				       void *client_timeout_data)
++{
++	struct fplinux_discoverable_request *request;
++	struct mgmt_cp_set_discoverable cp;
++
++	if (!adapter ||
++	    !(adapter->current_settings & MGMT_SETTING_POWERED) ||
++	    adapter->discoverable_request ||
++	    mode > 0x02 || (mode == 0x02 && timeout == 0))
++		return false;
++
++	memset(&cp, 0, sizeof(cp));
++	cp.val = mode;
++	cp.timeout = htobs(timeout);
++
++	request = g_new0(struct fplinux_discoverable_request, 1);
++	if (!request)
++		return false;
++	request->adapter = adapter;
++	request->done = done;
++	request->user_data = user_data;
++	request->client_timeout = client_timeout;
++	request->client_timeout_data = client_timeout_data;
++	request->timeout_id = g_timeout_add_seconds(
++		FPLINUX_DISCOVERABLE_MGMT_TIMEOUT,
++		fplinux_discoverable_timeout, request);
++	if (!request->timeout_id) {
++		g_free(request);
++		return false;
++	}
++
++	adapter->discoverable_request = request;
++	if (mgmt_send(adapter->mgmt, MGMT_OP_SET_DISCOVERABLE,
++		      adapter->dev_id, sizeof(cp), &cp,
++		      fplinux_discoverable_complete, request,
++		      fplinux_discoverable_request_free) > 0)
++		return true;
++
++	adapter->discoverable_request = NULL;
++	fplinux_discoverable_request_free(request);
++	btd_error(adapter->dev_id, "Failed to set discoverable mode for index %u",
++		  adapter->dev_id);
++	return false;
++}
++
++bool btd_adapter_enable_connectable(struct btd_adapter *adapter)
++{
++	if (!adapter)
++		return false;
++	return set_mode(adapter, MGMT_OP_SET_CONNECTABLE, 0x01);
++}
++
+ static bool pairable_timeout_handler(gpointer user_data)
+ {
+ 	struct btd_adapter *adapter = user_data;
+@@ -1866,6 +2073,7 @@
+ 
+ 	adapter->discovery_list = g_slist_remove(adapter->discovery_list,
+ 								client);
++	client->stopping = false;
+ 
+ 	if (adapter->client == client)
+ 		adapter->client = NULL;
+@@ -2238,18 +2446,96 @@
+ 	}
+ }
+ 
++bool btd_adapter_filter_cleanup_needed(struct btd_adapter *adapter)
++{
++	GSList *l;
++
++	for (l = adapter->discovery_list; l; l = g_slist_next(l)) {
++		struct discovery_client *client = l->data;
++
++		if (client->stopping)
++			continue;
++		if (client->discovery_filter &&
++		    client->discovery_filter->discoverable) {
++			/* The deferred OFF belonged to the temporary filter. */
++			adapter->discovery_discoverable = true;
++			adapter->discovery_visibility_generation++;
++			return false;
++		}
++	}
++	return true;
++}
++
++struct discovery_visibility_request {
++	struct btd_adapter *adapter;
++	bool previous;
++	uint64_t generation;
++};
++
++static void discovery_visibility_done(bool applied, int error, void *context)
++{
++	struct discovery_visibility_request *request = context;
++
++	(void)error;
++	if (!applied && request->generation ==
++				request->adapter->discovery_visibility_generation) {
++		request->adapter->discovery_discoverable = request->previous;
++		request->adapter->discovery_visibility_generation++;
++	}
++	g_free(request);
++}
++
+ static bool set_discovery_discoverable(struct btd_adapter *adapter, bool enable)
+ {
++	enum fplinux_discoverable_result result;
++	struct discovery_visibility_request *request;
++	bool previous;
++
+ 	if (adapter->discovery_discoverable == enable)
+ 		return true;
+ 
++	/*
++	 * A private limited window owns the temporary visibility.  A discovery
++	 * filter must not turn it off (or convert it) while the window is
++	 * pending or active; the private restore handles the final mode.
++	 */
++	if (btd_fplinux_discoverable_owns(adapter)) {
++		adapter->discovery_discoverable = false;
++		adapter->discovery_visibility_generation++;
++		return true;
++	}
++
+ 	/* Reset discoverable filter if already set */
+ 	if (enable && (adapter->current_settings & MGMT_SETTING_DISCOVERABLE))
+ 		return true;
+ 
++	previous = adapter->discovery_discoverable;
++	request = g_new0(struct discovery_visibility_request, 1);
++	if (!request)
++		return false;
++	request->adapter = adapter;
++	request->previous = previous;
+ 	adapter->discovery_discoverable = enable;
++	request->generation = ++adapter->discovery_visibility_generation;
+ 
+-	return set_discoverable(adapter, enable, 0);
++	result = btd_fplinux_discoverable_request(
++		adapter,
++		enable ? FPLINUX_DISCOVERABLE_GENERAL :
++			 FPLINUX_DISCOVERABLE_OFF,
++		0, FPLINUX_DISCOVERABLE_DISCOVERY, false,
++		discovery_visibility_done, request, NULL, NULL);
++	if (result == FPLINUX_DISCOVERABLE_QUEUED)
++		return true;
++	if (result == FPLINUX_DISCOVERABLE_UNCHANGED) {
++		g_free(request);
++		return true;
++	}
++	if (request->generation == adapter->discovery_visibility_generation) {
++		adapter->discovery_discoverable = previous;
++		adapter->discovery_visibility_generation++;
++	}
++	g_free(request);
++	return false;
+ }
+ 
+ static void stop_discovery_complete(uint8_t status, uint16_t length,
+@@ -2542,14 +2828,29 @@
+ {
+ 	struct btd_adapter *adapter = client->adapter;
+ 	struct mgmt_cp_stop_discovery cp;
++	GSList *l;
+ 
+ 	/* Check if there are more client discovering */
+ 	if (g_slist_next(adapter->discovery_list)) {
++		for (l = adapter->discovery_list; l; l = g_slist_next(l)) {
++			struct discovery_client *other = l->data;
++
++			if (other != client && !other->stopping)
++				break;
++		}
++		/*
++		 * A previous stop may still own the MGMT completion.  Do not
++		 * count that client as active or replace its pending stop.
++		 */
++		if (!l)
++			set_discovery_discoverable(adapter, false);
+ 		discovery_remove(client);
+-		update_discovery_filter(adapter);
++		if (l)
++			update_discovery_filter(adapter);
+ 		return 0;
+ 	}
+ 
++	client->stopping = true;
+ 	set_discovery_discoverable(adapter, false);
+ 
+ 	/*
+@@ -3242,19 +3543,17 @@
+ 	set_mode(adapter, MGMT_OP_SET_CONNECTABLE, 0x00);
+ }
+ 
+-static void property_set_mode(struct btd_adapter *adapter, uint32_t setting,
+-						DBusMessageIter *value,
+-						GDBusPendingPropertySet id)
++static void property_set_mode_value(struct btd_adapter *adapter,
++				    uint32_t setting, dbus_bool_t enable,
++				    GDBusPendingPropertySet id)
+ {
+ 	struct property_set_data *data;
+ 	struct mgmt_cp_set_discoverable cp;
+ 	void *param;
+-	dbus_bool_t enable, current_enable;
++	dbus_bool_t current_enable;
+ 	uint16_t opcode, len;
+ 	uint8_t mode;
+ 
+-	dbus_message_iter_get_basic(value, &enable);
+-
+ 	/* A pending change, e.g. bondable set when an agent registers,
+ 	 * already does what is requested if it sets the same value: reply
+ 	 * once it completed instead of sending the command again.
+@@ -3378,6 +3677,15 @@
+ 	g_dbus_pending_property_error(id, ERROR_INTERFACE ".Failed", NULL);
+ }
+ 
++static void property_set_mode(struct btd_adapter *adapter, uint32_t setting,
++			      DBusMessageIter *value, GDBusPendingPropertySet id)
++{
++	dbus_bool_t enable;
++
++	dbus_message_iter_get_basic(value, &enable);
++	property_set_mode_value(adapter, setting, enable, id);
++}
++
+ static gboolean property_get_powered(const GDBusPropertyTable *property,
+ 					DBusMessageIter *iter, void *user_data)
+ {
+@@ -3421,11 +3729,66 @@
+ 	return property_get_mode(adapter, MGMT_SETTING_DISCOVERABLE, iter);
+ }
+ 
++struct discoverable_property_request {
++	struct btd_adapter *adapter;
++	GDBusPendingPropertySet id;
++	bool replied;
++};
++
++static void discoverable_property_timeout(void *context)
++{
++	struct discoverable_property_request *request = context;
++
++	if (request->replied)
++		return;
++	request->replied = true;
++	g_dbus_pending_property_error(request->id, ERROR_INTERFACE ".Failed",
++				      "Discoverable request timed out");
++}
++
++static void discoverable_property_done(bool applied, int error, void *context)
++{
++	struct discoverable_property_request *request = context;
++	const char *name;
++	const char *message;
++
++	if (applied) {
++		if (!request->replied)
++			g_dbus_pending_property_success(request->id);
++		store_adapter_info(request->adapter);
++		g_free(request);
++		return;
++	}
++
++	if (request->replied) {
++		g_free(request);
++		return;
++	}
++
++	if (error == EBUSY) {
++		name = ERROR_INTERFACE ".Busy";
++		message = NULL;
++	} else {
++		name = ERROR_INTERFACE ".Failed";
++		message = error == ENETDOWN ? "Not Powered" : NULL;
++	}
++	g_dbus_pending_property_error(request->id, name, message);
++	g_free(request);
++}
++
+ static void property_set_discoverable(const GDBusPropertyTable *property,
+ 				DBusMessageIter *iter,
+ 				GDBusPendingPropertySet id, void *user_data)
+ {
+ 	struct btd_adapter *adapter = user_data;
++	DBusMessageIter value = *iter;
++	struct discoverable_property_request *request;
++	enum fplinux_discoverable_result result;
++	dbus_bool_t enable = FALSE;
++	uint8_t mode;
++	uint16_t timeout;
++
++	(void)property;
+ 
+ 	if (adapter->discoverable_timeout > 0 &&
+ 			!btd_adapter_get_powered(adapter)) {
+@@ -3434,10 +3797,55 @@
+ 		return;
+ 	}
+ 
++	dbus_message_iter_get_basic(&value, &enable);
++	mode = enable ? FPLINUX_DISCOVERABLE_GENERAL :
++			FPLINUX_DISCOVERABLE_OFF;
++	timeout = 0;
++
++	request = g_new0(struct discoverable_property_request, 1);
++	if (!request) {
++		g_dbus_pending_property_error(id, ERROR_INTERFACE ".Failed",
++					      "No memory");
++		return;
++	}
++	request->adapter = adapter;
++	request->id = id;
++
+ 	/* Reset discovery_discoverable as Discoverable takes precedence */
+ 	adapter->discovery_discoverable = false;
++	adapter->discovery_visibility_generation++;
++
++	result = btd_fplinux_discoverable_request(
++		adapter, mode, timeout, FPLINUX_DISCOVERABLE_EXTERNAL,
++		enable != FALSE, discoverable_property_done, request,
++		discoverable_property_timeout, request);
+ 
+-	property_set_mode(adapter, MGMT_SETTING_DISCOVERABLE, iter, id);
++	switch (result) {
++	case FPLINUX_DISCOVERABLE_QUEUED:
++		return;
++	case FPLINUX_DISCOVERABLE_UNCHANGED:
++		g_dbus_pending_property_success(id);
++		store_adapter_info(adapter);
++		break;
++	case FPLINUX_DISCOVERABLE_INVALID:
++		g_dbus_pending_property_error(id,
++					      ERROR_INTERFACE ".InvalidArguments",
++					      NULL);
++		break;
++	case FPLINUX_DISCOVERABLE_NOT_READY:
++		g_dbus_pending_property_error(id, ERROR_INTERFACE ".Failed",
++					      "Not Powered");
++		break;
++	case FPLINUX_DISCOVERABLE_BUSY:
++		g_dbus_pending_property_error(id, ERROR_INTERFACE ".Busy",
++					      NULL);
++		break;
++	default:
++		g_dbus_pending_property_error(id, ERROR_INTERFACE ".Failed",
++					      "Cannot queue discoverable mode");
++		break;
++	}
++	g_free(request);
+ }
+ 
+ static gboolean property_get_discoverable_timeout(
+@@ -3452,40 +3860,129 @@
+ 	return TRUE;
+ }
+ 
++struct discoverable_timeout_request {
++	struct btd_adapter *adapter;
++	GDBusPendingPropertySet id;
++	dbus_uint32_t requested;
++	unsigned int seq;
++	bool replied;
++};
++
++static void discoverable_timeout_timeout(void *context)
++{
++	struct discoverable_timeout_request *request = context;
++
++	if (request->replied)
++		return;
++	request->replied = true;
++	g_dbus_pending_property_error(request->id, ERROR_INTERFACE ".Failed",
++				      "DiscoverableTimeout request timed out");
++}
++
++static void discoverable_timeout_done(bool applied, int error, void *context)
++{
++	struct discoverable_timeout_request *request = context;
++
++	if (applied) {
++		if (request->seq >
++		    request->adapter->discoverable_timeout_committed_seq) {
++			request->adapter->discoverable_timeout =
++				request->requested;
++			request->adapter->discoverable_timeout_committed_seq =
++				request->seq;
++		}
++		if (!request->replied)
++			g_dbus_pending_property_success(request->id);
++		store_adapter_info(request->adapter);
++	} else if (!request->replied) {
++		if (error == EBUSY)
++			g_dbus_pending_property_error(
++				request->id, ERROR_INTERFACE ".Busy", NULL);
++		else
++			g_dbus_pending_property_error(
++				request->id, ERROR_INTERFACE ".Failed", NULL);
++	}
++	g_dbus_emit_property_changed(dbus_conn, request->adapter->path,
++				     ADAPTER_INTERFACE, "DiscoverableTimeout");
++	g_free(request);
++}
++
+ static void property_set_discoverable_timeout(
+ 				const GDBusPropertyTable *property,
+ 				DBusMessageIter *iter,
+ 				GDBusPendingPropertySet id, void *user_data)
+ {
+ 	struct btd_adapter *adapter = user_data;
+-	bool enabled;
++	enum fplinux_discoverable_result result;
++	struct discoverable_timeout_request *request;
+ 	dbus_uint32_t value;
++	unsigned int seq;
++
++	(void)property;
+ 
+ 	dbus_message_iter_get_basic(iter, &value);
++	seq = ++adapter->discoverable_timeout_seq;
+ 
+-	adapter->discoverable_timeout = value;
++	/*
++	 * Keep the confirmed value for Get and the settings file until this
++	 * write's own ACK succeeds.  A newer write has a higher sequence; an
++	 * older success/failure cannot replace it.  A timed <-> always change
++	 * is a real write even when the mode stays GENERAL.
++	 */
++	if (btd_adapter_get_discoverable(adapter) ||
++	    btd_fplinux_discoverable_owns(adapter) ||
++	    btd_fplinux_discoverable_busy(adapter)) {
++		request = g_new0(struct discoverable_timeout_request, 1);
++		if (!request) {
++			g_dbus_pending_property_error(id,
++						      ERROR_INTERFACE ".Failed",
++						      "No memory");
++			return;
++		}
++		request->adapter = adapter;
++		request->id = id;
++		request->requested = value;
++		request->seq = seq;
++		result = btd_fplinux_discoverable_request(
++			adapter, FPLINUX_DISCOVERABLE_GENERAL,
++			value > UINT16_MAX ? UINT16_MAX : (uint16_t)value,
++			FPLINUX_DISCOVERABLE_EXTERNAL, false,
++			discoverable_timeout_done, request,
++			discoverable_timeout_timeout, request);
++		if (result == FPLINUX_DISCOVERABLE_QUEUED)
++			return;
++		if (result == FPLINUX_DISCOVERABLE_UNCHANGED) {
++			if (seq > adapter->discoverable_timeout_committed_seq) {
++				adapter->discoverable_timeout = value;
++				adapter->discoverable_timeout_committed_seq =
++					seq;
++			}
++			g_dbus_pending_property_success(id);
++			store_adapter_info(adapter);
++			g_dbus_emit_property_changed(
++				dbus_conn, adapter->path, ADAPTER_INTERFACE,
++				"DiscoverableTimeout");
++			g_free(request);
++			return;
++		}
++		if (result == FPLINUX_DISCOVERABLE_BUSY)
++			g_dbus_pending_property_error(
++				id, ERROR_INTERFACE ".Busy", NULL);
++		else
++			g_dbus_pending_property_error(
++				id, ERROR_INTERFACE ".Failed", NULL);
++		g_free(request);
++		return;
++	}
+ 
++	if (seq > adapter->discoverable_timeout_committed_seq) {
++		adapter->discoverable_timeout = value;
++		adapter->discoverable_timeout_committed_seq = seq;
++	}
+ 	g_dbus_pending_property_success(id);
+-
+ 	store_adapter_info(adapter);
+-
+ 	g_dbus_emit_property_changed(dbus_conn, adapter->path,
+-				ADAPTER_INTERFACE, "DiscoverableTimeout");
+-
+-	if (adapter->pending_settings & MGMT_SETTING_DISCOVERABLE) {
+-		if (adapter->current_settings & MGMT_SETTING_DISCOVERABLE)
+-			enabled = false;
+-		else
+-			enabled = true;
+-	} else {
+-		if (adapter->current_settings & MGMT_SETTING_DISCOVERABLE)
+-			enabled = true;
+-		else
+-			enabled = false;
+-	}
+-
+-	if (enabled)
+-		set_discoverable(adapter, 0x01, adapter->discoverable_timeout);
++				     ADAPTER_INTERFACE, "DiscoverableTimeout");
+ }
+ 
+ static gboolean property_get_pairable(const GDBusPropertyTable *property,
+@@ -3737,14 +4234,106 @@
+ 	return property_get_mode(adapter, MGMT_SETTING_CONNECTABLE, iter);
+ }
+ 
++struct connectable_request {
++	struct btd_adapter *adapter;
++	GDBusPendingPropertySet id;
++	bool replied;
++};
++
++static void connectable_off_timeout(void *context)
++{
++	struct connectable_request *request = context;
++
++	if (request->replied)
++		return;
++	request->replied = true;
++	g_dbus_pending_property_error(request->id, ERROR_INTERFACE ".Failed",
++				      "Discoverable OFF request timed out");
++}
++
++static void connectable_off_done(bool applied, int error, void *context)
++{
++	struct connectable_request *request = context;
++
++	if (request->replied) {
++		g_free(request);
++		return;
++	}
++
++	if (!applied) {
++		if (error == EBUSY)
++			g_dbus_pending_property_error(
++				request->id, ERROR_INTERFACE ".Busy", NULL);
++		else
++			g_dbus_pending_property_error(
++				request->id, ERROR_INTERFACE ".Failed", NULL);
++		g_free(request);
++		return;
++	}
++
++	property_set_mode_value(request->adapter, MGMT_SETTING_CONNECTABLE,
++				FALSE, request->id);
++	g_free(request);
++}
++
+ static void property_set_connectable(const GDBusPropertyTable *property,
+ 				     DBusMessageIter *iter,
+ 				     GDBusPendingPropertySet id,
+ 				     void *user_data)
+ {
+ 	struct btd_adapter *adapter = user_data;
++	enum fplinux_discoverable_result result;
++	struct connectable_request *request;
++	dbus_bool_t enable;
++
++	(void)property;
++	dbus_message_iter_get_basic(iter, &enable);
++
++	if (!enable && (btd_fplinux_discoverable_owns(adapter) ||
++			btd_fplinux_discoverable_busy(adapter))) {
++		/*
++		 * Do not bypass the private queue with a direct
++		 * SET_CONNECTABLE(0).  It would clear a LIAC/restore behind the
++		 * state's back.  Apply the discoverable OFF first, then close
++		 * pairing.  A failed OFF keeps the window and reports the error.
++		 */
++		request = g_new0(struct connectable_request, 1);
++		if (!request) {
++			g_dbus_pending_property_error(id,
++						      ERROR_INTERFACE ".Failed",
++						      "No memory");
++			return;
++		}
++		request->adapter = adapter;
++		request->id = id;
++		result = btd_fplinux_discoverable_request(
++			adapter, FPLINUX_DISCOVERABLE_OFF, 0,
++			FPLINUX_DISCOVERABLE_EXTERNAL, false,
++			connectable_off_done, request, connectable_off_timeout,
++			request);
++		switch (result) {
++		case FPLINUX_DISCOVERABLE_QUEUED:
++			return;
++		case FPLINUX_DISCOVERABLE_UNCHANGED:
++			property_set_mode_value(adapter,
++						MGMT_SETTING_CONNECTABLE, FALSE,
++						id);
++			g_free(request);
++			return;
++		case FPLINUX_DISCOVERABLE_BUSY:
++			g_dbus_pending_property_error(
++				id, ERROR_INTERFACE ".Busy", NULL);
++			break;
++		default:
++			g_dbus_pending_property_error(
++				id, ERROR_INTERFACE ".Failed", NULL);
++			break;
++		}
++		g_free(request);
++		return;
++	}
+ 
+-	property_set_mode(adapter, MGMT_SETTING_CONNECTABLE, iter, id);
++	property_set_mode_value(adapter, MGMT_SETTING_CONNECTABLE, enable, id);
+ }
+ 
+ static DBusMessage *remove_device(DBusConnection *conn,
+@@ -5730,6 +6319,14 @@
+ 	return false;
+ }
+ 
++/* A Set Connectable(1) is already on its way; do not queue a second one. */
++bool btd_adapter_connectable_enabling(struct btd_adapter *adapter)
++{
++	return adapter &&
++	       (adapter->pending_settings & MGMT_SETTING_CONNECTABLE) &&
++	       (adapter->pending_values & MGMT_SETTING_CONNECTABLE);
++}
++
+ bool btd_adapter_get_discoverable(struct btd_adapter *adapter)
+ {
+ 	if (adapter->current_settings & MGMT_SETTING_DISCOVERABLE)
+@@ -5738,6 +6335,22 @@
+ 	return false;
+ }
+ 
++/* True while discoverability was enabled only by a discovery filter. */
++bool btd_adapter_get_filter_discoverable(struct btd_adapter *adapter)
++{
++	return adapter && adapter->discovery_discoverable;
++}
++
++const char *btd_adapter_get_path(struct btd_adapter *adapter)
++{
++	return adapter ? adapter->path : NULL;
++}
++
++uint32_t btd_adapter_get_discoverable_timeout(struct btd_adapter *adapter)
++{
++	return adapter ? adapter->discoverable_timeout : 0;
++}
++
+ bool btd_adapter_get_bredr(struct btd_adapter *adapter)
+ {
+ 	if (adapter->current_settings & MGMT_SETTING_BREDR)
+@@ -6338,6 +6951,8 @@
+ 
+ 	g_slist_free(adapter->connections);
+ 
++	btd_fplinux_discoverable_adapter_free(adapter);
++
+ 	g_free(adapter->path);
+ 	g_free(adapter->name);
+ 	g_free(adapter->short_name);
+@@ -7397,6 +8012,7 @@
+ 	DBG("Removing adapter %s", adapter->path);
+ 
+ 	btd_fplinux_sdp_records_adapter_remove(adapter);
++	btd_fplinux_discoverable_adapter_remove(adapter);
+ 
+ 	g_slist_free(adapter->connect_list);
+ 	adapter->connect_list = NULL;
+@@ -9919,6 +10535,11 @@
+ 		return -EINVAL;
+ 	}
+ 
++	if (btd_fplinux_discoverable_adapter_add(adapter) < 0)
++		btd_error(adapter->dev_id,
++			  "Discoverable mode interface init failed on path %s",
++			  adapter->path);
++
+ 	if (adapters == NULL)
+ 		adapter->is_default = true;
+ 
+diff -ruN patch-old/src/adapter.h patch-new/src/adapter.h
+--- patch-old/src/adapter.h	2026-12-12 11:22:49.449650768 +0500
++++ patch-new/src/adapter.h	2026-12-12 11:22:55.952184249 +0500
+@@ -77,13 +77,27 @@
+ bool btd_adapter_get_pairable(struct btd_adapter *adapter);
+ bool btd_adapter_get_powered(struct btd_adapter *adapter);
+ bool btd_adapter_get_connectable(struct btd_adapter *adapter);
++bool btd_adapter_connectable_enabling(struct btd_adapter *adapter);
++bool btd_adapter_discoverable_settling(struct btd_adapter *adapter);
+ bool btd_adapter_get_discoverable(struct btd_adapter *adapter);
++bool btd_adapter_get_filter_discoverable(struct btd_adapter *adapter);
++bool btd_adapter_filter_cleanup_needed(struct btd_adapter *adapter);
+ bool btd_adapter_get_bredr(struct btd_adapter *adapter);
+ 
+ struct btd_gatt_database *btd_adapter_get_database(struct btd_adapter *adapter);
+ 
+ uint32_t btd_adapter_get_class(struct btd_adapter *adapter);
+ const char *btd_adapter_get_name(struct btd_adapter *adapter);
++const char *btd_adapter_get_path(struct btd_adapter *adapter);
++uint32_t btd_adapter_get_discoverable_timeout(struct btd_adapter *adapter);
++bool btd_adapter_enable_connectable(struct btd_adapter *adapter);
++bool btd_adapter_set_discoverable_mode(struct btd_adapter *adapter,
++				       uint8_t mode, uint16_t timeout,
++				       void (*done)(bool applied, int error,
++						    void *user_data),
++				       void *user_data,
++				       void (*client_timeout)(void *data),
++				       void *client_timeout_data);
+ void btd_adapter_remove_device(struct btd_adapter *adapter,
+ 				struct btd_device *dev);
+ struct btd_device *btd_adapter_get_device(struct btd_adapter *adapter,
+diff -ruN patch-old/src/fplinux-discoverable.c patch-new/src/fplinux-discoverable.c
+--- patch-old/src/fplinux-discoverable.c	1970-01-01 05:00:00.000000000 +0500
++++ patch-new/src/fplinux-discoverable.c	2026-12-12 13:37:45.713065883 +0500
+@@ -0,0 +1,534 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifdef HAVE_CONFIG_H
++#include <config.h>
++#endif
++
++#include <errno.h>
++#include <stdint.h>
++
++#include <glib.h>
++
++#include "src/adapter.h"
++#include "src/dbus-common.h"
++#include "src/error.h"
++#include "src/log.h"
++#include "gdbus/gdbus.h"
++
++#include "fplinux-discoverable.h"
++#include "fplinux-discoverable-state.h"
++
++struct adapter_mode {
++	struct btd_adapter *adapter;
++	struct fplinux_discoverable_state *state;
++	char *path;
++	guint timer;
++	uint8_t emitted_mode;
++	uint8_t emitted_configured;
++	bool removed;
++};
++
++/* Keyed by the adapter pointer; removed adapters are removed from the map. */
++static GHashTable *adapter_modes;
++
++static struct adapter_mode *find_mode(struct btd_adapter *adapter)
++{
++	if (!adapter_modes || !adapter)
++		return NULL;
++	return g_hash_table_lookup(adapter_modes, adapter);
++}
++
++static void free_mode(struct adapter_mode *mode)
++{
++	if (!mode)
++		return;
++	if (mode->timer) {
++		g_source_remove(mode->timer);
++		mode->timer = 0;
++	}
++	fplinux_discoverable_state_free(mode->state);
++	g_free(mode->path);
++	g_free(mode);
++}
++
++static uint8_t configured_mode(struct fplinux_discoverable_state *state)
++{
++	uint8_t mode;
++	uint16_t timeout;
++
++	if (fplinux_discoverable_stored_state(state, &mode, &timeout))
++		return mode;
++	return fplinux_discoverable_get(state);
++}
++
++static void mode_changed(void *context)
++{
++	struct adapter_mode *mode = context;
++	uint8_t value;
++	uint8_t configured;
++
++	if (mode->removed)
++		return;
++
++	value = fplinux_discoverable_get(mode->state);
++	if (value != mode->emitted_mode) {
++		mode->emitted_mode = value;
++		g_dbus_emit_property_changed(btd_get_dbus_connection(),
++					     mode->path,
++					     FPLINUX_DISCOVERABLE_INTERFACE,
++					     "Mode");
++	}
++
++	configured = configured_mode(mode->state);
++	if (configured != mode->emitted_configured) {
++		mode->emitted_configured = configured;
++		g_dbus_emit_property_changed(btd_get_dbus_connection(),
++					     mode->path,
++					     FPLINUX_DISCOVERABLE_INTERFACE,
++					     "ConfiguredMode");
++	}
++}
++
++static void mode_finished(void *context)
++{
++	struct adapter_mode *mode = context;
++
++	/*
++	 * The adapter was removed while the MGMT request was still in flight.
++	 * The state, its callback and this owner stayed valid until the reply.
++	 * A queued external choice may follow, so only free when no work is
++	 * left.
++	 */
++	if (mode->removed && !fplinux_discoverable_busy(mode->state) &&
++	    !btd_adapter_discoverable_settling(mode->adapter)) {
++		g_hash_table_remove(adapter_modes, mode->adapter);
++		free_mode(mode);
++	}
++}
++
++static bool mode_apply(void *context, uint8_t value, uint16_t timeout,
++		       fplinux_discoverable_done done, void *done_context,
++		       void (*client_timeout)(void *client_context),
++		       void *client_context)
++{
++	struct adapter_mode *mode = context;
++
++	if (mode->removed)
++		return false;
++	return btd_adapter_set_discoverable_mode(
++		mode->adapter, value, timeout, done, done_context, client_timeout,
++		client_context);
++}
++
++static bool mode_connectable(void *context)
++{
++	struct adapter_mode *mode = context;
++
++	if (mode->removed)
++		return false;
++	/* A redundant MGMT set can queue behind a completed request. */
++	if (btd_adapter_get_connectable(mode->adapter) ||
++	    btd_adapter_connectable_enabling(mode->adapter))
++		return true;
++	return btd_adapter_enable_connectable(mode->adapter);
++}
++
++static bool mode_powered(void *context)
++{
++	struct adapter_mode *mode = context;
++
++	return btd_adapter_get_powered(mode->adapter);
++}
++
++static bool mode_discoverable(void *context)
++{
++	struct adapter_mode *mode = context;
++
++	return btd_adapter_get_discoverable(mode->adapter);
++}
++
++static bool mode_configured_discoverable(void *context)
++{
++	struct adapter_mode *mode = context;
++
++	return btd_adapter_get_discoverable(mode->adapter) &&
++	       !btd_adapter_get_filter_discoverable(mode->adapter);
++}
++
++static bool mode_filter_cleanup_needed(void *context)
++{
++	struct adapter_mode *mode = context;
++
++	return btd_adapter_filter_cleanup_needed(mode->adapter);
++}
++
++static uint16_t mode_default_timeout(void *context)
++{
++	struct adapter_mode *mode = context;
++	uint32_t timeout = btd_adapter_get_discoverable_timeout(mode->adapter);
++
++	return timeout > UINT16_MAX ? UINT16_MAX : (uint16_t)timeout;
++}
++
++static uint64_t mode_now_ms(void *context)
++{
++	(void)context;
++	return (uint64_t)(g_get_monotonic_time() / 1000);
++}
++
++static gboolean timer_expired(gpointer user_data)
++{
++	struct adapter_mode *mode = user_data;
++
++	mode->timer = 0;
++	if (mode->state)
++		fplinux_discoverable_timer_fired(mode->state);
++	return G_SOURCE_REMOVE;
++}
++
++static bool mode_timer_start(void *context, uint32_t milliseconds,
++			     void (*fired)(void *fired_context),
++			     void *fired_context)
++{
++	struct adapter_mode *mode = context;
++	guint id;
++
++	(void)fired;
++	(void)fired_context;
++	if (mode->removed)
++		return false;
++	if (mode->timer) {
++		g_source_remove(mode->timer);
++		mode->timer = 0;
++	}
++	id = g_timeout_add(milliseconds, timer_expired, mode);
++	if (!id)
++		return false;
++	mode->timer = id;
++	return true;
++}
++
++static void mode_timer_stop(void *context)
++{
++	struct adapter_mode *mode = context;
++
++	if (!mode->timer)
++		return;
++	g_source_remove(mode->timer);
++	mode->timer = 0;
++}
++
++static const struct fplinux_discoverable_ops mode_ops = {
++	.apply = mode_apply,
++	.ensure_connectable = mode_connectable,
++	.powered = mode_powered,
++	.discoverable = mode_discoverable,
++	.configured_discoverable = mode_configured_discoverable,
++	.filter_cleanup_needed = mode_filter_cleanup_needed,
++	.default_timeout = mode_default_timeout,
++	.now_ms = mode_now_ms,
++	.timer_start = mode_timer_start,
++	.timer_stop = mode_timer_stop,
++	.changed = mode_changed,
++	.finished = mode_finished,
++};
++
++struct set_request {
++	DBusConnection *connection;
++	DBusMessage *message;
++	bool armed;
++	bool completed;
++	bool replied;
++};
++
++static void set_timeout(void *context)
++{
++	struct set_request *request = context;
++
++	if (request->replied)
++		return;
++	request->replied = true;
++	g_dbus_send_message(
++		request->connection,
++		btd_error_failed(request->message,
++				 "Discoverable request timed out"));
++}
++
++static void set_done(bool applied, int error, void *context)
++{
++	struct set_request *request = context;
++	dbus_bool_t value = applied ? TRUE : FALSE;
++
++	request->completed = true;
++	if (!request->replied) {
++		if (applied || (error != EBUSY && error != ENETDOWN &&
++				error != EIO && error != ETIMEDOUT &&
++				error != ECANCELED && error != ENODEV)) {
++			g_dbus_send_reply(request->connection, request->message,
++					  DBUS_TYPE_BOOLEAN, &value,
++					  DBUS_TYPE_INVALID);
++		} else if (error == EBUSY) {
++			g_dbus_send_message(
++				request->connection,
++				btd_error_in_progress(request->message));
++		} else if (error == ENETDOWN) {
++			g_dbus_send_message(
++				request->connection,
++				btd_error_not_ready(request->message));
++		} else {
++			g_dbus_send_message(
++				request->connection,
++				btd_error_failed(
++					request->message,
++					"Cannot change the discoverable mode"));
++		}
++	}
++	if (!request->armed)
++		return;
++	dbus_message_unref(request->message);
++	g_free(request);
++}
++
++static DBusMessage *set_mode(DBusConnection *connection, DBusMessage *message,
++			     void *user_data)
++{
++	struct adapter_mode *mode = user_data;
++	struct set_request *request;
++	enum fplinux_discoverable_result result;
++	dbus_uint32_t requested = 0;
++	dbus_uint32_t timeout = 0;
++	dbus_bool_t unchanged = TRUE;
++
++	if (!dbus_message_get_args(message, NULL, DBUS_TYPE_UINT32, &requested,
++				   DBUS_TYPE_UINT32, &timeout,
++				   DBUS_TYPE_INVALID))
++		return btd_error_invalid_args(message);
++	if (requested > FPLINUX_DISCOVERABLE_LIMITED ||
++	    timeout > UINT16_MAX ||
++	    (requested == FPLINUX_DISCOVERABLE_LIMITED && timeout == 0))
++		return btd_error_invalid_args(message);
++
++	request = g_new0(struct set_request, 1);
++	if (!request)
++		return btd_error_failed(message, "No memory");
++	request->connection = connection;
++	request->message = dbus_message_ref(message);
++
++	result = btd_fplinux_discoverable_request(
++		mode->adapter, (uint8_t)requested, (uint16_t)timeout,
++		FPLINUX_DISCOVERABLE_OWN,
++		requested == FPLINUX_DISCOVERABLE_GENERAL && timeout == 0,
++		set_done, request, set_timeout, request);
++	if (result == FPLINUX_DISCOVERABLE_QUEUED) {
++		request->armed = true;
++		if (request->completed) {
++			dbus_message_unref(request->message);
++			g_free(request);
++		}
++		return NULL;
++	}
++
++	dbus_message_unref(request->message);
++	g_free(request);
++	if (result == FPLINUX_DISCOVERABLE_UNCHANGED) {
++		g_dbus_send_reply(connection, message, DBUS_TYPE_BOOLEAN,
++				  &unchanged, DBUS_TYPE_INVALID);
++		return NULL;
++	}
++	if (result == FPLINUX_DISCOVERABLE_BUSY)
++		return btd_error_in_progress(message);
++	if (result == FPLINUX_DISCOVERABLE_NOT_READY)
++		return btd_error_not_ready(message);
++	if (result == FPLINUX_DISCOVERABLE_INVALID)
++		return btd_error_invalid_args(message);
++	return btd_error_failed(message, "Cannot queue discoverable mode");
++}
++
++static gboolean get_mode(const GDBusPropertyTable *property,
++			 DBusMessageIter *iter, void *user_data)
++{
++	struct adapter_mode *mode = user_data;
++	dbus_uint32_t value = fplinux_discoverable_get(mode->state);
++
++	(void)property;
++	dbus_message_iter_append_basic(iter, DBUS_TYPE_UINT32, &value);
++	return TRUE;
++}
++
++static gboolean get_configured_mode(const GDBusPropertyTable *property,
++				    DBusMessageIter *iter, void *user_data)
++{
++	struct adapter_mode *mode = user_data;
++	dbus_uint32_t value = configured_mode(mode->state);
++
++	(void)property;
++	dbus_message_iter_append_basic(iter, DBUS_TYPE_UINT32, &value);
++	return TRUE;
++}
++
++static gboolean mode_exists(const GDBusPropertyTable *property,
++			    void *user_data)
++{
++	(void)property;
++	(void)user_data;
++	return TRUE;
++}
++
++static const GDBusMethodTable methods[] = {
++	{ GDBUS_ASYNC_METHOD("SetMode",
++			GDBUS_ARGS({ "mode", "u" }, { "timeout", "u" }),
++			GDBUS_ARGS({ "applied", "b" }), set_mode) },
++	{ }
++};
++
++static const GDBusPropertyTable properties[] = {
++	{ "Mode", "u", get_mode, NULL, mode_exists, 0 },
++	{ "ConfiguredMode", "u", get_configured_mode, NULL, mode_exists, 0 },
++	{ }
++};
++
++int btd_fplinux_discoverable_adapter_add(struct btd_adapter *adapter)
++{
++	struct adapter_mode *mode;
++	const char *path = btd_adapter_get_path(adapter);
++
++	if (!adapter || !path)
++		return -EINVAL;
++	if (find_mode(adapter))
++		return -EALREADY;
++	if (!adapter_modes) {
++		adapter_modes = g_hash_table_new(g_direct_hash, g_direct_equal);
++		if (!adapter_modes)
++			return -ENOMEM;
++	}
++
++	mode = g_new0(struct adapter_mode, 1);
++	if (!mode)
++		return -ENOMEM;
++	mode->adapter = adapter;
++	mode->path = g_strdup(path);
++	mode->state = fplinux_discoverable_state_new(&mode_ops, mode);
++	if (!mode->path || !mode->state) {
++		free_mode(mode);
++		return -ENOMEM;
++	}
++	mode->emitted_mode = fplinux_discoverable_get(mode->state);
++	mode->emitted_configured = configured_mode(mode->state);
++
++	if (!g_dbus_register_interface(btd_get_dbus_connection(), mode->path,
++				       FPLINUX_DISCOVERABLE_INTERFACE, methods,
++				       NULL, properties, mode, NULL)) {
++		error("Unable to register " FPLINUX_DISCOVERABLE_INTERFACE
++		      " on %s", mode->path);
++		free_mode(mode);
++		return -EIO;
++	}
++
++	g_hash_table_insert(adapter_modes, adapter, mode);
++	DBG("registered " FPLINUX_DISCOVERABLE_INTERFACE " on %s", mode->path);
++	return 0;
++}
++
++void btd_fplinux_discoverable_adapter_remove(struct btd_adapter *adapter)
++{
++	struct adapter_mode *mode = find_mode(adapter);
++
++	if (!mode || mode->removed)
++		return;
++
++	mode->removed = true;
++	g_dbus_unregister_interface(btd_get_dbus_connection(), mode->path,
++				    FPLINUX_DISCOVERABLE_INTERFACE);
++	if (mode->timer) {
++		g_source_remove(mode->timer);
++		mode->timer = 0;
++	}
++
++	/*
++	 * Keep a pending owner in the map; its MGMT completion or the later
++	 * adapter_free releases it.  Without a pending request it can go now.
++	 */
++	if (fplinux_discoverable_busy(mode->state) ||
++	    btd_adapter_discoverable_settling(adapter))
++		return;
++	g_hash_table_remove(adapter_modes, adapter);
++	free_mode(mode);
++}
++
++void btd_fplinux_discoverable_adapter_free(struct btd_adapter *adapter)
++{
++	struct adapter_mode *mode = find_mode(adapter);
++
++	if (!mode)
++		return;
++
++	/* adapter_free has already cancelled every MGMT request. */
++	g_hash_table_remove(adapter_modes, adapter);
++	if (!mode->removed)
++		g_dbus_unregister_interface(btd_get_dbus_connection(), mode->path,
++					    FPLINUX_DISCOVERABLE_INTERFACE);
++	free_mode(mode);
++}
++
++void btd_fplinux_discoverable_settings_changed(struct btd_adapter *adapter)
++{
++	struct adapter_mode *mode = find_mode(adapter);
++
++	if (!mode || mode->removed)
++		return;
++	if (!btd_adapter_get_powered(adapter))
++		fplinux_discoverable_power_changed(mode->state, false);
++	else
++		fplinux_discoverable_settings_changed(
++			mode->state, btd_adapter_get_discoverable(adapter));
++}
++
++bool btd_fplinux_discoverable_temporary(struct btd_adapter *adapter)
++{
++	struct adapter_mode *mode = find_mode(adapter);
++
++	return mode && !mode->removed &&
++	       fplinux_discoverable_temporary(mode->state);
++}
++
++enum fplinux_discoverable_result btd_fplinux_discoverable_request(
++	struct btd_adapter *adapter, uint8_t mode, uint16_t timeout,
++	enum fplinux_discoverable_source source, bool use_default_timeout,
++	fplinux_discoverable_done done, void *context,
++	void (*client_timeout)(void *client_context), void *client_context)
++{
++	struct adapter_mode *owner = find_mode(adapter);
++
++	if (!owner || owner->removed)
++		return FPLINUX_DISCOVERABLE_FAILED;
++	return fplinux_discoverable_request(owner->state, mode, timeout,
++					    source, use_default_timeout, done,
++					    context, client_timeout,
++					    client_context);
++}
++
++bool btd_fplinux_discoverable_stored(struct btd_adapter *adapter, uint8_t *mode,
++				     uint16_t *timeout)
++{
++	struct adapter_mode *owner = find_mode(adapter);
++
++	if (!owner || owner->removed)
++		return false;
++	return fplinux_discoverable_stored_state(owner->state, mode, timeout);
++}
++
++bool btd_fplinux_discoverable_owns(struct btd_adapter *adapter)
++{
++	struct adapter_mode *mode = find_mode(adapter);
++
++	return mode && !mode->removed &&
++	       fplinux_discoverable_owns(mode->state);
++}
++
++bool btd_fplinux_discoverable_busy(struct btd_adapter *adapter)
++{
++	struct adapter_mode *mode = find_mode(adapter);
++
++	if (mode && !mode->removed && fplinux_discoverable_busy(mode->state))
++		return true;
++	return btd_adapter_discoverable_settling(adapter);
++}
+diff -ruN patch-old/src/fplinux-discoverable.h patch-new/src/fplinux-discoverable.h
+--- patch-old/src/fplinux-discoverable.h	1970-01-01 05:00:00.000000000 +0500
++++ patch-new/src/fplinux-discoverable.h	2026-12-12 11:22:55.952759280 +0500
+@@ -0,0 +1,58 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef FPLINUX_DISCOVERABLE_H
++#define FPLINUX_DISCOVERABLE_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#include "fplinux-discoverable-state.h"
++
++#define FPLINUX_DISCOVERABLE_INTERFACE "org.fplinux.Discoverable1"
++
++struct btd_adapter;
++
++/*
++ * One private interface per adapter:
++ *
++ *   org.fplinux.Discoverable1 at /org/bluez/hciN
++ *     SetMode(u mode, u timeout) -> b applied
++ *     property Mode u  (0 off, 1 general, 2 limited)
++ *
++ * mode is the kernel MGMT value.  SetMode preserves Pairable and never
++ * disables Connectable.  A limited window restores the previous mode after
++ * its timeout unless another standard Discoverable request supersedes it.
++ * The same state machine serializes the private call, Adapter1.Discoverable
++ * and the temporary discovery-filter visibility, so a newer Settings choice
++ * is never dropped.  The interface is registered with the adapter and must be
++ * unregistered before the adapter path is freed.
++ */
++
++int btd_fplinux_discoverable_adapter_add(struct btd_adapter *adapter);
++void btd_fplinux_discoverable_adapter_remove(struct btd_adapter *adapter);
++/* Called from adapter_free after MGMT requests have been cancelled. */
++void btd_fplinux_discoverable_adapter_free(struct btd_adapter *adapter);
++
++/* The single serialized discoverability entry point. */
++enum fplinux_discoverable_result btd_fplinux_discoverable_request(
++	struct btd_adapter *adapter, uint8_t mode, uint16_t timeout,
++	enum fplinux_discoverable_source source, bool use_default_timeout,
++	fplinux_discoverable_done done, void *context,
++	void (*client_timeout)(void *client_context), void *client_context);
++
++/* A MGMT settings change (power, discoverable) was applied. */
++void btd_fplinux_discoverable_settings_changed(struct btd_adapter *adapter);
++
++/* True while a temporary limited window or its restore is in progress. */
++bool btd_fplinux_discoverable_temporary(struct btd_adapter *adapter);
++
++/* Configured state to persist while the temporary window is active. */
++bool btd_fplinux_discoverable_stored(struct btd_adapter *adapter, uint8_t *mode,
++				     uint16_t *timeout);
++
++/* True while the private module owns the temporary visibility. */
++bool btd_fplinux_discoverable_owns(struct btd_adapter *adapter);
++
++/* True while an apply or a queued external request remains. */
++bool btd_fplinux_discoverable_busy(struct btd_adapter *adapter);
++
++#endif
+diff -ruN patch-old/src/fplinux-discoverable-state.c patch-new/src/fplinux-discoverable-state.c
+--- patch-old/src/fplinux-discoverable-state.c	1970-01-01 05:00:00.000000000 +0500
++++ patch-new/src/fplinux-discoverable-state.c	2026-12-12 15:02:04.127214334 +0500
+@@ -0,0 +1,977 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#include "fplinux-discoverable-state.h"
++
++#include <errno.h>
++#include <stddef.h>
++#include <stdlib.h>
++
++/*
++ * Treat a near-deadline kernel OFF as timeout; an earlier OFF is an external
++ * choice. This time-based distinction cannot identify the sender.
++ */
++#define LIMITED_TIMEOUT_GRACE_MS 2000u
++/* A transient MGMT BUSY restores the previous mode again, but only a few
++ * times.  The delay is 1 s, 2 s, 4 s; a newer Settings choice, power off or
++ * teardown cancels the remaining attempts. */
++#define RESTORE_RETRY_LIMIT 3u
++
++struct pending_request {
++	bool active;
++	uint8_t mode;
++	uint16_t timeout;
++	bool limited;
++	bool restore;
++	bool external;
++	bool filter;
++	bool use_default_timeout;
++	fplinux_discoverable_done done;
++	void *done_context;
++	void (*client_timeout)(void *client_context);
++	void *client_context;
++};
++
++struct supersede_request {
++	bool active;
++	uint8_t mode;
++	uint16_t timeout;
++	bool own_limited;
++	bool filter;
++	bool use_default_timeout;
++	/* Coherent pre-window snapshot for a LIAC queued behind a restore. */
++	bool have_snapshot;
++	uint8_t snapshot_mode;
++	uint16_t snapshot_timeout;
++	uint64_t snapshot_deadline_ms;
++	fplinux_discoverable_done done;
++	void *done_context;
++	void (*client_timeout)(void *client_context);
++	void *client_context;
++};
++
++struct fplinux_discoverable_state {
++	const struct fplinux_discoverable_ops *ops;
++	void *context;
++
++	bool limited;
++	uint8_t previous_mode;
++	uint16_t previous_timeout;
++	bool have_previous;
++	uint64_t deadline_ms;
++	bool restore_due;
++	/* A restore apply already failed; resume it with the retry budget. */
++	bool restore_failed;
++	bool timer_active;
++	bool restore_retry;
++	bool filter_off_pending;
++	unsigned int restore_retries;
++	uint16_t general_timeout;
++	/* Absolute end of the configured timed window, 0 when untimed. */
++	uint64_t general_deadline_ms;
++
++	struct pending_request pending;
++	struct supersede_request supersede;
++
++	uint8_t last_mode;
++};
++
++static uint8_t effective_mode(const struct fplinux_discoverable_state *state)
++{
++	if (!state->ops->powered(state->context))
++		return FPLINUX_DISCOVERABLE_OFF;
++	if (!state->ops->discoverable(state->context))
++		return FPLINUX_DISCOVERABLE_OFF;
++	if (state->limited)
++		return FPLINUX_DISCOVERABLE_LIMITED;
++	return FPLINUX_DISCOVERABLE_GENERAL;
++}
++
++/* The user's configured visibility, excluding a temporary filter window. */
++static bool configured_visible(const struct fplinux_discoverable_state *state)
++{
++	if (!state->ops->powered(state->context))
++		return false;
++	if (state->ops->configured_discoverable)
++		return state->ops->configured_discoverable(state->context);
++	return state->ops->discoverable(state->context);
++}
++
++/*
++ * Capture the configured visibility before a new limited window.  A LIAC
++ * queued behind a restore uses the snapshot stored with the queue entry
++ * instead, because the live controller state may still be the old window.
++ * The old restore retry budget is kept until the new window is acknowledged;
++ * a failed request must not buy another restore attempt.
++ */
++static void capture_configured_snapshot(
++	struct fplinux_discoverable_state *state)
++{
++	state->previous_mode = configured_visible(state) ?
++					       FPLINUX_DISCOVERABLE_GENERAL :
++					       FPLINUX_DISCOVERABLE_OFF;
++	state->previous_timeout =
++		state->ops->default_timeout(state->context);
++	state->general_timeout = state->previous_timeout;
++	if (state->previous_mode != FPLINUX_DISCOVERABLE_GENERAL)
++		state->general_deadline_ms = 0;
++	state->have_previous = true;
++}
++
++static void notify_changed(struct fplinux_discoverable_state *state)
++{
++	uint8_t mode = effective_mode(state);
++
++	if (mode == state->last_mode)
++		return;
++	state->last_mode = mode;
++	if (state->ops->changed)
++		state->ops->changed(state->context);
++}
++
++static void stop_timer(struct fplinux_discoverable_state *state)
++{
++	if (state->ops->timer_stop)
++		state->ops->timer_stop(state->context);
++	state->timer_active = false;
++}
++
++static void timer_callback(void *context)
++{
++	fplinux_discoverable_timer_fired(context);
++}
++
++static uint32_t remaining_ms(const struct fplinux_discoverable_state *state)
++{
++	uint64_t now = state->ops->now_ms(state->context);
++	uint64_t remaining;
++
++	if (state->deadline_ms <= now)
++		return 0;
++	remaining = state->deadline_ms - now;
++	return remaining > UINT32_MAX ? UINT32_MAX : (uint32_t)remaining;
++}
++
++static bool start_limited_timer(struct fplinux_discoverable_state *state)
++{
++	uint32_t milliseconds = remaining_ms(state);
++
++	if (!milliseconds)
++		return false;
++	if (state->timer_active)
++		stop_timer(state);
++	if (!state->ops->timer_start(state->context, milliseconds, timer_callback,
++				     state))
++		return false;
++	state->timer_active = true;
++	return true;
++}
++
++/*
++ * A finished restore no longer owns the window when the controller has
++ * already cleared discoverability.  Keeping the flag would leave the private
++ * owner in charge of a window that is physically over, so the discovery
++ * filter could not take over.
++ */
++static void release_limited_if_off(struct fplinux_discoverable_state *state)
++{
++	if (!state->limited)
++		return;
++	if (state->ops->powered(state->context) &&
++	    state->ops->discoverable(state->context))
++		return;
++	state->limited = false;
++	notify_changed(state);
++}
++
++static void apply_done(bool applied, int error, void *context);
++static void start_restore(struct fplinux_discoverable_state *state);
++static void maybe_start_supersede(struct fplinux_discoverable_state *state);
++
++static bool start_apply(struct fplinux_discoverable_state *state, uint8_t mode,
++			uint16_t timeout, bool limited, bool restore,
++			bool external, bool filter, bool use_default_timeout,
++			fplinux_discoverable_done done, void *done_context,
++			void (*client_timeout)(void *client_context),
++			void *client_context)
++{
++	if (mode == FPLINUX_DISCOVERABLE_OFF)
++		timeout = 0;
++	else if (mode == FPLINUX_DISCOVERABLE_GENERAL &&
++		 use_default_timeout)
++		timeout = state->ops->default_timeout(state->context);
++
++	if (mode != FPLINUX_DISCOVERABLE_OFF &&
++	    state->ops->ensure_connectable &&
++	    !state->ops->ensure_connectable(state->context))
++		return false;
++
++	state->pending = (struct pending_request){
++		.active = true,
++		.mode = mode,
++		.timeout = timeout,
++		.limited = limited,
++		.restore = restore,
++		.external = external,
++		.filter = filter,
++		.use_default_timeout = use_default_timeout,
++		.done = done,
++		.done_context = done_context,
++		.client_timeout = client_timeout,
++		.client_context = client_context,
++	};
++
++	if (!state->ops->apply(state->context, mode, timeout, apply_done,
++			       state, client_timeout, client_context)) {
++		state->pending = (struct pending_request){ 0 };
++		return false;
++	}
++	return true;
++}
++
++static void report_done(fplinux_discoverable_done done, bool applied, int error,
++			void *done_context)
++{
++	if (done)
++		done(applied, error, done_context);
++}
++
++static void drop_supersede(struct fplinux_discoverable_state *state, int error)
++{
++	struct supersede_request supersede = state->supersede;
++
++	if (!supersede.active)
++		return;
++	state->supersede = (struct supersede_request){ 0 };
++	report_done(supersede.done, false, error, supersede.done_context);
++}
++
++static void schedule_restore_retry(struct fplinux_discoverable_state *state);
++static void apply_pending_filter_off(struct fplinux_discoverable_state *state);
++static void clear_restore_obligation(struct fplinux_discoverable_state *state);
++
++/*
++ * Resume a restore that was waiting for a newer choice.  A restore that has
++ * already failed spends its remaining retry budget; one that was never
++ * attempted starts immediately.
++ */
++static void resume_restore(struct fplinux_discoverable_state *state)
++{
++	if (state->timer_active)
++		stop_timer(state);
++	state->restore_due = false;
++	if (state->restore_failed)
++		schedule_restore_retry(state);
++	else
++		start_restore(state);
++}
++
++static void apply_done(bool applied, int error, void *context)
++{
++	struct fplinux_discoverable_state *state = context;
++	struct pending_request pending;
++	int result_error;
++
++	if (!state->pending.active)
++		return;
++
++	pending = state->pending;
++	state->pending = (struct pending_request){ 0 };
++
++	if (!applied) {
++		result_error = error ? error : EIO;
++		notify_changed(state);
++		report_done(pending.done, false, result_error,
++			    pending.done_context);
++
++		if (pending.restore) {
++			/*
++			 * The previous mode is still owed.  A queued newer
++			 * choice decides first; if that choice fails, this
++			 * restore is still owed even when the kernel-off path
++			 * already cleared the limited flag.  A restore that
++			 * already failed spends the remaining retry budget when
++			 * it resumes, so a failed supersede cannot buy an extra
++			 * immediate attempt.  With no newer choice a transient
++			 * BUSY is retried with a bounded delay; other failures
++			 * are final for this window (power-off, refusal,
++			 * unknown timeout) and release ownership if the
++			 * controller is already off.
++			 */
++			state->restore_failed = true;
++			if (state->supersede.active) {
++				state->restore_due = true;
++				if (result_error != EBUSY) {
++					/*
++					 * A final refusal is not retried after
++					 * the queued choice resolves; exhaust
++					 * the budget so resume_restore gives up.
++					 */
++					state->restore_retries =
++						RESTORE_RETRY_LIMIT;
++				}
++			} else if (result_error == EBUSY) {
++				state->restore_due = false;
++				schedule_restore_retry(state);
++			} else {
++				state->restore_due = false;
++				state->restore_retries = 0;
++				state->restore_failed = false;
++				release_limited_if_off(state);
++			}
++		} else if (!state->supersede.active) {
++			/*
++			 * A failed superseding request must not remove a live
++			 * limited window.  Keep the LIAC ownership until a
++			 * restore or replacement is acknowledged: the controller
++			 * may still be in the limited window, and clearing it
++			 * here would let a queued same-mode Settings request be
++			 * confirmed without a write.  A restarted restore clears
++			 * the flag only after its own success.
++			 */
++			if (state->restore_due) {
++				resume_restore(state);
++			} else if (state->limited && !state->timer_active &&
++				   !start_limited_timer(state)) {
++				state->restore_due = true;
++				start_restore(state);
++			}
++		}
++
++		maybe_start_supersede(state);
++		apply_pending_filter_off(state);
++		/* Last: the owner must see every queued retry first. */
++		if (state->ops->finished)
++			state->ops->finished(state->context);
++		return;
++	}
++
++	state->restore_retry = false;
++	state->restore_retries = 0;
++	state->restore_failed = false;
++
++	if (pending.limited) {
++		state->limited = true;
++		state->restore_due = false;
++		state->general_timeout = state->previous_timeout;
++		state->deadline_ms = state->ops->now_ms(state->context) +
++				     (uint64_t)pending.timeout * 1000u;
++		/*
++		 * A newer external choice already queued behind this request
++		 * decides the final mode.  Do not arm a restore timer that
++		 * would fight it; its failure path arms the timer instead.
++		 */
++		if (!state->supersede.active && !start_limited_timer(state)) {
++			state->limited = false;
++			applied = false;
++			error = EIO;
++		}
++	} else {
++		uint64_t now = state->ops->now_ms(state->context);
++
++		state->limited = false;
++		state->restore_due = false;
++		if (pending.mode == FPLINUX_DISCOVERABLE_GENERAL) {
++			if (!pending.restore) {
++				state->general_timeout = pending.timeout;
++				state->general_deadline_ms = pending.timeout ?
++					now + (uint64_t)pending.timeout *
++						      1000u :
++					0;
++			} else if (!state->general_deadline_ms) {
++				/*
++				 * A restore without a recorded window applied
++				 * the full configured timeout, so its window
++				 * starts now.
++				 */
++				state->general_deadline_ms = pending.timeout ?
++					now + (uint64_t)pending.timeout *
++						      1000u :
++					0;
++			}
++		} else {
++			state->general_timeout = 0;
++			state->general_deadline_ms = 0;
++		}
++		stop_timer(state);
++	}
++
++	if (pending.external)
++		state->filter_off_pending = false;
++	notify_changed(state);
++	report_done(pending.done, applied, applied ? 0 : error,
++		    pending.done_context);
++
++	maybe_start_supersede(state);
++	apply_pending_filter_off(state);
++	/* Last: a successful apply may have queued a retry for its failure. */
++	if (state->ops->finished)
++		state->ops->finished(state->context);
++}
++
++static void maybe_start_supersede(struct fplinux_discoverable_state *state)
++{
++	struct supersede_request supersede = state->supersede;
++
++	if (!supersede.active)
++		return;
++	state->supersede = (struct supersede_request){ 0 };
++	if (supersede.use_default_timeout &&
++	    supersede.mode == FPLINUX_DISCOVERABLE_GENERAL)
++		supersede.timeout = state->ops->default_timeout(state->context);
++
++	if (!state->ops->powered(state->context)) {
++		report_done(supersede.done, false, ENETDOWN,
++			    supersede.done_context);
++		return;
++	}
++
++	if (supersede.filter && supersede.mode == FPLINUX_DISCOVERABLE_OFF &&
++	    state->ops->filter_cleanup_needed &&
++	    !state->ops->filter_cleanup_needed(state->context)) {
++		report_done(supersede.done, true, 0, supersede.done_context);
++		return;
++	}
++
++	if (!supersede.own_limited && !state->limited &&
++	    supersede.mode == effective_mode(state) &&
++	    (supersede.mode != FPLINUX_DISCOVERABLE_GENERAL ||
++	     supersede.timeout == state->general_timeout)) {
++		/* The newer choice is already effective and wins. */
++		clear_restore_obligation(state);
++		notify_changed(state);
++		if (!supersede.filter)
++			state->filter_off_pending = false;
++		report_done(supersede.done, true, 0, supersede.done_context);
++		return;
++	}
++
++	if (supersede.mode == FPLINUX_DISCOVERABLE_LIMITED &&
++	    supersede.own_limited) {
++		if (supersede.have_snapshot) {
++			state->previous_mode = supersede.snapshot_mode;
++			state->previous_timeout =
++				supersede.snapshot_timeout;
++			state->general_timeout =
++				supersede.snapshot_timeout;
++			state->general_deadline_ms =
++				supersede.snapshot_deadline_ms;
++			state->have_previous = true;
++		} else {
++			capture_configured_snapshot(state);
++		}
++	}
++
++	if (!start_apply(state, supersede.mode, supersede.timeout,
++			 supersede.own_limited, false,
++			 !supersede.own_limited, supersede.filter, false,
++			 supersede.done, supersede.done_context,
++			 supersede.client_timeout, supersede.client_context)) {
++		report_done(supersede.done, false, EIO, supersede.done_context);
++		if (state->restore_due) {
++			resume_restore(state);
++		} else if (state->limited && !state->timer_active &&
++			   !start_limited_timer(state)) {
++			state->restore_due = true;
++			start_restore(state);
++		}
++	}
++}
++
++static void start_restore(struct fplinux_discoverable_state *state)
++{
++	uint8_t previous = state->previous_mode;
++	uint16_t timeout = state->previous_timeout;
++
++	if (state->pending.active || !state->have_previous)
++		return;
++
++	state->restore_due = false;
++	state->restore_retry = false;
++
++	/*
++	 * The limited window replaced the configured kernel timer.  Restore
++	 * only the part of the configured window that is still owed; do not
++	 * start a fresh full timeout.  If it has already ended while the
++	 * limited window was active, restore OFF.
++	 */
++	if (previous == FPLINUX_DISCOVERABLE_GENERAL &&
++	    state->general_deadline_ms) {
++		uint64_t now = state->ops->now_ms(state->context);
++
++		if (state->general_deadline_ms <= now) {
++			previous = FPLINUX_DISCOVERABLE_OFF;
++			timeout = 0;
++		} else {
++			uint64_t remaining =
++				state->general_deadline_ms - now;
++
++			remaining = (remaining + 999u) / 1000u;
++			timeout = remaining > UINT16_MAX ?
++					  UINT16_MAX :
++					  (uint16_t)remaining;
++		}
++	}
++
++	if (!state->ops->powered(state->context)) {
++		state->restore_retries = 0;
++		state->restore_failed = false;
++		notify_changed(state);
++		return;
++	}
++	if (previous == FPLINUX_DISCOVERABLE_OFF &&
++	    !state->ops->discoverable(state->context)) {
++		state->limited = false;
++		state->restore_retries = 0;
++		state->restore_failed = false;
++		notify_changed(state);
++		return;
++	}
++
++	if (!start_apply(state, previous, timeout, false, true, false, false,
++			 false, NULL, NULL, NULL, NULL)) {
++		schedule_restore_retry(state);
++		return;
++	}
++}
++
++static void schedule_restore_retry(struct fplinux_discoverable_state *state)
++{
++	uint16_t delay;
++
++	if (state->previous_mode == FPLINUX_DISCOVERABLE_OFF ||
++	    state->restore_retries >= RESTORE_RETRY_LIMIT) {
++		state->restore_retry = false;
++		state->restore_retries = 0;
++		state->restore_due = false;
++		state->restore_failed = false;
++		release_limited_if_off(state);
++		notify_changed(state);
++		return;
++	}
++
++	state->restore_retries++;
++	state->restore_retry = true;
++	if (state->timer_active)
++		stop_timer(state);
++	delay = (uint16_t)(1u << (state->restore_retries - 1u));
++	if (!state->ops->timer_start(state->context, (uint32_t)delay * 1000u,
++				     timer_callback, state)) {
++		state->restore_retry = false;
++		state->restore_retries = 0;
++		state->restore_due = false;
++		state->restore_failed = false;
++		release_limited_if_off(state);
++	} else {
++		state->timer_active = true;
++	}
++	notify_changed(state);
++}
++
++static void clear_restore_obligation(struct fplinux_discoverable_state *state)
++{
++	if (!state->restore_retry && !state->restore_due &&
++	    !state->restore_failed)
++		return;
++	state->restore_retry = false;
++	state->restore_retries = 0;
++	state->restore_due = false;
++	state->restore_failed = false;
++	if (state->timer_active)
++		stop_timer(state);
++}
++
++static void apply_pending_filter_off(struct fplinux_discoverable_state *state)
++{
++	if (!state->filter_off_pending || state->pending.active ||
++	    state->supersede.active || state->limited)
++		return;
++	state->filter_off_pending = false;
++	if (state->ops->filter_cleanup_needed &&
++	    !state->ops->filter_cleanup_needed(state->context))
++		return;
++	if (effective_mode(state) == FPLINUX_DISCOVERABLE_OFF) {
++		notify_changed(state);
++		return;
++	}
++	if (!start_apply(state, FPLINUX_DISCOVERABLE_OFF, 0, false, false,
++			 false, true, false, NULL, NULL, NULL, NULL))
++		notify_changed(state);
++}
++
++enum fplinux_discoverable_result fplinux_discoverable_request(
++	struct fplinux_discoverable_state *state, uint8_t mode, uint16_t timeout,
++	enum fplinux_discoverable_source source,
++	bool use_default_timeout,
++	fplinux_discoverable_done done, void *done_context,
++	void (*client_timeout)(void *client_context), void *client_context)
++{
++	uint8_t current;
++	uint16_t requested_timeout;
++
++	if (mode > FPLINUX_DISCOVERABLE_LIMITED ||
++	    (mode == FPLINUX_DISCOVERABLE_LIMITED && timeout == 0))
++		return FPLINUX_DISCOVERABLE_INVALID;
++	if (mode == FPLINUX_DISCOVERABLE_OFF)
++		timeout = 0;
++	if (use_default_timeout && mode == FPLINUX_DISCOVERABLE_GENERAL)
++		requested_timeout = state->ops->default_timeout(state->context);
++	else
++		requested_timeout = timeout;
++	if (!state->ops->powered(state->context))
++		return FPLINUX_DISCOVERABLE_NOT_READY;
++
++	if (source == FPLINUX_DISCOVERABLE_DISCOVERY) {
++		if (mode == FPLINUX_DISCOVERABLE_GENERAL)
++			state->filter_off_pending = false;
++		/*
++		 * Inquiry visibility never overrides a private limited window
++		 * or its restore.  A filter OFF, however, must be able to
++		 * follow a still-pending filter ON (client disconnect before the
++		 * ACK); otherwise the temporary GIAC would survive forever.
++		 */
++		if (state->limited || state->pending.limited ||
++		    state->pending.restore || state->restore_due ||
++		    state->restore_retry)
++			return FPLINUX_DISCOVERABLE_UNCHANGED;
++
++		if (state->pending.active) {
++			if (mode != FPLINUX_DISCOVERABLE_OFF) {
++				return FPLINUX_DISCOVERABLE_UNCHANGED;
++			}
++			/*
++			 * A Settings choice has priority, but its failure must
++			 * still run this cleanup OFF.  Remember it until the
++			 * Settings result is known; success cancels it.
++			 */
++			if (!state->pending.filter ||
++			    (state->supersede.active &&
++			     !state->supersede.filter)) {
++				state->filter_off_pending = true;
++				return FPLINUX_DISCOVERABLE_UNCHANGED;
++			}
++		} else if (state->supersede.active &&
++			   (mode != FPLINUX_DISCOVERABLE_OFF ||
++			    !state->supersede.filter)) {
++			if (mode == FPLINUX_DISCOVERABLE_OFF &&
++			    !state->supersede.filter)
++				state->filter_off_pending = true;
++			return FPLINUX_DISCOVERABLE_UNCHANGED;
++		}
++	}
++
++	/*
++	 * A private request cannot take a slot that is still being completed.
++	 * Check this before changing the restore obligation.
++	 */
++	if (state->pending.active && source == FPLINUX_DISCOVERABLE_OWN &&
++	    !(state->pending.restore && mode == FPLINUX_DISCOVERABLE_LIMITED &&
++	      state->ops->now_ms(state->context) >= state->deadline_ms &&
++	      !state->supersede.active))
++		return FPLINUX_DISCOVERABLE_BUSY;
++
++	/*
++	 * A newer Settings or application choice must not silently drop the
++	 * restore obligation.  A new LIAC window is a new owner, but the old
++	 * obligation is cleared only after that window succeeds.
++	 */
++
++	current = effective_mode(state);
++
++	if (state->pending.active) {
++		/*
++		 * A newer Settings choice is not lost.  It waits for the
++		 * in-flight private request and then runs through the same
++		 * serialized MGMT path.  Only the latest one is kept.
++		 */
++		drop_supersede(state, EBUSY);
++		state->supersede = (struct supersede_request){
++			.active = true,
++			.mode = mode,
++			.timeout = timeout,
++			.own_limited = source == FPLINUX_DISCOVERABLE_OWN,
++			.filter = source == FPLINUX_DISCOVERABLE_DISCOVERY,
++			.use_default_timeout = use_default_timeout,
++			.done = done,
++			.done_context = done_context,
++			.client_timeout = client_timeout,
++			.client_context = client_context,
++		};
++		/*
++		 * A LIAC behind a restore must snapshot the restore target, not
++		 * the still-live old window.  Otherwise the completed restore
++		 * clears the expiry and the queued LIAC later resurrects the
++		 * configured GIAC with a fresh full timeout.
++		 */
++		if (mode == FPLINUX_DISCOVERABLE_LIMITED &&
++		    source == FPLINUX_DISCOVERABLE_OWN &&
++		    state->pending.restore) {
++			state->supersede.have_snapshot = true;
++			state->supersede.snapshot_mode = state->pending.mode;
++			state->supersede.snapshot_timeout =
++				state->previous_timeout;
++			state->supersede.snapshot_deadline_ms =
++				state->pending.mode ==
++						FPLINUX_DISCOVERABLE_GENERAL ?
++					state->general_deadline_ms :
++					0;
++		}
++		return FPLINUX_DISCOVERABLE_QUEUED;
++	}
++
++	if (mode == FPLINUX_DISCOVERABLE_LIMITED && state->limited &&
++	    current == FPLINUX_DISCOVERABLE_LIMITED &&
++	    state->ops->now_ms(state->context) < state->deadline_ms)
++		return FPLINUX_DISCOVERABLE_UNCHANGED;
++	if (mode == current && !state->limited &&
++	    !(mode == FPLINUX_DISCOVERABLE_LIMITED &&
++	      state->restore_retry)) {
++		if (mode != FPLINUX_DISCOVERABLE_GENERAL) {
++			clear_restore_obligation(state);
++			return FPLINUX_DISCOVERABLE_UNCHANGED;
++		}
++		/*
++		 * A same-mode Settings request still has work to do when the
++		 * configured timeout changed (timed <-> always) or when the
++		 * current visibility is only a temporary discovery filter.
++		 */
++		if (requested_timeout == state->general_timeout &&
++		    configured_visible(state)) {
++			clear_restore_obligation(state);
++			return FPLINUX_DISCOVERABLE_UNCHANGED;
++		}
++	}
++
++	if (mode == FPLINUX_DISCOVERABLE_LIMITED && !state->limited &&
++	    (!state->have_previous ||
++	     (!state->restore_retry && !state->restore_due)))
++		capture_configured_snapshot(state);
++
++	if (!start_apply(state, mode, timeout,
++			 mode == FPLINUX_DISCOVERABLE_LIMITED, false,
++			 source == FPLINUX_DISCOVERABLE_EXTERNAL,
++			 source == FPLINUX_DISCOVERABLE_DISCOVERY,
++			 use_default_timeout, done, done_context, client_timeout,
++			 client_context))
++		return FPLINUX_DISCOVERABLE_FAILED;
++
++	return FPLINUX_DISCOVERABLE_QUEUED;
++}
++
++enum fplinux_discoverable_result fplinux_discoverable_set(
++	struct fplinux_discoverable_state *state, uint8_t mode, uint16_t timeout,
++	fplinux_discoverable_done done, void *done_context,
++	void (*client_timeout)(void *client_context), void *client_context)
++{
++	return fplinux_discoverable_request(
++		state, mode, timeout, FPLINUX_DISCOVERABLE_OWN,
++		mode == FPLINUX_DISCOVERABLE_GENERAL && timeout == 0, done,
++		done_context, client_timeout, client_context);
++}
++
++uint8_t fplinux_discoverable_get(
++	const struct fplinux_discoverable_state *state)
++{
++	return effective_mode(state);
++}
++
++bool fplinux_discoverable_pending(
++	const struct fplinux_discoverable_state *state)
++{
++	return state->pending.active;
++}
++
++bool fplinux_discoverable_busy(
++	const struct fplinux_discoverable_state *state)
++{
++	return state->pending.active || state->supersede.active ||
++	       state->restore_retry;
++}
++
++bool fplinux_discoverable_temporary(
++	const struct fplinux_discoverable_state *state)
++{
++	return state->limited || state->pending.limited ||
++	       state->pending.restore || state->pending.filter ||
++	       state->restore_due || state->restore_retry;
++}
++
++bool fplinux_discoverable_stored_state(
++	const struct fplinux_discoverable_state *state, uint8_t *mode,
++	uint16_t *timeout)
++{
++	if (!fplinux_discoverable_temporary(state))
++		return false;
++	if (state->have_previous) {
++		if (mode)
++			*mode = state->previous_mode;
++		if (timeout)
++			*timeout = state->previous_timeout;
++		return true;
++	}
++	if (state->pending.filter) {
++		if (mode)
++			*mode = configured_visible(state) ?
++					FPLINUX_DISCOVERABLE_GENERAL :
++					FPLINUX_DISCOVERABLE_OFF;
++		if (timeout)
++			*timeout = state->ops->default_timeout(
++				state->context);
++		return true;
++	}
++	return false;
++}
++
++bool fplinux_discoverable_owns(const struct fplinux_discoverable_state *state)
++{
++	return state->limited || state->pending.limited ||
++	       state->pending.restore || state->restore_due ||
++	       state->restore_retry;
++}
++
++void fplinux_discoverable_timer_fired(
++	struct fplinux_discoverable_state *state)
++{
++	state->timer_active = false;
++	stop_timer(state);
++
++	if (state->restore_retry) {
++		/*
++		 * The scheduled retry is now due.  If a pending request
++		 * defers it, resuming must start this attempt instead of
++		 * spending another budget slot; a failure reports back
++		 * through apply_done.
++		 */
++		state->restore_failed = false;
++	}
++
++	if (state->limited) {
++		if (remaining_ms(state)) {
++			if (!start_limited_timer(state)) {
++				state->restore_due = true;
++				if (!state->pending.active)
++					start_restore(state);
++			}
++			return;
++		}
++		if (state->pending.active) {
++			/* The in-flight request decides; the restore waits. */
++			state->restore_due = true;
++			return;
++		}
++
++		start_restore(state);
++		return;
++	}
++
++	if (state->restore_retry) {
++		if (state->pending.active) {
++			/* A newer replacement is in flight; restore if it fails. */
++			state->restore_due = true;
++			return;
++		}
++	}
++
++	if (state->restore_retry) {
++		state->restore_retry = false;
++		start_restore(state);
++	}
++}
++
++void fplinux_discoverable_settings_changed(
++	struct fplinux_discoverable_state *state, bool discoverable)
++{
++	if (!discoverable && !state->pending.active) {
++		uint64_t now = state->ops->now_ms(state->context);
++
++		if (state->limited) {
++			/* A near-deadline OFF is treated as a kernel timeout. */
++			if (now + LIMITED_TIMEOUT_GRACE_MS <
++			    state->deadline_ms) {
++				state->limited = false;
++				state->restore_due = false;
++				state->restore_retry = false;
++				state->restore_retries = 0;
++				state->restore_failed = false;
++				state->general_timeout = 0;
++				state->general_deadline_ms = 0;
++				stop_timer(state);
++			} else {
++				state->limited = false;
++				stop_timer(state);
++				start_restore(state);
++			}
++		} else if (state->restore_retry) {
++			/* An early clear during a retry is a newer choice. */
++			if (now + LIMITED_TIMEOUT_GRACE_MS <
++			    state->deadline_ms) {
++				state->restore_retry = false;
++				state->restore_retries = 0;
++				state->restore_failed = false;
++				state->general_timeout = 0;
++				state->general_deadline_ms = 0;
++				stop_timer(state);
++			}
++		} else {
++			state->general_timeout = 0;
++			state->general_deadline_ms = 0;
++		}
++	}
++	notify_changed(state);
++}
++
++void fplinux_discoverable_power_changed(
++	struct fplinux_discoverable_state *state, bool powered)
++{
++	if (!powered) {
++		state->limited = false;
++		state->restore_due = false;
++		state->restore_retry = false;
++		state->restore_retries = 0;
++		state->restore_failed = false;
++		state->filter_off_pending = false;
++		state->general_timeout = 0;
++		state->general_deadline_ms = 0;
++		stop_timer(state);
++		drop_supersede(state, ENETDOWN);
++	}
++	notify_changed(state);
++}
++
++struct fplinux_discoverable_state *fplinux_discoverable_state_new(
++	const struct fplinux_discoverable_ops *ops, void *context)
++{
++	struct fplinux_discoverable_state *state;
++
++	if (!ops || !ops->apply || !ops->powered || !ops->discoverable ||
++	    !ops->default_timeout || !ops->now_ms || !ops->timer_start)
++		return NULL;
++
++	state = calloc(1, sizeof(*state));
++	if (!state)
++		return NULL;
++	state->ops = ops;
++	state->context = context;
++	state->last_mode = effective_mode(state);
++	state->general_timeout = state->last_mode == FPLINUX_DISCOVERABLE_GENERAL ?
++					 ops->default_timeout(context) :
++					 0;
++	return state;
++}
++
++void fplinux_discoverable_state_free(struct fplinux_discoverable_state *state)
++{
++	struct pending_request pending;
++
++	if (!state)
++		return;
++	if (state->pending.active) {
++		pending = state->pending;
++		state->pending = (struct pending_request){ 0 };
++		report_done(pending.done, false, ECANCELED,
++			    pending.done_context);
++	}
++	drop_supersede(state, ECANCELED);
++	state->filter_off_pending = false;
++	if (state->ops->timer_stop)
++		state->ops->timer_stop(state->context);
++	free(state);
++}
+diff -ruN patch-old/src/fplinux-discoverable-state.h patch-new/src/fplinux-discoverable-state.h
+--- patch-old/src/fplinux-discoverable-state.h	1970-01-01 05:00:00.000000000 +0500
++++ patch-new/src/fplinux-discoverable-state.h	2026-12-12 15:02:04.128560228 +0500
+@@ -0,0 +1,176 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef FPLINUX_DISCOVERABLE_STATE_H
++#define FPLINUX_DISCOVERABLE_STATE_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/*
++ * Discoverability policy for the private org.fplinux.Discoverable1
++ * interface.  This module owns the single serialized request stream for the
++ * private SetMode call, the standard Adapter1.Discoverable property and the
++ * temporary discovery-filter visibility.  It has no BlueZ, GLib or D-Bus
++ * dependency so the rules can be tested without a daemon or a controller.
++ *
++ * The caller supplies adapter operations and one timer.  An apply may complete
++ * asynchronously; the completion callback is invoked exactly once for a queued
++ * request.  The completion error is an errno value from the backend:
++ *
++ *   0        the MGMT request was applied;
++ *   EBUSY    the request was not applied, the adapter was busy;
++ *   ENETDOWN the request was not applied, the radio is not powered;
++ *   EACCES / EPERM / EINVAL / ENOTSUP
++ *            the request was refused;
++ *   ETIMEDOUT / EIO
++ *            the outcome is unknown or the transport failed.
++ *
++ * A limited window and its timer survive every failed superseding request.
++ * The window ends after a successful general/off request, or when a finished
++ * restore finds that the controller is already off.  Restoring a configured
++ * timed window uses only its remaining time; an already expired configured
++ * window restores OFF instead of starting a fresh full timeout.
++ */
++
++enum fplinux_discoverable_mode {
++	FPLINUX_DISCOVERABLE_OFF = 0,
++	FPLINUX_DISCOVERABLE_GENERAL = 1,
++	FPLINUX_DISCOVERABLE_LIMITED = 2,
++};
++
++enum fplinux_discoverable_source {
++	/* Private org.fplinux.Discoverable1.SetMode (JSR-82). */
++	FPLINUX_DISCOVERABLE_OWN,
++	/* Standard Adapter1.Discoverable / DiscoverableTimeout (Settings). */
++	FPLINUX_DISCOVERABLE_EXTERNAL,
++	/* Temporary BlueZ discovery-filter visibility.  It never overrides a
++	 * limited window or a pending private request. */
++	FPLINUX_DISCOVERABLE_DISCOVERY,
++};
++
++enum fplinux_discoverable_result {
++	/* The request was queued; done() reports the outcome. */
++	FPLINUX_DISCOVERABLE_QUEUED,
++	/* The adapter is already in the requested mode. */
++	FPLINUX_DISCOVERABLE_UNCHANGED,
++	FPLINUX_DISCOVERABLE_INVALID,
++	FPLINUX_DISCOVERABLE_NOT_READY,
++	FPLINUX_DISCOVERABLE_BUSY,
++	/* The backend refused to queue the request; nothing changed. */
++	FPLINUX_DISCOVERABLE_FAILED,
++};
++
++typedef void (*fplinux_discoverable_done)(bool applied, int error,
++					  void *context);
++
++struct fplinux_discoverable_state;
++
++struct fplinux_discoverable_ops {
++	/*
++	 * Queue one MGMT discoverable change.  The mode is 0, 1 or 2 and the
++	 * timeout is in seconds.  Return true only when done() will follow.
++	 */
++	bool (*apply)(void *context, uint8_t mode, uint16_t timeout,
++		      fplinux_discoverable_done done, void *done_context,
++		      void (*client_timeout)(void *client_context),
++		      void *client_context);
++	/* Ask for page scan while visible.  Pairable must stay untouched. */
++	bool (*ensure_connectable)(void *context);
++	bool (*powered)(void *context);
++	bool (*discoverable)(void *context);
++	/* Optional: discoverability that is not a temporary filter window.
++	 * Used to snapshot the user's configured mode before a LIAC. */
++	bool (*configured_discoverable)(void *context);
++	/* Recheck clients and restore filter ownership before a deferred OFF. */
++	bool (*filter_cleanup_needed)(void *context);
++	/* Configured Adapter1.DiscoverableTimeout, in seconds. */
++	uint16_t (*default_timeout)(void *context);
++	uint64_t (*now_ms)(void *context);
++	bool (*timer_start)(void *context, uint32_t milliseconds,
++			    void (*fired)(void *fired_context),
++			    void *fired_context);
++	/* Idempotent; called even after the timer has fired. */
++	void (*timer_stop)(void *context);
++	/* The effective mode may have changed. */
++	void (*changed)(void *context);
++	/*
++	 * Optional: an asynchronous apply just completed.  Called last, after
++	 * done(), and is the only safe place to free an owner that was removed
++	 * while the apply was in flight.  More work may follow (a queued
++	 * external choice), so use fplinux_discoverable_busy() first.
++	 */
++	void (*finished)(void *context);
++};
++
++struct fplinux_discoverable_state *fplinux_discoverable_state_new(
++	const struct fplinux_discoverable_ops *ops, void *context);
++void fplinux_discoverable_state_free(struct fplinux_discoverable_state *state);
++
++/* mode is the kernel value, not a JSR-82 access code. */
++enum fplinux_discoverable_result fplinux_discoverable_set(
++	struct fplinux_discoverable_state *state, uint8_t mode, uint16_t timeout,
++	fplinux_discoverable_done done, void *done_context,
++	void (*client_timeout)(void *client_context), void *client_context);
++
++/*
++ * One serialized entry point for every writer.  OWN requests are rejected
++ * with BUSY while another apply is in flight.  EXTERNAL requests are queued
++ * behind a private limited/restore apply; the latest external request wins.
++ * DISCOVERY never overrides a private limited window.  client_timeout is the
++ * D-Bus wait deadline; it does not complete the MGMT transition.
++ */
++enum fplinux_discoverable_result fplinux_discoverable_request(
++	struct fplinux_discoverable_state *state, uint8_t mode, uint16_t timeout,
++	enum fplinux_discoverable_source source,
++	bool use_default_timeout,
++	fplinux_discoverable_done done, void *done_context,
++	void (*client_timeout)(void *client_context), void *client_context);
++
++/* Live effective mode for the Mode property and getDiscoverable(). */
++uint8_t fplinux_discoverable_get(const struct fplinux_discoverable_state *state);
++
++/* True while an apply completion is still owed by the backend. */
++bool fplinux_discoverable_pending(const struct fplinux_discoverable_state *state);
++
++/* True while an apply or a queued superseding external request remains. */
++bool fplinux_discoverable_busy(const struct fplinux_discoverable_state *state);
++
++/*
++ * True while discoverability is a temporary limited window, its restore or a
++ * private request that has not settled.  BlueZ must not persist this state to
++ * the adapter settings file.
++ */
++bool fplinux_discoverable_temporary(
++	const struct fplinux_discoverable_state *state);
++
++/*
++ * The configured discoverability to persist while temporary is true.  The
++ * mode is OFF or GENERAL and the timeout is the configured
++ * DiscoverableTimeout captured before the limited window.  Returns false when
++ * no temporary state exists.
++ */
++bool fplinux_discoverable_stored_state(
++	const struct fplinux_discoverable_state *state, uint8_t *mode,
++	uint16_t *timeout);
++
++/*
++ * A failed restore of a previous GENERAL mode is retried a bounded number of
++ * times for a transient MGMT BUSY (1 s, 2 s, 4 s).  A newer OWN/EXTERNAL
++ * request runs first: its success cancels the restore, while its failure
++ * resumes the restore with the remaining retry budget.  Power off or state
++ * teardown cancels the remaining work.  A restore of OFF is final.
++ */
++
++/* True while the private module owns the temporary visibility. */
++bool fplinux_discoverable_owns(const struct fplinux_discoverable_state *state);
++
++void fplinux_discoverable_power_changed(
++	struct fplinux_discoverable_state *state, bool powered);
++/* Receives the actual kernel discoverable setting, not the requested one. */
++void fplinux_discoverable_settings_changed(
++	struct fplinux_discoverable_state *state, bool discoverable);
++
++/* Timer callback target; exposed separately so tests can expire it. */
++void fplinux_discoverable_timer_fired(
++	struct fplinux_discoverable_state *state);
++
++#endif

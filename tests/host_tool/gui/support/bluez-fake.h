@@ -29,6 +29,9 @@ void bluez_fake_pump(struct bluez_fake *fake);
 void bluez_fake_add_adapter(struct bluez_fake *fake, const char *path,
 			    bool powered);
 void bluez_fake_remove_adapter(struct bluez_fake *fake, const char *path);
+/* Delay the next GetManagedObjects reply, to exercise an unknown initial
+ * adapter state instead of relying only on process startup timing. */
+void bluez_fake_delay_objects(struct bluez_fake *fake, unsigned int delay_ms);
 /* A change made by another client, such as bluetoothctl. */
 void bluez_fake_set_powered(struct bluez_fake *fake, const char *path,
 			    bool powered);
@@ -62,6 +65,22 @@ void bluez_fake_set_device_trusted(struct bluez_fake *fake, const char *path,
 				   bool trusted);
 void bluez_fake_set_device_rssi(struct bluez_fake *fake, const char *path,
 				int16_t rssi, bool known);
+void bluez_fake_set_device_alias(struct bluez_fake *fake, const char *path,
+				 const char *alias);
+/* NULL name at add_device omits Device1.Name. Configure a live reply
+ * independently from the cached name and local Alias. */
+void bluez_fake_set_remote_name(struct bluez_fake *fake, const char *path,
+				const char *name);
+/* Shape the following RemoteName replies. signal=false returns the name
+ * without updating Device1.Name or sending PropertiesChanged, so only the
+ * caller's own cache can serve a later lookup. again=false refuses every
+ * request after the first successful one. */
+void bluez_fake_set_remote_name_reply(struct bluez_fake *fake, const char *path,
+				      bool signal, bool again);
+/* A private BR/EDR observation as the patched bluetoothd emits it. */
+void bluez_fake_device_found(struct bluez_fake *fake, const char *path,
+			     const char *address, uint32_t class_value,
+			     int16_t rssi);
 void bluez_fake_set_device_battery(struct bluez_fake *fake, const char *path,
 				   uint8_t battery, bool known);
 void bluez_fake_set_device_uuids(struct bluez_fake *fake, const char *path,
@@ -78,6 +97,8 @@ bool bluez_fake_discovering(struct bluez_fake *fake, const char *path);
 bool bluez_fake_discovery_owned(struct bluez_fake *fake, const char *path);
 void bluez_fake_set_external_discovery(struct bluez_fake *fake,
 				       const char *path, bool discovering);
+/* End the client's session from BlueZ, as a stopped or expired inquiry. */
+void bluez_fake_stop_discovery(struct bluez_fake *fake, const char *path);
 unsigned int bluez_fake_discovery_requests(const struct bluez_fake *fake);
 unsigned int bluez_fake_cancel_requests(const struct bluez_fake *fake);
 void bluez_fake_set_connectable(struct bluez_fake *fake, const char *path,

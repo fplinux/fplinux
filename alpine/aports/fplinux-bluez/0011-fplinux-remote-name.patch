@@ -1,0 +1,905 @@
+--- a/Makefile.am
++++ b/Makefile.am
+@@ -327,6 +327,9 @@
+ 			src/fplinux-sdp-records.h src/fplinux-sdp-records.c \
+ 			src/fplinux-discoverable.h src/fplinux-discoverable.c \
+ 			src/fplinux-discoverable-state.h src/fplinux-discoverable-state.c \
++			src/fplinux-remote-name.h src/fplinux-remote-name.c \
++			src/fplinux-remote-name-parse.h src/fplinux-remote-name-parse.c \
++			src/fplinux-remote-name-socket.h src/fplinux-remote-name-socket.c \
+ 			src/service.h src/service.c \
+ 			src/gatt-client.h src/gatt-client.c \
+ 			src/device.h src/device.c \
+--- a/lib/bluetooth/mgmt.h
++++ b/lib/bluetooth/mgmt.h
+@@ -844,6 +844,17 @@
+ 	struct mgmt_conn_subrate params[];
+ } __packed;
+ 
++#define MGMT_OP_REMOTE_NAME		0x005D
++struct mgmt_cp_remote_name {
++	struct mgmt_addr_info addr;	/* type must be BDADDR_BREDR */
++	uint8_t timeout;		/* seconds, 0 = kernel default */
++} __packed;
++struct mgmt_rp_remote_name {
++	struct mgmt_addr_info addr;
++	uint8_t name_len;		/* 0..248, empty is success */
++	uint8_t name[];
++} __packed;
++
+ #define MGMT_EV_CMD_COMPLETE		0x0001
+ struct mgmt_ev_cmd_complete {
+ 	uint16_t opcode;
+@@ -1256,6 +1267,7 @@
+ 	"Mesh Send Cancel",
+ 	"HCI Cmd Sync",
+ 	"Load Connection Subrate",
++	"Remote Name",
+ };
+ 
+ static const char *mgmt_ev[] = {
+--- a/src/adapter.c
++++ b/src/adapter.c
+@@ -57,6 +57,7 @@
+ #include "profile.h"
+ #include "fplinux-sdp-records.h"
+ #include "fplinux-discoverable.h"
++#include "fplinux-remote-name.h"
+ #include "dbus-common.h"
+ #include "error.h"
+ #include "uuid-helper.h"
+@@ -6459,6 +6460,11 @@
+ 	return NULL;
+ }
+ 
++uint16_t btd_adapter_get_id(struct btd_adapter *adapter)
++{
++	return adapter ? adapter->dev_id : 0;
++}
++
+ int adapter_connect_list_add(struct btd_adapter *adapter,
+ 					struct btd_device *device)
+ {
+@@ -7028,6 +7034,7 @@
+ 	g_slist_free(adapter->connections);
+ 
+ 	btd_fplinux_discoverable_adapter_free(adapter);
++	btd_fplinux_remote_name_adapter_free(adapter);
+ 
+ 	g_free(adapter->path);
+ 	g_free(adapter->name);
+@@ -8089,6 +8096,7 @@
+ 
+ 	btd_fplinux_sdp_records_adapter_remove(adapter);
+ 	btd_fplinux_discoverable_adapter_remove(adapter);
++	btd_fplinux_remote_name_adapter_remove(adapter);
+ 
+ 	g_slist_free(adapter->connect_list);
+ 	adapter->connect_list = NULL;
+@@ -10648,6 +10656,11 @@
+ 			  "Discoverable mode interface init failed on path %s",
+ 			  adapter->path);
+ 
++	if (btd_fplinux_remote_name_adapter_add(adapter) < 0)
++		btd_error(adapter->dev_id,
++			  "Remote name interface init failed on path %s",
++			  adapter->path);
++
+ 	if (adapters == NULL)
+ 		adapter->is_default = true;
+ 
+--- a/src/adapter.h
++++ b/src/adapter.h
+@@ -88,6 +88,7 @@
+ 
+ uint32_t btd_adapter_get_class(struct btd_adapter *adapter);
+ const char *btd_adapter_get_name(struct btd_adapter *adapter);
++uint16_t btd_adapter_get_id(struct btd_adapter *adapter);
+ const char *btd_adapter_get_path(struct btd_adapter *adapter);
+ uint32_t btd_adapter_get_discoverable_timeout(struct btd_adapter *adapter);
+ bool btd_adapter_enable_connectable(struct btd_adapter *adapter);
+--- /dev/null
++++ b/src/fplinux-remote-name.c
+@@ -0,0 +1,366 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifdef HAVE_CONFIG_H
++#include <config.h>
++#endif
++
++#include <errno.h>
++#include <stdint.h>
++
++#include <glib.h>
++
++#include <bluetooth/bluetooth.h>
++#include <bluetooth/mgmt.h>
++
++#include "src/adapter.h"
++#include "src/dbus-common.h"
++#include "src/device.h"
++#include "src/error.h"
++#include "src/log.h"
++#include "src/shared/mgmt.h"
++#include "gdbus/gdbus.h"
++
++#include "fplinux-remote-name.h"
++#include "fplinux-remote-name-parse.h"
++#include "fplinux-remote-name-socket.h"
++
++#define REMOTE_NAME_TIMEOUT_SECONDS 15u
++
++struct adapter_state {
++	struct btd_adapter *adapter;
++	struct fplinux_remote_name_socket *socket;
++};
++
++struct remote_name_request {
++	struct adapter_state *state;
++	DBusMessage *message;
++	char *sender;
++	bdaddr_t address;
++	guint timeout_id;
++	guint watch_id;
++	bool done;
++};
++
++static GSList *requests;
++static GHashTable *adapters;
++
++static struct adapter_state *find_state(struct btd_adapter *adapter)
++{
++	if (!adapters || !adapter)
++		return NULL;
++	return g_hash_table_lookup(adapters, adapter);
++}
++
++static void request_free(struct remote_name_request *request)
++{
++	if (!request)
++		return;
++	if (request->timeout_id) {
++		g_source_remove(request->timeout_id);
++		request->timeout_id = 0;
++	}
++	if (request->watch_id) {
++		g_dbus_remove_watch(btd_get_dbus_connection(),
++				    request->watch_id);
++		request->watch_id = 0;
++	}
++	requests = g_slist_remove(requests, request);
++	if (request->message)
++		dbus_message_unref(request->message);
++	g_free(request->sender);
++	g_free(request);
++}
++
++static void request_reply_error(struct remote_name_request *request,
++				const char *name, const char *text)
++{
++	request->done = true;
++	g_dbus_send_error(btd_get_dbus_connection(), request->message,
++			  name, "%s", text);
++}
++
++static void request_complete(uint8_t status, uint16_t length,
++			     const void *param, void *user_data)
++{
++	struct remote_name_request *request = user_data;
++	char name[FPLINUX_REMOTE_NAME_MAX + 1];
++	enum fplinux_remote_name_parse_result parsed;
++	enum fplinux_remote_name_status classified;
++
++	request->done = true;
++	classified = fplinux_remote_name_classify_status(status);
++	if (classified == FPLINUX_REMOTE_NAME_STATUS_UNSUPPORTED) {
++		request_reply_error(request, ERROR_INTERFACE ".NotSupported",
++				    "Remote name request is not supported");
++		request_free(request);
++		return;
++	}
++	if (classified == FPLINUX_REMOTE_NAME_STATUS_NOT_READY) {
++		request_reply_error(request, ERROR_INTERFACE ".NotReady",
++				    "Adapter is not ready");
++		request_free(request);
++		return;
++	}
++	if (classified != FPLINUX_REMOTE_NAME_STATUS_OK) {
++		request_reply_error(request, ERROR_INTERFACE ".Failed",
++				    "Remote name request failed");
++		request_free(request);
++		return;
++	}
++
++	parsed = fplinux_remote_name_parse_reply(
++		param, length, request->address.b, name, sizeof(name));
++	if (parsed == FPLINUX_REMOTE_NAME_PARSE_WRONG_PEER) {
++		request_reply_error(request, ERROR_INTERFACE ".Failed",
++				    "Remote name reply for another peer");
++		request_free(request);
++		return;
++	}
++	if (parsed != FPLINUX_REMOTE_NAME_PARSE_OK) {
++		request_reply_error(request, ERROR_INTERFACE ".Failed",
++				    "Invalid remote name reply");
++		request_free(request);
++		return;
++	}
++
++	{
++		struct btd_device *device = btd_adapter_get_device(
++			request->state->adapter, &request->address, BDADDR_BREDR);
++
++		if (!device) {
++			request_reply_error(request, ERROR_INTERFACE ".Failed",
++					    "Cannot update remote device");
++			request_free(request);
++			return;
++		}
++		device_update_last_seen(device, BDADDR_BREDR, true);
++		device_store_cached_name(device, name);
++		btd_device_set_name(device, name);
++	}
++
++	{
++		const char *reply_name = name;
++
++		g_dbus_send_reply(btd_get_dbus_connection(), request->message,
++				  DBUS_TYPE_STRING, &reply_name,
++				  DBUS_TYPE_INVALID);
++	}
++	request_free(request);
++}
++
++static gboolean request_timeout(gpointer data)
++{
++	struct remote_name_request *request = data;
++
++	request->timeout_id = 0;
++	if (request->state)
++		fplinux_remote_name_socket_cancel(request->state->socket);
++	if (!request->done) {
++		request_reply_error(request, ERROR_INTERFACE ".Failed",
++				    "Remote name request timed out");
++	}
++	request_free(request);
++	return G_SOURCE_REMOVE;
++}
++
++static void request_disconnected(DBusConnection *connection, void *data)
++{
++	struct remote_name_request *request = data;
++
++	(void)connection;
++	request->watch_id = 0;
++	if (request->state)
++		fplinux_remote_name_socket_cancel(request->state->socket);
++	if (!request->done) {
++		request_reply_error(request, ERROR_INTERFACE ".Failed",
++				    "Remote name requester disconnected");
++	}
++	request_free(request);
++}
++
++static void *resolver_open(void *context)
++{
++	struct adapter_state *state = context;
++
++	(void)state;
++	return mgmt_new_default();
++}
++
++static unsigned int resolver_send(
++	void *backend, void *context, const void *request,
++	void (*done)(uint8_t status, uint16_t length, const void *param,
++		     void *done_context),
++	void *done_context, void (*destroy)(void *done_context))
++{
++	struct adapter_state *state = context;
++	const struct mgmt_cp_remote_name *cp = request;
++
++	return mgmt_send(backend, MGMT_OP_REMOTE_NAME,
++			 btd_adapter_get_id(state->adapter), sizeof(*cp), cp,
++			 done, done_context, destroy);
++}
++
++static void resolver_cancel(void *backend, unsigned int id, void *context)
++{
++	(void)context;
++	mgmt_cancel(backend, id);
++}
++
++static void resolver_close(void *backend, void *context)
++{
++	(void)context;
++	mgmt_unref(backend);
++}
++
++static const struct fplinux_remote_name_socket_ops resolver_ops = {
++	.open = resolver_open,
++	.send = resolver_send,
++	.cancel = resolver_cancel,
++	.close = resolver_close,
++};
++
++static DBusMessage *remote_name_method(DBusConnection *connection,
++				       DBusMessage *message, void *user_data)
++{
++	struct adapter_state *state = user_data;
++	struct remote_name_request *request;
++	struct mgmt_cp_remote_name cp;
++	const char *text = NULL;
++
++	(void)connection;
++
++	if (!dbus_message_get_args(message, NULL, DBUS_TYPE_STRING, &text,
++				   DBUS_TYPE_INVALID) ||
++	    !fplinux_remote_name_build_cp(text, 0, &cp))
++		return btd_error_invalid_args(message);
++
++	if (!btd_adapter_get_powered(state->adapter))
++		return btd_error_not_ready(message);
++	if (!btd_adapter_get_bredr(state->adapter))
++		return btd_error_not_supported(message);
++
++	request = g_new0(struct remote_name_request, 1);
++	if (!request)
++		return btd_error_failed(message, "No memory");
++	request->state = state;
++	request->message = dbus_message_ref(message);
++	request->address = cp.addr.bdaddr;
++	request->sender = g_strdup(dbus_message_get_sender(message));
++	if (!request->message || !request->sender) {
++		request_free(request);
++		return btd_error_failed(message, "No memory");
++	}
++	requests = g_slist_append(requests, request);
++	if (!fplinux_remote_name_socket_request(state->socket, &cp,
++						request_complete, request)) {
++		request_free(request);
++		return btd_error_failed(message, "Cannot queue remote name request");
++	}
++	request->timeout_id = g_timeout_add_seconds(REMOTE_NAME_TIMEOUT_SECONDS,
++						    request_timeout, request);
++	request->watch_id = g_dbus_add_disconnect_watch(
++		btd_get_dbus_connection(), request->sender,
++		request_disconnected, request, NULL);
++	return NULL;
++}
++
++static const GDBusMethodTable methods[] = {
++	{ GDBUS_ASYNC_METHOD("RemoteName",
++			GDBUS_ARGS({ "address", "s" }),
++			GDBUS_ARGS({ "name", "s" }), remote_name_method) },
++	{ }
++};
++
++static void cancel_adapter_requests(struct btd_adapter *adapter)
++{
++	GSList *copy = g_slist_copy(requests);
++
++	for (GSList *l = copy; l; l = l->next) {
++		struct remote_name_request *request = l->data;
++
++		if (request->state->adapter != adapter)
++			continue;
++		fplinux_remote_name_socket_cancel(request->state->socket);
++		if (!request->done) {
++			request_reply_error(request, ERROR_INTERFACE ".Failed",
++					    "Adapter removed");
++		}
++		request_free(request);
++	}
++	g_slist_free(copy);
++}
++
++int btd_fplinux_remote_name_adapter_add(struct btd_adapter *adapter)
++{
++	struct adapter_state *state;
++	const char *path = btd_adapter_get_path(adapter);
++
++	if (!adapter || !path)
++		return -EINVAL;
++	if (!adapters) {
++		adapters = g_hash_table_new_full(g_direct_hash, g_direct_equal,
++						 NULL, NULL);
++		if (!adapters)
++			return -ENOMEM;
++	}
++	if (g_hash_table_contains(adapters, adapter))
++		return -EALREADY;
++	state = g_new0(struct adapter_state, 1);
++	if (!state)
++		return -ENOMEM;
++	state->adapter = adapter;
++	state->socket = fplinux_remote_name_socket_new(&resolver_ops, state);
++	if (!state->socket) {
++		g_free(state);
++		return -ENOMEM;
++	}
++	if (!g_dbus_register_interface(btd_get_dbus_connection(), path,
++				       FPLINUX_REMOTE_NAME_INTERFACE, methods,
++				       NULL, NULL, state, NULL)) {
++		error("Unable to register " FPLINUX_REMOTE_NAME_INTERFACE
++		      " on %s", path);
++		fplinux_remote_name_socket_free(state->socket);
++		g_free(state);
++		return -EIO;
++	}
++	g_hash_table_insert(adapters, adapter, state);
++	DBG("registered " FPLINUX_REMOTE_NAME_INTERFACE " on %s", path);
++	return 0;
++}
++
++void btd_fplinux_remote_name_adapter_remove(struct btd_adapter *adapter)
++{
++	struct adapter_state *state = find_state(adapter);
++
++	if (!state)
++		return;
++	cancel_adapter_requests(adapter);
++	g_dbus_unregister_interface(btd_get_dbus_connection(),
++				    btd_adapter_get_path(adapter),
++				    FPLINUX_REMOTE_NAME_INTERFACE);
++	g_hash_table_remove(adapters, adapter);
++	fplinux_remote_name_socket_free(state->socket);
++	g_free(state);
++}
++
++void btd_fplinux_remote_name_adapter_free(struct btd_adapter *adapter)
++{
++	struct adapter_state *state = find_state(adapter);
++	GSList *copy;
++
++	if (!state)
++		return;
++	copy = g_slist_copy(requests);
++	for (GSList *l = copy; l; l = l->next) {
++		struct remote_name_request *request = l->data;
++
++		if (request->state->adapter == adapter)
++			request_free(request);
++	}
++	g_slist_free(copy);
++	g_dbus_unregister_interface(btd_get_dbus_connection(),
++				    btd_adapter_get_path(adapter),
++				    FPLINUX_REMOTE_NAME_INTERFACE);
++	g_hash_table_remove(adapters, adapter);
++	fplinux_remote_name_socket_free(state->socket);
++	g_free(state);
++}
+--- /dev/null
++++ b/src/fplinux-remote-name.h
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef FPLINUX_REMOTE_NAME_H
++#define FPLINUX_REMOTE_NAME_H
++
++#define FPLINUX_REMOTE_NAME_INTERFACE "org.fplinux.Adapter1"
++
++struct btd_adapter;
++
++/* Registers the private RemoteName method on each adapter path. */
++int btd_fplinux_remote_name_adapter_add(struct btd_adapter *adapter);
++void btd_fplinux_remote_name_adapter_remove(struct btd_adapter *adapter);
++/* Called from adapter_free after MGMT requests have been cancelled. */
++void btd_fplinux_remote_name_adapter_free(struct btd_adapter *adapter);
++
++#endif
+--- /dev/null
++++ b/src/fplinux-remote-name-parse.c
+@@ -0,0 +1,157 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#include "fplinux-remote-name-parse.h"
++
++#include <stdio.h>
++#include <string.h>
++
++#include <bluetooth/bluetooth.h>
++#include <bluetooth/mgmt.h>
++
++#define MGMT_REMOTE_NAME_HEADER 8
++
++static int hex_value(char c)
++{
++	if (c >= '0' && c <= '9')
++		return c - '0';
++	if (c >= 'A' && c <= 'F')
++		return c - 'A' + 10;
++	if (c >= 'a' && c <= 'f')
++		return c - 'a' + 10;
++	return -1;
++}
++
++bool fplinux_remote_name_normalize_address(const char *text, char out[18])
++{
++	size_t length;
++	size_t digit = 0;
++	char normalized[13];
++
++	if (!text || !out)
++		return false;
++	length = strlen(text);
++	if (length != 12 && length != 17)
++		return false;
++	for (size_t i = 0; i < length; ++i) {
++		int value;
++
++		if (length == 17 && (i % 3) == 2) {
++			if (text[i] != ':')
++				return false;
++			continue;
++		}
++		value = hex_value(text[i]);
++		if (value < 0 || digit == 12)
++			return false;
++		normalized[digit++] = text[i] >= 'a' && text[i] <= 'f' ?
++					      (char)(text[i] - 'a' + 'A') :
++					      text[i];
++	}
++	if (digit != 12)
++		return false;
++	normalized[12] = '\0';
++	snprintf(out, 18, "%.2s:%.2s:%.2s:%.2s:%.2s:%.2s",
++		 normalized, normalized + 2, normalized + 4,
++		 normalized + 6, normalized + 8, normalized + 10);
++	return true;
++}
++
++bool fplinux_remote_name_build_cp(const char *text, uint8_t timeout,
++				  struct mgmt_cp_remote_name *cp)
++{
++	char normalized[18];
++	bdaddr_t address;
++
++	if (!cp || !fplinux_remote_name_normalize_address(text, normalized) ||
++	    str2ba(normalized, &address) < 0)
++		return false;
++	memset(cp, 0, sizeof(*cp));
++	cp->addr.bdaddr = address;
++	cp->addr.type = BDADDR_BREDR;
++	cp->timeout = timeout;
++	return true;
++}
++
++static bool valid_utf8(const uint8_t *data, size_t length)
++{
++	size_t at = 0;
++
++	while (at < length) {
++		uint8_t first = data[at++];
++		uint32_t code;
++		size_t extra;
++
++		if (first == 0)
++			return false;
++		if (first < 0x80)
++			continue;
++		if ((first & 0xE0) == 0xC0) {
++			extra = 1;
++			code = first & 0x1F;
++		} else if ((first & 0xF0) == 0xE0) {
++			extra = 2;
++			code = first & 0x0F;
++		} else if ((first & 0xF8) == 0xF0) {
++			extra = 3;
++			code = first & 0x07;
++		} else {
++			return false;
++		}
++		if (length - at < extra)
++			return false;
++		for (size_t i = 0; i < extra; ++i) {
++			uint8_t next = data[at++];
++
++			if ((next & 0xC0) != 0x80)
++				return false;
++			code = (code << 6) | (next & 0x3F);
++		}
++		if ((extra == 1 && code < 0x80) ||
++		    (extra == 2 && code < 0x800) ||
++		    (extra == 3 && code < 0x10000) ||
++		    (code >= 0xD800 && code <= 0xDFFF) ||
++		    code > 0x10FFFF)
++			return false;
++	}
++	return true;
++}
++
++enum fplinux_remote_name_parse_result fplinux_remote_name_parse_reply(
++	const uint8_t *data, size_t length, const uint8_t address[6],
++	char *name, size_t name_size)
++{
++	size_t name_length;
++
++	if (!data || !address || !name ||
++	    name_size < FPLINUX_REMOTE_NAME_MAX + 1 ||
++	    length < MGMT_REMOTE_NAME_HEADER)
++		return FPLINUX_REMOTE_NAME_PARSE_INVALID_LENGTH;
++	if (data[6] != BDADDR_BREDR || memcmp(data, address, 6))
++		return FPLINUX_REMOTE_NAME_PARSE_WRONG_PEER;
++	name_length = data[7];
++	if (name_length > FPLINUX_REMOTE_NAME_MAX ||
++	    length != MGMT_REMOTE_NAME_HEADER + name_length)
++		return FPLINUX_REMOTE_NAME_PARSE_INVALID_LENGTH;
++	if (name_length && !valid_utf8(data + MGMT_REMOTE_NAME_HEADER,
++				       name_length))
++		return FPLINUX_REMOTE_NAME_PARSE_INVALID_NAME;
++	memcpy(name, data + MGMT_REMOTE_NAME_HEADER, name_length);
++	name[name_length] = '\0';
++	return FPLINUX_REMOTE_NAME_PARSE_OK;
++}
++
++enum fplinux_remote_name_status fplinux_remote_name_classify_status(
++	uint8_t status)
++{
++	switch (status) {
++	case MGMT_STATUS_SUCCESS:
++		return FPLINUX_REMOTE_NAME_STATUS_OK;
++	case MGMT_STATUS_UNKNOWN_COMMAND:
++	case MGMT_STATUS_NOT_SUPPORTED:
++		return FPLINUX_REMOTE_NAME_STATUS_UNSUPPORTED;
++	case MGMT_STATUS_NOT_POWERED:
++	case MGMT_STATUS_RFKILLED:
++		return FPLINUX_REMOTE_NAME_STATUS_NOT_READY;
++	default:
++		return FPLINUX_REMOTE_NAME_STATUS_FAILED;
++	}
++}
+--- /dev/null
++++ b/src/fplinux-remote-name-parse.h
+@@ -0,0 +1,51 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef FPLINUX_REMOTE_NAME_PARSE_H
++#define FPLINUX_REMOTE_NAME_PARSE_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++struct mgmt_cp_remote_name;
++
++#define FPLINUX_REMOTE_NAME_MAX 248
++
++enum fplinux_remote_name_parse_result {
++	FPLINUX_REMOTE_NAME_PARSE_OK,
++	FPLINUX_REMOTE_NAME_PARSE_INVALID_LENGTH,
++	FPLINUX_REMOTE_NAME_PARSE_WRONG_PEER,
++	FPLINUX_REMOTE_NAME_PARSE_INVALID_NAME,
++};
++
++enum fplinux_remote_name_status {
++	FPLINUX_REMOTE_NAME_STATUS_OK,
++	FPLINUX_REMOTE_NAME_STATUS_UNSUPPORTED,
++	FPLINUX_REMOTE_NAME_STATUS_NOT_READY,
++	FPLINUX_REMOTE_NAME_STATUS_FAILED,
++};
++
++/* Accepts 12 hex digits or AA:BB:CC:DD:EE:FF; writes AA:BB:CC:DD:EE:FF. */
++bool fplinux_remote_name_normalize_address(const char *text, char out[18]);
++
++/*
++ * Validates the text and builds the real MGMT request.  str2ba supplies the
++ * bdaddr_t byte order (little-endian six bytes), not the textual order.
++ */
++bool fplinux_remote_name_build_cp(const char *text, uint8_t timeout,
++				  struct mgmt_cp_remote_name *cp);
++
++/*
++ * Validates one MGMT_OP_REMOTE_NAME command-complete payload:
++ *   struct mgmt_rp_remote_name { addr(6) type(1) name_len(1) name[]; }
++ * Requires BR/EDR type, the exact requested peer, an exact length, no NUL,
++ * and valid UTF-8.  Empty name_len is success.  name receives a NUL-terminated
++ * copy and must hold FPLINUX_REMOTE_NAME_MAX + 1 bytes.
++ */
++enum fplinux_remote_name_parse_result fplinux_remote_name_parse_reply(
++	const uint8_t *data, size_t length, const uint8_t address[6],
++	char *name, size_t name_size);
++
++enum fplinux_remote_name_status fplinux_remote_name_classify_status(
++	uint8_t status);
++
++#endif
+--- /dev/null
++++ b/src/fplinux-remote-name-socket.c
+@@ -0,0 +1,145 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#include "fplinux-remote-name-socket.h"
++
++#include <stdlib.h>
++
++struct request_context {
++	struct fplinux_remote_name_socket *owner;
++	bool active;
++	void (*done)(uint8_t status, uint16_t length, const void *param,
++		     void *done_context);
++	void *done_context;
++};
++
++struct fplinux_remote_name_socket {
++	const struct fplinux_remote_name_socket_ops *ops;
++	void *context;
++	void *backend;
++	unsigned int id;
++	struct request_context *current;
++	/* Set by destroy() while send() is running; see request(). */
++	bool destroyed;
++};
++
++static void request_context_destroy(void *data)
++{
++	struct request_context *request = data;
++	struct fplinux_remote_name_socket *socket = request->owner;
++
++	socket->destroyed = true;
++	free(request);
++}
++
++static void request_done(uint8_t status, uint16_t length, const void *param,
++			 void *context)
++{
++	struct request_context *request = context;
++	struct fplinux_remote_name_socket *socket;
++
++	if (!request || !request->active)
++		return;
++	request->active = false;
++	socket = request->owner;
++	if (socket->current == request) {
++		socket->current = NULL;
++		socket->id = 0;
++	}
++	request->done(status, length, param, request->done_context);
++	/* The backend calls request_context_destroy() after this callback. */
++}
++
++struct fplinux_remote_name_socket *fplinux_remote_name_socket_new(
++	const struct fplinux_remote_name_socket_ops *ops, void *context)
++{
++	struct fplinux_remote_name_socket *socket;
++
++	if (!ops || !ops->open || !ops->send || !ops->cancel || !ops->close)
++		return NULL;
++	socket = calloc(1, sizeof(*socket));
++	if (!socket)
++		return NULL;
++	socket->ops = ops;
++	socket->context = context;
++	return socket;
++}
++
++bool fplinux_remote_name_socket_request(
++	struct fplinux_remote_name_socket *socket, const void *request,
++	void (*done)(uint8_t status, uint16_t length, const void *param,
++		     void *done_context),
++	void *done_context)
++{
++	struct request_context *context;
++	unsigned int id;
++
++	if (!socket || !request || !done || socket->current)
++		return false;
++	if (!socket->backend) {
++		socket->backend = socket->ops->open(socket->context);
++		if (!socket->backend)
++			return false;
++	}
++	context = calloc(1, sizeof(*context));
++	if (!context)
++		return false;
++	context->owner = socket;
++	context->active = true;
++	context->done = done;
++	context->done_context = done_context;
++	socket->destroyed = false;
++	id = socket->ops->send(socket->backend, socket->context, request,
++			      request_done, context, request_context_destroy);
++	if (!id) {
++		/* send() may have failed before attaching the request, or after
++		 * the backend already destroyed it. */
++		if (!socket->destroyed)
++			free(context);
++		socket->destroyed = false;
++		socket->ops->close(socket->backend, socket->context);
++		socket->backend = NULL;
++		return false;
++	}
++	socket->id = id;
++	socket->current = context;
++	return true;
++}
++
++void fplinux_remote_name_socket_cancel(
++	struct fplinux_remote_name_socket *socket)
++{
++	struct request_context *request;
++	unsigned int id;
++
++	if (!socket)
++		return;
++	request = socket->current;
++	if (request) {
++		request->active = false;
++		socket->current = NULL;
++		id = socket->id;
++		socket->id = 0;
++		if (socket->backend)
++			socket->ops->cancel(socket->backend, id,
++					    socket->context);
++	}
++	if (socket->backend) {
++		socket->ops->close(socket->backend, socket->context);
++		socket->backend = NULL;
++	}
++	socket->destroyed = false;
++}
++
++bool fplinux_remote_name_socket_pending(
++	const struct fplinux_remote_name_socket *socket)
++{
++	return socket && socket->current != NULL;
++}
++
++void fplinux_remote_name_socket_free(
++	struct fplinux_remote_name_socket *socket)
++{
++	if (!socket)
++		return;
++	fplinux_remote_name_socket_cancel(socket);
++	free(socket);
++}
+--- /dev/null
++++ b/src/fplinux-remote-name-socket.h
+@@ -0,0 +1,53 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef FPLINUX_REMOTE_NAME_SOCKET_H
++#define FPLINUX_REMOTE_NAME_SOCKET_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++/*
++ * One private MGMT socket per resolver owner.  A completed request keeps the
++ * socket for the next request.  Cancel/timeout/disconnect cancels the request
++ * and closes the socket.
++ *
++ * The backend owns the transport request.  It must call destroy(done_context)
++ * exactly once when that request is destroyed, including after a successful
++ * completion callback and on mgmt_cancel().  The per-request context is freed
++ * there, so a canceled request is not retained until adapter removal.
++ */
++
++struct fplinux_remote_name_socket;
++
++struct fplinux_remote_name_socket_ops {
++	void *(*open)(void *context);
++	unsigned int (*send)(
++		void *socket, void *context, const void *request,
++		void (*done)(uint8_t status, uint16_t length, const void *param,
++			     void *done_context),
++		void *done_context, void (*destroy)(void *done_context));
++	void (*cancel)(void *socket, unsigned int id, void *context);
++	void (*close)(void *socket, void *context);
++};
++
++struct fplinux_remote_name_socket *fplinux_remote_name_socket_new(
++	const struct fplinux_remote_name_socket_ops *ops, void *context);
++void fplinux_remote_name_socket_free(
++	struct fplinux_remote_name_socket *socket);
++/*
++ * False when a request is already pending or the socket cannot be opened or
++ * the backend cannot queue the request.  done() runs once for a live request;
++ * a late completion after cancel() is dropped by the backend and the context
++ * has already been freed through destroy().
++ */
++bool fplinux_remote_name_socket_request(
++	struct fplinux_remote_name_socket *socket, const void *request,
++	void (*done)(uint8_t status, uint16_t length, const void *param,
++		     void *done_context),
++	void *done_context);
++/* Cancels the pending request and closes the current socket. */
++void fplinux_remote_name_socket_cancel(
++	struct fplinux_remote_name_socket *socket);
++bool fplinux_remote_name_socket_pending(
++	const struct fplinux_remote_name_socket *socket);
++
++#endif

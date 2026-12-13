@@ -1,0 +1,71 @@
+--- a/src/adapter.c
++++ b/src/adapter.c
+@@ -7723,6 +7723,38 @@
+ 
+ 	ba2str(bdaddr, addr);
+ 
++	/* FPLinux: expose a real BR/EDR inquiry observation to its Java
++	 * Bluetooth bridge. The public Device1 inventory also carries cached
++	 * history, LE objects and property churn, so it cannot identify which
++	 * devices answered this Classic inquiry. This private signal is sent
++	 * directly through libdbus so it stays outside the public GDBus
++	 * interface table. */
++	if (bdaddr_type == BDADDR_BREDR && adapter->discovering &&
++	    eir_data.class_set) {
++		DBusMessage *signal = dbus_message_new_signal(
++			adapter->path, "org.fplinux.Adapter1", "DeviceFound");
++		const char *signal_address = addr;
++		dbus_uint32_t signal_class = eir_data.class;
++		dbus_int16_t signal_rssi = rssi;
++
++		if (signal) {
++			DBusMessageIter arguments;
++
++			dbus_message_iter_init_append(signal, &arguments);
++			if (dbus_message_iter_append_basic(
++				    &arguments, DBUS_TYPE_STRING,
++				    &signal_address) &&
++			    dbus_message_iter_append_basic(
++				    &arguments, DBUS_TYPE_UINT32,
++				    &signal_class) &&
++			    dbus_message_iter_append_basic(
++				    &arguments, DBUS_TYPE_INT16,
++				    &signal_rssi))
++			    dbus_connection_send(dbus_conn, signal, NULL);
++			dbus_message_unref(signal);
++		}
++	}
++
+ 	discoverable = device_is_discoverable(adapter, &eir_data, addr,
+ 						bdaddr_type, &auto_connect);
+ 
+--- a/src/eir.c
++++ b/src/eir.c
+@@ -302,6 +302,7 @@
+ 				break;
+ 			eir->class = data[0] | (data[1] << 8) |
+ 							(data[2] << 16);
++			eir->class_set = true;
+ 			break;
+ 
+ 		case EIR_GAP_APPEARANCE:
+--- a/src/eir.h
++++ b/src/eir.h
+@@ -76,6 +76,7 @@
+ 	unsigned int flags;
+ 	char *name;
+ 	uint32_t class;
++	bool class_set;
+ 	uint16_t appearance;
+ 	bool name_complete;
+ 	bool rsi;
+--- a/src/bluetooth.conf
++++ b/src/bluetooth.conf
+@@ -18,6 +18,7 @@
+     <allow send_interface="org.bluez.GattCharacteristic1"/>
+     <allow send_interface="org.bluez.GattDescriptor1"/>
+     <allow send_interface="org.bluez.LEAdvertisement1"/>
++    <allow send_interface="org.fplinux.Adapter1"/>
+     <allow send_interface="org.freedesktop.DBus.ObjectManager"/>
+     <allow send_interface="org.freedesktop.DBus.Properties"/>
+     <allow send_interface="org.mpris.MediaPlayer2.Player"/>

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 #define ADAPTER_INTERFACE "org.bluez.Adapter1"
@@ -33,6 +34,8 @@ struct fake_adapter {
 	bool a2dp_source;
 	bool object_push;
 	uint32_t pairable_timeout;
+	bool class_known;
+	uint32_t class_value;
 	bool external_discovery;
 	char discovery_owner[256];
 };
@@ -43,6 +46,12 @@ struct fake_device {
 	char address[18];
 	char name[256];
 	char alias[256];
+	char remote_name[256];
+	bool name_known;
+	bool remote_name_known;
+	bool remote_name_silent;
+	bool remote_name_once;
+	bool remote_name_used;
 	bool paired;
 	bool trusted;
 	bool connected;
@@ -67,6 +76,9 @@ struct bluez_fake {
 	struct fake_adapter adapters[ADAPTER_COUNT];
 	struct fake_device devices[DEVICE_COUNT];
 	struct held_request held[REQUEST_COUNT];
+	DBusMessage *objects_call;
+	uint64_t objects_due_ms;
+	unsigned int objects_delay_ms;
 	enum bluez_fake_answer answer;
 	unsigned int delay_ms;
 	unsigned int requests;
@@ -120,6 +132,29 @@ static void send_message(struct bluez_fake *fake, DBusMessage *message)
 	dbus_connection_flush(fake->connection);
 }
 
+static bool normalize_remote_address(const char *text, char compact[13])
+{
+	size_t length = strlen(text), digit = 0;
+
+	if (length != 12 && length != 17)
+		return false;
+	for (size_t i = 0; i < length; ++i) {
+		char c = text[i];
+
+		if (length == 17 && i % 3 == 2) {
+			if (c != ':')
+				return false;
+			continue;
+		}
+		if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+		      (c >= 'A' && c <= 'F')))
+			return false;
+		compact[digit++] = c;
+	}
+	compact[digit] = '\0';
+	return true;
+}
+
 /* {"Powered": <powered>} as a{sv}. */
 static void append_value(DBusMessageIter *properties, const char *name,
 			 int type, const void *value)
@@ -165,6 +200,9 @@ static void append_properties(DBusMessageIter *parent,
 		     &adapter->discoverable_timeout);
 	append_value(&properties, "Discovering", DBUS_TYPE_BOOLEAN,
 		     &discovering);
+	if (adapter->class_known)
+		append_value(&properties, "Class", DBUS_TYPE_UINT32,
+			     &adapter->class_value);
 	append_value(&properties, "Pairable", DBUS_TYPE_BOOLEAN, &pairable);
 	append_value(&properties, "PairableTimeout", DBUS_TYPE_UINT32,
 		     &adapter->pairable_timeout);
@@ -219,7 +257,8 @@ static void append_device_properties(DBusMessageIter *parent,
 						&properties));
 	append_value(&properties, "Adapter", DBUS_TYPE_OBJECT_PATH, &adapter);
 	append_value(&properties, "Address", DBUS_TYPE_STRING, &address);
-	append_value(&properties, "Name", DBUS_TYPE_STRING, &name);
+	if (device->name_known)
+		append_value(&properties, "Name", DBUS_TYPE_STRING, &name);
 	append_value(&properties, "Alias", DBUS_TYPE_STRING, &alias);
 	append_value(&properties, "Icon", DBUS_TYPE_STRING, &icon);
 	append_value(&properties, "Paired", DBUS_TYPE_BOOLEAN, &paired);
@@ -318,28 +357,60 @@ static void reply_objects(struct bluez_fake *fake, DBusMessage *call)
 	send_message(fake, reply);
 }
 
+static void answer_objects(struct bluez_fake *fake)
+{
+	DBusMessage *call = fake->objects_call;
+
+	if (!call || now_ms() < fake->objects_due_ms)
+		return;
+	fake->objects_call = NULL;
+	reply_objects(fake, call);
+	dbus_message_unref(call);
+}
+
 static DBusMessage *get_adapter_property(const struct fake_adapter *adapter,
 					 DBusMessage *call)
 {
 	const char *interface, *property;
 	DBusMessage *reply;
 	DBusMessageIter arguments, value;
-	dbus_bool_t connectable = adapter->connectable;
+	dbus_bool_t boolean;
+	dbus_uint32_t timeout;
+	const void *value_ptr;
+	const char *signature;
+	int type;
 
 	if (!dbus_message_get_args(call, NULL, DBUS_TYPE_STRING, &interface,
 				   DBUS_TYPE_STRING, &property,
 				   DBUS_TYPE_INVALID) ||
-	    strcmp(interface, ADAPTER_INTERFACE) ||
-	    strcmp(property, "Connectable"))
+	    strcmp(interface, ADAPTER_INTERFACE))
 		return dbus_message_new_error(call, DBUS_ERROR_UNKNOWN_PROPERTY,
 					      "Adapter property not modeled");
+	if (!strcmp(property, "Connectable")) {
+		boolean = adapter->connectable;
+		type = DBUS_TYPE_BOOLEAN;
+		signature = "b";
+		value_ptr = &boolean;
+	} else if (!strcmp(property, "Discoverable")) {
+		boolean = adapter->discoverable;
+		type = DBUS_TYPE_BOOLEAN;
+		signature = "b";
+		value_ptr = &boolean;
+	} else if (!strcmp(property, "DiscoverableTimeout")) {
+		timeout = adapter->discoverable_timeout;
+		type = DBUS_TYPE_UINT32;
+		signature = "u";
+		value_ptr = &timeout;
+	} else {
+		return dbus_message_new_error(call, DBUS_ERROR_UNKNOWN_PROPERTY,
+					      "Adapter property not modeled");
+	}
 	reply = dbus_message_new_method_return(call);
 	assert(reply);
 	dbus_message_iter_init_append(reply, &arguments);
 	assert(dbus_message_iter_open_container(&arguments, DBUS_TYPE_VARIANT,
-						"b", &value));
-	assert(dbus_message_iter_append_basic(&value, DBUS_TYPE_BOOLEAN,
-					      &connectable));
+						signature, &value));
+	assert(dbus_message_iter_append_basic(&value, type, value_ptr));
 	assert(dbus_message_iter_close_container(&arguments, &value));
 	return reply;
 }
@@ -489,6 +560,12 @@ static DBusMessage *apply_call(struct bluez_fake *fake, DBusMessage *call)
 			signal_property(fake, path, interface, property,
 					DBUS_TYPE_BOOLEAN, &boolean);
 		}
+	} else if (adapter && !strcmp(member, "SetDiscoveryFilter")) {
+		/* The phoneme inquiry limits the session to BR/EDR. */
+		if (!dbus_message_has_signature(call, "a{sv}"))
+			return dbus_message_new_error(call,
+						      DBUS_ERROR_INVALID_ARGS,
+						      "Discovery filter");
 	} else if (adapter && (!strcmp(member, "StartDiscovery") ||
 			       !strcmp(member, "StopDiscovery"))) {
 		dbus_bool_t discovering;
@@ -607,10 +684,78 @@ static DBusHandlerResult handle(DBusConnection *connection,
 	adapter = find(fake, dbus_message_get_path(message));
 	if (dbus_message_is_method_call(message, OBJECT_MANAGER,
 					"GetManagedObjects") &&
-	    !strcmp(dbus_message_get_path(message), "/"))
-		reply_objects(fake, message);
-	else if (adapter &&
-		 dbus_message_is_method_call(message, PROPERTIES, "Get"))
+	    !strcmp(dbus_message_get_path(message), "/")) {
+		if (fake->objects_delay_ms) {
+			assert(!fake->objects_call);
+			fake->objects_call = dbus_message_ref(message);
+			fake->objects_due_ms =
+				now_ms() + fake->objects_delay_ms;
+			fake->objects_delay_ms = 0;
+		} else {
+			reply_objects(fake, message);
+		}
+	} else if (adapter &&
+		   dbus_message_is_method_call(message, "org.fplinux.Adapter1",
+					       "RemoteName")) {
+		const char *address;
+		char normalized[13];
+		struct fake_device *device = NULL;
+		DBusMessage *reply;
+
+		if (!dbus_message_get_args(message, NULL, DBUS_TYPE_STRING,
+					   &address, DBUS_TYPE_INVALID) ||
+		    !normalize_remote_address(address, normalized)) {
+			send_message(fake,
+				     dbus_message_new_error(
+					     message,
+					     "org.bluez.Error.InvalidArguments",
+					     "Invalid address"));
+			return DBUS_HANDLER_RESULT_HANDLED;
+		}
+		for (size_t i = 0; i < DEVICE_COUNT; ++i) {
+			struct fake_device *candidate = &fake->devices[i];
+			char candidate_address[13];
+
+			if (candidate->path[0] &&
+			    !strcmp(candidate->adapter, adapter->path) &&
+			    normalize_remote_address(candidate->address,
+						     candidate_address) &&
+			    !strcasecmp(candidate_address, normalized)) {
+				device = candidate;
+				break;
+			}
+		}
+		if (!adapter->powered || !device ||
+		    !device->remote_name_known ||
+		    (device->remote_name_once && device->remote_name_used)) {
+			send_message(
+				fake,
+				dbus_message_new_error(
+					message,
+					!adapter->powered ?
+						"org.bluez.Error.NotReady" :
+						"org.bluez.Error.Failed",
+					"Remote name unavailable"));
+			return DBUS_HANDLER_RESULT_HANDLED;
+		}
+		device->remote_name_used = true;
+		const char *name = device->remote_name;
+
+		if (!device->remote_name_silent) {
+			snprintf(device->name, sizeof(device->name), "%s",
+				 device->remote_name);
+			device->name_known = true;
+			name = device->name;
+			signal_property(fake, device->path, DEVICE_INTERFACE,
+					"Name", DBUS_TYPE_STRING, &name);
+		}
+		reply = dbus_message_new_method_return(message);
+		assert(reply);
+		assert(dbus_message_append_args(reply, DBUS_TYPE_STRING, &name,
+						DBUS_TYPE_INVALID));
+		send_message(fake, reply);
+	} else if (adapter &&
+		   dbus_message_is_method_call(message, PROPERTIES, "Get"))
 		send_message(fake, get_adapter_property(adapter, message));
 	else if (dbus_message_has_interface(message, AGENT_MANAGER)) {
 		const char *path, *capability;
@@ -687,6 +832,8 @@ void bluez_fake_stop(struct bluez_fake *fake)
 			dbus_message_unref(fake->held[i].message);
 	if (fake->pair_call)
 		dbus_message_unref(fake->pair_call);
+	if (fake->objects_call)
+		dbus_message_unref(fake->objects_call);
 	if (fake->agent_call) {
 		dbus_pending_call_cancel(fake->agent_call);
 		dbus_pending_call_unref(fake->agent_call);
@@ -717,6 +864,7 @@ void bluez_fake_pump(struct bluez_fake *fake)
 			;
 	}
 	answer_due(fake);
+	answer_objects(fake);
 }
 
 static void signal_interfaces(struct bluez_fake *fake, const char *path,
@@ -757,11 +905,18 @@ void bluez_fake_add_adapter(struct bluez_fake *fake, const char *path,
 		adapter->powered = powered;
 		snprintf(adapter->alias, sizeof(adapter->alias), "%s",
 			 "Test adapter");
+		adapter->class_known = true;
+		adapter->class_value = 0x5A020C;
 		adapter->discoverable_timeout = 180;
 		signal_interfaces(fake, path, true);
 		return;
 	}
 	assert(false);
+}
+
+void bluez_fake_delay_objects(struct bluez_fake *fake, unsigned int delay_ms)
+{
+	fake->objects_delay_ms = delay_ms;
 }
 
 void bluez_fake_remove_adapter(struct bluez_fake *fake, const char *path)
@@ -878,8 +1033,11 @@ void bluez_fake_add_device(struct bluez_fake *fake, const char *path,
 		*slash = '\0';
 		snprintf(device->address, sizeof(device->address), "%s",
 			 address);
-		snprintf(device->name, sizeof(device->name), "%s", name);
-		snprintf(device->alias, sizeof(device->alias), "%s", name);
+		device->name_known = name != NULL;
+		snprintf(device->name, sizeof(device->name), "%s",
+			 name ? name : "");
+		snprintf(device->alias, sizeof(device->alias), "%s",
+			 name ? name : "");
 		device->paired = paired;
 		signal_device_interfaces(fake, device, true);
 		return;
@@ -930,6 +1088,58 @@ void bluez_fake_set_device_rssi(struct bluez_fake *fake, const char *path,
 	device->rssi_known = known;
 	signal_property(fake, path, DEVICE_INTERFACE, "RSSI", DBUS_TYPE_INT16,
 			known ? &rssi : NULL);
+}
+
+void bluez_fake_set_device_alias(struct bluez_fake *fake, const char *path,
+				 const char *alias)
+{
+	struct fake_device *device = find_device(fake, path);
+
+	assert(device);
+	snprintf(device->alias, sizeof(device->alias), "%s", alias);
+	signal_property(fake, path, DEVICE_INTERFACE, "Alias", DBUS_TYPE_STRING,
+			&alias);
+}
+
+void bluez_fake_set_remote_name(struct bluez_fake *fake, const char *path,
+				const char *name)
+{
+	struct fake_device *device = find_device(fake, path);
+
+	assert(device && name);
+	assert(strlen(name) <= 248);
+	strcpy(device->remote_name, name);
+	device->remote_name_known = true;
+}
+
+void bluez_fake_set_remote_name_reply(struct bluez_fake *fake, const char *path,
+				      bool signal, bool again)
+{
+	struct fake_device *device = find_device(fake, path);
+
+	assert(device);
+	device->remote_name_silent = !signal;
+	device->remote_name_once = !again;
+	device->remote_name_used = false;
+}
+
+void bluez_fake_device_found(struct bluez_fake *fake, const char *path,
+			     const char *address, uint32_t class_value,
+			     int16_t rssi)
+{
+	DBusMessage *signal = dbus_message_new_signal(
+		path, "org.fplinux.Adapter1", "DeviceFound");
+	DBusMessageIter arguments;
+
+	assert(signal);
+	dbus_message_iter_init_append(signal, &arguments);
+	assert(dbus_message_iter_append_basic(&arguments, DBUS_TYPE_STRING,
+					      &address));
+	assert(dbus_message_iter_append_basic(&arguments, DBUS_TYPE_UINT32,
+					      &class_value));
+	assert(dbus_message_iter_append_basic(&arguments, DBUS_TYPE_INT16,
+					      &rssi));
+	send_message(fake, signal);
 }
 
 void bluez_fake_set_device_battery(struct bluez_fake *fake, const char *path,
@@ -1024,6 +1234,18 @@ void bluez_fake_set_external_discovery(struct bluez_fake *fake,
 	assert(adapter);
 	adapter->external_discovery = discovering;
 	value = discovering || adapter->discovery_owner[0];
+	signal_property(fake, path, ADAPTER_INTERFACE, "Discovering",
+			DBUS_TYPE_BOOLEAN, &value);
+}
+
+void bluez_fake_stop_discovery(struct bluez_fake *fake, const char *path)
+{
+	struct fake_adapter *adapter = find(fake, path);
+	dbus_bool_t value = FALSE;
+
+	assert(adapter);
+	adapter->discovery_owner[0] = '\0';
+	adapter->external_discovery = false;
 	signal_property(fake, path, ADAPTER_INTERFACE, "Discovering",
 			DBUS_TYPE_BOOLEAN, &value);
 }

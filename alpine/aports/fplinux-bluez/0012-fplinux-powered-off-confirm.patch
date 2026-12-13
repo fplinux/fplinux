@@ -1,0 +1,101 @@
+diff --git a/src/adapter.c b/src/adapter.c
+index bb18698..e205185 100644
+--- a/src/adapter.c
++++ b/src/adapter.c
+@@ -843,11 +843,12 @@ static void new_settings_callback(uint16_t index, uint16_t length,
+ 	if (settings == adapter->current_settings)
+ 		return;
+ 
+-	if ((adapter->current_settings ^ settings) & MGMT_SETTING_POWERED) {
+-		reset_power_state_target(adapter,
++	if (((adapter->current_settings ^ settings) & MGMT_SETTING_POWERED) &&
++	    adapter->power_state != ADAPTER_POWER_STATE_OFF_BLOCKED)
++		adapter_set_power_state(adapter,
+ 					settings & MGMT_SETTING_POWERED ?
+-					0x01 : 0x00);
+-	}
++					ADAPTER_POWER_STATE_ON :
++					ADAPTER_POWER_STATE_OFF);
+ 
+ 	DBG("Settings: 0x%08x", settings);
+ 
+@@ -3579,14 +3580,29 @@ static void property_set_mode_complete(uint8_t status, uint16_t length,
+ 
+ 		adapter->pending_settings &= ~data->setting;
+ 		if (status != MGMT_STATUS_RFKILLED &&
+-		    data->setting & MGMT_SETTING_POWERED)
+-			reset_power_state_target(adapter, data->value);
++		    data->setting & MGMT_SETTING_POWERED &&
++		    adapter->power_state != ADAPTER_POWER_STATE_OFF_BLOCKED)
++			adapter_set_power_state(adapter,
++				adapter->current_settings & MGMT_SETTING_POWERED ?
++					ADAPTER_POWER_STATE_ON :
++					ADAPTER_POWER_STATE_OFF);
+ 		reply_pending_props(adapter, data->setting, status);
+ 		return;
+ 	}
+ 
+ 	g_dbus_pending_property_success(data->id);
+ 
++	if (data->setting & MGMT_SETTING_POWERED) {
++		/* A same-value Powered OFF does not change settings, so
++		 * settings_changed() will not clear the pending bit.
++		 */
++		adapter->pending_settings &= ~data->setting;
++		if (adapter->power_state != ADAPTER_POWER_STATE_OFF_BLOCKED)
++			adapter_set_power_state(adapter, data->value ?
++					ADAPTER_POWER_STATE_ON :
++					ADAPTER_POWER_STATE_OFF);
++	}
++
+ 	/*
+ 	 * The parameters are identical and also the task that is
+ 	 * required in both cases. So it is safe to just call the
+@@ -3628,6 +3644,7 @@ static void property_set_mode_value(struct btd_adapter *adapter,
+ 	struct mgmt_cp_set_discoverable cp;
+ 	void *param;
+ 	dbus_bool_t current_enable;
++	bool confirm_off;
+ 	uint16_t opcode, len;
+ 	uint8_t mode;
+ 
+@@ -3656,7 +3673,10 @@ static void property_set_mode_value(struct btd_adapter *adapter,
+ 	else
+ 		current_enable = FALSE;
+ 
+-	if (enable == current_enable) {
++	confirm_off = setting == MGMT_SETTING_POWERED && !enable &&
++		      enable == current_enable;
++
++	if (enable == current_enable && !confirm_off) {
+ 		g_dbus_pending_property_success(id);
+ 		return;
+ 	}
+@@ -3669,7 +3689,7 @@ static void property_set_mode_value(struct btd_adapter *adapter,
+ 		param = &mode;
+ 		len = sizeof(mode);
+ 
+-		if (!mode) {
++		if (!mode && !confirm_off) {
+ 			btd_adv_monitor_power_down(
+ 						adapter->adv_monitor_manager);
+ 			clear_discoverable(adapter);
+@@ -3727,7 +3747,8 @@ static void property_set_mode_value(struct btd_adapter *adapter,
+ 	data->value = mode;
+ 
+ 	if (setting == MGMT_SETTING_POWERED &&
+-	    adapter->power_state != ADAPTER_POWER_STATE_OFF_BLOCKED) {
++	    adapter->power_state != ADAPTER_POWER_STATE_OFF_BLOCKED &&
++	    !confirm_off) {
+ 		adapter_set_power_state(adapter, mode ?
+ 					ADAPTER_POWER_STATE_OFF_ENABLING :
+ 					ADAPTER_POWER_STATE_ON_DISABLING);
+@@ -3740,7 +3761,7 @@ static void property_set_mode_value(struct btd_adapter *adapter,
+ 	}
+ 
+ 	g_free(data);
+-	if (setting == MGMT_SETTING_POWERED) {
++	if (setting == MGMT_SETTING_POWERED && !confirm_off) {
+ 		/* cancel the earlier setting */
+ 		adapter_set_power_state(adapter, mode ?
+ 					ADAPTER_POWER_STATE_OFF :

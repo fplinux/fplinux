@@ -1,0 +1,2247 @@
+diff -ruN pristine/bluez-5.88/lib/bluetooth/sdp.h bluez-5.88/lib/bluetooth/sdp.h
+--- bluez-5.88/lib/bluetooth/sdp.h	2025-09-18 23:08:44.000000000 +0500
++++ bluez-5.88/lib/bluetooth/sdp.h	2026-12-11 21:16:44.507212309 +0500
+@@ -413,6 +413,7 @@
+ #define SDP_INVALID_SYNTAX		0x0003
+ #define SDP_INVALID_PDU_SIZE		0x0004
+ #define SDP_INVALID_CSTATE		0x0005
++#define SDP_INSUFFICIENT_RESOURCES	0x0006
+ 
+ /*
+  * SDP PDU
+diff -ruN pristine/bluez-5.88/Makefile.am bluez-5.88/Makefile.am
+--- bluez-5.88/Makefile.am	2026-11-06 01:53:36.000000000 +0500
++++ bluez-5.88/Makefile.am	2026-12-11 20:03:13.210439076 +0500
+@@ -324,6 +324,7 @@
+ 			src/error.h src/error.c \
+ 			src/adapter.h src/adapter.c \
+ 			src/profile.h src/profile.c \
++			src/fplinux-sdp-records.h src/fplinux-sdp-records.c \
+ 			src/service.h src/service.c \
+ 			src/gatt-client.h src/gatt-client.c \
+ 			src/device.h src/device.c \
+diff -ruN pristine/bluez-5.88/src/adapter.c bluez-5.88/src/adapter.c
+--- bluez-5.88/src/adapter.c	2026-11-06 01:53:37.000000000 +0500
++++ bluez-5.88/src/adapter.c	2026-12-11 20:03:05.793096930 +0500
+@@ -55,6 +55,7 @@
+ #include "adapter.h"
+ #include "device.h"
+ #include "profile.h"
++#include "fplinux-sdp-records.h"
+ #include "dbus-common.h"
+ #include "error.h"
+ #include "uuid-helper.h"
+@@ -7395,6 +7396,8 @@
+ 
+ 	DBG("Removing adapter %s", adapter->path);
+ 
++	btd_fplinux_sdp_records_adapter_remove(adapter);
++
+ 	g_slist_free(adapter->connect_list);
+ 	adapter->connect_list = NULL;
+ 
+@@ -9840,6 +9843,23 @@
+ 	return match->data;
+ }
+ 
++struct btd_adapter *btd_adapter_find_by_path(const char *path)
++{
++	GSList *l;
++
++	if (!path)
++		return NULL;
++
++	for (l = adapters; l; l = l->next) {
++		struct btd_adapter *adapter = l->data;
++
++		if (adapter->path && g_strcmp0(adapter->path, path) == 0)
++			return adapter;
++	}
++
++	return NULL;
++}
++
+ void btd_adapter_foreach(adapter_cb func, gpointer user_data)
+ {
+ 	g_slist_foreach(adapters, (GFunc) func, user_data);
+diff -ruN pristine/bluez-5.88/src/adapter.h bluez-5.88/src/adapter.h
+--- bluez-5.88/src/adapter.h	2026-11-06 01:53:37.000000000 +0500
++++ bluez-5.88/src/adapter.h	2026-12-11 20:02:59.550730206 +0500
+@@ -72,6 +72,7 @@
+ 
+ struct btd_adapter *adapter_find(const bdaddr_t *sba);
+ struct btd_adapter *adapter_find_by_id(int id);
++struct btd_adapter *btd_adapter_find_by_path(const char *path);
+ 
+ bool btd_adapter_get_pairable(struct btd_adapter *adapter);
+ bool btd_adapter_get_powered(struct btd_adapter *adapter);
+diff -ruN pristine/bluez-5.88/src/fplinux-sdp-records.c bluez-5.88/src/fplinux-sdp-records.c
+--- bluez-5.88/src/fplinux-sdp-records.c	1970-01-01 05:00:00.000000000 +0500
++++ bluez-5.88/src/fplinux-sdp-records.c	2026-12-11 23:23:47.054237117 +0500
+@@ -0,0 +1,1682 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++/*
++ * Private BlueZ 5.88 prototype for one narrow internal SDP-record interface.
++ *
++ * This module owns only SDP database records.  It does not create RFCOMM or
++ * L2CAP listeners, does not use the legacy /run/sdp socket and does not add
++ * adapter UUID/class hints.  A record is bound to the unique D-Bus sender and
++ * the caller's object path, and is removed when either the sender disappears
++ * or its adapter is removed.
++ */
++
++#ifdef HAVE_CONFIG_H
++#include <config.h>
++#endif
++
++#include <errno.h>
++#include <limits.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <glib.h>
++
++#include "bluetooth/bluetooth.h"
++#include "bluetooth/sdp.h"
++#include "bluetooth/sdp_lib.h"
++
++#include "src/shared/util.h"
++#include "src/adapter.h"
++#include "src/btd.h"
++#include "src/dbus-common.h"
++#include "src/error.h"
++#include "src/log.h"
++#include "src/sdpd.h"
++#include "src/fplinux-sdp-records.h"
++#include "gdbus/gdbus.h"
++
++#define RECORD_MAX_BYTES 65535
++#define RFCOMM_CHANNEL_MIN 1
++#define RFCOMM_CHANNEL_MAX 30
++#define PSM_MIN 0x1001
++#define PSM_MAX 0xffff
++#define SDP_RESPONSE_OVERHEAD (sizeof(sdp_pdu_hdr_t) + sizeof(uint16_t) + 32)
++
++enum fplinux_endpoint_type {
++	FPLINUX_ENDPOINT_NONE,
++	FPLINUX_ENDPOINT_RFCOMM,
++	FPLINUX_ENDPOINT_GOEP,
++	FPLINUX_ENDPOINT_L2CAP,
++};
++
++struct fplinux_endpoint {
++	enum fplinux_endpoint_type type;
++	uint8_t channel;
++	uint16_t psm;
++};
++
++struct fplinux_owner;
++
++struct fplinux_record {
++	char *key;
++	char *adapter_path;
++	uint32_t handle;
++	struct fplinux_endpoint endpoint;
++};
++
++struct fplinux_pending {
++	DBusMessage *message;
++	sdp_record_t *record;
++	struct fplinux_endpoint endpoint;
++	char *key;
++	char *adapter_path;
++	char *owner_path;
++	char *sender;
++};
++
++struct fplinux_owner {
++	char *sender;
++	guint watch;
++	guint query_watch;
++	guint query_timeout;
++	gboolean live;
++	GQueue *pending;
++	GHashTable *records;
++};
++
++static GHashTable *owners;
++
++static bool is_sequence(const sdp_data_t *data)
++{
++	return data && SDP_IS_SEQ(data->dtd);
++}
++
++static bool is_uuid(const sdp_data_t *data)
++{
++	return data && SDP_IS_UUID(data->dtd);
++}
++
++static bool uuid_is(const sdp_data_t *data, uint16_t value)
++{
++	uuid_t uuid;
++
++	if (!is_uuid(data) || value == 0)
++		return false;
++
++	uuid = data->val.uuid;
++	return sdp_uuid_to_proto(&uuid) == (int) value;
++}
++
++static sdp_data_t *seq_first(const sdp_data_t *data)
++{
++	return is_sequence(data) ? data->val.dataseq : NULL;
++}
++
++static bool read_uint(const sdp_data_t *data, uint8_t dtd, uint32_t *value)
++{
++	if (!data || data->dtd != dtd)
++		return false;
++
++	switch (dtd) {
++	case SDP_UINT8:
++		*value = data->val.uint8;
++		return true;
++	case SDP_UINT16:
++		*value = data->val.uint16;
++		return true;
++	case SDP_UINT32:
++		*value = data->val.uint32;
++		return true;
++	default:
++		return false;
++	}
++}
++
++static bool legal_psm(uint32_t psm)
++{
++	if (psm < PSM_MIN || psm > PSM_MAX)
++		return false;
++
++	return (psm & 0xff) % 2 == 1 && ((psm >> 8) & 0xff) % 2 == 0;
++}
++
++static bool valid_upper_protocol(sdp_data_t *protocol)
++{
++	sdp_data_t *uuid;
++
++	if (!is_sequence(protocol))
++		return false;
++
++	uuid = seq_first(protocol);
++	if (!is_uuid(uuid))
++		return false;
++
++	/* A second routing layer is not a supported upper protocol. */
++	if (uuid_is(uuid, 0x0100) || uuid_is(uuid, 0x0003)
++			|| uuid_is(uuid, 0x0008))
++		return false;
++
++	return true;
++}
++
++static int parse_protocol_descriptor_list(const sdp_data_t *pdl,
++					struct fplinux_endpoint *endpoint)
++{
++	sdp_data_t *protocol;
++	sdp_data_t *first;
++	sdp_data_t *second;
++	sdp_data_t *upper;
++	uint32_t value;
++
++	if (!is_sequence(pdl) || !seq_first(pdl))
++		return -EINVAL;
++
++	protocol = seq_first(pdl);
++	if (!is_sequence(protocol))
++		return -EINVAL;
++
++	first = seq_first(protocol);
++	if (!uuid_is(first, 0x0100)) /* L2CAP */
++		return -EINVAL;
++
++	second = first->next;
++	if (second) {
++		/* L2CAP lower layer with PSM and optional application protocols. */
++		if (!read_uint(second, SDP_UINT16, &value)
++				|| second->next || !legal_psm(value))
++			return -EINVAL;
++
++		for (upper = protocol->next; upper; upper = upper->next) {
++			if (!valid_upper_protocol(upper))
++				return -EINVAL;
++		}
++
++		endpoint->type = FPLINUX_ENDPOINT_L2CAP;
++		endpoint->psm = (uint16_t) value;
++		return 0;
++	}
++
++	/* ((L2CAP), (RFCOMM, channel), optional upper protocols) */
++	protocol = protocol->next;
++	if (!is_sequence(protocol))
++		return -EINVAL;
++
++	first = seq_first(protocol);
++	if (!uuid_is(first, 0x0003)) /* RFCOMM */
++		return -EINVAL;
++
++	second = first->next;
++	if (!read_uint(second, SDP_UINT8, &value)
++			|| second->next
++			|| value < RFCOMM_CHANNEL_MIN
++			|| value > RFCOMM_CHANNEL_MAX)
++		return -EINVAL;
++
++	endpoint->channel = (uint8_t) value;
++	endpoint->type = FPLINUX_ENDPOINT_RFCOMM;
++
++	upper = protocol->next;
++	if (upper && uuid_is(seq_first(upper), 0x0008)) { /* OBEX */
++		sdp_data_t *uuid = seq_first(upper);
++
++		if (!is_sequence(upper) || uuid->next)
++			return -EINVAL;
++		endpoint->type = FPLINUX_ENDPOINT_GOEP;
++		upper = upper->next;
++	}
++
++	for (; upper; upper = upper->next) {
++		if (!valid_upper_protocol(upper))
++			return -EINVAL;
++	}
++
++	return 0;
++}
++
++static bool valid_service_classes(const sdp_record_t *record)
++{
++	sdp_data_t *classes = sdp_data_get(record, SDP_ATTR_SVCLASS_ID_LIST);
++	sdp_data_t *data;
++	int count = 0;
++
++	if (!is_sequence(classes) || !seq_first(classes))
++		return false;
++
++	for (data = seq_first(classes); data; data = data->next) {
++		if (!is_uuid(data))
++			return false;
++		count++;
++	}
++
++	return count > 0;
++}
++
++/* Insert an attribute without losing the existing list when the node
++ * allocation fails (sdp_attr_add()/sdp_attr_replace() return no error for
++ * that case).  Duplicates are rejected before this point. */
++static bool record_add_attribute(sdp_record_t *record, uint16_t attr,
++				sdp_data_t *value)
++{
++	sdp_list_t *node;
++	sdp_list_t *p;
++	sdp_list_t *q;
++
++	if (!record || !value || sdp_data_get(record, attr))
++		return false;
++
++	node = malloc(sizeof(*node));
++	if (!node)
++		return false;
++
++	value->attrId = attr;
++	node->data = value;
++	for (q = NULL, p = record->attrlist; p; q = p, p = p->next) {
++		sdp_data_t *current = p->data;
++
++		if (current && current->attrId >= attr)
++			break;
++	}
++	node->next = p;
++	if (q)
++		q->next = node;
++	else
++		record->attrlist = node;
++
++	if (attr == SDP_ATTR_SVCLASS_ID_LIST) {
++		sdp_data_t *uuid = seq_first(value);
++
++		if (is_uuid(uuid))
++			record->svclass = uuid->val.uuid;
++	}
++
++	return true;
++}
++
++static bool record_replace_attribute(sdp_record_t *record, uint16_t attr,
++					sdp_data_t *value)
++{
++	sdp_data_t *old;
++	sdp_list_t *node;
++	sdp_list_t *p;
++	sdp_list_t *q;
++
++	if (!record || !value)
++		return false;
++
++	old = sdp_data_get(record, attr);
++	if (old) {
++		record->attrlist = sdp_list_remove(record->attrlist, old);
++		sdp_data_free(old);
++	}
++
++	value->attrId = attr;
++	node = malloc(sizeof(*node));
++	if (!node)
++		return false;
++
++	node->data = value;
++	for (q = NULL, p = record->attrlist; p; q = p, p = p->next) {
++		sdp_data_t *current = p->data;
++
++		if (current && current->attrId >= attr)
++			break;
++	}
++	node->next = p;
++	if (q)
++		q->next = node;
++	else
++		record->attrlist = node;
++
++	if (attr == SDP_ATTR_SVCLASS_ID_LIST) {
++		sdp_data_t *uuid = seq_first(value);
++
++		if (is_uuid(uuid))
++			record->svclass = uuid->val.uuid;
++	}
++
++	return true;
++}
++
++static bool add_pattern_uuid(sdp_record_t *record, const uuid_t *uuid)
++{
++	sdp_list_t *node;
++	sdp_list_t *p;
++	sdp_list_t *q;
++	uuid_t *value;
++
++	value = sdp_uuid_to_uuid128(uuid);
++	if (!value)
++		return false;
++
++	if (sdp_list_find(record->pattern, value, sdp_uuid128_cmp)) {
++		bt_free(value);
++		return true;
++	}
++
++	node = malloc(sizeof(*node));
++	if (!node) {
++		bt_free(value);
++		return false;
++	}
++
++	node->data = value;
++	for (q = NULL, p = record->pattern; p; q = p, p = p->next) {
++		if (sdp_uuid128_cmp(p->data, value) >= 0)
++			break;
++	}
++	node->next = p;
++	if (q)
++		q->next = node;
++	else
++		record->pattern = node;
++
++	return true;
++}
++
++/* Build the searchable pattern from the decoded ServiceClassIDList plus the
++ * public browse group, with a checked insertion result. */
++static bool prepare_pattern(sdp_record_t *record)
++{
++	sdp_data_t *classes = sdp_data_get(record, SDP_ATTR_SVCLASS_ID_LIST);
++	sdp_data_t *data;
++
++	for (data = seq_first(classes); data; data = data->next) {
++		if (!is_uuid(data))
++			return false;
++		if (!add_pattern_uuid(record, &data->val.uuid))
++			return false;
++	}
++
++	if (!sdp_data_get(record, SDP_ATTR_BROWSE_GRP_LIST)) {
++		uuid_t uuid;
++
++		sdp_uuid16_create(&uuid, PUBLIC_BROWSE_GROUP);
++		if (!add_pattern_uuid(record, &uuid))
++			return false;
++	}
++
++	return true;
++}
++
++static bool valid_handle(const sdp_record_t *record, bool update,
++			uint32_t expected, uint32_t *handle)
++{
++	sdp_data_t *data = sdp_data_get(record, SDP_ATTR_RECORD_HANDLE);
++	uint32_t value;
++
++	if (!data) {
++		*handle = expected;
++		return true;
++	}
++
++	if (!read_uint(data, SDP_UINT32, &value))
++		return false;
++
++	if (update && value != expected)
++		return false;
++	if (!update && value != 0xffffffff)
++		return false;
++
++	*handle = value;
++	return true;
++}
++
++#define MAX_SDP_DEPTH 24
++
++static sdp_data_t *decode_element(const uint8_t **cursor,
++					const uint8_t *end, int depth,
++					sdp_record_t *record)
++{
++	const uint8_t *p;
++	sdp_data_t *value = NULL;
++	uint8_t dtd;
++
++	if (!cursor || !*cursor || *cursor >= end || depth > MAX_SDP_DEPTH)
++		return NULL;
++
++	p = *cursor;
++	dtd = *p++;
++
++	switch (dtd) {
++	case SDP_DATA_NIL:
++		value = sdp_data_alloc(SDP_DATA_NIL, NULL);
++		break;
++	case SDP_BOOL: {
++		uint8_t number;
++
++		if ((size_t) (end - p) < 1)
++			return NULL;
++		number = *p++;
++		if (number > 1)
++			return NULL;
++		value = sdp_data_alloc(SDP_BOOL, &number);
++		break;
++	}
++	case SDP_UINT8: {
++		uint8_t number;
++
++		if ((size_t) (end - p) < 1)
++			return NULL;
++		number = *p++;
++		value = sdp_data_alloc(SDP_UINT8, &number);
++		break;
++	}
++	case SDP_UINT16: {
++		uint16_t number;
++
++		if ((size_t) (end - p) < 2)
++			return NULL;
++		number = bt_get_be16(p);
++		p += 2;
++		value = sdp_data_alloc(SDP_UINT16, &number);
++		break;
++	}
++	case SDP_UINT32: {
++		uint32_t number;
++
++		if ((size_t) (end - p) < 4)
++			return NULL;
++		number = bt_get_be32(p);
++		p += 4;
++		value = sdp_data_alloc(SDP_UINT32, &number);
++		break;
++	}
++	case SDP_UINT64: {
++		uint64_t number;
++
++		if ((size_t) (end - p) < 8)
++			return NULL;
++		number = bt_get_be64(p);
++		p += 8;
++		value = sdp_data_alloc(SDP_UINT64, &number);
++		break;
++	}
++	case SDP_INT8: {
++		int8_t number;
++
++		if ((size_t) (end - p) < 1)
++			return NULL;
++		number = (int8_t) *p++;
++		value = sdp_data_alloc(SDP_INT8, &number);
++		break;
++	}
++	case SDP_INT16: {
++		int16_t number;
++
++		if ((size_t) (end - p) < 2)
++			return NULL;
++		number = (int16_t) bt_get_be16(p);
++		p += 2;
++		value = sdp_data_alloc(SDP_INT16, &number);
++		break;
++	}
++	case SDP_INT32: {
++		int32_t number;
++
++		if ((size_t) (end - p) < 4)
++			return NULL;
++		number = (int32_t) bt_get_be32(p);
++		p += 4;
++		value = sdp_data_alloc(SDP_INT32, &number);
++		break;
++	}
++	case SDP_INT64: {
++		int64_t number;
++
++		if ((size_t) (end - p) < 8)
++			return NULL;
++		number = (int64_t) bt_get_be64(p);
++		p += 8;
++		value = sdp_data_alloc(SDP_INT64, &number);
++		break;
++	}
++	case SDP_UINT128:
++	case SDP_INT128: {
++		uint128_t number;
++
++		if ((size_t) (end - p) < 16)
++			return NULL;
++		ntoh128((const uint128_t *) p, &number);
++		p += 16;
++		value = sdp_data_alloc(dtd, &number);
++		break;
++	}
++	case SDP_UUID16: {
++		uuid_t uuid;
++
++		if ((size_t) (end - p) < 2)
++			return NULL;
++		sdp_uuid16_create(&uuid, bt_get_be16(p));
++		p += 2;
++		if (record && !add_pattern_uuid(record, &uuid))
++			return NULL;
++		value = sdp_data_alloc(SDP_UUID16, &uuid.value.uuid16);
++		break;
++	}
++	case SDP_UUID32: {
++		uuid_t uuid;
++
++		if ((size_t) (end - p) < 4)
++			return NULL;
++		sdp_uuid32_create(&uuid, bt_get_be32(p));
++		p += 4;
++		if (record && !add_pattern_uuid(record, &uuid))
++			return NULL;
++		value = sdp_data_alloc(SDP_UUID32, &uuid.value.uuid32);
++		break;
++	}
++	case SDP_UUID128: {
++		uuid_t uuid;
++
++		if ((size_t) (end - p) < 16)
++			return NULL;
++		sdp_uuid128_create(&uuid, p);
++		p += 16;
++		if (record && !add_pattern_uuid(record, &uuid))
++			return NULL;
++		value = sdp_data_alloc(SDP_UUID128, &uuid.value.uuid128);
++		break;
++	}
++	case SDP_TEXT_STR8:
++	case SDP_URL_STR8: {
++		uint8_t length;
++
++		if ((size_t) (end - p) < 1)
++			return NULL;
++		length = *p++;
++		if ((size_t) (end - p) < length)
++			return NULL;
++		value = sdp_data_alloc_with_length(dtd, p, length);
++		p += length;
++		break;
++	}
++	case SDP_TEXT_STR16:
++	case SDP_URL_STR16: {
++		uint16_t length;
++
++		if ((size_t) (end - p) < 2)
++			return NULL;
++		length = bt_get_be16(p);
++		p += 2;
++		if ((size_t) (end - p) < length)
++			return NULL;
++		value = sdp_data_alloc_with_length(dtd, p, length);
++		p += length;
++		break;
++	}
++	case SDP_SEQ8:
++	case SDP_SEQ16:
++	case SDP_SEQ32:
++	case SDP_ALT8:
++	case SDP_ALT16:
++	case SDP_ALT32: {
++		uint32_t length;
++		const uint8_t *sequence_end;
++
++		if (dtd == SDP_SEQ8 || dtd == SDP_ALT8) {
++			uint8_t number;
++
++			if ((size_t) (end - p) < 1)
++				return NULL;
++			number = *p++;
++			length = number;
++		} else if (dtd == SDP_SEQ16 || dtd == SDP_ALT16) {
++			if ((size_t) (end - p) < 2)
++				return NULL;
++			length = bt_get_be16(p);
++			p += 2;
++		} else {
++			if ((size_t) (end - p) < 4)
++				return NULL;
++			length = bt_get_be32(p);
++			p += 4;
++		}
++
++		if (length > (size_t) (end - p))
++			return NULL;
++
++		value = sdp_data_alloc(dtd, NULL);
++		if (!value)
++			return NULL;
++
++		sequence_end = p + length;
++		while (p < sequence_end) {
++			sdp_data_t *child = decode_element(&p, sequence_end,
++							depth + 1, record);
++
++			if (!child) {
++				sdp_data_free(value);
++				return NULL;
++			}
++			value->val.dataseq = sdp_seq_append(
++						value->val.dataseq, child);
++			value->unitSize += child->unitSize;
++		}
++		if (p != sequence_end) {
++			sdp_data_free(value);
++			return NULL;
++		}
++		break;
++	}
++	default:
++		return NULL;
++	}
++
++	if (!value)
++		return NULL;
++
++	*cursor = p;
++	return value;
++}
++
++static sdp_record_t *parse_record(const uint8_t *data, size_t length,
++				bool update, uint32_t expected_handle,
++				struct fplinux_endpoint *endpoint,
++				uint32_t *handle)
++{
++	sdp_record_t *record = NULL;
++	uint8_t seen[65536 / 8];
++	const uint8_t *p;
++	const uint8_t *end;
++	int header;
++	int seqlen;
++	int attr_count = 0;
++	uint8_t dtd;
++
++	if (endpoint)
++		memset(endpoint, 0, sizeof(*endpoint));
++
++	if (!data || length == 0 || length > RECORD_MAX_BYTES)
++		return NULL;
++
++	header = sdp_extract_seqtype(data, (int) length, &dtd, &seqlen);
++	if (header <= 0 || (size_t) header > length || !SDP_IS_SEQ(dtd)
++			|| (size_t) seqlen != length - (size_t) header)
++		return NULL;
++
++	record = sdp_record_alloc();
++	if (!record)
++		return NULL;
++
++	memset(seen, 0, sizeof(seen));
++	p = data + header;
++	end = p + seqlen;
++
++	while (p < end) {
++		sdp_data_t *value;
++		uint16_t attr;
++
++		if ((size_t) (end - p) < 3 || p[0] != SDP_UINT16)
++			goto fail;
++
++		attr = ((uint16_t) p[1] << 8) | p[2];
++		p += 3;
++
++		if (seen[attr / 8] & (1 << (attr % 8)))
++			goto fail;
++		seen[attr / 8] |= 1 << (attr % 8);
++
++		value = decode_element(&p, end, 1, record);
++		if (!value)
++			goto fail;
++
++		if (!record_add_attribute(record, attr, value)) {
++			sdp_data_free(value);
++			goto fail;
++		}
++		attr_count++;
++	}
++
++	if (p != end || attr_count != sdp_list_len(record->attrlist))
++		goto fail;
++
++	{
++		sdp_data_t *handle_value = sdp_data_get(record,
++						SDP_ATTR_RECORD_HANDLE);
++
++		if (handle_value && handle_value->dtd == SDP_UINT32)
++			record->handle = handle_value->val.uint32;
++	}
++
++	if (!valid_handle(record, update, expected_handle, handle)
++			|| !valid_service_classes(record))
++		goto fail;
++
++	{
++		sdp_data_t *pdl = sdp_data_get(record,
++					SDP_ATTR_PROTO_DESC_LIST);
++
++		if (parse_protocol_descriptor_list(pdl, endpoint) < 0)
++			goto fail;
++	}
++
++	/* A second exposed endpoint is not backed by this interface. */
++	if (sdp_data_get(record, SDP_ATTR_ADD_PROTO_DESC_LIST))
++		goto fail;
++
++	return record;
++
++fail:
++	sdp_record_free(record);
++	return NULL;
++}
++
++/* Exact serialized size of the complete attribute list, including the outer
++ * sequence header.  sdp_append_to_pdu() silently skips an attribute when its
++ * temporary allocation fails, so compare this independent result with the
++ * actual record PDU instead of trusting sdp_gen_record_pdu() success alone. */
++static bool record_serialized_size(const sdp_record_t *record, uint32_t *size)
++{
++	sdp_buf_t one;
++	sdp_list_t *item;
++	uint32_t total = 0;
++
++	one.buf_size = RECORD_MAX_BYTES + 1024;
++	one.data = malloc(one.buf_size);
++	if (!one.data)
++		return false;
++
++	for (item = record->attrlist; item; item = item->next) {
++		sdp_data_t *value = item->data;
++
++		if (!value) {
++			free(one.data);
++			return false;
++		}
++
++		one.data_size = 0;
++		sdp_set_attrid(&one, value->attrId);
++		if (sdp_gen_pdu(&one, value) < 0) {
++			free(one.data);
++			return false;
++		}
++		total += one.data_size;
++	}
++
++	free(one.data);
++
++	/* sdp_append_to_buf() promotes the outer SEQ8 when its size, including
++	 * the two-byte header, exceeds UCHAR_MAX. */
++	total += (total + 2 > UCHAR_MAX) ? 3 : 2;
++	*size = total;
++	return true;
++}
++
++static bool record_pdu_fits(const sdp_record_t *record)
++{
++	sdp_buf_t pdu;
++	uint32_t size;
++	bool fits;
++
++	if (!record_serialized_size(record, &size))
++		return false;
++
++	if (sdp_gen_record_pdu(record, &pdu) < 0)
++		return false;
++
++	fits = pdu.data_size == size &&
++			size <= SDP_RSP_BUFFER_SIZE - SDP_RESPONSE_OVERHEAD;
++	free(pdu.data);
++	return fits;
++}
++
++static bool endpoint_equal(const struct fplinux_endpoint *a,
++			const struct fplinux_endpoint *b)
++{
++	if (a->type != b->type)
++		return false;
++
++	switch (a->type) {
++	case FPLINUX_ENDPOINT_RFCOMM:
++	case FPLINUX_ENDPOINT_GOEP:
++		return a->channel == b->channel;
++	case FPLINUX_ENDPOINT_L2CAP:
++		return a->psm == b->psm;
++	default:
++		return false;
++	}
++}
++
++static char *record_key(const char *adapter_path, const char *owner_path)
++{
++	return g_strdup_printf("%s\n%s", adapter_path, owner_path);
++}
++
++static void record_free(gpointer data)
++{
++	struct fplinux_record *record = data;
++
++	g_free(record->key);
++	g_free(record->adapter_path);
++	g_free(record);
++}
++
++static void pending_free(struct fplinux_pending *pending)
++{
++	if (!pending)
++		return;
++
++	if (pending->message)
++		dbus_message_unref(pending->message);
++	if (pending->record)
++		sdp_record_free(pending->record);
++	g_free(pending->key);
++	g_free(pending->adapter_path);
++	g_free(pending->owner_path);
++	g_free(pending->sender);
++	g_free(pending);
++}
++
++static void pending_error(struct fplinux_pending *pending, const char *name,
++			const char *text)
++{
++	DBusMessage *error;
++
++	if (!pending)
++		return;
++
++	error = dbus_message_new_error(pending->message, name, text);
++	if (error)
++		g_dbus_send_message(btd_get_dbus_connection(), error);
++
++	pending_free(pending);
++}
++
++static void owner_free(gpointer data)
++{
++	struct fplinux_owner *owner = data;
++
++	if (owner->query_timeout)
++		g_source_remove(owner->query_timeout);
++	if (owner->query_watch)
++		g_dbus_remove_watch(btd_get_dbus_connection(),
++					owner->query_watch);
++	if (owner->watch)
++		g_dbus_remove_watch(btd_get_dbus_connection(), owner->watch);
++
++	if (owner->pending) {
++		while (!g_queue_is_empty(owner->pending))
++			pending_free(g_queue_pop_head(owner->pending));
++		g_queue_free(owner->pending);
++	}
++
++	g_hash_table_destroy(owner->records);
++	g_free(owner->sender);
++	g_free(owner);
++}
++
++static struct fplinux_owner *owner_find(const char *sender)
++{
++	return g_hash_table_lookup(owners, sender);
++}
++
++static void owner_drop_if_empty(struct fplinux_owner *owner)
++{
++	if (owner && g_hash_table_size(owner->records) == 0 &&
++			(!owner->pending || g_queue_is_empty(owner->pending)))
++		g_hash_table_remove(owners, owner->sender);
++}
++
++static int remove_owned_record(struct fplinux_owner *owner,
++				struct fplinux_record *record)
++{
++	int result = remove_record_from_server(record->handle);
++
++	g_hash_table_remove(owner->records, record->key);
++
++	/* If the SDP listener was stopped with the source, the database reset
++	 * already removed the record; Remove must still release ownership. */
++	return result == -ENOENT ? 0 : result;
++}
++
++static void owner_disconnected(DBusConnection *connection, void *user_data)
++{
++	struct fplinux_owner *owner = user_data;
++	GHashTableIter iter;
++	gpointer value;
++
++	(void) connection;
++	owner->watch = 0;
++	if (owner->query_timeout) {
++		g_source_remove(owner->query_timeout);
++		owner->query_timeout = 0;
++	}
++	if (owner->query_watch) {
++		g_dbus_remove_watch(btd_get_dbus_connection(),
++					owner->query_watch);
++		owner->query_watch = 0;
++	}
++	owner->live = FALSE;
++
++	while (owner->pending && !g_queue_is_empty(owner->pending))
++		pending_error(g_queue_pop_head(owner->pending),
++			"org.bluez.Error.NotPermitted",
++			"profile owner disconnected");
++
++	g_hash_table_iter_init(&iter, owner->records);
++	while (g_hash_table_iter_next(&iter, NULL, &value)) {
++		struct fplinux_record *record = value;
++
++		remove_record_from_server(record->handle);
++	}
++	g_hash_table_remove_all(owner->records);
++
++	g_hash_table_remove(owners, owner->sender);
++}
++
++static gboolean owner_query_timeout(gpointer user_data)
++{
++	struct fplinux_owner *owner = user_data;
++
++	owner->query_timeout = 0;
++	if (owner->live)
++		return G_SOURCE_REMOVE;
++
++	if (owner->query_watch) {
++		g_dbus_remove_watch(btd_get_dbus_connection(),
++					owner->query_watch);
++		owner->query_watch = 0;
++	}
++
++	while (owner->pending && !g_queue_is_empty(owner->pending))
++		pending_error(g_queue_pop_head(owner->pending),
++			"org.bluez.Error.Failed",
++			"unable to confirm D-Bus sender");
++
++	g_hash_table_remove(owners, owner->sender);
++	return G_SOURCE_REMOVE;
++}
++
++static void publish_pending(struct fplinux_owner *owner,
++				struct fplinux_pending *pending);
++
++static void owner_connected(DBusConnection *connection, void *user_data)
++{
++	struct fplinux_owner *owner = user_data;
++
++	(void) connection;
++
++	if (owner->query_timeout) {
++		g_source_remove(owner->query_timeout);
++		owner->query_timeout = 0;
++	}
++
++	if (owner->query_watch) {
++		g_dbus_remove_watch(btd_get_dbus_connection(),
++					owner->query_watch);
++		owner->query_watch = 0;
++	}
++
++	/* The disconnect watch was installed before the ownership query, so a
++	 * sender that disappears during the query is still caught. */
++	if (!owner->watch) {
++		while (owner->pending && !g_queue_is_empty(owner->pending))
++			pending_error(g_queue_pop_head(owner->pending),
++				"org.bluez.Error.Failed",
++				"unable to watch D-Bus sender");
++		g_hash_table_remove(owners, owner->sender);
++		return;
++	}
++
++	owner->live = TRUE;
++
++	while (owner->pending && !g_queue_is_empty(owner->pending)) {
++		struct fplinux_pending *pending = g_queue_pop_head(owner->pending);
++
++		publish_pending(owner, pending);
++	}
++
++	owner_drop_if_empty(owner);
++}
++
++static struct fplinux_owner *owner_get_or_create(const char *sender)
++{
++	struct fplinux_owner *owner = g_hash_table_lookup(owners, sender);
++
++	if (owner)
++		return owner;
++
++	owner = g_new0(struct fplinux_owner, 1);
++	owner->sender = g_strdup(sender);
++	owner->pending = g_queue_new();
++	owner->records = g_hash_table_new_full(g_str_hash, g_str_equal,
++						g_free, record_free);
++	owner->watch = g_dbus_add_disconnect_watch(btd_get_dbus_connection(),
++						sender, owner_disconnected,
++						owner, NULL);
++	if (!owner->watch) {
++		owner_free(owner);
++		return NULL;
++	}
++
++	owner->query_watch = g_dbus_add_service_watch(btd_get_dbus_connection(),
++						sender, owner_connected, NULL,
++						owner, NULL);
++	if (!owner->query_watch) {
++		owner_free(owner);
++		return NULL;
++	}
++
++	owner->query_timeout = g_timeout_add(1000, owner_query_timeout, owner);
++	g_hash_table_insert(owners, g_strdup(sender), owner);
++	return owner;
++}
++
++static bool owner_key_in_use(struct fplinux_owner *owner, const char *key)
++{
++	GList *list;
++
++	if (g_hash_table_lookup(owner->records, key))
++		return true;
++
++	if (!owner->pending)
++		return false;
++
++	for (list = owner->pending->head; list; list = list->next) {
++		struct fplinux_pending *pending = list->data;
++
++		if (g_strcmp0(pending->key, key) == 0)
++			return true;
++	}
++
++	return false;
++}
++
++static struct btd_adapter *find_adapter(const char *path, bool require_sdp)
++{
++	struct btd_adapter *adapter;
++
++	if (btd_opts.mode == BT_MODE_LE)
++		return NULL;
++
++	if (require_sdp && !sdp_server_is_ready())
++		return NULL;
++
++	adapter = btd_adapter_find_by_path(path);
++	if (!adapter || !btd_adapter_get_bredr(adapter))
++		return NULL;
++
++	return btd_adapter_ref(adapter);
++}
++
++static void publish_pending(struct fplinux_owner *owner,
++				struct fplinux_pending *pending)
++{
++	struct btd_adapter *adapter;
++	struct fplinux_record *record;
++	sdp_record_t *sdp_record = pending->record;
++	sdp_data_t *handle_value;
++	DBusMessage *reply;
++	uint32_t handle;
++	bool sent;
++
++	if (owner_key_in_use(owner, pending->key)) {
++		pending_error(pending, "org.bluez.Error.AlreadyExists",
++				"record already exists");
++		return;
++	}
++
++	adapter = find_adapter(pending->adapter_path, true);
++	if (!adapter) {
++		pending_error(pending, "org.bluez.Error.DoesNotExist",
++				"adapter or SDP server is unavailable");
++		return;
++	}
++
++	handle = sdp_next_handle();
++	if (handle < 0x10000) {
++		pending_error(pending, "org.bluez.Error.Failed",
++				"no SDP record handle");
++		btd_adapter_unref(adapter);
++		return;
++	}
++
++	handle_value = sdp_data_alloc(SDP_UINT32, &handle);
++	if (!handle_value) {
++		pending_error(pending, "org.bluez.Error.Failed",
++				"no memory");
++		btd_adapter_unref(adapter);
++		return;
++	}
++	if (!record_replace_attribute(sdp_record, SDP_ATTR_RECORD_HANDLE,
++					handle_value)) {
++		sdp_data_free(handle_value);
++		pending_error(pending, "org.bluez.Error.Failed",
++				"no memory");
++		btd_adapter_unref(adapter);
++		return;
++	}
++	sdp_record->handle = handle;
++
++	if (!prepare_pattern(sdp_record)) {
++		pending_error(pending, "org.bluez.Error.Failed",
++				"no memory");
++		btd_adapter_unref(adapter);
++		return;
++	}
++
++	if (!record_pdu_fits(sdp_record)) {
++		pending_error(pending, "org.bluez.Error.InvalidArguments",
++				"record exceeds the SDP response size");
++		btd_adapter_unref(adapter);
++		return;
++	}
++
++	reply = dbus_message_new_method_return(pending->message);
++	if (!reply) {
++		pending_free(pending);
++		btd_adapter_unref(adapter);
++		return;
++	}
++
++	if (!dbus_message_append_args(reply, DBUS_TYPE_UINT32, &handle,
++					DBUS_TYPE_INVALID)) {
++		dbus_message_unref(reply);
++		pending_error(pending, "org.bluez.Error.Failed",
++				"Unable to build reply");
++		btd_adapter_unref(adapter);
++		return;
++	}
++
++	record = g_new0(struct fplinux_record, 1);
++	record->key = g_strdup(pending->key);
++	record->adapter_path = g_strdup(pending->adapter_path);
++	record->handle = handle;
++	record->endpoint = pending->endpoint;
++	g_hash_table_insert(owner->records, g_strdup(record->key), record);
++
++	if (sdp_publish_prepared_record(btd_adapter_get_address(adapter),
++					sdp_record) < 0) {
++		g_hash_table_remove(owner->records, record->key);
++		dbus_message_unref(reply);
++		pending_error(pending, "org.bluez.Error.Failed",
++				"Unable to add SDP record");
++		btd_adapter_unref(adapter);
++		return;
++	}
++	pending->record = NULL;
++
++	DBG("owner %s path %s added SDP handle 0x%05x", pending->sender,
++	    pending->owner_path, handle);
++
++	sent = g_dbus_send_message(btd_get_dbus_connection(), reply);
++	if (!sent) {
++		remove_record_from_server(handle);
++		g_hash_table_remove(owner->records, record->key);
++	}
++
++	btd_adapter_unref(adapter);
++	pending_free(pending);
++}
++
++static DBusMessage *register_record(DBusConnection *connection,
++					DBusMessage *message, void *user_data)
++{
++	const char *adapter_path = NULL;
++	const char *owner_path = NULL;
++	const char *data = NULL;
++	struct btd_adapter *adapter;
++	struct fplinux_owner *owner;
++	struct fplinux_pending *pending;
++	struct fplinux_endpoint endpoint;
++	sdp_record_t *sdp_record;
++	uint32_t handle = 0xffffffff;
++	char *key;
++	int length = 0;
++	const char *sender;
++
++	(void) connection;
++	(void) user_data;
++
++	if (!dbus_message_get_args(message, NULL,
++			DBUS_TYPE_OBJECT_PATH, &adapter_path,
++			DBUS_TYPE_OBJECT_PATH, &owner_path,
++			DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE, &data, &length,
++			DBUS_TYPE_INVALID))
++		return btd_error_invalid_args(message);
++
++	sender = dbus_message_get_sender(message);
++	if (!sender || !adapter_path || !owner_path)
++		return btd_error_invalid_args(message);
++
++	adapter = find_adapter(adapter_path, true);
++	if (!adapter)
++		return btd_error_does_not_exist(message);
++
++	sdp_record = parse_record((const uint8_t *) data, (size_t) length,
++					false, 0xffffffff, &endpoint, &handle);
++	if (!sdp_record) {
++		btd_adapter_unref(adapter);
++		return btd_error_invalid_args(message);
++	}
++
++	if (!sdp_data_get(sdp_record, SDP_ATTR_RECORD_HANDLE)) {
++		sdp_data_t *value = sdp_data_alloc(SDP_UINT32, &handle);
++
++		if (!value) {
++			sdp_record_free(sdp_record);
++			btd_adapter_unref(adapter);
++			return btd_error_failed(message, "no memory");
++		}
++		if (!record_add_attribute(sdp_record, SDP_ATTR_RECORD_HANDLE,
++					value)) {
++			sdp_data_free(value);
++			sdp_record_free(sdp_record);
++			btd_adapter_unref(adapter);
++			return btd_error_failed(message, "no memory");
++		}
++	}
++
++	if (!record_pdu_fits(sdp_record)) {
++		sdp_record_free(sdp_record);
++		btd_adapter_unref(adapter);
++		return btd_error_invalid_args(message);
++	}
++
++	owner = owner_get_or_create(sender);
++	if (!owner) {
++		sdp_record_free(sdp_record);
++		btd_adapter_unref(adapter);
++		return btd_error_failed(message, "Unable to watch D-Bus owner");
++	}
++
++	key = record_key(adapter_path, owner_path);
++	if (owner_key_in_use(owner, key)) {
++		sdp_record_free(sdp_record);
++		g_free(key);
++		owner_drop_if_empty(owner);
++		btd_adapter_unref(adapter);
++		return btd_error_already_exists(message);
++	}
++
++	pending = g_new0(struct fplinux_pending, 1);
++	pending->message = dbus_message_ref(message);
++	pending->record = sdp_record;
++	pending->endpoint = endpoint;
++	pending->key = key;
++	pending->adapter_path = g_strdup(adapter_path);
++	pending->owner_path = g_strdup(owner_path);
++	pending->sender = g_strdup(sender);
++
++	if (owner->live) {
++		publish_pending(owner, pending);
++	} else {
++		g_queue_push_tail(owner->pending, pending);
++	}
++
++	btd_adapter_unref(adapter);
++	return NULL;
++}
++
++static struct fplinux_record *find_owned(struct fplinux_owner *owner,
++					const char *adapter_path,
++					const char *owner_path,
++					uint32_t handle)
++{
++	char *key = record_key(adapter_path, owner_path);
++	struct fplinux_record *record = g_hash_table_lookup(owner->records,
++								key);
++
++	g_free(key);
++	if (!record || record->handle != handle)
++		return NULL;
++
++	return record;
++}
++
++static DBusMessage *update_record(DBusConnection *connection,
++					DBusMessage *message, void *user_data)
++{
++	const char *adapter_path = NULL;
++	const char *owner_path = NULL;
++	const char *data = NULL;
++	struct btd_adapter *adapter;
++	struct fplinux_owner *owner;
++	struct fplinux_record *owned;
++	struct fplinux_endpoint endpoint;
++	sdp_record_t *record;
++	DBusMessage *reply;
++	uint32_t handle = 0;
++	int length = 0;
++	const char *sender;
++
++	(void) connection;
++	(void) user_data;
++
++	if (!dbus_message_get_args(message, NULL,
++			DBUS_TYPE_OBJECT_PATH, &adapter_path,
++			DBUS_TYPE_OBJECT_PATH, &owner_path,
++			DBUS_TYPE_UINT32, &handle,
++			DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE, &data, &length,
++			DBUS_TYPE_INVALID))
++		return btd_error_invalid_args(message);
++
++	sender = dbus_message_get_sender(message);
++	if (!sender || !adapter_path || !owner_path)
++		return btd_error_invalid_args(message);
++
++	adapter = find_adapter(adapter_path, true);
++	if (!adapter)
++		return btd_error_does_not_exist(message);
++
++	owner = owner_find(sender);
++	owned = owner ? find_owned(owner, adapter_path, owner_path, handle)
++			: NULL;
++	if (!owned) {
++		btd_adapter_unref(adapter);
++		return btd_error_not_permitted(message,
++					"record is not owned by this sender");
++	}
++
++	record = parse_record((const uint8_t *) data, (size_t) length, true, handle, &endpoint,
++				&handle);
++	if (!record) {
++		btd_adapter_unref(adapter);
++		return btd_error_invalid_args(message);
++	}
++
++	if (!endpoint_equal(&endpoint, &owned->endpoint)) {
++		sdp_record_free(record);
++		btd_adapter_unref(adapter);
++		return btd_error_not_permitted(message,
++					"endpoint change is not permitted");
++	}
++
++	if (!sdp_data_get(record, SDP_ATTR_RECORD_HANDLE)) {
++		sdp_data_t *value = sdp_data_alloc(SDP_UINT32, &handle);
++
++		if (!value) {
++			sdp_record_free(record);
++			btd_adapter_unref(adapter);
++			return btd_error_failed(message, "no memory");
++		}
++		if (!record_add_attribute(record, SDP_ATTR_RECORD_HANDLE, value)) {
++			sdp_data_free(value);
++			sdp_record_free(record);
++			btd_adapter_unref(adapter);
++			return btd_error_failed(message, "no memory");
++		}
++	}
++
++	if (!prepare_pattern(record)) {
++		sdp_record_free(record);
++		btd_adapter_unref(adapter);
++		return btd_error_failed(message, "no memory");
++	}
++
++	if (!record_pdu_fits(record)) {
++		sdp_record_free(record);
++		btd_adapter_unref(adapter);
++		return btd_error_invalid_args(message);
++	}
++
++	reply = dbus_message_new_method_return(message);
++	if (!reply) {
++		sdp_record_free(record);
++		btd_adapter_unref(adapter);
++		return NULL;
++	}
++
++	if (sdp_replace_record_attributes(handle, record) < 0) {
++		sdp_record_free(record);
++		dbus_message_unref(reply);
++		btd_adapter_unref(adapter);
++		return btd_error_failed(message, "Unable to replace SDP record");
++	}
++
++	sdp_record_free(record);
++
++	DBG("owner %s path %s updated SDP handle 0x%05x", sender, owner_path,
++	    handle);
++
++	btd_adapter_unref(adapter);
++	return reply;
++}
++
++static DBusMessage *remove_record(DBusConnection *connection,
++					DBusMessage *message, void *user_data)
++{
++	const char *adapter_path = NULL;
++	const char *owner_path = NULL;
++	struct btd_adapter *adapter;
++	struct fplinux_owner *owner;
++	struct fplinux_record *record;
++	DBusMessage *reply;
++	uint32_t handle = 0;
++	const char *sender;
++
++	(void) connection;
++	(void) user_data;
++
++	if (!dbus_message_get_args(message, NULL,
++			DBUS_TYPE_OBJECT_PATH, &adapter_path,
++			DBUS_TYPE_OBJECT_PATH, &owner_path,
++			DBUS_TYPE_UINT32, &handle,
++			DBUS_TYPE_INVALID))
++		return btd_error_invalid_args(message);
++
++	sender = dbus_message_get_sender(message);
++	if (!sender || !adapter_path || !owner_path)
++		return btd_error_invalid_args(message);
++
++	adapter = find_adapter(adapter_path, false);
++	if (!adapter)
++		return btd_error_does_not_exist(message);
++
++	owner = owner_find(sender);
++	record = owner ? find_owned(owner, adapter_path, owner_path, handle)
++			: NULL;
++	if (!record) {
++		btd_adapter_unref(adapter);
++		return btd_error_not_permitted(message,
++					"record is not owned by this sender");
++	}
++
++	reply = dbus_message_new_method_return(message);
++	if (!reply) {
++		btd_adapter_unref(adapter);
++		return NULL;
++	}
++
++	if (remove_owned_record(owner, record) < 0) {
++		owner_drop_if_empty(owner);
++		dbus_message_unref(reply);
++		btd_adapter_unref(adapter);
++		return btd_error_does_not_exist(message);
++	}
++	owner_drop_if_empty(owner);
++
++	DBG("owner %s path %s removed SDP handle 0x%05x", sender, owner_path,
++	    handle);
++
++	btd_adapter_unref(adapter);
++	return reply;
++}
++
++static const GDBusMethodTable methods[] = {
++	{ GDBUS_ASYNC_METHOD("Register",
++			GDBUS_ARGS({ "adapter", "o" }, { "owner", "o" },
++					{ "record", "ay" }),
++			GDBUS_ARGS({ "handle", "u" }), register_record) },
++	{ GDBUS_METHOD("Update",
++			GDBUS_ARGS({ "adapter", "o" }, { "owner", "o" },
++					{ "handle", "u" }, { "record", "ay" }),
++			NULL, update_record) },
++	{ GDBUS_METHOD("Remove",
++			GDBUS_ARGS({ "adapter", "o" }, { "owner", "o" },
++					{ "handle", "u" }),
++			NULL, remove_record) },
++	{ }
++};
++
++void btd_fplinux_sdp_records_init(void)
++{
++	if (owners)
++		return;
++
++	owners = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
++					owner_free);
++	if (!owners)
++		return;
++
++	if (!g_dbus_register_interface(btd_get_dbus_connection(), "/org/bluez",
++					FPLINUX_SDP_RECORDS_INTERFACE, methods,
++					NULL, NULL, NULL, NULL)) {
++		error("Unable to register " FPLINUX_SDP_RECORDS_INTERFACE);
++		g_hash_table_destroy(owners);
++		owners = NULL;
++	}
++}
++
++void btd_fplinux_sdp_records_cleanup(void)
++{
++	if (!owners)
++		return;
++
++	g_dbus_unregister_interface(btd_get_dbus_connection(), "/org/bluez",
++					FPLINUX_SDP_RECORDS_INTERFACE);
++	g_hash_table_destroy(owners);
++	owners = NULL;
++}
++
++static gboolean remove_adapter_record(gpointer key, gpointer value,
++					gpointer user_data)
++{
++	struct fplinux_record *record = value;
++	const char *adapter_path = user_data;
++
++	(void) key;
++
++	if (g_strcmp0(record->adapter_path, adapter_path) != 0)
++		return FALSE;
++
++	remove_record_from_server(record->handle);
++	return TRUE;
++}
++
++static gboolean drop_empty_owner(gpointer key, gpointer value,
++					gpointer user_data)
++{
++	struct fplinux_owner *owner = value;
++
++	(void) key;
++	(void) user_data;
++
++	return g_hash_table_size(owner->records) == 0 &&
++			(!owner->pending || g_queue_is_empty(owner->pending));
++}
++
++void btd_fplinux_sdp_records_adapter_remove(struct btd_adapter *adapter)
++{
++	GHashTableIter owner_iter;
++	gpointer owner_value;
++	const char *adapter_path;
++
++	if (!owners || !adapter)
++		return;
++
++	adapter_path = adapter_get_path(adapter);
++	if (!adapter_path)
++		return;
++
++	g_hash_table_iter_init(&owner_iter, owners);
++	while (g_hash_table_iter_next(&owner_iter, NULL, &owner_value)) {
++		struct fplinux_owner *owner = owner_value;
++		GList *list;
++
++		for (list = owner->pending ? owner->pending->head : NULL; list;) {
++			GList *next = list->next;
++			struct fplinux_pending *pending = list->data;
++
++			if (g_strcmp0(pending->adapter_path, adapter_path) == 0) {
++				g_queue_delete_link(owner->pending, list);
++				pending_error(pending, "org.bluez.Error.DoesNotExist",
++						"adapter removed");
++			}
++			list = next;
++		}
++
++		g_hash_table_foreach_remove(owner->records,
++					remove_adapter_record,
++					(gpointer) adapter_path);
++	}
++
++	g_hash_table_foreach_remove(owners, drop_empty_owner, NULL);
++}
++
++#ifdef FPLINUX_SDP_TEST
++bool fplinux_sdp_test_endpoint_equal(int a_type, int a_channel, int a_psm,
++				int b_type, int b_channel, int b_psm)
++{
++	struct fplinux_endpoint a = { a_type, a_channel, a_psm };
++	struct fplinux_endpoint b = { b_type, b_channel, b_psm };
++
++	return endpoint_equal(&a, &b);
++}
++
++bool fplinux_sdp_test_record_fits(const sdp_record_t *record)
++{
++	return record_pdu_fits(record);
++}
++
++bool fplinux_sdp_test_record_roundtrip(const sdp_record_t *record)
++{
++	sdp_buf_t pdu;
++	sdp_buf_t again;
++	sdp_record_t *parsed;
++	struct fplinux_endpoint endpoint;
++	uint32_t handle = 0xffffffff;
++	bool ok;
++
++	if (!record_pdu_fits(record))
++		return false;
++
++	if (sdp_gen_record_pdu(record, &pdu) < 0)
++		return false;
++
++	parsed = parse_record(pdu.data, pdu.data_size, false, 0xffffffff,
++				&endpoint, &handle);
++	if (!parsed) {
++		free(pdu.data);
++		return false;
++	}
++
++	if (sdp_gen_record_pdu(parsed, &again) < 0) {
++		sdp_record_free(parsed);
++		free(pdu.data);
++		return false;
++	}
++
++	ok = pdu.data_size == again.data_size && pdu.data_size > 0 &&
++		memcmp(pdu.data, again.data, pdu.data_size) == 0;
++
++	free(again.data);
++	sdp_record_free(parsed);
++	free(pdu.data);
++	return ok;
++}
++
++bool fplinux_sdp_test_parse(const uint8_t *data, size_t length,
++			int *endpoint_type, int *channel, int *psm)
++{
++	struct fplinux_endpoint endpoint;
++	sdp_record_t *record;
++	uint32_t handle = 0xffffffff;
++
++	record = parse_record(data, length, false, 0xffffffff, &endpoint,
++				&handle);
++	if (!record)
++		return false;
++
++	sdp_record_free(record);
++
++	if (endpoint_type)
++		*endpoint_type = endpoint.type;
++	if (channel)
++		*channel = endpoint.channel;
++	if (psm)
++		*psm = endpoint.psm;
++	return true;
++}
++#endif
+diff -ruN pristine/bluez-5.88/src/fplinux-sdp-records.h bluez-5.88/src/fplinux-sdp-records.h
+--- bluez-5.88/src/fplinux-sdp-records.h	1970-01-01 05:00:00.000000000 +0500
++++ bluez-5.88/src/fplinux-sdp-records.h	2026-12-11 20:01:28.887772070 +0500
+@@ -0,0 +1,15 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef __FPLINUX_SDP_RECORDS_H
++#define __FPLINUX_SDP_RECORDS_H
++
++#define FPLINUX_SDP_RECORDS_INTERFACE "org.fplinux.SdpRecords1"
++
++struct btd_adapter;
++
++void btd_fplinux_sdp_records_init(void);
++void btd_fplinux_sdp_records_cleanup(void);
++
++/* Called by adapter removal before the adapter is freed. */
++void btd_fplinux_sdp_records_adapter_remove(struct btd_adapter *adapter);
++
++#endif
+diff -ruN pristine/bluez-5.88/src/main.c bluez-5.88/src/main.c
+--- bluez-5.88/src/main.c	2026-11-06 01:53:37.000000000 +0500
++++ bluez-5.88/src/main.c	2026-12-11 20:03:10.151588225 +0500
+@@ -54,6 +54,7 @@
+ #include "dbus-common.h"
+ #include "agent.h"
+ #include "profile.h"
++#include "fplinux-sdp-records.h"
+ 
+ #define BLUEZ_NAME "org.bluez"
+ 
+@@ -1709,6 +1710,7 @@
+ 	btd_device_init();
+ 	btd_agent_init();
+ 	btd_profile_init();
++	btd_fplinux_sdp_records_init();
+ 
+ 	if (btd_opts.mode != BT_MODE_LE) {
+ 		if (option_compat == TRUE)
+@@ -1754,6 +1756,8 @@
+ 
+ 	adapter_cleanup();
+ 
++	btd_fplinux_sdp_records_cleanup();
++
+ 	rfkill_exit();
+ 
+ 	if (btd_opts.mode != BT_MODE_LE)
+diff -ruN pristine/bluez-5.88/src/sdpd-database.c bluez-5.88/src/sdpd-database.c
+--- bluez-5.88/src/sdpd-database.c	2025-09-18 23:08:44.000000000 +0500
++++ bluez-5.88/src/sdpd-database.c	2026-12-11 20:35:08.495284050 +0500
+@@ -15,6 +15,7 @@
+ #include <config.h>
+ #endif
+ 
++#include <errno.h>
+ #include <stdlib.h>
+ #include <stdbool.h>
+ 
+@@ -159,6 +160,53 @@
+ /*
+  * Add a service record to the repository
+  */
++static sdp_list_t *list_insert_node(sdp_list_t *list, sdp_list_t *node,
++				void *data, sdp_comp_func_t compare)
++{
++	sdp_list_t *q, *p;
++
++	node->data = data;
++	for (q = NULL, p = list; p; q = p, p = p->next)
++		if (compare(p->data, data) >= 0)
++			break;
++
++	if (q)
++		q->next = node;
++	else
++		list = node;
++	node->next = p;
++	return list;
++}
++
++int sdp_record_add_checked(const bdaddr_t *device, sdp_record_t *rec)
++{
++	sdp_access_t *dev;
++	sdp_list_t *service_node;
++	sdp_list_t *access_node;
++
++	dev = malloc(sizeof(*dev));
++	service_node = malloc(sizeof(*service_node));
++	access_node = malloc(sizeof(*access_node));
++	if (!dev || !service_node || !access_node) {
++		free(dev);
++		free(service_node);
++		free(access_node);
++		return -ENOMEM;
++	}
++
++	SDPDBG("Adding rec : 0x%lx", (long) rec);
++	SDPDBG("with handle : 0x%x", rec->handle);
++
++	service_db = list_insert_node(service_db, service_node, rec,
++								record_sort);
++
++	bacpy(&dev->device, device);
++	dev->handle = rec->handle;
++	access_db = list_insert_node(access_db, access_node, dev, access_sort);
++
++	return 0;
++}
++
+ void sdp_record_add(const bdaddr_t *device, sdp_record_t *rec)
+ {
+ 	sdp_access_t *dev;
+diff -ruN pristine/bluez-5.88/src/sdpd.h bluez-5.88/src/sdpd.h
+--- bluez-5.88/src/sdpd.h	2022-01-06 02:53:58.000000000 +0500
++++ bluez-5.88/src/sdpd.h	2026-12-11 20:46:07.834324134 +0500
+@@ -54,6 +54,7 @@
+ void sdp_svcdb_collect(sdp_record_t *rec);
+ sdp_record_t *sdp_record_find(uint32_t handle);
+ void sdp_record_add(const bdaddr_t *device, sdp_record_t *rec);
++int sdp_record_add_checked(const bdaddr_t *device, sdp_record_t *rec);
+ int sdp_record_remove(uint32_t handle);
+ sdp_list_t *sdp_get_record_list(void);
+ int sdp_check_access(uint32_t handle, bdaddr_t *device);
+@@ -69,3 +70,6 @@
+ 
+ int add_record_to_server(const bdaddr_t *src, sdp_record_t *rec);
+ int remove_record_from_server(uint32_t handle);
++int sdp_publish_prepared_record(const bdaddr_t *src, sdp_record_t *record);
++int sdp_replace_record_attributes(uint32_t handle, sdp_record_t *record);
++int sdp_server_is_ready(void);
+diff -ruN pristine/bluez-5.88/src/sdpd-request.c bluez-5.88/src/sdpd-request.c
+--- bluez-5.88/src/sdpd-request.c	2026-05-12 16:25:36.000000000 +0500
++++ bluez-5.88/src/sdpd-request.c	2026-12-11 21:28:19.386024334 +0500
+@@ -702,6 +702,7 @@
+ 	sdp_cont_info_t *cinfo = NULL;
+ 	short cstate_size = 0;
+ 	sdp_list_t *seq = NULL;
++	sdp_record_t *rec = NULL;
+ 	uint8_t dtd = 0;
+ 	int scanned = 0;
+ 	unsigned int max_rsp_size;
+@@ -780,6 +781,14 @@
+ 	max_rsp_size = MIN(max_rsp_size, req->mtu - sizeof(sdp_pdu_hdr_t) -
+ 			sizeof(uint32_t) - SDP_CONT_STATE_SIZE - sizeof(uint16_t));
+ 
++	if (!cstate) {
++		rec = sdp_record_find(handle);
++		if (!rec || !sdp_check_access(handle, &req->device)) {
++			status = SDP_INVALID_RECORD_HANDLE;
++			goto done;
++		}
++	}
++
+ 	/* pull header for AttributeList byte count */
+ 	buf->data += sizeof(uint16_t);
+ 	buf->buf_size -= sizeof(uint16_t);
+@@ -791,7 +800,6 @@
+ 			error("NULL cache buffer and non-NULL continuation state");
+ 		}
+ 	} else {
+-		sdp_record_t *rec = sdp_record_find(handle);
+ 		status = extract_attrs(rec, seq, buf);
+ 		if (buf->data_size > max_rsp_size) {
+ 			sdp_cont_state_t newState;
+@@ -831,6 +839,85 @@
+ }
+ 
+ /*
++ * Account for the bytes sdp_append_to_buf() may add outside the payload:
++ * the initial outer SEQ8 header, a SEQ8->SEQ16 promotion, and the null
++ * continuation state written after the last record.  Use subtraction so the
++ * capacity arithmetic cannot overflow.
++ */
++static bool append_attr_fits(const sdp_buf_t *buf, size_t payload)
++{
++	size_t used = buf->data_size;
++	size_t capacity = buf->buf_size;
++	size_t remaining;
++	size_t extra;
++	size_t header;
++	size_t total;
++	uint8_t dtd;
++
++	if (used > capacity)
++		return false;
++
++	dtd = buf->data[0];
++
++	if (used == 0 && dtd == 0) {
++		/* First append creates the outer SEQ8 header. */
++		extra = sizeof(uint8_t) + sizeof(uint8_t);
++		header = extra;
++	} else if (dtd == SDP_SEQ8) {
++		extra = 0;
++		header = sizeof(uint8_t) + sizeof(uint8_t);
++	} else if (dtd == SDP_SEQ16) {
++		extra = 0;
++		header = sizeof(uint8_t) + sizeof(uint16_t);
++	} else if (dtd == SDP_SEQ32) {
++		extra = 0;
++		header = sizeof(uint8_t) + sizeof(uint32_t);
++	} else {
++		return false;
++	}
++
++	/* A growing SEQ8 is promoted to SEQ16, adding one byte. */
++	if (dtd == 0 || dtd == SDP_SEQ8) {
++		bool promote;
++
++		if (used > UCHAR_MAX)
++			promote = true;
++		else if (extra > UCHAR_MAX - used)
++			promote = true;
++		else
++			promote = payload > UCHAR_MAX - used - extra;
++
++		if (promote) {
++			extra += sizeof(uint8_t);
++			header = sizeof(uint8_t) + sizeof(uint16_t);
++		}
++	}
++
++	/* Reserve the null continuation state appended after the records. */
++	remaining = capacity - used;
++	if (remaining == 0)
++		return false;
++	remaining -= sizeof(uint8_t);
++
++	if (extra > remaining)
++		return false;
++	remaining -= extra;
++
++	if (payload > remaining)
++		return false;
++
++	total = used + extra + payload;
++	if (total < header)
++		return false;
++
++	/* A SEQ16 length field cannot represent more than USHRT_MAX bytes. */
++	if (total - header > USHRT_MAX)
++		return false;
++
++	return true;
++}
++
++/*
+  * combined service search and attribute extraction
+  */
+ static int service_search_attr_req(sdp_req_t *req, sdp_buf_t *buf)
+@@ -839,6 +926,7 @@
+ 	uint8_t *pdata;
+ 	unsigned int max;
+ 	int scanned, rsp_count = 0;
++	bool truncated = false;
+ 	sdp_list_t *pattern = NULL, *seq = NULL, *svcList;
+ 	sdp_cont_state_t *cstate = NULL;
+ 	sdp_cont_info_t *cinfo = NULL;
+@@ -939,18 +1027,38 @@
+ 					SDPDBG("Extract attr from record returns err");
+ 					break;
+ 				}
+-				if (buf->data_size + tmpbuf.data_size < buf->buf_size) {
++				if (append_attr_fits(buf, tmpbuf.data_size)) {
++					size_t before = buf->data_size;
++
+ 					/* to be sure no relocations */
+ 					sdp_append_to_buf(buf, tmpbuf.data, tmpbuf.data_size);
++					if (tmpbuf.data_size > 0 &&
++							buf->data_size == before)
++						truncated = true;
++					if (truncated)
++						break;
+ 					tmpbuf.data_size = 0;
+ 					memset(tmpbuf.data, 0, USHRT_MAX);
+ 				} else {
+-					error("Relocation needed");
++					/* The hard response buffer cannot hold the remaining
++					 * matched records.  Do not report a successful but
++					 * incomplete set; the caller sends an SDP error. */
++					error("ServiceSearchAttribute response limit exceeded");
++					truncated = true;
+ 					break;
+ 				}
+ 				SDPDBG("Net PDU size : %d", buf->data_size);
+ 			}
+ 		}
++		if (truncated) {
++			/* Restore the caller's buffer pointer so process_request()
++			 * writes the error status at the response start. */
++			buf->data -= sizeof(uint16_t);
++			buf->buf_size += sizeof(uint16_t);
++			status = SDP_INSUFFICIENT_RESOURCES;
++			goto done;
++		}
++
+ 		if (buf->data_size > max) {
+ 			sdp_cont_state_t newState;
+ 
+@@ -1179,3 +1287,10 @@
+ 		sdp_cont_info_free(cinfo);
+ 	}
+ }
++
++#ifdef FPLINUX_SDP_TEST
++int fplinux_sdp_test_search_attr(sdp_req_t *req, sdp_buf_t *buf)
++{
++	return service_search_attr_req(req, buf);
++}
++#endif
+diff -ruN pristine/bluez-5.88/src/sdpd-server.c bluez-5.88/src/sdpd-server.c
+--- bluez-5.88/src/sdpd-server.c	2025-09-18 23:08:44.000000000 +0500
++++ bluez-5.88/src/sdpd-server.c	2026-12-11 21:01:00.757258071 +0500
+@@ -183,8 +183,18 @@
+ 	GIOChannel *io;
+ 	int nsk;
+ 
+-	if (cond & (G_IO_HUP | G_IO_ERR | G_IO_NVAL))
++	if (cond & (G_IO_HUP | G_IO_ERR | G_IO_NVAL)) {
++		/* The source is removed after this callback; clear the listening
++		 * state so sdp_server_is_ready() cannot report a stale listener. */
++		if (data == &l2cap_sock) {
++			l2cap_id = 0;
++			l2cap_sock = -1;
++		} else if (data == &unix_sock) {
++			unix_id = 0;
++			unix_sock = -1;
++		}
+ 		return FALSE;
++	}
+ 
+ 	if (data == &l2cap_sock) {
+ 		struct sockaddr_l2 addr;
+@@ -248,6 +258,11 @@
+ 	return 0;
+ }
+ 
++int sdp_server_is_ready(void)
++{
++	return l2cap_id > 0 && l2cap_sock >= 0;
++}
++
+ void stop_sdp_server(void)
+ {
+ 	info("Stopping SDP server");
+diff -ruN pristine/bluez-5.88/src/sdpd-service.c bluez-5.88/src/sdpd-service.c
+--- bluez-5.88/src/sdpd-service.c	2025-09-18 23:08:44.000000000 +0500
++++ bluez-5.88/src/sdpd-service.c	2026-12-11 21:16:33.924237368 +0500
+@@ -295,15 +295,61 @@
+  * Set the SDP server DB. Simply a timestamp which is the marker
+  * when the DB was modified.
+  */
++static sdp_data_t *db_state_value(void)
++{
++	sdp_data_t *value;
++
++	if (!server)
++		return NULL;
++
++	value = sdp_data_get(server, SDP_ATTR_SVCDB_STATE);
++	if (!value || value->dtd != SDP_UINT32)
++		return NULL;
++
++	return value;
++}
++
++static uint32_t next_db_timestamp(void)
++{
++	return fixed_dbts ? fixed_dbts : sdp_get_time();
++}
++
++/* Prepare the value before a database mutation so the commit below cannot
++ * allocate or dereference an unchecked allocation result. */
++static int prepare_db_timestamp(uint32_t *value)
++{
++	if (!db_state_value())
++		return -ENOENT;
++
++	*value = next_db_timestamp();
++	return 0;
++}
++
++static void commit_db_timestamp(uint32_t value)
++{
++	sdp_data_t *state = db_state_value();
++
++	if (state)
++		state->val.uint32 = value;
++}
++
+ static void update_db_timestamp(void)
+ {
+-	if (fixed_dbts) {
+-		sdp_data_t *d = sdp_data_alloc(SDP_UINT32, &fixed_dbts);
+-		sdp_attr_replace(server, SDP_ATTR_SVCDB_STATE, d);
+-	} else {
+-		uint32_t dbts = sdp_get_time();
+-		sdp_data_t *d = sdp_data_alloc(SDP_UINT32, &dbts);
+-		sdp_attr_replace(server, SDP_ATTR_SVCDB_STATE, d);
++	uint32_t dbts = next_db_timestamp();
++	sdp_data_t *state = db_state_value();
++
++	if (state) {
++		state->val.uint32 = dbts;
++		return;
++	}
++
++	/* Stock fallback for a server record initialized without a typed state
++	 * attribute; keep the previous behavior for those flows. */
++	{
++		sdp_data_t *data = sdp_data_alloc(SDP_UINT32, &dbts);
++
++		if (data)
++			sdp_attr_replace(server, SDP_ATTR_SVCDB_STATE, data);
+ 	}
+ }
+ 
+@@ -645,7 +691,8 @@
+ 
+ 	DBG("Adding record with handle 0x%05x", rec->handle);
+ 
+-	sdp_record_add(src, rec);
++	if (sdp_record_add_checked(src, rec) < 0)
++		return -ENOMEM;
+ 
+ 	data = sdp_data_alloc(SDP_UINT32, &rec->handle);
+ 	sdp_attr_replace(rec, SDP_ATTR_RECORD_HANDLE, data);
+@@ -672,6 +719,56 @@
+ 	return 0;
+ }
+ 
++int sdp_publish_prepared_record(const bdaddr_t *src, sdp_record_t *record)
++{
++	uint32_t dbts;
++
++	if (!record || record->handle == 0xffffffff ||
++			sdp_record_find(record->handle))
++		return -EINVAL;
++
++	if (prepare_db_timestamp(&dbts) < 0)
++		return -ENOENT;
++
++	if (sdp_record_add_checked(src, record) < 0)
++		return -ENOMEM;
++
++	commit_db_timestamp(dbts);
++	return 0;
++}
++
++int sdp_replace_record_attributes(uint32_t handle, sdp_record_t *record)
++{
++	sdp_record_t *current;
++	uint32_t dbts;
++
++	if (!record)
++		return -EINVAL;
++
++	if (record->handle != 0xffffffff && record->handle != handle)
++		return -EINVAL;
++
++	current = sdp_record_find(handle);
++	if (!current)
++		return -ENOENT;
++
++	if (prepare_db_timestamp(&dbts) < 0)
++		return -ENOENT;
++
++	sdp_list_free(current->attrlist, (sdp_free_func_t) sdp_data_free);
++	current->attrlist = record->attrlist;
++	record->attrlist = NULL;
++
++	sdp_list_free(current->pattern, free);
++	current->pattern = record->pattern;
++	record->pattern = NULL;
++
++	current->svclass = record->svclass;
++
++	commit_db_timestamp(dbts);
++	return 0;
++}
++
+ int remove_record_from_server(uint32_t handle)
+ {
+ 	sdp_record_t *rec;

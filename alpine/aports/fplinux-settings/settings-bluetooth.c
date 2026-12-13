@@ -1478,19 +1478,11 @@ static void visibility_command(struct fplinux_ui *ui,
 	    id != FPLINUX_UI_SELECT_COMMAND ||
 	    row > FPLINUX_BLUEZ_VISIBLE_ALWAYS)
 		return;
-	/* Choosing the current mode leaves its existing timer in place. */
-	if (usable(bluetooth) &&
-	    fplinux_bluez_adapter_visibility(adapter) == row &&
-	    fplinux_bluez_adapter_connectable(adapter) &&
-	    fplinux_bluez_adapter_pairable(adapter) ==
-		    (row != FPLINUX_BLUEZ_HIDDEN)) {
-		bluetooth->incoming_pairing = row == FPLINUX_BLUEZ_HIDDEN ?
-						      INCOMING_PAIRING_CLOSED :
-						      INCOMING_PAIRING_VISIBLE;
-		update_answering(bluetooth);
-		close_screen(bluetooth, &bluetooth->visibility);
-		return;
-	}
+	/*
+	 * Always send the selection.  Another process can own a temporary
+	 * LIAC window that this client cannot see, so a local no-op shortcut
+	 * would leave that window in place and lose a Hidden choice.
+	 */
 	queued = fplinux_bluez_adapter_set_visibility(adapter, row,
 						      REQUEST_TIMEOUT_MS);
 	if (queued) {

@@ -1,0 +1,1672 @@
+diff -ruN base/lib/bluetooth/mgmt.h full/lib/bluetooth/mgmt.h
+--- base/lib/bluetooth/mgmt.h	2026-12-12 10:56:08.263805136 +0500
++++ full/lib/bluetooth/mgmt.h	2026-12-12 11:40:00.300721597 +0500
+@@ -821,6 +821,12 @@
+ 	uint8_t  params[];
+ } __packed;
+ 
++/* Private product command: per-management-socket major service class hint. */
++#define MGMT_OP_SET_SERVICE_CLASS_HINT	0x00C0
++struct mgmt_cp_set_service_class_hint {
++	uint8_t hint;
++} __packed;
++
+ struct mgmt_conn_subrate {
+ 	struct mgmt_addr_info addr;
+ 	uint16_t min_interval;
+diff -ruN base/src/adapter.c full/src/adapter.c
+--- base/src/adapter.c	2026-12-12 10:56:05.580163140 +0500
++++ full/src/adapter.c	2026-12-12 11:40:00.301253617 +0500
+@@ -534,6 +534,82 @@
+ 		"Failed to set class of device for index %u", adapter->dev_id);
+ }
+ 
++struct service_class_hint_request {
++	struct btd_adapter *adapter;
++	btd_adapter_service_class_cb cb;
++	void *user_data;
++	void (*destroy)(void *user_data);
++};
++
++static void set_service_class_hint_complete(uint8_t status, uint16_t length,
++					const void *param, void *user_data)
++{
++	struct service_class_hint_request *request = user_data;
++	struct btd_adapter *adapter = request->adapter;
++
++	if (status != MGMT_STATUS_SUCCESS)
++		btd_error(adapter->dev_id,
++			"Failed to set service class hint: %s (0x%02x)",
++						mgmt_errstr(status), status);
++	else
++		dev_class_changed_callback(adapter->dev_id, length, param,
++					   adapter);
++
++	if (request->cb)
++		request->cb(adapter, status, request->user_data);
++}
++
++static void service_class_hint_destroy(void *user_data)
++{
++	struct service_class_hint_request *request = user_data;
++
++	if (request->destroy)
++		request->destroy(request->user_data);
++
++	g_free(request);
++}
++
++/* Narrow private operation: ask the kernel to OR one extra major service
++ * class byte into the Class of Device for this adapter.  It does not add an
++ * adapter UUID, an EIR entry, a major/minor class or the limited-discoverable
++ * bit.  The callback, if provided, runs after the real MGMT result; the
++ * destroy callback owns user_data in both the success and cancellation
++ * paths. */
++unsigned int btd_adapter_set_service_class_hint(struct btd_adapter *adapter,
++					uint8_t hint,
++					btd_adapter_service_class_cb cb,
++					void *user_data,
++					void (*destroy)(void *user_data))
++{
++	struct mgmt_cp_set_service_class_hint cp;
++	struct service_class_hint_request *request;
++	unsigned int id;
++
++	if (!adapter || !(adapter->supported_settings & MGMT_SETTING_BREDR))
++		return 0;
++
++	request = g_new0(struct service_class_hint_request, 1);
++	request->adapter = adapter;
++	request->cb = cb;
++	request->user_data = user_data;
++	request->destroy = destroy;
++
++	cp.hint = hint;
++
++	DBG("service class hint 0x%02x for index %u", hint, adapter->dev_id);
++
++	id = mgmt_send(adapter->mgmt, MGMT_OP_SET_SERVICE_CLASS_HINT,
++		       adapter->dev_id, sizeof(cp), &cp,
++		       set_service_class_hint_complete, request,
++		       service_class_hint_destroy);
++	if (id == 0) {
++		g_free(request);
++		return 0;
++	}
++
++	return id;
++}
++
+ void btd_adapter_set_class(struct btd_adapter *adapter, uint8_t major,
+ 							uint8_t minor)
+ {
+diff -ruN base/src/adapter.h full/src/adapter.h
+--- base/src/adapter.h	2026-12-12 10:56:05.580304308 +0500
++++ full/src/adapter.h	2026-12-12 11:40:00.302213258 +0500
+@@ -122,6 +122,15 @@
+ 
+ void btd_adapter_set_class(struct btd_adapter *adapter, uint8_t major,
+ 							uint8_t minor);
++
++/* Private product extension: OR one major-service-class byte into CoD. */
++typedef void (*btd_adapter_service_class_cb)(struct btd_adapter *adapter,
++					uint8_t status, void *user_data);
++unsigned int btd_adapter_set_service_class_hint(struct btd_adapter *adapter,
++					uint8_t hint,
++					btd_adapter_service_class_cb cb,
++					void *user_data,
++					void (*destroy)(void *user_data));
+ int btd_adapter_set_name(struct btd_adapter *adapter, const char *name);
+ 
+ struct btd_adapter_driver {
+diff -ruN base/src/fplinux-sdp-records.c full/src/fplinux-sdp-records.c
+--- base/src/fplinux-sdp-records.c	2026-12-12 10:56:05.580357519 +0500
++++ full/src/fplinux-sdp-records.c	2026-12-12 11:40:03.231256648 +0500
+@@ -3,10 +3,15 @@
+  * Private BlueZ 5.88 prototype for one narrow internal SDP-record interface.
+  *
+  * This module owns only SDP database records.  It does not create RFCOMM or
+- * L2CAP listeners, does not use the legacy /run/sdp socket and does not add
+- * adapter UUID/class hints.  A record is bound to the unique D-Bus sender and
+- * the caller's object path, and is removed when either the sender disappears
+- * or its adapter is removed.
++ * L2CAP listeners and does not use the legacy /run/sdp socket.  A record is
++ * bound to the unique D-Bus sender and the caller's object path, and is
++ * removed when either the sender disappears or its adapter is removed.
++ *
++ * A record may also contribute major service class bits.  The module ORs the
++ * contribution of every live record on one adapter and forwards that byte to
++ * the kernel as a separate class hint.  It never adds an adapter UUID or a
++ * synthetic EIR entry for this purpose; the kernel ORs the hint with the real
++ * UUID service-class hints when it composes the Class of Device.
+  */
+ 
+ #ifdef HAVE_CONFIG_H
+@@ -23,6 +28,7 @@
+ #include <glib.h>
+ 
+ #include "bluetooth/bluetooth.h"
++#include "bluetooth/mgmt.h"
+ #include "bluetooth/sdp.h"
+ #include "bluetooth/sdp_lib.h"
+ 
+@@ -58,10 +64,14 @@
+ 
+ struct fplinux_owner;
+ 
++struct fplinux_class_wait;
++
+ struct fplinux_record {
+ 	char *key;
+ 	char *adapter_path;
+ 	uint32_t handle;
++	uint32_t service_classes;
++	struct fplinux_class_wait *wait;
+ 	struct fplinux_endpoint endpoint;
+ };
+ 
+@@ -69,10 +79,12 @@
+ 	DBusMessage *message;
+ 	sdp_record_t *record;
+ 	struct fplinux_endpoint endpoint;
++	uint32_t service_classes;
+ 	char *key;
+ 	char *adapter_path;
+ 	char *owner_path;
+ 	char *sender;
++	gint64 arrived_us;
+ };
+ 
+ struct fplinux_owner {
+@@ -81,11 +93,81 @@
+ 	guint query_watch;
+ 	guint query_timeout;
+ 	gboolean live;
++	gboolean in_connected;
+ 	GQueue *pending;
+ 	GHashTable *records;
+ };
+ 
++enum fplinux_wait_type {
++	FPLINUX_WAIT_REGISTER,
++	FPLINUX_WAIT_UPDATE,
++};
++
++struct fplinux_class_wait {
++	enum fplinux_wait_type type;
++	struct btd_adapter *adapter;
++	DBusMessage *message;
++	sdp_record_t *record;
++	uint32_t handle;
++	uint32_t old_classes;
++	uint32_t new_classes;
++	struct fplinux_endpoint endpoint;
++	char *key;
++	char *adapter_path;
++	char *owner_path;
++	char *sender;
++	char *reg_key;
++	gint64 arrived_us;
++	gboolean cancelled;
++	gboolean completed;
++};
++
++struct fplinux_adapter_ops;
++
++enum fplinux_op_state {
++	FPLINUX_OP_QUEUED,
++	FPLINUX_OP_RETRYING,
++	FPLINUX_OP_SENT,
++};
++
++struct fplinux_class_op {
++	struct fplinux_adapter_ops *ops;
++	struct btd_adapter *adapter;
++	struct fplinux_class_wait *wait;
++	char *adapter_path;
++	uint32_t override_classes;
++	gboolean update_override;
++	gboolean was_dirty;
++	gboolean aborted;
++	enum fplinux_op_state state;
++	guint retry_id;
++	gboolean retry_pending;
++	guint retry_delay;
++	unsigned int busy_retries;
++	gboolean other_retried;
++	gint64 deadline_us;
++	unsigned int request_id;
++	guint expire_id;
++};
++
++struct fplinux_adapter_ops {
++	char *path;
++	GQueue *queue;
++	struct fplinux_class_op *active;
++	gboolean busy;
++	gboolean dirty;
++	gboolean apply_queued;
++	gboolean retired;
++};
++
++#define CLASS_OP_TIMEOUT_MS 10000
++#define CLASS_OP_BUSY_RETRY_MS 2100
++#define CLASS_OP_OTHER_RETRY_MS 200
++
+ static GHashTable *owners;
++static GHashTable *class_updates;
++static GHashTable *class_registrations;
++static GHashTable *adapter_ops;
+ 
+ static bool is_sequence(const sdp_data_t *data)
+ {
+@@ -838,11 +920,90 @@
+ 	}
+ }
+ 
++#define DEVICE_SERVICE_CLASS_MASK 0x00ff0000U
++
++/* The public Java API rejects zero and every non-major bit.  This internal
++ * boundary accepts zero as "no contribution"; the public check stays in the
++ * Java ServiceRecord implementation. */
++static bool valid_device_service_classes(uint32_t classes)
++{
++	return classes == 0 || (classes & ~DEVICE_SERVICE_CLASS_MASK) == 0;
++}
++
++static uint8_t service_class_hint(uint32_t classes)
++{
++	return (uint8_t) (classes >> 16);
++}
++
++static uint32_t adapter_service_classes_with(const char *adapter_path,
++				const struct fplinux_record *override,
++				uint32_t override_classes)
++{
++	GHashTableIter owner_iter;
++	gpointer owner_value;
++	uint32_t classes = 0;
++
++	if (!owners || !adapter_path)
++		return 0;
++
++	g_hash_table_iter_init(&owner_iter, owners);
++	while (g_hash_table_iter_next(&owner_iter, NULL, &owner_value)) {
++		struct fplinux_owner *owner = owner_value;
++		GHashTableIter record_iter;
++		gpointer record_value;
++
++		g_hash_table_iter_init(&record_iter, owner->records);
++		while (g_hash_table_iter_next(&record_iter, NULL,
++						&record_value)) {
++			struct fplinux_record *record = record_value;
++
++			if (g_strcmp0(record->adapter_path, adapter_path) != 0)
++				continue;
++
++			classes |= record == override ? override_classes :
++					record->service_classes;
++		}
++	}
++
++	return classes;
++}
++
++static uint32_t adapter_service_classes(const char *adapter_path)
++{
++	return adapter_service_classes_with(adapter_path, NULL, 0);
++}
++
++static struct fplinux_adapter_ops *adapter_ops_get(const char *path);
++static void class_op_queue(struct fplinux_adapter_ops *ops,
++			   struct fplinux_class_wait *wait,
++			   uint32_t override_classes,
++			   gboolean update_override);
++
++static void apply_service_classes(const char *adapter_path)
++{
++	struct fplinux_adapter_ops *ops;
++
++	if (!adapter_path)
++		return;
++
++	ops = adapter_ops_get(adapter_path);
++	if (ops->apply_queued)
++		return;
++
++	ops->apply_queued = TRUE;
++	class_op_queue(ops, NULL, 0, FALSE);
++}
++
+ static char *record_key(const char *adapter_path, const char *owner_path)
+ {
+ 	return g_strdup_printf("%s\n%s", adapter_path, owner_path);
+ }
+ 
++static char *registration_key(const char *sender, const char *key)
++{
++	return g_strdup_printf("%s\n%s", sender, key);
++}
++
+ static void record_free(gpointer data)
+ {
+ 	struct fplinux_record *record = data;
+@@ -868,6 +1029,512 @@
+ 	g_free(pending);
+ }
+ 
++static struct fplinux_owner *owner_find(const char *sender);
++static void owner_drop_if_empty(struct fplinux_owner *owner);
++
++static void class_wait_free(void *data)
++{
++	struct fplinux_class_wait *wait = data;
++	gpointer key;
++
++	if (!wait)
++		return;
++
++	if (wait->type == FPLINUX_WAIT_UPDATE) {
++		key = GUINT_TO_POINTER(wait->handle);
++		if (class_updates &&
++				g_hash_table_lookup(class_updates, key) == wait)
++			g_hash_table_remove(class_updates, key);
++	} else if (class_registrations && wait->reg_key &&
++			g_hash_table_lookup(class_registrations,
++					    wait->reg_key) == wait) {
++		struct fplinux_owner *owner = owner_find(wait->sender);
++
++		g_hash_table_remove(class_registrations, wait->reg_key);
++		if (owner)
++			owner_drop_if_empty(owner);
++	}
++
++	if (wait->record)
++		sdp_record_free(wait->record);
++	if (wait->message)
++		dbus_message_unref(wait->message);
++	if (wait->adapter)
++		btd_adapter_unref(wait->adapter);
++	g_free(wait->key);
++	g_free(wait->reg_key);
++	g_free(wait->adapter_path);
++	g_free(wait->owner_path);
++	g_free(wait->sender);
++	g_free(wait);
++}
++
++static void class_wait_error(struct fplinux_class_wait *wait,
++				const char *name, const char *text)
++{
++	DBusMessage *error;
++
++	if (!wait || wait->completed)
++		return;
++	wait->completed = TRUE;
++
++	error = dbus_message_new_error(wait->message, name, text);
++	if (error)
++		g_dbus_send_message(btd_get_dbus_connection(), error);
++}
++
++static bool class_wait_handle_reply(struct fplinux_class_wait *wait)
++{
++	DBusMessage *reply;
++	uint32_t handle = wait->handle;
++
++	if (wait->completed)
++		return false;
++	wait->completed = TRUE;
++
++	reply = dbus_message_new_method_return(wait->message);
++	if (!reply)
++		return false;
++
++	if (!dbus_message_append_args(reply, DBUS_TYPE_UINT32, &handle,
++					DBUS_TYPE_INVALID)) {
++		dbus_message_unref(reply);
++		return false;
++	}
++
++	return g_dbus_send_message(btd_get_dbus_connection(), reply);
++}
++
++static void class_wait_ok_reply(struct fplinux_class_wait *wait)
++{
++	DBusMessage *reply;
++
++	if (wait->completed)
++		return;
++	wait->completed = TRUE;
++
++	reply = dbus_message_new_method_return(wait->message);
++	if (reply)
++		g_dbus_send_message(btd_get_dbus_connection(), reply);
++}
++
++static void register_class_done(struct btd_adapter *adapter, uint8_t status,
++				void *user_data);
++static void update_class_done(struct btd_adapter *adapter, uint8_t status,
++			      void *user_data);
++static struct fplinux_owner *owner_find(const char *sender);
++static struct fplinux_record *find_owned(struct fplinux_owner *owner,
++					const char *adapter_path,
++					const char *owner_path,
++					uint32_t handle);
++
++static struct fplinux_adapter_ops *adapter_ops_get(const char *path)
++{
++	struct fplinux_adapter_ops *ops;
++
++	ops = g_hash_table_lookup(adapter_ops, path);
++	if (ops)
++		return ops;
++
++	ops = g_new0(struct fplinux_adapter_ops, 1);
++	ops->path = g_strdup(path);
++	ops->queue = g_queue_new();
++	g_hash_table_insert(adapter_ops, g_strdup(path), ops);
++	return ops;
++}
++
++static void class_op_free(void *data);
++static gboolean class_op_expire(gpointer data);
++
++static void class_op_done(struct btd_adapter *adapter, uint8_t status,
++			  void *user_data)
++{
++	struct fplinux_class_op *op = user_data;
++
++	op->request_id = 0;
++
++	if (op->aborted)
++		return;
++
++	if (op->wait && !op->wait->completed && !op->wait->cancelled &&
++	    g_get_monotonic_time() >= op->deadline_us) {
++		if (op->expire_id) {
++			g_source_remove(op->expire_id);
++			op->expire_id = 0;
++		}
++		class_op_expire(op);
++		return;
++	}
++
++	if (op->wait && op->wait->cancelled) {
++		op->ops->dirty = TRUE;
++		apply_service_classes(op->adapter_path);
++		return;
++	}
++
++	if (status == MGMT_STATUS_SUCCESS) {
++		op->ops->dirty = FALSE;
++	} else if (status == MGMT_STATUS_BUSY && op->busy_retries < 2) {
++		op->busy_retries++;
++		op->retry_pending = TRUE;
++		op->retry_delay = CLASS_OP_BUSY_RETRY_MS;
++		return;
++	} else if (status != MGMT_STATUS_BUSY && !op->other_retried) {
++		op->other_retried = TRUE;
++		op->retry_pending = TRUE;
++		op->retry_delay = CLASS_OP_OTHER_RETRY_MS;
++		return;
++	}
++
++	if (!op->wait) {
++		if (status == MGMT_STATUS_SUCCESS) {
++			op->ops->dirty = FALSE;
++			return;
++		}
++		op->ops->dirty = TRUE;
++		error("Service class aggregate update failed: %s",
++		      mgmt_errstr(status));
++		return;
++	}
++
++	if (op->wait->completed || op->wait->cancelled)
++		return;
++
++	op->ops->dirty = status == MGMT_STATUS_SUCCESS ?
++			FALSE : op->was_dirty;
++
++	if (op->update_override)
++		update_class_done(adapter, status, op->wait);
++	else
++		register_class_done(adapter, status, op->wait);
++}
++
++static void class_op_start_next(struct fplinux_adapter_ops *ops);
++
++static gboolean class_op_retry_start(gpointer data)
++{
++	struct fplinux_class_op *op = data;
++	struct fplinux_adapter_ops *ops = op->ops;
++
++	op->retry_id = 0;
++	op->state = FPLINUX_OP_QUEUED;
++	ops->busy = FALSE;
++	class_op_start_next(ops);
++	return G_SOURCE_REMOVE;
++}
++
++static gboolean ops_is_valid(struct fplinux_adapter_ops *ops)
++{
++	return adapter_ops &&
++		g_hash_table_lookup(adapter_ops, ops->path) == ops;
++}
++
++static void class_op_discard(struct fplinux_class_op *op)
++{
++	if (op->retry_id) {
++		g_source_remove(op->retry_id);
++		op->retry_id = 0;
++	}
++	if (op->expire_id) {
++		g_source_remove(op->expire_id);
++		op->expire_id = 0;
++	}
++	class_wait_free(op->wait);
++	if (op->adapter)
++		btd_adapter_unref(op->adapter);
++	g_free(op->adapter_path);
++	g_free(op);
++}
++
++static gboolean class_op_expire(gpointer data)
++{
++	struct fplinux_class_op *op = data;
++	struct fplinux_class_wait *wait = op->wait;
++	gboolean active;
++
++	op->expire_id = 0;
++	if (!ops_is_valid(op->ops))
++		return G_SOURCE_REMOVE;
++
++	active = op->ops->active == op;
++
++	if (wait->completed || wait->cancelled)
++		goto discard_queued;
++	wait->cancelled = TRUE;
++	if (wait->type == FPLINUX_WAIT_REGISTER) {
++		if (class_registrations)
++			g_hash_table_remove(class_registrations, wait->reg_key);
++	} else {
++		struct fplinux_owner *owner = owner_find(wait->sender);
++
++		if (owner) {
++			struct fplinux_record *record = find_owned(owner,
++					wait->adapter_path, wait->owner_path,
++					wait->handle);
++
++			if (record && record->wait == wait)
++				record->wait = NULL;
++		}
++		if (class_updates)
++			g_hash_table_remove(class_updates,
++					GUINT_TO_POINTER(wait->handle));
++	}
++
++	op->ops->dirty = TRUE;
++	class_wait_error(wait, "org.bluez.Error.Failed",
++			 "service class operation timed out");
++	apply_service_classes(wait->adapter_path);
++
++discard_queued:
++	if (!active) {
++		struct fplinux_adapter_ops *ops = op->ops;
++		gboolean retrying = op->state == FPLINUX_OP_RETRYING;
++
++		if (op->retry_id) {
++			g_source_remove(op->retry_id);
++			op->retry_id = 0;
++		}
++		g_queue_remove(ops->queue, op);
++		class_op_discard(op);
++		if (retrying)
++			ops->busy = FALSE;
++		if (!ops->busy)
++			class_op_start_next(ops);
++	}
++
++	/* Active ownership is retained until the real mgmt destroy. */
++	return G_SOURCE_REMOVE;
++}
++
++static void class_op_start_next(struct fplinux_adapter_ops *ops)
++{
++	struct fplinux_class_op *op;
++	struct fplinux_record *owned = NULL;
++	struct btd_adapter *adapter;
++	uint8_t hint;
++	unsigned int request;
++
++	if (ops->busy || g_queue_is_empty(ops->queue))
++		return;
++
++	op = g_queue_peek_head(ops->queue);
++	ops->busy = TRUE;
++
++	if (op->wait && (op->wait->cancelled ||
++			 g_get_monotonic_time() >= op->deadline_us)) {
++		if (op->expire_id) {
++			g_source_remove(op->expire_id);
++			op->expire_id = 0;
++		}
++		class_op_expire(op);
++		ops->busy = FALSE;
++		class_op_start_next(ops);
++		return;
++	}
++
++	g_queue_pop_head(ops->queue);
++	ops->active = op;
++	if (!op->wait)
++		ops->apply_queued = FALSE;
++
++	if (op->wait && op->wait->cancelled) {
++		class_op_free(op);
++		return;
++	}
++
++	if (op->wait && op->update_override) {
++		struct fplinux_owner *owner = owner_find(op->wait->sender);
++
++		if (owner)
++			owned = find_owned(owner, op->adapter_path,
++					   op->wait->owner_path,
++					   op->wait->handle);
++		if (!owned) {
++			class_wait_error(op->wait, "org.bluez.Error.Failed",
++					 "record is no longer available");
++			class_op_free(op);
++			return;
++		}
++	}
++
++	if (op->wait && !op->update_override) {
++		/* A Register is still unpublished.  Only its own queued turn
++		 * may add its contribution; other queued Registers must not
++		 * leak into this aggregate. */
++		hint = service_class_hint(adapter_service_classes(
++				op->adapter_path) | op->wait->new_classes);
++	} else {
++		hint = service_class_hint(adapter_service_classes_with(
++				op->adapter_path, owned,
++				op->update_override ?
++					op->override_classes : 0));
++	}
++
++	adapter = btd_adapter_find_by_path(op->adapter_path);
++	if (!adapter) {
++		if (op->wait)
++			class_wait_error(op->wait, "org.bluez.Error.DoesNotExist",
++					 "adapter is no longer available");
++		class_op_free(op);
++		return;
++	}
++	op->adapter = btd_adapter_ref(adapter);
++	op->state = FPLINUX_OP_SENT;
++
++	request = btd_adapter_set_service_class_hint(adapter, hint,
++			class_op_done, op, class_op_free);
++	op->request_id = request;
++	if (request == 0) {
++		if (op->wait) {
++			class_wait_error(op->wait, "org.bluez.Error.Failed",
++					 "service class update failed");
++		} else if (op->busy_retries < 2) {
++			op->busy_retries++;
++			op->retry_pending = TRUE;
++			op->retry_delay = CLASS_OP_BUSY_RETRY_MS;
++		} else if (!op->other_retried) {
++			op->other_retried = TRUE;
++			op->retry_pending = TRUE;
++			op->retry_delay = CLASS_OP_OTHER_RETRY_MS;
++		} else {
++			op->ops->dirty = TRUE;
++			error("Service class immediate send failed");
++		}
++		class_op_free(op);
++	}
++}
++
++static void class_op_free(void *data)
++{
++	struct fplinux_class_op *op = data;
++	struct fplinux_adapter_ops *ops = op->ops;
++
++	if (op->retry_pending &&
++	    (!op->wait || g_get_monotonic_time() < op->deadline_us)) {
++		op->retry_pending = FALSE;
++		if (op->adapter) {
++			btd_adapter_unref(op->adapter);
++			op->adapter = NULL;
++		}
++		g_queue_push_head(ops->queue, op);
++		op->state = FPLINUX_OP_RETRYING;
++		ops->active = NULL;
++		ops->busy = TRUE;
++		op->retry_id = g_timeout_add(op->retry_delay,
++					     class_op_retry_start, op);
++		return;
++	}
++
++	if (op->retry_pending) {
++		op->retry_pending = FALSE;
++		if (op->wait) {
++			op->wait->cancelled = TRUE;
++			class_wait_error(op->wait, "org.bluez.Error.Failed",
++					 "service class operation timed out");
++			apply_service_classes(op->adapter_path);
++		} else {
++			ops->dirty = TRUE;
++		}
++	}
++
++	if (op->retry_id) {
++		g_source_remove(op->retry_id);
++		op->retry_id = 0;
++	}
++	if (op->expire_id) {
++		g_source_remove(op->expire_id);
++		op->expire_id = 0;
++	}
++
++	if (!ops->retired && op->wait &&
++	    op->wait->type == FPLINUX_WAIT_UPDATE) {
++		struct fplinux_owner *owner = owner_find(op->wait->sender);
++
++		if (owner) {
++			struct fplinux_record *record = find_owned(owner,
++					op->wait->adapter_path,
++					op->wait->owner_path,
++					op->wait->handle);
++
++			if (record && record->wait == op->wait)
++				record->wait = NULL;
++		}
++		if (class_updates)
++			g_hash_table_remove(class_updates,
++					GUINT_TO_POINTER(op->wait->handle));
++	}
++
++	class_wait_free(op->wait);
++	if (op->adapter)
++		btd_adapter_unref(op->adapter);
++	g_free(op->adapter_path);
++	if (ops->active == op)
++		ops->active = NULL;
++	g_free(op);
++
++	if (ops->retired) {
++		g_queue_free(ops->queue);
++		g_free(ops->path);
++		g_free(ops);
++		return;
++	}
++	ops->busy = FALSE;
++	class_op_start_next(ops);
++}
++
++static void class_op_queue(struct fplinux_adapter_ops *ops,
++			   struct fplinux_class_wait *wait,
++			   uint32_t override_classes,
++			   gboolean update_override)
++{
++	struct fplinux_class_op *op;
++
++	op = g_new0(struct fplinux_class_op, 1);
++	op->ops = ops;
++	op->wait = wait;
++	op->adapter_path = g_strdup(ops->path);
++	op->override_classes = override_classes;
++	op->update_override = update_override;
++	op->was_dirty = ops->dirty;
++	if (wait) {
++		gint64 remaining;
++		guint delay;
++
++		op->deadline_us = (wait->arrived_us ? wait->arrived_us :
++				   g_get_monotonic_time()) +
++				  (gint64) CLASS_OP_TIMEOUT_MS * 1000;
++		remaining = op->deadline_us - g_get_monotonic_time();
++		delay = remaining > 0 ?
++			(guint) ((remaining + 999) / 1000) : 1;
++
++		op->expire_id = g_timeout_add(delay, class_op_expire, op);
++	}
++	ops->dirty = TRUE;
++	g_queue_push_tail(ops->queue, op);
++	class_op_start_next(ops);
++}
++
++static void adapter_ops_free(gpointer data)
++{
++	struct fplinux_adapter_ops *ops = data;
++	struct fplinux_class_op *op;
++
++	while ((op = g_queue_pop_head(ops->queue)))
++		class_op_discard(op);
++	if (ops->active) {
++		ops->retired = TRUE;
++		ops->active->aborted = TRUE;
++		if (ops->active->expire_id) {
++			g_source_remove(ops->active->expire_id);
++			ops->active->expire_id = 0;
++		}
++		return;
++	}
++	g_queue_free(ops->queue);
++	g_free(ops->path);
++	g_free(ops);
++}
++
+ static void pending_error(struct fplinux_pending *pending, const char *name,
+ 			const char *text)
+ {
+@@ -911,10 +1578,29 @@
+ 	return g_hash_table_lookup(owners, sender);
+ }
+ 
++static gboolean owner_has_registration(gpointer key, gpointer value,
++					gpointer user_data)
++{
++	struct fplinux_class_wait *wait = value;
++	const char *sender = user_data;
++
++	(void) key;
++
++	return !wait->cancelled &&
++		g_strcmp0(wait->sender, sender) == 0;
++}
++
+ static void owner_drop_if_empty(struct fplinux_owner *owner)
+ {
+-	if (owner && g_hash_table_size(owner->records) == 0 &&
+-			(!owner->pending || g_queue_is_empty(owner->pending)))
++	if (!owner || owner->in_connected)
++		return;
++
++	if (g_hash_table_size(owner->records) == 0 &&
++			(!owner->pending || g_queue_is_empty(owner->pending)) &&
++			(!class_registrations ||
++			 !g_hash_table_find(class_registrations,
++					    owner_has_registration,
++					    owner->sender)))
+ 		g_hash_table_remove(owners, owner->sender);
+ }
+ 
+@@ -954,11 +1640,35 @@
+ 			"org.bluez.Error.NotPermitted",
+ 			"profile owner disconnected");
+ 
++	if (class_registrations) {
++		GHashTableIter reg_iter;
++		gpointer reg_value;
++
++		g_hash_table_iter_init(&reg_iter, class_registrations);
++		while (g_hash_table_iter_next(&reg_iter, NULL, &reg_value)) {
++			struct fplinux_class_wait *wait = reg_value;
++
++			if (g_strcmp0(wait->sender, owner->sender) != 0)
++				continue;
++
++			wait->cancelled = TRUE;
++			class_wait_error(wait, "org.bluez.Error.NotPermitted",
++					 "profile owner disconnected");
++			apply_service_classes(wait->adapter_path);
++		}
++	}
++
+ 	g_hash_table_iter_init(&iter, owner->records);
+ 	while (g_hash_table_iter_next(&iter, NULL, &value)) {
+ 		struct fplinux_record *record = value;
++		char *adapter_path = g_strdup(record->adapter_path);
+ 
+ 		remove_record_from_server(record->handle);
++		g_hash_table_iter_remove(&iter);
++		if (adapter_path) {
++			apply_service_classes(adapter_path);
++			g_free(adapter_path);
++		}
+ 	}
+ 	g_hash_table_remove_all(owner->records);
+ 
+@@ -1020,6 +1730,7 @@
+ 	}
+ 
+ 	owner->live = TRUE;
++	owner->in_connected = TRUE;
+ 
+ 	while (owner->pending && !g_queue_is_empty(owner->pending)) {
+ 		struct fplinux_pending *pending = g_queue_pop_head(owner->pending);
+@@ -1027,6 +1738,7 @@
+ 		publish_pending(owner, pending);
+ 	}
+ 
++	owner->in_connected = FALSE;
+ 	owner_drop_if_empty(owner);
+ }
+ 
+@@ -1070,6 +1782,16 @@
+ 	if (g_hash_table_lookup(owner->records, key))
+ 		return true;
+ 
++	if (class_registrations) {
++		char *reg_key = registration_key(owner->sender, key);
++		gboolean in_use = g_hash_table_contains(class_registrations,
++							reg_key);
++
++		g_free(reg_key);
++		if (in_use)
++			return true;
++	}
++
+ 	if (!owner->pending)
+ 		return false;
+ 
+@@ -1100,122 +1822,140 @@
+ 	return btd_adapter_ref(adapter);
+ }
+ 
+-static void publish_pending(struct fplinux_owner *owner,
+-				struct fplinux_pending *pending)
++static void register_class_done(struct btd_adapter *adapter, uint8_t status,
++				void *user_data)
+ {
+-	struct btd_adapter *adapter;
++	struct fplinux_class_wait *wait = user_data;
++	struct fplinux_owner *owner = owner_find(wait->sender);
+ 	struct fplinux_record *record;
+-	sdp_record_t *sdp_record = pending->record;
+ 	sdp_data_t *handle_value;
+-	DBusMessage *reply;
+ 	uint32_t handle;
+-	bool sent;
+-
+-	if (owner_key_in_use(owner, pending->key)) {
+-		pending_error(pending, "org.bluez.Error.AlreadyExists",
+-				"record already exists");
+-		return;
+-	}
+ 
+-	adapter = find_adapter(pending->adapter_path, true);
+-	if (!adapter) {
+-		pending_error(pending, "org.bluez.Error.DoesNotExist",
+-				"adapter or SDP server is unavailable");
++	if (wait->cancelled || !owner || !owner->live) {
+ 		return;
+ 	}
+ 
+-	handle = sdp_next_handle();
+-	if (handle < 0x10000) {
+-		pending_error(pending, "org.bluez.Error.Failed",
+-				"no SDP record handle");
+-		btd_adapter_unref(adapter);
++	if (!class_registrations ||
++			g_hash_table_lookup(class_registrations,
++					    wait->reg_key) != wait) {
+ 		return;
+ 	}
+ 
+-	handle_value = sdp_data_alloc(SDP_UINT32, &handle);
+-	if (!handle_value) {
+-		pending_error(pending, "org.bluez.Error.Failed",
+-				"no memory");
+-		btd_adapter_unref(adapter);
+-		return;
+-	}
+-	if (!record_replace_attribute(sdp_record, SDP_ATTR_RECORD_HANDLE,
+-					handle_value)) {
+-		sdp_data_free(handle_value);
+-		pending_error(pending, "org.bluez.Error.Failed",
+-				"no memory");
+-		btd_adapter_unref(adapter);
++	if (status != MGMT_STATUS_SUCCESS) {
++		g_hash_table_remove(class_registrations, wait->reg_key);
++		class_wait_error(wait, "org.bluez.Error.Failed",
++				 "service class update failed");
+ 		return;
+ 	}
+-	sdp_record->handle = handle;
+ 
+-	if (!prepare_pattern(sdp_record)) {
+-		pending_error(pending, "org.bluez.Error.Failed",
+-				"no memory");
+-		btd_adapter_unref(adapter);
+-		return;
+-	}
+-
+-	if (!record_pdu_fits(sdp_record)) {
+-		pending_error(pending, "org.bluez.Error.InvalidArguments",
+-				"record exceeds the SDP response size");
+-		btd_adapter_unref(adapter);
++	handle = sdp_next_handle();
++	if (handle < 0x10000 || handle == 0xffffffff) {
++		g_hash_table_remove(class_registrations, wait->reg_key);
++		apply_service_classes(wait->adapter_path);
++		class_wait_error(wait, "org.bluez.Error.Failed",
++				 "no SDP record handle");
+ 		return;
+ 	}
+ 
+-	reply = dbus_message_new_method_return(pending->message);
+-	if (!reply) {
+-		pending_free(pending);
+-		btd_adapter_unref(adapter);
++	handle_value = sdp_data_alloc(SDP_UINT32, &handle);
++	if (!handle_value ||
++	    !record_replace_attribute(wait->record,
++				      SDP_ATTR_RECORD_HANDLE, handle_value)) {
++		if (handle_value)
++			sdp_data_free(handle_value);
++		g_hash_table_remove(class_registrations, wait->reg_key);
++		apply_service_classes(wait->adapter_path);
++		class_wait_error(wait, "org.bluez.Error.Failed", "no memory");
+ 		return;
+ 	}
++	wait->record->handle = handle;
+ 
+-	if (!dbus_message_append_args(reply, DBUS_TYPE_UINT32, &handle,
+-					DBUS_TYPE_INVALID)) {
+-		dbus_message_unref(reply);
+-		pending_error(pending, "org.bluez.Error.Failed",
+-				"Unable to build reply");
+-		btd_adapter_unref(adapter);
++	if (!prepare_pattern(wait->record) ||
++	    !record_pdu_fits(wait->record)) {
++		g_hash_table_remove(class_registrations, wait->reg_key);
++		apply_service_classes(wait->adapter_path);
++		class_wait_error(wait, "org.bluez.Error.InvalidArguments",
++				 "record exceeds the SDP response size");
+ 		return;
+ 	}
+ 
+ 	record = g_new0(struct fplinux_record, 1);
+-	record->key = g_strdup(pending->key);
+-	record->adapter_path = g_strdup(pending->adapter_path);
++	record->key = g_strdup(wait->key);
++	record->adapter_path = g_strdup(wait->adapter_path);
+ 	record->handle = handle;
+-	record->endpoint = pending->endpoint;
++	record->service_classes = wait->new_classes;
++	record->endpoint = wait->endpoint;
+ 	g_hash_table_insert(owner->records, g_strdup(record->key), record);
++	wait->handle = handle;
++	g_hash_table_remove(class_registrations, wait->reg_key);
+ 
+ 	if (sdp_publish_prepared_record(btd_adapter_get_address(adapter),
+-					sdp_record) < 0) {
++					wait->record) < 0) {
+ 		g_hash_table_remove(owner->records, record->key);
+-		dbus_message_unref(reply);
+-		pending_error(pending, "org.bluez.Error.Failed",
+-				"Unable to add SDP record");
+-		btd_adapter_unref(adapter);
++		apply_service_classes(wait->adapter_path);
++		class_wait_error(wait, "org.bluez.Error.Failed",
++				 "Unable to add SDP record");
+ 		return;
+ 	}
+-	pending->record = NULL;
++	wait->record = NULL;
+ 
+-	DBG("owner %s path %s added SDP handle 0x%05x", pending->sender,
+-	    pending->owner_path, handle);
++	DBG("owner %s path %s added SDP handle 0x%05x", wait->sender,
++	    wait->owner_path, handle);
+ 
+-	sent = g_dbus_send_message(btd_get_dbus_connection(), reply);
+-	if (!sent) {
++	if (!class_wait_handle_reply(wait)) {
+ 		remove_record_from_server(handle);
+ 		g_hash_table_remove(owner->records, record->key);
++		apply_service_classes(wait->adapter_path);
+ 	}
++}
+ 
+-	btd_adapter_unref(adapter);
++static void publish_pending(struct fplinux_owner *owner,
++				struct fplinux_pending *pending)
++{
++	struct btd_adapter *adapter;
++	struct fplinux_class_wait *wait;
++
++	if (owner_key_in_use(owner, pending->key)) {
++		pending_error(pending, "org.bluez.Error.AlreadyExists",
++				"record already exists");
++		return;
++	}
++
++	adapter = find_adapter(pending->adapter_path, true);
++	if (!adapter) {
++		pending_error(pending, "org.bluez.Error.DoesNotExist",
++				"adapter or SDP server is unavailable");
++		return;
++	}
++
++	wait = g_new0(struct fplinux_class_wait, 1);
++	wait->type = FPLINUX_WAIT_REGISTER;
++	wait->adapter = adapter;
++	wait->message = pending->message;
++	pending->message = NULL;
++	wait->record = pending->record;
++	pending->record = NULL;
++	wait->new_classes = pending->service_classes;
++	wait->endpoint = pending->endpoint;
++	wait->key = g_strdup(pending->key);
++	wait->adapter_path = g_strdup(pending->adapter_path);
++	wait->owner_path = g_strdup(pending->owner_path);
++	wait->sender = g_strdup(pending->sender);
++	wait->arrived_us = pending->arrived_us;
++	wait->reg_key = registration_key(wait->sender, wait->key);
++
++	g_hash_table_insert(class_registrations, g_strdup(wait->reg_key), wait);
++	class_op_queue(adapter_ops_get(pending->adapter_path), wait, 0, FALSE);
+ 	pending_free(pending);
+ }
+ 
+-static DBusMessage *register_record(DBusConnection *connection,
+-					DBusMessage *message, void *user_data)
++static DBusMessage *register_record_common(DBusMessage *message,
++					const char *adapter_path,
++					const char *owner_path,
++					const char *data, int length,
++					uint32_t service_classes)
+ {
+-	const char *adapter_path = NULL;
+-	const char *owner_path = NULL;
+-	const char *data = NULL;
++	gint64 arrived_us = g_get_monotonic_time();
+ 	struct btd_adapter *adapter;
+ 	struct fplinux_owner *owner;
+ 	struct fplinux_pending *pending;
+@@ -1223,17 +1963,9 @@
+ 	sdp_record_t *sdp_record;
+ 	uint32_t handle = 0xffffffff;
+ 	char *key;
+-	int length = 0;
+ 	const char *sender;
+ 
+-	(void) connection;
+-	(void) user_data;
+-
+-	if (!dbus_message_get_args(message, NULL,
+-			DBUS_TYPE_OBJECT_PATH, &adapter_path,
+-			DBUS_TYPE_OBJECT_PATH, &owner_path,
+-			DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE, &data, &length,
+-			DBUS_TYPE_INVALID))
++	if (!valid_device_service_classes(service_classes))
+ 		return btd_error_invalid_args(message);
+ 
+ 	sender = dbus_message_get_sender(message);
+@@ -1291,9 +2023,11 @@
+ 	}
+ 
+ 	pending = g_new0(struct fplinux_pending, 1);
++	pending->arrived_us = arrived_us;
+ 	pending->message = dbus_message_ref(message);
+ 	pending->record = sdp_record;
+ 	pending->endpoint = endpoint;
++	pending->service_classes = service_classes;
+ 	pending->key = key;
+ 	pending->adapter_path = g_strdup(adapter_path);
+ 	pending->owner_path = g_strdup(owner_path);
+@@ -1309,6 +2043,53 @@
+ 	return NULL;
+ }
+ 
++static DBusMessage *register_record(DBusConnection *connection,
++					DBusMessage *message, void *user_data)
++{
++	const char *adapter_path = NULL;
++	const char *owner_path = NULL;
++	const char *data = NULL;
++	int length = 0;
++
++	(void) connection;
++	(void) user_data;
++
++	if (!dbus_message_get_args(message, NULL,
++			DBUS_TYPE_OBJECT_PATH, &adapter_path,
++			DBUS_TYPE_OBJECT_PATH, &owner_path,
++			DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE, &data, &length,
++			DBUS_TYPE_INVALID))
++		return btd_error_invalid_args(message);
++
++	return register_record_common(message, adapter_path, owner_path, data,
++				      length, 0);
++}
++
++static DBusMessage *register_with_classes(DBusConnection *connection,
++					  DBusMessage *message,
++					  void *user_data)
++{
++	const char *adapter_path = NULL;
++	const char *owner_path = NULL;
++	const char *data = NULL;
++	uint32_t service_classes = 0;
++	int length = 0;
++
++	(void) connection;
++	(void) user_data;
++
++	if (!dbus_message_get_args(message, NULL,
++			DBUS_TYPE_OBJECT_PATH, &adapter_path,
++			DBUS_TYPE_OBJECT_PATH, &owner_path,
++			DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE, &data, &length,
++			DBUS_TYPE_UINT32, &service_classes,
++			DBUS_TYPE_INVALID))
++		return btd_error_invalid_args(message);
++
++	return register_record_common(message, adapter_path, owner_path, data,
++				      length, service_classes);
++}
++
+ static struct fplinux_record *find_owned(struct fplinux_owner *owner,
+ 					const char *adapter_path,
+ 					const char *owner_path,
+@@ -1325,33 +2106,66 @@
+ 	return record;
+ }
+ 
+-static DBusMessage *update_record(DBusConnection *connection,
+-					DBusMessage *message, void *user_data)
++static void update_class_done(struct btd_adapter *adapter, uint8_t status,
++			      void *user_data)
+ {
+-	const char *adapter_path = NULL;
+-	const char *owner_path = NULL;
+-	const char *data = NULL;
++	struct fplinux_class_wait *wait = user_data;
++	struct fplinux_owner *owner = owner_find(wait->sender);
++	struct fplinux_record *owned;
++
++	if (!owner || !owner->live)
++		return;
++
++	owned = find_owned(owner, wait->adapter_path, wait->owner_path,
++			   wait->handle);
++	if (!owned || owned->wait != wait)
++		return;
++
++	if (status != MGMT_STATUS_SUCCESS) {
++		owned->wait = NULL;
++		g_hash_table_remove(class_updates, GUINT_TO_POINTER(wait->handle));
++		class_wait_error(wait, "org.bluez.Error.Failed",
++				 "service class update failed");
++		return;
++	}
++
++	if (sdp_replace_record_attributes(wait->handle, wait->record) < 0) {
++		owned->wait = NULL;
++		g_hash_table_remove(class_updates, GUINT_TO_POINTER(wait->handle));
++		apply_service_classes(wait->adapter_path);
++		class_wait_error(wait, "org.bluez.Error.Failed",
++				 "Unable to replace SDP record");
++		return;
++	}
++
++	sdp_record_free(wait->record);
++	wait->record = NULL;
++	owned->wait = NULL;
++	g_hash_table_remove(class_updates, GUINT_TO_POINTER(wait->handle));
++	owned->service_classes = wait->new_classes;
++	class_wait_ok_reply(wait);
++
++	DBG("owner %s path %s updated SDP handle 0x%05x", wait->sender,
++	    wait->owner_path, wait->handle);
++}
++
++static DBusMessage *update_record_common(DBusMessage *message,
++					const char *adapter_path,
++					const char *owner_path,
++					const char *data, int length,
++					uint32_t handle,
++					uint32_t service_classes,
++					bool keep_classes)
++{
++	gint64 arrived_us = g_get_monotonic_time();
+ 	struct btd_adapter *adapter;
+ 	struct fplinux_owner *owner;
+ 	struct fplinux_record *owned;
+ 	struct fplinux_endpoint endpoint;
++	struct fplinux_class_wait *wait;
+ 	sdp_record_t *record;
+-	DBusMessage *reply;
+-	uint32_t handle = 0;
+-	int length = 0;
+ 	const char *sender;
+ 
+-	(void) connection;
+-	(void) user_data;
+-
+-	if (!dbus_message_get_args(message, NULL,
+-			DBUS_TYPE_OBJECT_PATH, &adapter_path,
+-			DBUS_TYPE_OBJECT_PATH, &owner_path,
+-			DBUS_TYPE_UINT32, &handle,
+-			DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE, &data, &length,
+-			DBUS_TYPE_INVALID))
+-		return btd_error_invalid_args(message);
+-
+ 	sender = dbus_message_get_sender(message);
+ 	if (!sender || !adapter_path || !owner_path)
+ 		return btd_error_invalid_args(message);
+@@ -1369,8 +2183,26 @@
+ 					"record is not owned by this sender");
+ 	}
+ 
+-	record = parse_record((const uint8_t *) data, (size_t) length, true, handle, &endpoint,
+-				&handle);
++	if (keep_classes)
++		service_classes = owned->service_classes;
++
++	if (!valid_device_service_classes(service_classes)) {
++		btd_adapter_unref(adapter);
++		return btd_error_invalid_args(message);
++	}
++
++	if (owned->wait ||
++			(class_updates &&
++			 g_hash_table_contains(class_updates,
++						GUINT_TO_POINTER(handle)))) {
++		btd_adapter_unref(adapter);
++		return dbus_message_new_error(message,
++				"org.bluez.Error.InProgress",
++				"service class update in progress");
++	}
++
++	record = parse_record((const uint8_t *) data, (size_t) length, true,
++				handle, &endpoint, &handle);
+ 	if (!record) {
+ 		btd_adapter_unref(adapter);
+ 		return btd_error_invalid_args(message);
+@@ -1411,27 +2243,76 @@
+ 		return btd_error_invalid_args(message);
+ 	}
+ 
+-	reply = dbus_message_new_method_return(message);
+-	if (!reply) {
+-		sdp_record_free(record);
+-		btd_adapter_unref(adapter);
+-		return NULL;
+-	}
++	wait = g_new0(struct fplinux_class_wait, 1);
++	wait->type = FPLINUX_WAIT_UPDATE;
++	wait->adapter = adapter;
++	wait->message = dbus_message_ref(message);
++	wait->record = record;
++	wait->handle = handle;
++	wait->old_classes = owned->service_classes;
++	wait->new_classes = service_classes;
++	wait->key = record_key(adapter_path, owner_path);
++	wait->adapter_path = g_strdup(adapter_path);
++	wait->owner_path = g_strdup(owner_path);
++	wait->sender = g_strdup(sender);
++	wait->arrived_us = arrived_us;
+ 
+-	if (sdp_replace_record_attributes(handle, record) < 0) {
+-		sdp_record_free(record);
+-		dbus_message_unref(reply);
+-		btd_adapter_unref(adapter);
+-		return btd_error_failed(message, "Unable to replace SDP record");
+-	}
++	owned->wait = wait;
++	g_hash_table_insert(class_updates, GUINT_TO_POINTER(handle), wait);
+ 
+-	sdp_record_free(record);
++	class_op_queue(adapter_ops_get(adapter_path), wait, service_classes,
++		       TRUE);
++	return NULL;
++}
+ 
+-	DBG("owner %s path %s updated SDP handle 0x%05x", sender, owner_path,
+-	    handle);
++static DBusMessage *update_record(DBusConnection *connection,
++					DBusMessage *message, void *user_data)
++{
++	const char *adapter_path = NULL;
++	const char *owner_path = NULL;
++	const char *data = NULL;
++	uint32_t handle = 0;
++	int length = 0;
+ 
+-	btd_adapter_unref(adapter);
+-	return reply;
++	(void) connection;
++	(void) user_data;
++
++	if (!dbus_message_get_args(message, NULL,
++			DBUS_TYPE_OBJECT_PATH, &adapter_path,
++			DBUS_TYPE_OBJECT_PATH, &owner_path,
++			DBUS_TYPE_UINT32, &handle,
++			DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE, &data, &length,
++			DBUS_TYPE_INVALID))
++		return btd_error_invalid_args(message);
++
++	return update_record_common(message, adapter_path, owner_path, data,
++				    length, handle, 0, true);
++}
++
++static DBusMessage *update_with_classes(DBusConnection *connection,
++					DBusMessage *message, void *user_data)
++{
++	const char *adapter_path = NULL;
++	const char *owner_path = NULL;
++	const char *data = NULL;
++	uint32_t handle = 0;
++	uint32_t service_classes = 0;
++	int length = 0;
++
++	(void) connection;
++	(void) user_data;
++
++	if (!dbus_message_get_args(message, NULL,
++			DBUS_TYPE_OBJECT_PATH, &adapter_path,
++			DBUS_TYPE_OBJECT_PATH, &owner_path,
++			DBUS_TYPE_UINT32, &handle,
++			DBUS_TYPE_ARRAY, DBUS_TYPE_BYTE, &data, &length,
++			DBUS_TYPE_UINT32, &service_classes,
++			DBUS_TYPE_INVALID))
++		return btd_error_invalid_args(message);
++
++	return update_record_common(message, adapter_path, owner_path, data,
++				    length, handle, service_classes, false);
+ }
+ 
+ static DBusMessage *remove_record(DBusConnection *connection,
+@@ -1439,7 +2320,6 @@
+ {
+ 	const char *adapter_path = NULL;
+ 	const char *owner_path = NULL;
+-	struct btd_adapter *adapter;
+ 	struct fplinux_owner *owner;
+ 	struct fplinux_record *record;
+ 	DBusMessage *reply;
+@@ -1460,37 +2340,28 @@
+ 	if (!sender || !adapter_path || !owner_path)
+ 		return btd_error_invalid_args(message);
+ 
+-	adapter = find_adapter(adapter_path, false);
+-	if (!adapter)
+-		return btd_error_does_not_exist(message);
+-
+ 	owner = owner_find(sender);
+ 	record = owner ? find_owned(owner, adapter_path, owner_path, handle)
+ 			: NULL;
+-	if (!record) {
+-		btd_adapter_unref(adapter);
++	if (!record)
+ 		return btd_error_not_permitted(message,
+ 					"record is not owned by this sender");
+-	}
+ 
+ 	reply = dbus_message_new_method_return(message);
+-	if (!reply) {
+-		btd_adapter_unref(adapter);
++	if (!reply)
+ 		return NULL;
+-	}
+ 
+ 	if (remove_owned_record(owner, record) < 0) {
+ 		owner_drop_if_empty(owner);
+ 		dbus_message_unref(reply);
+-		btd_adapter_unref(adapter);
+ 		return btd_error_does_not_exist(message);
+ 	}
+ 	owner_drop_if_empty(owner);
++	apply_service_classes(adapter_path);
+ 
+ 	DBG("owner %s path %s removed SDP handle 0x%05x", sender, owner_path,
+ 	    handle);
+ 
+-	btd_adapter_unref(adapter);
+ 	return reply;
+ }
+ 
+@@ -1499,10 +2370,21 @@
+ 			GDBUS_ARGS({ "adapter", "o" }, { "owner", "o" },
+ 					{ "record", "ay" }),
+ 			GDBUS_ARGS({ "handle", "u" }), register_record) },
+-	{ GDBUS_METHOD("Update",
++	{ GDBUS_ASYNC_METHOD("RegisterWithClasses",
++			GDBUS_ARGS({ "adapter", "o" }, { "owner", "o" },
++					{ "record", "ay" },
++					{ "service_classes", "u" }),
++			GDBUS_ARGS({ "handle", "u" }),
++			register_with_classes) },
++	{ GDBUS_ASYNC_METHOD("Update",
+ 			GDBUS_ARGS({ "adapter", "o" }, { "owner", "o" },
+ 					{ "handle", "u" }, { "record", "ay" }),
+ 			NULL, update_record) },
++	{ GDBUS_ASYNC_METHOD("UpdateWithClasses",
++			GDBUS_ARGS({ "adapter", "o" }, { "owner", "o" },
++					{ "handle", "u" }, { "record", "ay" },
++					{ "service_classes", "u" }),
++			NULL, update_with_classes) },
+ 	{ GDBUS_METHOD("Remove",
+ 			GDBUS_ARGS({ "adapter", "o" }, { "owner", "o" },
+ 					{ "handle", "u" }),
+@@ -1517,13 +2399,38 @@
+ 
+ 	owners = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+ 					owner_free);
+-	if (!owners)
++	class_updates = g_hash_table_new(g_direct_hash, g_direct_equal);
++	class_registrations = g_hash_table_new_full(g_str_hash, g_str_equal,
++						g_free, NULL);
++	adapter_ops = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
++					   adapter_ops_free);
++	if (!owners || !class_updates || !class_registrations ||
++			!adapter_ops) {
++		if (owners)
++			g_hash_table_destroy(owners);
++		if (class_updates)
++			g_hash_table_destroy(class_updates);
++		if (class_registrations)
++			g_hash_table_destroy(class_registrations);
++		if (adapter_ops)
++			g_hash_table_destroy(adapter_ops);
++		owners = NULL;
++		class_updates = NULL;
++		class_registrations = NULL;
++		adapter_ops = NULL;
+ 		return;
++	}
+ 
+ 	if (!g_dbus_register_interface(btd_get_dbus_connection(), "/org/bluez",
+ 					FPLINUX_SDP_RECORDS_INTERFACE, methods,
+ 					NULL, NULL, NULL, NULL)) {
+ 		error("Unable to register " FPLINUX_SDP_RECORDS_INTERFACE);
++		g_hash_table_destroy(adapter_ops);
++		adapter_ops = NULL;
++		g_hash_table_destroy(class_registrations);
++		class_registrations = NULL;
++		g_hash_table_destroy(class_updates);
++		class_updates = NULL;
+ 		g_hash_table_destroy(owners);
+ 		owners = NULL;
+ 	}
+@@ -1536,6 +2443,12 @@
+ 
+ 	g_dbus_unregister_interface(btd_get_dbus_connection(), "/org/bluez",
+ 					FPLINUX_SDP_RECORDS_INTERFACE);
++	g_hash_table_destroy(adapter_ops);
++	adapter_ops = NULL;
++	g_hash_table_destroy(class_registrations);
++	class_registrations = NULL;
++	g_hash_table_destroy(class_updates);
++	class_updates = NULL;
+ 	g_hash_table_destroy(owners);
+ 	owners = NULL;
+ }
+@@ -1567,6 +2480,46 @@
+ 			(!owner->pending || g_queue_is_empty(owner->pending));
+ }
+ 
++static void adapter_ops_abort(const char *path)
++{
++	struct fplinux_adapter_ops *ops;
++	struct fplinux_class_op *op;
++
++	if (!adapter_ops || !path)
++		return;
++
++	ops = g_hash_table_lookup(adapter_ops, path);
++	if (!ops)
++		return;
++
++	while ((op = g_queue_pop_head(ops->queue))) {
++		if (op->wait) {
++			op->wait->cancelled = TRUE;
++			class_wait_error(op->wait, "org.bluez.Error.DoesNotExist",
++					 "adapter removed");
++		}
++		class_op_discard(op);
++	}
++
++	ops->apply_queued = FALSE;
++	ops->busy = ops->active != NULL;
++	if (ops->active) {
++		ops->active->aborted = TRUE;
++		if (ops->active->expire_id) {
++			g_source_remove(ops->active->expire_id);
++			ops->active->expire_id = 0;
++		}
++	}
++	if (ops->active && ops->active->wait) {
++		ops->active->wait->cancelled = TRUE;
++		class_wait_error(ops->active->wait,
++				 "org.bluez.Error.DoesNotExist",
++				 "adapter removed");
++	}
++	ops->dirty = TRUE;
++	/* Keep active MGMT ownership until its real destroy. */
++}
++
+ void btd_fplinux_sdp_records_adapter_remove(struct btd_adapter *adapter)
+ {
+ 	GHashTableIter owner_iter;
+@@ -1602,6 +2555,7 @@
+ 					(gpointer) adapter_path);
+ 	}
+ 
++	adapter_ops_abort(adapter_path);
+ 	g_hash_table_foreach_remove(owners, drop_empty_owner, NULL);
+ }
+ 
+@@ -1679,4 +2633,14 @@
+ 		*psm = endpoint.psm;
+ 	return true;
+ }
++
++bool fplinux_sdp_test_valid_device_service_classes(uint32_t classes)
++{
++	return valid_device_service_classes(classes);
++}
++
++uint8_t fplinux_sdp_test_service_class_hint(uint32_t classes)
++{
++	return service_class_hint(classes);
++}
+ #endif

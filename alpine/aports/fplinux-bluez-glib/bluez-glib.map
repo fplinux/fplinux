@@ -33,13 +33,16 @@
     g_hash_table_add;
     g_hash_table_contains;
     g_hash_table_destroy;
+    g_hash_table_find;
     g_hash_table_foreach;
     g_hash_table_foreach_remove;
     g_hash_table_get_keys;
     g_hash_table_insert;
     g_hash_table_iter_init;
     g_hash_table_iter_next;
+    g_hash_table_iter_remove;
     g_hash_table_lookup;
+    g_hash_table_new;
     g_hash_table_new_full;
     g_hash_table_ref;
     g_hash_table_remove;
@@ -137,6 +140,7 @@
     g_queue_get_length;
     g_queue_is_empty;
     g_queue_new;
+    g_queue_peek_head;
     g_queue_pop_head;
     g_queue_push_head;
     g_queue_push_tail;

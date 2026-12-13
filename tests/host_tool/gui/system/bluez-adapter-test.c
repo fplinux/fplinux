@@ -20,6 +20,10 @@ struct observation {
 	unsigned int changes;
 	unsigned int answers;
 	bool applied;
+	unsigned int found;
+	char found_address[18];
+	uint32_t found_class;
+	int16_t found_rssi;
 };
 
 struct driver {
@@ -51,6 +55,18 @@ static void finished(bool applied, void *context)
 
 	++seen->answers;
 	seen->applied = applied;
+}
+
+static void device_found(const char *address, uint32_t class_value,
+			 int16_t rssi, void *context)
+{
+	struct observation *seen = context;
+
+	++seen->found;
+	snprintf(seen->found_address, sizeof(seen->found_address), "%s",
+		 address);
+	seen->found_class = class_value;
+	seen->found_rssi = rssi;
 }
 
 static void step(struct driver *driver, int timeout_ms)
@@ -132,6 +148,7 @@ static void open_driver(struct driver *driver)
 	const struct fplinux_bluez_adapter_listener listener = {
 		.changed = changed,
 		.finished = finished,
+		.device_found = device_found,
 		.context = &driver->seen,
 	};
 
@@ -458,6 +475,36 @@ static void settings_inventory(void)
 	puts("bluez-adapter: real inventory properties and owned discovery sessions");
 }
 
+static void device_found_observations(void)
+{
+	struct driver driver = { 0 };
+
+	open_driver(&driver);
+	driver.fake = bluez_fake_start();
+	fplinux_bluez_adapter_connect(driver.adapter);
+	bluez_fake_add_adapter(driver.fake, HCI0, true);
+	expect_state(&driver, true, true);
+	bluez_fake_add_device(driver.fake, DEVICE, "10:20:30:40:50:60", "Desk",
+			      false);
+	bluez_fake_set_device_rssi(driver.fake, DEVICE, -40, true);
+	run_for(&driver, 100);
+	assert(driver.seen.found == 0);
+	bluez_fake_device_found(driver.fake, HCI0, "10:20:30:40:50:60",
+				0x5A020C, -40);
+	run_for(&driver, 100);
+	assert(driver.seen.found == 1);
+	assert(!strcmp(driver.seen.found_address, "10:20:30:40:50:60"));
+	assert(driver.seen.found_class == 0x5A020C);
+	assert(driver.seen.found_rssi == -40);
+	bluez_fake_device_found(driver.fake, HCI0, "10:20:30:40:50:60",
+				0x5A020C, -40);
+	run_for(&driver, 100);
+	assert(driver.seen.found == 2);
+	fplinux_bluez_adapter_close(driver.adapter);
+	bluez_fake_stop(driver.fake);
+	puts("bluez-adapter: BR/EDR observations are signaled, inventory churn is not");
+}
+
 static void pairing_agent(void)
 {
 	struct driver driver = { 0 };
@@ -696,6 +743,8 @@ int main(int argc, char **argv)
 		bus_loss();
 	else if (!strcmp(argv[1], "settings-inventory"))
 		settings_inventory();
+	else if (!strcmp(argv[1], "device-found"))
+		device_found_observations();
 	else if (!strcmp(argv[1], "pairing-agent"))
 		pairing_agent();
 	else if (!strcmp(argv[1], "background-agent"))
