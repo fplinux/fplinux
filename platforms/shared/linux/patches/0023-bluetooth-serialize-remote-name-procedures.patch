@@ -1,0 +1,1013 @@
+diff --git a/include/net/bluetooth/hci_core.h b/include/net/bluetooth/hci_core.h
+index cc8b627..ed91bdb 100644
+--- a/include/net/bluetooth/hci_core.h
++++ b/include/net/bluetooth/hci_core.h
+@@ -33,6 +33,7 @@
+ #include <net/bluetooth/hci_drv.h>
+ #include <net/bluetooth/hci_sync.h>
+ #include <net/bluetooth/hci_sock.h>
++#include <net/bluetooth/hci_name.h>
+ #include <net/bluetooth/coredump.h>
+
+ /* HCI priority */
+@@ -498,6 +499,9 @@ struct hci_dev {
+ 	struct work_struct	power_on;
+ 	struct delayed_work	power_off;
+ 	struct work_struct	error_reset;
++	struct hci_name_state name_state;
++	struct work_struct name_work;
++	struct delayed_work name_timeout;
+ 	struct work_struct	cmd_sync_work;
+ 	struct list_head	cmd_sync_work_list;
+ 	struct mutex		cmd_sync_work_lock;
+@@ -1942,6 +1946,49 @@ int hci_get_adv_monitor_offload_ext(struct hci_dev *hdev);
+
+ void hci_event_packet(struct hci_dev *hdev, struct sk_buff *skb);
+
++/* Remote-name procedure scheduler (hci_name_kernel.c).  The _locked
++ * variants are called with hdev->lock held.  hci_check_pending_name() keeps
++ * its historical locking contract and is also used by the scheduler for
++ * queued discovery failures.
++ */
++void hci_check_pending_name(struct hci_dev *hdev, struct hci_conn *conn,
++			    bdaddr_t *bdaddr, u8 *name, u8 name_len);
++void hci_name_init(struct hci_dev *hdev);
++int hci_name_request_system_locked(struct hci_dev *hdev,
++				   const struct hci_cp_remote_name_req *cp,
++				   unsigned int owners,
++				   unsigned long acl_token);
++int hci_name_request_resolver_locked(struct hci_dev *hdev, bdaddr_t *bdaddr,
++				     unsigned long long timeout_ms,
++				     unsigned int *waiter_id);
++int hci_name_event_locked(struct hci_dev *hdev, struct hci_ev_remote_name *ev,
++			  unsigned int *owners, unsigned long *acl_token);
++int hci_name_cmd_status_locked(struct hci_dev *hdev, bdaddr_t *bdaddr,
++			       u8 status, unsigned int *owners,
++			       unsigned long *acl_token);
++void hci_name_kick_locked(struct hci_dev *hdev);
++int hci_name_cancel_system_locked(struct hci_dev *hdev, bdaddr_t *bdaddr);
++int hci_name_cancel_cc_locked(struct hci_dev *hdev, bdaddr_t *bdaddr,
++			      u8 status);
++void hci_name_cancel_done_locked(struct hci_dev *hdev, int enqueued);
++void hci_name_cancel_waiter_locked(struct hci_dev *hdev,
++				   unsigned int waiter_id);
++void hci_name_schedule_locked(struct hci_dev *hdev);
++void hci_name_system_complete_locked(struct hci_dev *hdev, bdaddr_t *bdaddr,
++				     unsigned int owners,
++				     unsigned long acl_token, u8 *name,
++				     u8 name_len);
++void hci_name_acl_disconnect_locked(struct hci_dev *hdev,
++				    unsigned long acl_token);
++void hci_name_resume(struct hci_dev *hdev);
++void hci_name_flush_locked(struct hci_dev *hdev);
++void hci_name_take_batch_locked(struct hci_dev *hdev,
++				struct hci_name_batch *batch);
++void hci_name_batch_process(struct hci_dev *hdev, struct hci_name_batch *batch);
++unsigned long long hci_name_now(void);
++void hci_name_work(struct work_struct *work);
++void hci_name_timeout_work(struct work_struct *work);
++
+ void hci_init_sysfs(struct hci_dev *hdev);
+ void hci_conn_init_sysfs(struct hci_conn *conn);
+ void hci_conn_add_sysfs(struct hci_conn *conn);
+diff --git a/include/net/bluetooth/mgmt.h b/include/net/bluetooth/mgmt.h
+index 3c01267..7e235e5 100644
+--- a/include/net/bluetooth/mgmt.h
++++ b/include/net/bluetooth/mgmt.h
+@@ -911,6 +911,19 @@ struct mgmt_cp_load_conn_subrate {
+ } __packed;
+ #define MGMT_LOAD_CONN_SUBRATE_SIZE	2
+
++#define MGMT_OP_REMOTE_NAME 0x005D
++struct mgmt_cp_remote_name {
++	struct mgmt_addr_info addr;
++	__u8 timeout;
++} __packed;
++#define MGMT_REMOTE_NAME_SIZE 8
++
++struct mgmt_rp_remote_name {
++	struct mgmt_addr_info addr;
++	__u8 name_len;
++	__u8 name[];
++} __packed;
++
+ /*
+  * Private product command: per-management-socket major service class hint.
+  * The byte uses the Class of Device major-service-class bit positions.
+diff --git a/net/bluetooth/Makefile b/net/bluetooth/Makefile
+index ff466ea..b14e66f 100644
+--- a/net/bluetooth/Makefile
++++ b/net/bluetooth/Makefile
+@@ -14,7 +14,7 @@ bluetooth_6lowpan-y := 6lowpan.o
+ bluetooth-y := af_bluetooth.o hci_core.o hci_conn.o hci_event.o mgmt.o \
+ 	hci_sock.o hci_sysfs.o l2cap_core.o l2cap_sock.o smp.o lib.o \
+ 	ecdh_helper.o mgmt_util.o mgmt_config.o hci_codec.o eir.o hci_sync.o \
+-	hci_drv.o
++	hci_drv.o hci_name.o hci_name_kernel.o
+
+ bluetooth-$(CONFIG_DEV_COREDUMP) += coredump.o
+
+diff --git a/net/bluetooth/hci_conn.c b/net/bluetooth/hci_conn.c
+index cf44452..0a3aed8 100644
+--- a/net/bluetooth/hci_conn.c
++++ b/net/bluetooth/hci_conn.c
+@@ -1428,6 +1428,7 @@ void hci_conn_failed(struct hci_conn *conn, u8 status)
+ 		hci_le_conn_failed(conn, status);
+ 		break;
+ 	case ACL_LINK:
++		hci_name_acl_disconnect_locked(hdev, (unsigned long)conn);
+ 		mgmt_connect_failed(hdev, conn, status);
+ 		break;
+ 	}
+diff --git a/net/bluetooth/hci_core.c b/net/bluetooth/hci_core.c
+index 74d9865..3c515d8 100644
+--- a/net/bluetooth/hci_core.c
++++ b/net/bluetooth/hci_core.c
+@@ -2523,6 +2523,10 @@ struct hci_dev *hci_alloc_dev_priv(int sizeof_priv)
+ 	INIT_WORK(&hdev->tx_work, hci_tx_work);
+ 	INIT_WORK(&hdev->power_on, hci_power_on);
+ 	INIT_WORK(&hdev->error_reset, hci_error_reset);
++	INIT_WORK(&hdev->name_work, hci_name_work);
++	INIT_DELAYED_WORK(&hdev->name_timeout, hci_name_timeout_work);
++
++	hci_name_init(hdev);
+
+ 	hci_cmd_sync_init(hdev);
+
+@@ -2683,6 +2687,8 @@ void hci_unregister_dev(struct hci_dev *hdev)
+ 	disable_work_sync(&hdev->tx_work);
+ 	disable_work_sync(&hdev->power_on);
+ 	disable_work_sync(&hdev->error_reset);
++	disable_work_sync(&hdev->name_work);
++	disable_delayed_work_sync(&hdev->name_timeout);
+ 	disable_delayed_work_sync(&hdev->cmd_timer);
+ 	disable_delayed_work_sync(&hdev->ncmd_timer);
+ 	hci_devcd_shutdown(hdev);
+diff --git a/net/bluetooth/hci_event.c b/net/bluetooth/hci_event.c
+index 03b8052..f358233 100644
+--- a/net/bluetooth/hci_event.c
++++ b/net/bluetooth/hci_event.c
+@@ -156,6 +156,13 @@ static u8 hci_cc_remote_name_req_cancel(struct hci_dev *hdev, void *data,
+
+ 	bt_dev_dbg(hdev, "status 0x%2.2x", rp->status);
+
++	/* The actual 0x041a Command Complete status is authoritative for
++	 * our cancel, unlike the sync helper's converted errno.
++	 */
++	hci_dev_lock(hdev);
++	hci_name_cancel_cc_locked(hdev, &rp->bdaddr, rp->status);
++	hci_dev_unlock(hdev);
++
+ 	return rp->status;
+ }
+
+@@ -2447,7 +2454,8 @@ static int hci_resolve_name(struct hci_dev *hdev,
+ 	cp.pscan_mode = e->data.pscan_mode;
+ 	cp.clock_offset = e->data.clock_offset;
+
+-	return hci_send_cmd(hdev, HCI_OP_REMOTE_NAME_REQ, sizeof(cp), &cp);
++	return hci_name_request_system_locked(hdev, &cp,
++					      HCI_NAME_OWNER_DISCOVERY, 0);
+ }
+
+ static bool hci_resolve_next_name(struct hci_dev *hdev)
+@@ -2476,8 +2484,8 @@ static bool hci_resolve_next_name(struct hci_dev *hdev)
+ 	return false;
+ }
+
+-static void hci_check_pending_name(struct hci_dev *hdev, struct hci_conn *conn,
+-				   bdaddr_t *bdaddr, u8 *name, u8 name_len)
++void hci_check_pending_name(struct hci_dev *hdev, struct hci_conn *conn,
++			    bdaddr_t *bdaddr, u8 *name, u8 name_len)
+ {
+ 	struct discovery_state *discov = &hdev->discovery;
+ 	struct inquiry_entry *e;
+@@ -2520,10 +2528,56 @@ discov_complete:
+ 	hci_discovery_set_state(hdev, DISCOVERY_STOPPED);
+ }
+
++void hci_name_system_complete_locked(struct hci_dev *hdev, bdaddr_t *bdaddr,
++				     unsigned int owners,
++				     unsigned long acl_token, u8 *name,
++				     u8 name_len)
++{
++	struct hci_conn *conn = NULL;
++	bool acl_ok = false;
++
++	if (owners & HCI_NAME_OWNER_ACL) {
++		conn = hci_conn_hash_lookup_ba(hdev, ACL_LINK, bdaddr);
++		/* Only the connection instance that requested the name may
++		 * receive auth or mgmt_device_connected.  A stale completion
++		 * must not touch a new connection to the same peer.
++		 */
++		acl_ok = conn && (unsigned long)conn == acl_token;
++	}
++
++	if (owners & HCI_NAME_OWNER_DISCOVERY) {
++		hci_check_pending_name(hdev, acl_ok ? conn : NULL, bdaddr, name,
++				       name_len);
++	} else if (acl_ok && hci_dev_test_flag(hdev, HCI_MGMT) &&
++		   (conn->state == BT_CONFIG || conn->state == BT_CONNECTED)) {
++		/* ACL-only failure/success must not touch a discovery entry
++		 * belonging to a foreign STOPPING/STOPPED discovery.
++		 */
++		mgmt_device_connected(hdev, conn, name, name_len);
++	}
++
++	if (!acl_ok || !conn)
++		return;
++
++	if (!hci_outgoing_auth_needed(hdev, conn))
++		return;
++
++	if (!test_and_set_bit(HCI_CONN_AUTH_PEND, &conn->flags)) {
++		struct hci_cp_auth_requested cp;
++
++		set_bit(HCI_CONN_AUTH_INITIATOR, &conn->flags);
++		cp.handle = __cpu_to_le16(conn->handle);
++		hci_send_cmd(hdev, HCI_OP_AUTH_REQUESTED, sizeof(cp), &cp);
++	}
++}
++
+ static void hci_cs_remote_name_req(struct hci_dev *hdev, __u8 status)
+ {
++	struct hci_name_batch batch;
+ 	struct hci_cp_remote_name_req *cp;
+-	struct hci_conn *conn;
++	unsigned int owners = 0;
++	unsigned long acl_token = 0;
++	int owned;
+
+ 	bt_dev_dbg(hdev, "status 0x%2.2x", status);
+
+@@ -2538,29 +2592,28 @@ static void hci_cs_remote_name_req(struct hci_dev *hdev, __u8 status)
+
+ 	hci_dev_lock(hdev);
+
+-	conn = hci_conn_hash_lookup_ba(hdev, ACL_LINK, &cp->bdaddr);
+-
+-	if (hci_dev_test_flag(hdev, HCI_MGMT))
+-		hci_check_pending_name(hdev, conn, &cp->bdaddr, NULL, 0);
+-
+-	if (!conn)
+-		goto unlock;
+-
+-	if (!hci_outgoing_auth_needed(hdev, conn))
+-		goto unlock;
+-
+-	if (!test_and_set_bit(HCI_CONN_AUTH_PEND, &conn->flags)) {
+-		struct hci_cp_auth_requested auth_cp;
++	owned = hci_name_cmd_status_locked(hdev, &cp->bdaddr, status, &owners,
++					   &acl_token);
+
+-		set_bit(HCI_CONN_AUTH_INITIATOR, &conn->flags);
+-
+-		auth_cp.handle = __cpu_to_le16(conn->handle);
+-		hci_send_cmd(hdev, HCI_OP_AUTH_REQUESTED,
+-			     sizeof(auth_cp), &auth_cp);
++	/* A Command Status that does not belong to the active procedure is
++	 * stale.  Do not let it update discovery/connection state.
++	 */
++	if (!owned) {
++		hci_dev_unlock(hdev);
++		return;
+ 	}
+
+-unlock:
++	/* A resolver-only failure must not start connection auth or consume
++	 * a discovery entry for the same address.
++	 */
++	if (owners)
++		hci_name_system_complete_locked(hdev, &cp->bdaddr, owners,
++						acl_token, NULL, 0);
++
++	hci_name_kick_locked(hdev);
++	hci_name_take_batch_locked(hdev, &batch);
+ 	hci_dev_unlock(hdev);
++	hci_name_batch_process(hdev, &batch);
+ }
+
+ static void hci_cs_read_remote_features(struct hci_dev *hdev, __u8 status)
+@@ -3442,6 +3495,13 @@ static void hci_disconn_complete_evt(struct hci_dev *hdev, void *data,
+ 		goto unlock;
+ 	}
+
++	/* Drop ACL name ownership belonging to this connection instance.
++	 * A later completion/expiry must not touch a new connection to the
++	 * same peer.
++	 */
++	if (conn->type == ACL_LINK)
++		hci_name_acl_disconnect_locked(hdev, (unsigned long)conn);
++
+ 	conn->state = BT_CLOSED;
+
+ 	mgmt_connected = test_and_clear_bit(HCI_CONN_MGMT_CONNECTED, &conn->flags);
+@@ -3578,42 +3638,42 @@ unlock:
+ static void hci_remote_name_evt(struct hci_dev *hdev, void *data,
+ 				struct sk_buff *skb)
+ {
++	struct hci_name_batch batch;
+ 	struct hci_ev_remote_name *ev = data;
+-	struct hci_conn *conn;
++	unsigned int owners = 0;
++	unsigned long acl_token = 0;
++	int consumed;
+
+ 	bt_dev_dbg(hdev, "status 0x%2.2x", ev->status);
+
+ 	hci_dev_lock(hdev);
+
+-	conn = hci_conn_hash_lookup_ba(hdev, ACL_LINK, &ev->bdaddr);
+-
+-	if (!hci_dev_test_flag(hdev, HCI_MGMT))
+-		goto check_auth;
+-
+-	if (ev->status == 0)
+-		hci_check_pending_name(hdev, conn, &ev->bdaddr, ev->name,
+-				       strnlen(ev->name, HCI_MAX_NAME_LENGTH));
+-	else
+-		hci_check_pending_name(hdev, conn, &ev->bdaddr, NULL, 0);
+-
+-check_auth:
+-	if (!conn)
+-		goto unlock;
+-
+-	if (!hci_outgoing_auth_needed(hdev, conn))
+-		goto unlock;
+-
+-	if (!test_and_set_bit(HCI_CONN_AUTH_PEND, &conn->flags)) {
+-		struct hci_cp_auth_requested cp;
++	/* A late or duplicate event that does not belong to the active
++	 * procedure must not release it or update unrelated system state.
++	 */
++	consumed = hci_name_event_locked(hdev, ev, &owners, &acl_token);
++	if (!consumed) {
++		hci_dev_unlock(hdev);
++		return;
++	}
+
+-		set_bit(HCI_CONN_AUTH_INITIATOR, &conn->flags);
++	/* consumed == 2 is the terminal cancel event after a normal
++	 * completion; there is no active entry or system body to run.
++	 */
++	if (consumed == 1 && owners && ev->status == 0) {
++		u16 name_len = strnlen(ev->name, HCI_MAX_NAME_LENGTH);
+
+-		cp.handle = __cpu_to_le16(conn->handle);
+-		hci_send_cmd(hdev, HCI_OP_AUTH_REQUESTED, sizeof(cp), &cp);
++		hci_name_system_complete_locked(hdev, &ev->bdaddr, owners,
++						acl_token, ev->name, name_len);
++	} else if (consumed == 1 && owners) {
++		hci_name_system_complete_locked(hdev, &ev->bdaddr, owners,
++						acl_token, NULL, 0);
+ 	}
+
+-unlock:
++	hci_name_kick_locked(hdev);
++	hci_name_take_batch_locked(hdev, &batch);
+ 	hci_dev_unlock(hdev);
++	hci_name_batch_process(hdev, &batch);
+ }
+
+ static void hci_encrypt_change_evt(struct hci_dev *hdev, void *data,
+@@ -3773,10 +3833,19 @@ static void hci_remote_features_evt(struct hci_dev *hdev, void *data,
+
+ 	if (!ev->status) {
+ 		struct hci_cp_remote_name_req cp;
++		unsigned long token;
++		int ret;
++
+ 		memset(&cp, 0, sizeof(cp));
+ 		bacpy(&cp.bdaddr, &conn->dst);
+ 		cp.pscan_rep_mode = 0x02;
+-		hci_send_cmd(hdev, HCI_OP_REMOTE_NAME_REQ, sizeof(cp), &cp);
++		token = (unsigned long)conn;
++		ret = hci_name_request_system_locked(hdev, &cp,
++						     HCI_NAME_OWNER_ACL, token);
++		if (ret == -ENOSPC)
++			hci_name_system_complete_locked(hdev, &cp.bdaddr,
++							HCI_NAME_OWNER_ACL,
++							token, NULL, 0);
+ 	} else {
+ 		mgmt_device_connected(hdev, conn, NULL, 0);
+ 	}
+@@ -5017,10 +5086,19 @@ static void hci_remote_ext_features_evt(struct hci_dev *hdev, void *data,
+
+ 	if (!ev->status && !test_bit(HCI_CONN_MGMT_CONNECTED, &conn->flags)) {
+ 		struct hci_cp_remote_name_req cp;
++		unsigned long token;
++		int ret;
++
+ 		memset(&cp, 0, sizeof(cp));
+ 		bacpy(&cp.bdaddr, &conn->dst);
+ 		cp.pscan_rep_mode = 0x02;
+-		hci_send_cmd(hdev, HCI_OP_REMOTE_NAME_REQ, sizeof(cp), &cp);
++		token = (unsigned long)conn;
++		ret = hci_name_request_system_locked(hdev, &cp,
++						     HCI_NAME_OWNER_ACL, token);
++		if (ret == -ENOSPC)
++			hci_name_system_complete_locked(hdev, &cp.bdaddr,
++							HCI_NAME_OWNER_ACL,
++							token, NULL, 0);
+ 	} else {
+ 		mgmt_device_connected(hdev, conn, NULL, 0);
+ 	}
+diff --git a/net/bluetooth/hci_sock.c b/net/bluetooth/hci_sock.c
+index 81068b5..d7c0b72 100644
+--- a/net/bluetooth/hci_sock.c
++++ b/net/bluetooth/hci_sock.c
+@@ -935,6 +935,9 @@ static int hci_sock_release(struct socket *sock)
+ 			kfree_skb(skb);
+ 		}
+
++		if (hci_pi(sk)->channel == HCI_CHANNEL_CONTROL)
++			mgmt_remote_name_sk_release(sk);
++
+ 		hci_sock_free_cookie(sk);
+ 		break;
+ 	}
+diff --git a/net/bluetooth/hci_sync.c b/net/bluetooth/hci_sync.c
+index 2f61d5e..751fb55 100644
+--- a/net/bluetooth/hci_sync.c
++++ b/net/bluetooth/hci_sync.c
+@@ -154,15 +154,22 @@ static void hci_request_init(struct hci_request *req, struct hci_dev *hdev)
+ 	req->err = 0;
+ }
+
+-/* This function requires the caller holds hdev->req_lock. */
+-struct sk_buff *__hci_cmd_sync_sk(struct hci_dev *hdev, u16 opcode, u32 plen,
+-				  const void *param, u8 event, u32 timeout,
+-				  struct sock *sk)
++/* This function requires the caller holds hdev->req_lock.  @queued, when
++ * non-NULL, is set only after the request was spliced into hdev->cmd_q.
++ */
++static struct sk_buff *__hci_cmd_sync_sk_queued(struct hci_dev *hdev,
++						u16 opcode, u32 plen,
++						const void *param, u8 event,
++						u32 timeout, struct sock *sk,
++						bool *queued)
+ {
+ 	struct hci_request req;
+ 	struct sk_buff *skb;
+ 	int err = 0;
+
++	if (queued)
++		*queued = false;
++
+ 	bt_dev_dbg(hdev, "Opcode 0x%4.4x", opcode);
+
+ 	hci_request_init(&req, hdev);
+@@ -175,6 +182,9 @@ struct sk_buff *__hci_cmd_sync_sk(struct hci_dev *hdev, u16 opcode, u32 plen,
+ 	if (err < 0)
+ 		return ERR_PTR(err);
+
++	if (queued)
++		*queued = true;
++
+ 	err = wait_event_interruptible_timeout(hdev->req_wait_q,
+ 					       READ_ONCE(hdev->req_status) != HCI_REQ_PEND,
+ 					       timeout);
+@@ -216,6 +226,14 @@ struct sk_buff *__hci_cmd_sync_sk(struct hci_dev *hdev, u16 opcode, u32 plen,
+
+ 	return skb;
+ }
++
++struct sk_buff *__hci_cmd_sync_sk(struct hci_dev *hdev, u16 opcode, u32 plen,
++				  const void *param, u8 event, u32 timeout,
++				  struct sock *sk)
++{
++	return __hci_cmd_sync_sk_queued(hdev, opcode, plen, param, event,
++					timeout, sk, NULL);
++}
+ EXPORT_SYMBOL(__hci_cmd_sync_sk);
+
+ /* This function requires the caller holds hdev->req_lock. */
+@@ -255,14 +273,16 @@ struct sk_buff *__hci_cmd_sync_ev(struct hci_dev *hdev, u16 opcode, u32 plen,
+ EXPORT_SYMBOL(__hci_cmd_sync_ev);
+
+ /* This function requires the caller holds hdev->req_lock. */
+-int __hci_cmd_sync_status_sk(struct hci_dev *hdev, u16 opcode, u32 plen,
+-			     const void *param, u8 event, u32 timeout,
+-			     struct sock *sk)
++static int __hci_cmd_sync_status_sk_queued(struct hci_dev *hdev, u16 opcode,
++					   u32 plen, const void *param,
++					   u8 event, u32 timeout,
++					   struct sock *sk, bool *queued)
+ {
+ 	struct sk_buff *skb;
+ 	u8 status;
+
+-	skb = __hci_cmd_sync_sk(hdev, opcode, plen, param, event, timeout, sk);
++	skb = __hci_cmd_sync_sk_queued(hdev, opcode, plen, param, event,
++				       timeout, sk, queued);
+
+ 	/* If command return a status event, skb will be set to -ENODATA */
+ 	if (skb == ERR_PTR(-ENODATA))
+@@ -281,6 +301,14 @@ int __hci_cmd_sync_status_sk(struct hci_dev *hdev, u16 opcode, u32 plen,
+
+ 	return status;
+ }
++
++int __hci_cmd_sync_status_sk(struct hci_dev *hdev, u16 opcode, u32 plen,
++			     const void *param, u8 event, u32 timeout,
++			     struct sock *sk)
++{
++	return __hci_cmd_sync_status_sk_queued(hdev, opcode, plen, param, event,
++					       timeout, sk, NULL);
++}
+ EXPORT_SYMBOL(__hci_cmd_sync_status_sk);
+
+ int __hci_cmd_sync_status(struct hci_dev *hdev, u16 opcode, u32 plen,
+@@ -5582,6 +5610,16 @@ int hci_dev_close_sync(struct hci_dev *hdev)
+ 	hci_dev_set_flag(hdev, HCI_CMD_DRAIN_WORKQUEUE);
+ 	synchronize_rcu();
+
++	/* Stop the name scheduler before any close exit path and clear it
++	 * under the adapter lock.  Pending MGMT commands are completed by the
++	 * normal power-off/index-removal teardown below; no HCI cancel is sent.
++	 */
++	cancel_work_sync(&hdev->name_work);
++	cancel_delayed_work_sync(&hdev->name_timeout);
++	hci_dev_lock(hdev);
++	hci_name_flush_locked(hdev);
++	hci_dev_unlock(hdev);
++
+ 	if (hci_dev_test_flag(hdev, HCI_UNREGISTER)) {
+ 		disable_delayed_work(&hdev->power_off);
+ 		disable_delayed_work(&hdev->ncmd_timer);
+@@ -5605,6 +5643,11 @@ int hci_dev_close_sync(struct hci_dev *hdev)
+
+ 	if (!test_and_clear_bit(HCI_UP, &hdev->flags)) {
+ 		cancel_delayed_work_sync(&hdev->cmd_timer);
++		flush_work(&hdev->tx_work);
++		flush_work(&hdev->rx_work);
++		hci_dev_lock(hdev);
++		hci_name_flush_locked(hdev);
++		hci_dev_unlock(hdev);
+ 		hci_dev_clear_flag(hdev, HCI_CMD_DRAIN_WORKQUEUE);
+ 		return err;
+ 	}
+@@ -5636,12 +5679,19 @@ int hci_dev_close_sync(struct hci_dev *hdev)
+ 	/* Avoid potential lockdep warnings from the *_flush() calls by
+ 	 * ensuring the workqueue is empty up front.
+ 	 */
++	cancel_work_sync(&hdev->name_work);
++	cancel_delayed_work_sync(&hdev->name_timeout);
+ 	drain_workqueue(hdev->workqueue);
+
+ 	hci_dev_lock(hdev);
+
+ 	hci_discovery_set_state(hdev, DISCOVERY_STOPPED);
+
++	/* Final barrier after producer/kick/work draining.  A late remote
++	 * features event cannot leave a name procedure for reopen.
++	 */
++	hci_name_flush_locked(hdev);
++
+ 	auto_off = hci_dev_test_and_clear_flag(hdev, HCI_AUTO_OFF);
+
+ 	if (!auto_off && !hci_dev_test_flag(hdev, HCI_USER_CHANNEL) &&
+@@ -5791,15 +5841,22 @@ static int hci_power_on_sync(struct hci_dev *hdev)
+ 	return 0;
+ }
+
+-static int hci_remote_name_cancel_sync(struct hci_dev *hdev, bdaddr_t *addr)
++static int hci_remote_name_cancel_sync(struct hci_dev *hdev, bdaddr_t *addr,
++				       bool *queued)
+ {
+ 	struct hci_cp_remote_name_req_cancel cp;
+
+ 	memset(&cp, 0, sizeof(cp));
+ 	bacpy(&cp.bdaddr, addr);
+
+-	return __hci_cmd_sync_status(hdev, HCI_OP_REMOTE_NAME_REQ_CANCEL,
+-				     sizeof(cp), &cp, HCI_CMD_TIMEOUT);
++	/* Wait for the standard Command Complete, but report explicitly
++	 * whether the request was spliced into the controller queue first.
++	 * A build/allocation failure never waits and cannot produce a CC.
++	 */
++	return __hci_cmd_sync_status_sk_queued(hdev,
++					       HCI_OP_REMOTE_NAME_REQ_CANCEL,
++					       sizeof(cp), &cp, 0,
++					       HCI_CMD_TIMEOUT, NULL, queued);
+ }
+
+ int hci_stop_discovery_sync(struct hci_dev *hdev)
+@@ -5842,6 +5899,9 @@ int hci_stop_discovery_sync(struct hci_dev *hdev)
+ 		return 0;
+
+ 	if (d->state == DISCOVERY_RESOLVING || d->state == DISCOVERY_STOPPING) {
++		bool active_system = false;
++		bool cancel_enqueued = false;
++
+ 		hci_dev_lock(hdev);
+ 		e = hci_inquiry_cache_lookup_resolve(hdev, BDADDR_ANY,
+ 						     NAME_PENDING);
+@@ -5851,12 +5911,26 @@ int hci_stop_discovery_sync(struct hci_dev *hdev)
+ 		}
+
+ 		bacpy(&addr, &e->data.bdaddr);
++		if (hci_name_cancel_system_locked(hdev, &addr) ==
++		    HCI_NAME_CANCEL_ACTIVE_SYSTEM)
++			active_system = true;
+ 		hci_dev_unlock(hdev);
+
+-		/* Ignore cancel errors since it should interfere with stopping
+-		 * of the discovery.
++		/* A queued discovery request is dropped without 0x041a and
++		 * keeps any ACL/waiter ownership.  Only an active
++		 * discovery-owned procedure uses the existing cancel path.
+ 		 */
+-		hci_remote_name_cancel_sync(hdev, &addr);
++		if (active_system) {
++			hci_remote_name_cancel_sync(hdev, &addr,
++						    &cancel_enqueued);
++
++			/* CC must be received before Stop Discovery
++			 * completes.  Only this reservation is finalized.
++			 */
++			hci_dev_lock(hdev);
++			hci_name_cancel_done_locked(hdev, cancel_enqueued);
++			hci_dev_unlock(hdev);
++		}
+ 	}
+
+ 	return 0;
+@@ -6133,6 +6207,7 @@ static int hci_power_off_sync(struct hci_dev *hdev)
+
+ out:
+ 	hci_dev_clear_flag(hdev, HCI_POWERING_DOWN);
++	hci_name_resume(hdev);
+ 	return err;
+ }
+
+diff --git a/net/bluetooth/mgmt.c b/net/bluetooth/mgmt.c
+index d52f32d..d2ffc0a 100644
+--- a/net/bluetooth/mgmt.c
++++ b/net/bluetooth/mgmt.c
+@@ -233,6 +233,7 @@ static const u16 mgmt_commands[] = {
+ 	MGMT_OP_MESH_SEND,
+ 	MGMT_OP_MESH_SEND_CANCEL,
+ 	MGMT_OP_HCI_CMD_SYNC,
++	MGMT_OP_REMOTE_NAME,
+ 	MGMT_OP_SET_SERVICE_CLASS_HINT,
+ };
+
+@@ -2836,6 +2837,297 @@ static int mgmt_hci_cmd_sync(struct sock *sk, struct hci_dev *hdev,
+ 	return err;
+ }
+
++static int remote_name_cmd_complete(struct mgmt_pending_cmd *cmd, u8 status)
++{
++	/* The adapter is going away or has lost power; the scheduler has
++	 * already dropped its state.  Do not send any HCI cancel.
++	 */
++	return mgmt_cmd_status(cmd->sk, cmd->hdev->id, MGMT_OP_REMOTE_NAME,
++			       status);
++}
++
++static u8 remote_name_mgmt_status(unsigned int result)
++{
++	switch (result) {
++	case 0:
++		return MGMT_STATUS_SUCCESS;
++	case HCI_NAME_RESULT_TIMEOUT:
++		return MGMT_STATUS_TIMEOUT;
++	case HCI_NAME_RESULT_RESET:
++		return MGMT_STATUS_NOT_POWERED;
++	case HCI_NAME_RESULT_SEND_FAILED:
++		return MGMT_STATUS_FAILED;
++	case 0x04: /* Page Timeout */
++		return MGMT_STATUS_TIMEOUT;
++	case 0x0c: /* Command Disallowed */
++		return MGMT_STATUS_REJECTED;
++	default:
++		return MGMT_STATUS_FAILED;
++	}
++}
++
++void mgmt_remote_name_result(struct hci_dev *hdev, unsigned int waiter_id,
++			     unsigned int result, const u8 *name, u8 name_len)
++{
++	struct mgmt_pending_cmd *cmd, *tmp, *match = NULL;
++
++	mutex_lock(&hdev->mgmt_pending_lock);
++	list_for_each_entry_safe(cmd, tmp, &hdev->mgmt_pending, list) {
++		if (cmd->opcode != MGMT_OP_REMOTE_NAME)
++			continue;
++		if ((unsigned int)(unsigned long)cmd->user_data != waiter_id)
++			continue;
++
++		list_del(&cmd->list);
++		match = cmd;
++		break;
++	}
++	mutex_unlock(&hdev->mgmt_pending_lock);
++
++	if (!match)
++		return;
++
++	if (!result) {
++		struct {
++			struct mgmt_addr_info addr;
++			u8 name_len;
++			u8 name[HCI_MAX_NAME_LENGTH];
++		} rp;
++		struct mgmt_cp_remote_name *cp = match->param;
++		size_t rp_len;
++
++		if (name_len > HCI_MAX_NAME_LENGTH)
++			name_len = HCI_MAX_NAME_LENGTH;
++
++		memset(&rp, 0, sizeof(rp));
++		rp.addr = cp->addr;
++		rp.name_len = name_len;
++		if (name_len)
++			memcpy(rp.name, name, name_len);
++
++		rp_len = sizeof(rp.addr) + sizeof(rp.name_len) + name_len;
++		mgmt_cmd_complete(match->sk, hdev->id, MGMT_OP_REMOTE_NAME, 0,
++				  &rp, rp_len);
++	} else {
++		mgmt_cmd_status(match->sk, hdev->id, MGMT_OP_REMOTE_NAME,
++				remote_name_mgmt_status(result));
++	}
++
++	mgmt_pending_free(match);
++}
++
++static void remote_name_sk_release_one(struct hci_dev *hdev, struct sock *sk)
++{
++	struct mgmt_pending_cmd *cmd, *tmp;
++	LIST_HEAD(free_list);
++	bool found = false;
++
++	hci_dev_lock(hdev);
++
++	mutex_lock(&hdev->mgmt_pending_lock);
++	list_for_each_entry_safe(cmd, tmp, &hdev->mgmt_pending, list) {
++		if (cmd->opcode != MGMT_OP_REMOTE_NAME || cmd->sk != sk)
++			continue;
++		list_del(&cmd->list);
++		list_add_tail(&cmd->list, &free_list);
++		found = true;
++	}
++	mutex_unlock(&hdev->mgmt_pending_lock);
++
++	list_for_each_entry_safe(cmd, tmp, &free_list, list) {
++		unsigned int waiter_id =
++			(unsigned int)(unsigned long)cmd->user_data;
++
++		list_del(&cmd->list);
++		/* Drop the waiter without any HCI cancel; an active procedure
++		 * continues to own its own event.
++		 */
++		hci_name_cancel_waiter_locked(hdev, waiter_id);
++		mgmt_pending_free(cmd);
++	}
++
++	/* Kick once after all waiters owned by this socket are gone. */
++	if (found)
++		hci_name_kick_locked(hdev);
++	hci_dev_unlock(hdev);
++}
++
++/* A control socket is closing.  Its mgmt_pending commands hold a sock
++ * reference, so the destructor is too late to drop resolver waiters.  Remove
++ * only remote-name commands owned by this socket, without HCI cancel.
++ */
++/* Snapshot only the devices that are actually present, with a hold on each.
++ * The device-list read lock is not held across hci_dev_lock(), MGMT frees or
++ * HCI sends.  A small retry handles concurrent registration/removal.
++ */
++static struct hci_dev **remote_name_devices(unsigned int *count)
++{
++	struct hci_dev **devs;
++	struct hci_dev *hdev;
++	unsigned int n, i, j;
++	int retry;
++
++	for (retry = 0; retry < 4; retry++) {
++		n = 0;
++		read_lock(&hci_dev_list_lock);
++		list_for_each_entry(hdev, &hci_dev_list, list)
++			n++;
++		read_unlock(&hci_dev_list_lock);
++
++		if (!n)
++			return NULL;
++
++		devs = kcalloc(n, sizeof(*devs), GFP_KERNEL);
++		if (!devs)
++			return ERR_PTR(-ENOMEM);
++
++		i = 0;
++		read_lock(&hci_dev_list_lock);
++		list_for_each_entry(hdev, &hci_dev_list, list) {
++			if (i == n) {
++				i++;
++				break;
++			}
++			devs[i++] = hci_dev_hold(hdev);
++		}
++		read_unlock(&hci_dev_list_lock);
++
++		if (i <= n) {
++			*count = i;
++			return devs;
++		}
++
++		for (j = 0; j < n; j++)
++			hci_dev_put(devs[j]);
++		kfree(devs);
++	}
++
++	return ERR_PTR(-ENOMEM);
++}
++
++static void remote_name_sk_release_fallback(struct sock *sk)
++{
++	int id;
++
++	/* Allocation failed: use the old bounded ID walk so cancelled
++	 * queued waiters are not left eligible for sending.
++	 */
++	for (id = 0; id < HCI_MAX_ID; id++) {
++		struct hci_dev *hdev = hci_dev_get(id);
++
++		if (!hdev)
++			continue;
++
++		remote_name_sk_release_one(hdev, sk);
++		hci_dev_put(hdev);
++	}
++}
++
++void mgmt_remote_name_sk_release(struct sock *sk)
++{
++	struct hci_dev **devs;
++	unsigned int count, i;
++
++	devs = remote_name_devices(&count);
++	if (IS_ERR(devs)) {
++		remote_name_sk_release_fallback(sk);
++		return;
++	}
++	if (!devs)
++		return;
++
++	for (i = 0; i < count; i++) {
++		remote_name_sk_release_one(devs[i], sk);
++		hci_dev_put(devs[i]);
++	}
++
++	kfree(devs);
++}
++
++static int remote_name(struct sock *sk, struct hci_dev *hdev, void *data,
++		       u16 len)
++{
++	struct mgmt_cp_remote_name *cp = data;
++	struct mgmt_pending_cmd *cmd;
++	unsigned long long timeout_ms;
++	unsigned int waiter_id;
++	int err;
++
++	if (cp->addr.type != BDADDR_BREDR)
++		return mgmt_cmd_status(sk, hdev->id, MGMT_OP_REMOTE_NAME,
++				       MGMT_STATUS_INVALID_PARAMS);
++
++	timeout_ms = cp->timeout ? (unsigned long long)cp->timeout * 1000 :
++				   HCI_NAME_DEFAULT_TIMEOUT_MS;
++	if (timeout_ms > HCI_NAME_MAX_TIMEOUT_MS)
++		timeout_ms = HCI_NAME_MAX_TIMEOUT_MS;
++
++	hci_dev_lock(hdev);
++
++	/* Recheck under the adapter lock: the adapter may have lost power or
++	 * been unregistered after the command reached this handler.
++	 */
++	if (!hdev_is_powered(hdev) ||
++	    hci_dev_test_flag(hdev, HCI_POWERING_DOWN) ||
++	    hci_dev_test_flag(hdev, HCI_CMD_DRAIN_WORKQUEUE)) {
++		hci_dev_unlock(hdev);
++		return mgmt_cmd_status(sk, hdev->id, MGMT_OP_REMOTE_NAME,
++				       MGMT_STATUS_NOT_POWERED);
++	}
++
++	if (hci_dev_test_flag(hdev, HCI_UNREGISTER)) {
++		hci_dev_unlock(hdev);
++		return mgmt_cmd_status(sk, hdev->id, MGMT_OP_REMOTE_NAME,
++				       MGMT_STATUS_INVALID_INDEX);
++	}
++
++	if (!hci_dev_test_flag(hdev, HCI_BREDR_ENABLED)) {
++		hci_dev_unlock(hdev);
++		return mgmt_cmd_status(sk, hdev->id, MGMT_OP_REMOTE_NAME,
++				       MGMT_STATUS_REJECTED);
++	}
++
++	if (!bacmp(&cp->addr.bdaddr, BDADDR_ANY)) {
++		hci_dev_unlock(hdev);
++		return mgmt_cmd_status(sk, hdev->id, MGMT_OP_REMOTE_NAME,
++				       MGMT_STATUS_INVALID_PARAMS);
++	}
++
++	/* Keep the command off hdev->mgmt_pending until it is fully
++	 * initialized.  A concurrent power-off/index teardown holds hdev->lock
++	 * and therefore cannot observe a partial command.
++	 */
++	cmd = mgmt_pending_new(sk, MGMT_OP_REMOTE_NAME, hdev, data, len);
++	if (!cmd) {
++		hci_dev_unlock(hdev);
++		return mgmt_cmd_status(sk, hdev->id, MGMT_OP_REMOTE_NAME,
++				       MGMT_STATUS_NO_RESOURCES);
++	}
++
++	cmd->cmd_complete = remote_name_cmd_complete;
++
++	err = hci_name_request_resolver_locked(hdev, &cp->addr.bdaddr,
++					       timeout_ms, &waiter_id);
++	if (err) {
++		mgmt_pending_free(cmd);
++		hci_dev_unlock(hdev);
++		return mgmt_cmd_status(sk, hdev->id, MGMT_OP_REMOTE_NAME,
++				       MGMT_STATUS_BUSY);
++	}
++
++	cmd->user_data = (void *)(unsigned long)waiter_id;
++	mgmt_pending_link(cmd);
++
++	/* Schedule only after cmd->user_data identifies the waiter.  This
++	 * also covers an immediate send failure with no active/queued entry:
++	 * the completion batch is non-empty, so the worker is queued.
++	 */
++	hci_name_schedule_locked(hdev);
++	hci_dev_unlock(hdev);
++
++	return 0;
++}
++
+ /* This is a helper function to test for pending mgmt commands that can
+  * cause CoD or EIR HCI commands. We can only allow one such pending
+  * mgmt command at a time since otherwise we cannot easily track what
+@@ -10041,6 +10333,7 @@ static const struct hci_mgmt_handler mgmt_handlers[] = {
+ 	{ mgmt_hci_cmd_sync,       MGMT_HCI_CMD_SYNC_SIZE, HCI_MGMT_VAR_LEN },
+ 	{ load_conn_subrate,       MGMT_LOAD_CONN_SUBRATE_SIZE,
+ 						HCI_MGMT_VAR_LEN },
++	{ remote_name,             MGMT_REMOTE_NAME_SIZE },
+ 	[MGMT_OP_SET_SERVICE_CLASS_HINT] = {
+ 		.func = set_service_class_hint,
+ 		.data_len = MGMT_SET_SERVICE_CLASS_HINT_SIZE,
+diff --git a/net/bluetooth/mgmt_util.c b/net/bluetooth/mgmt_util.c
+index 6ea107c..11e677d 100644
+--- a/net/bluetooth/mgmt_util.c
++++ b/net/bluetooth/mgmt_util.c
+@@ -294,13 +294,21 @@ struct mgmt_pending_cmd *mgmt_pending_add(struct sock *sk, u16 opcode,
+ 	if (!cmd)
+ 		return NULL;
+
+-	mutex_lock(&hdev->mgmt_pending_lock);
+-	list_add_tail(&cmd->list, &hdev->mgmt_pending);
+-	mutex_unlock(&hdev->mgmt_pending_lock);
++	mgmt_pending_link(cmd);
+
+ 	return cmd;
+ }
+
++/* Publish an already fully initialized pending command.  The caller must
++ * hold hdev->lock so power/index teardown cannot observe a partial command.
++ */
++void mgmt_pending_link(struct mgmt_pending_cmd *cmd)
++{
++	mutex_lock(&cmd->hdev->mgmt_pending_lock);
++	list_add_tail(&cmd->list, &cmd->hdev->mgmt_pending);
++	mutex_unlock(&cmd->hdev->mgmt_pending_lock);
++}
++
+ void mgmt_pending_free(struct mgmt_pending_cmd *cmd)
+ {
+ 	sock_put(cmd->sk);
+diff --git a/net/bluetooth/mgmt_util.h b/net/bluetooth/mgmt_util.h
+index 20810cf..5aae54e 100644
+--- a/net/bluetooth/mgmt_util.h
++++ b/net/bluetooth/mgmt_util.h
+@@ -49,6 +49,10 @@ int mgmt_cmd_status(struct sock *sk, u16 index, u16 cmd, u8 status);
+ int mgmt_cmd_complete(struct sock *sk, u16 index, u16 cmd, u8 status,
+ 		      void *rp, size_t rp_len);
+
++void mgmt_remote_name_result(struct hci_dev *hdev, unsigned int waiter_id,
++			     unsigned int result, const u8 *name, u8 name_len);
++void mgmt_remote_name_sk_release(struct sock *sk);
++
+ struct mgmt_pending_cmd *mgmt_pending_find(unsigned short channel, u16 opcode,
+ 					   struct hci_dev *hdev);
+ void mgmt_pending_foreach(u16 opcode, struct hci_dev *hdev, bool remove,
+@@ -60,6 +64,7 @@ struct mgmt_pending_cmd *mgmt_pending_add(struct sock *sk, u16 opcode,
+ struct mgmt_pending_cmd *mgmt_pending_new(struct sock *sk, u16 opcode,
+ 					  struct hci_dev *hdev,
+ 					  void *data, u16 len);
++void mgmt_pending_link(struct mgmt_pending_cmd *cmd);
+ void mgmt_pending_free(struct mgmt_pending_cmd *cmd);
+ void mgmt_pending_remove(struct mgmt_pending_cmd *cmd);
+ bool __mgmt_pending_listed(struct hci_dev *hdev, struct mgmt_pending_cmd *cmd);

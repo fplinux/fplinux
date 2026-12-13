@@ -62,6 +62,15 @@ patches = [
   "platforms/shared/linux/patches/0015-sprd-ap-efuse.patch",
   "platforms/sc9820e/linux/patches/0025-sc9820e-ap-efuse.patch",
   "platforms/shared/linux/patches/0016-sprd-mailbox.patch",
+  "platforms/shared/linux/patches/0017-bluetooth-l2cap-zero-sdu-eor.patch",
+  "platforms/shared/linux/patches/0018-bluetooth-mgmt-run-discoverable-timeout-sync.patch",
+  "platforms/shared/linux/patches/0019-bluetooth-mgmt-ignore-stale-discoverable-timeout.patch",
+  "platforms/shared/linux/patches/0020-bluetooth-l2cap-expose-connect-result.patch",
+  "platforms/shared/linux/patches/0021-bluetooth-rfcomm-accepted-hold.patch",
+  "platforms/shared/linux/patches/0022-bluetooth-mgmt-service-class-hint.patch",
+  "platforms/shared/linux/patches/0023-bluetooth-serialize-remote-name-procedures.patch",
+  "platforms/shared/linux/patches/0024-bluetooth-acl-security-upgrade.patch",
+  "platforms/shared/linux/patches/0025-bluetooth-le-adv-flex-array.patch",
   "platforms/sc9820e/linux/patches/0029-sc9820e-mailbox.patch",
   "platforms/sc9820e/linux/patches/0010-sc9820e-spi.patch",
   "platforms/sc9820e/linux/patches/0011-sc9820e-sdhci.patch",
@@ -113,6 +122,46 @@ destination = "arch/arm/mach-sc9820e/fplinux-ram-gate.c"
 [[linux.copies]]
 source = "platforms/shared/linux/overlay/Documentation/devicetree/bindings/firmware/fplinux,ram-session.yaml"
 destination = "Documentation/devicetree/bindings/firmware/fplinux,ram-session.yaml"
+
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/include/net/bluetooth/hci_name.h"
+destination = "include/net/bluetooth/hci_name.h"
+
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/net/bluetooth/hci_name.c"
+destination = "net/bluetooth/hci_name.c"
+
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/net/bluetooth/hci_name_kernel.c"
+destination = "net/bluetooth/hci_name_kernel.c"
+
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/include/net/bluetooth/acl_confirm.h"
+destination = "include/net/bluetooth/acl_confirm.h"
+
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/include/net/bluetooth/acl_security.h"
+destination = "include/net/bluetooth/acl_security.h"
+
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/net/bluetooth/acl_security.c"
+destination = "net/bluetooth/acl_security.c"
+
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/net/bluetooth/hci_key_size.c"
+destination = "net/bluetooth/hci_key_size.c"
+
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/net/bluetooth/l2cap_security_wait.h"
+destination = "net/bluetooth/l2cap_security_wait.h"
+
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/net/bluetooth/rfcomm/security.c"
+destination = "net/bluetooth/rfcomm/security.c"
+
+[[linux.copies]]
+source = "platforms/shared/linux/overlay/net/bluetooth/security_wait_epoch.h"
+destination = "net/bluetooth/security_wait_epoch.h"
 
 [[linux.appends]]
 source = "platforms/sc9820e/linux/fragments/arch/arm/Kconfig"

@@ -1,0 +1,57 @@
+--- a/include/net/bluetooth/hci.h
++++ b/include/net/bluetooth/hci.h
+@@ -472,6 +472,7 @@
+ 	HCI_MESH_EXPERIMENTAL,
+ 	HCI_MESH,
+ 	HCI_MESH_SENDING,
++	HCI_DISCOV_OFF_STALE,
+ 
+ 	__HCI_NUM_FLAGS,
+ };
+--- a/net/bluetooth/mgmt.c
++++ b/net/bluetooth/mgmt.c
+@@ -1063,6 +1063,15 @@
+ 
+ 	hci_dev_lock(hdev);
+ 
++	/* A newer Set Discoverable command superseded this timeout, or a
++	 * newer timeout is already queued. Do not overwrite its state.
++	 */
++	if (hci_dev_test_flag(hdev, HCI_DISCOV_OFF_STALE) ||
++	    delayed_work_pending(&hdev->discov_off)) {
++		hci_dev_unlock(hdev);
++		return;
++	}
++
+ 	/* When discoverable timeout triggers, then just make sure
+ 	 * the limited discoverable flag is cleared. Even in the case
+ 	 * of a timeout triggered from general discoverable, it is
+@@ -1556,6 +1565,7 @@
+ 	if (hci_dev_test_flag(hdev, HCI_DISCOVERABLE) &&
+ 	    hdev->discov_timeout > 0) {
+ 		int to = secs_to_jiffies(hdev->discov_timeout);
++		hci_dev_clear_flag(hdev, HCI_DISCOV_OFF_STALE);
+ 		queue_delayed_work(hdev->req_workqueue, &hdev->discov_off, to);
+ 	}
+ 
+@@ -1663,10 +1673,12 @@
+ 	    (cp->val == 0x02) == hci_dev_test_flag(hdev,
+ 						   HCI_LIMITED_DISCOVERABLE)) {
+ 		cancel_delayed_work(&hdev->discov_off);
++		hci_dev_set_flag(hdev, HCI_DISCOV_OFF_STALE);
+ 		hdev->discov_timeout = timeout;
+ 
+ 		if (cp->val && hdev->discov_timeout > 0) {
+ 			int to = secs_to_jiffies(hdev->discov_timeout);
++			hci_dev_clear_flag(hdev, HCI_DISCOV_OFF_STALE);
+ 			queue_delayed_work(hdev->req_workqueue,
+ 					   &hdev->discov_off, to);
+ 		}
+@@ -1686,6 +1698,7 @@
+ 	 * the timeout happens in the complete handler.
+ 	 */
+ 	cancel_delayed_work(&hdev->discov_off);
++	hci_dev_set_flag(hdev, HCI_DISCOV_OFF_STALE);
+ 	hdev->discov_timeout = timeout;
+ 
+ 	if (cp->val)

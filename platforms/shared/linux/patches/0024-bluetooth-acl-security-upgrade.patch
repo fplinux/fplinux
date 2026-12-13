@@ -1,0 +1,2190 @@
+diff --git a/include/net/bluetooth/bluetooth.h b/include/net/bluetooth/bluetooth.h
+index e68cdd9..3cddfc1 100644
+--- a/include/net/bluetooth/bluetooth.h
++++ b/include/net/bluetooth/bluetooth.h
+@@ -261,6 +261,13 @@ struct bt_codecs {
+
+ #define BT_PKT_SEQNUM		22
+
++/* Request the live BR/EDR ACL of an already connected Classic socket to be
++ * raised to MEDIUM.  The option takes no argument and is intentionally
++ * outside the small in-tree 0..22 option range; 0x4001 is unused by the
++ * Bluetooth setsockopt/getsockopt paths.
++ */
++#define BT_SECURITY_UPGRADE 0x4001
++
+ #define BT_SCM_PKT_SEQNUM	0x05
+
+ __printf(1, 2)
+@@ -482,16 +489,30 @@ int hci_ethtool_ts_info(unsigned int index, int sk_proto,
+ #define HCI_REQ_SKB	BIT(1)
+
+ struct hci_ctrl {
++	/* Keep the socket owner, the ACL owner generation and the command
++	 * cookie in distinct storage.  Both generations are 32-bit so the
++	 * whole control block fits below SOCK_SKB_CB_OFFSET on 64-bit
++	 * builds; 32-bit builds shrink further.  A zero generation is never
++	 * issued and is used as "no command".
++	 */
+ 	struct sock *sk;
++	u32 acl_instance;
++	union {
++		u32 security_cookie;
++		u32 acl_cookie;
++	};
+ 	u16 opcode;
+ 	u8 req_flags;
+ 	u8 req_event;
++	bool security_verify_only;
+ 	union {
+ 		hci_req_complete_t req_complete;
+ 		hci_req_complete_skb_t req_complete_skb;
+ 	};
+ };
+
++#define BT_SECURITY_ACCEPTED 0x4002
++
+ struct mgmt_ctrl {
+ 	struct hci_dev *hdev;
+ 	u16 opcode;
+diff --git a/include/net/bluetooth/hci_core.h b/include/net/bluetooth/hci_core.h
+index ed91bdb..f63eb9e 100644
+--- a/include/net/bluetooth/hci_core.h
++++ b/include/net/bluetooth/hci_core.h
+@@ -23,6 +23,7 @@
+ #ifndef __HCI_CORE_H
+ #define __HCI_CORE_H
+
++#include <linux/bitmap.h>
+ #include <linux/idr.h>
+ #include <linux/leds.h>
+ #include <linux/rculist.h>
+@@ -34,6 +35,7 @@
+ #include <net/bluetooth/hci_sync.h>
+ #include <net/bluetooth/hci_sock.h>
+ #include <net/bluetooth/hci_name.h>
++#include <net/bluetooth/acl_security.h>
+ #include <net/bluetooth/coredump.h>
+
+ /* HCI priority */
+@@ -528,6 +530,12 @@ struct hci_dev {
+ 	struct sk_buff_head	cmd_q;
+
+ 	struct sk_buff		*sent_cmd;
++	DECLARE_BITMAP(security_ambiguous, 4096);
++	u16 security_read_handle;
++	/* Identity captured with the inflight security READ. */
++	u32 security_read_cookie;
++	bool security_read_verify_only;
++	bool security_read_inflight;
+ 	struct sk_buff		*recv_event;
+
+ 	struct mutex		req_lock;
+@@ -681,6 +689,8 @@ enum conn_reasons {
+ 	CONN_REASON_ISO_CONNECT,
+ };
+
++#include <net/bluetooth/acl_confirm.h>
++
+ struct hci_conn {
+ 	struct list_head list;
+
+@@ -716,6 +726,16 @@ struct hci_conn {
+ 	__u8		pending_sec_level;
+ 	__u8		pin_length;
+ 	__u8		enc_key_size;
++	spinlock_t security_lock;
++	struct acl_confirm security_confirm;
++	u32 security_normal_cookie;
++	u64 security_normal_epoch;
++	u64 security_wait_epoch;
++	u64 security_read_epoch;
++	u8 security_read_status;
++	u64 security_read_reject_epoch;
++	bool security_read_reject_active;
++	bool security_cfm_read;
+ 	__u8		io_capability;
+ 	__u32		passkey_notify;
+ 	__u8		passkey_entered;
+@@ -753,6 +773,9 @@ struct hci_conn {
+
+ 	unsigned long	flags;
+
++	struct bt_acl_sec_state acl_sec;
++	u32 acl_instance;
++
+ 	enum conn_reasons conn_reason;
+ 	__u8		abort_reason;
+
+@@ -799,6 +822,13 @@ struct hci_conn {
+ 	void (*cleanup)(struct hci_conn *conn);
+ };
+
++static inline void hci_conn_security_invalidate(struct hci_conn *conn)
++{
++	spin_lock_bh(&conn->security_lock);
++	acl_confirm_reset(&conn->security_confirm);
++	spin_unlock_bh(&conn->security_lock);
++}
++
+ struct hci_link {
+ 	struct list_head list;
+ 	struct hci_conn *conn;
+@@ -1018,6 +1048,21 @@ enum {
+ 	HCI_CONN_PA_SYNC_FAILED,
+ };
+
++bool hci_key_size_ambiguous(struct hci_dev *hdev, u16 handle);
++
++static inline bool hci_conn_security_accepted(struct hci_conn *conn)
++{
++	bool accepted;
++
++	spin_lock_bh(&conn->security_lock);
++	accepted = conn->security_confirm.accepted &&
++		   READ_ONCE(conn->state) == BT_CONNECTED &&
++		   test_bit(HCI_CONN_ENCRYPT, &conn->flags) &&
++		   !hci_key_size_ambiguous(conn->hdev, conn->handle);
++	spin_unlock_bh(&conn->security_lock);
++	return accepted;
++}
++
+ static inline bool hci_conn_ssp_enabled(struct hci_conn *conn)
+ {
+ 	struct hci_dev *hdev = conn->hdev;
+@@ -1643,6 +1688,12 @@ int hci_conn_check_link_mode(struct hci_conn *conn);
+ int hci_conn_check_secure(struct hci_conn *conn, __u8 sec_level);
+ int hci_conn_security(struct hci_conn *conn, __u8 sec_level, __u8 auth_type,
+ 		      bool initiator);
++int hci_conn_security_deferred(struct hci_conn *conn, bool *dispatch);
++int hci_conn_security_internal(struct hci_conn *conn, __u8 sec_level,
++			       __u8 auth_type, bool initiator,
++			       const u32 *optin_gen, u64 *read_epoch);
++int hci_conn_security_wait(struct hci_conn *conn, __u8 sec_level,
++			   __u8 auth_type, bool initiator, u64 *read_epoch);
+ int hci_conn_switch_role(struct hci_conn *conn, __u8 role);
+
+ void hci_conn_enter_active_mode(struct hci_conn *conn, __u8 force_active);
+@@ -1881,6 +1932,29 @@ int hci_update_class_hint_sync(struct hci_dev *hdev, u64 skip_cookie, u8 extra);
+
+ void hci_link_keys_clear(struct hci_dev *hdev);
+ u8 *hci_conn_key_enc_size(struct hci_conn *conn);
++u8 hci_key_size_complete(struct hci_dev *hdev, void *data);
++void hci_key_size_cancel_credit(struct hci_dev *hdev);
++bool hci_key_size_started(struct hci_dev *hdev, u16 handle, u32 cookie,
++			  bool verify_only);
++void hci_key_size_rejected(struct hci_dev *hdev, u16 handle);
++void hci_key_size_send_failed(struct hci_dev *hdev);
++void hci_key_size_arm_timer(struct hci_dev *hdev);
++enum hci_key_size_event {
++	/* The event is not a lost READ response; process it normally. */
++	HCI_KEY_SIZE_EVENT_NORMAL,
++	/* A lost or ambiguous READ response that must be dropped. */
++	HCI_KEY_SIZE_EVENT_STALE_READ,
++	/* An unrelated completion that arrived while the READ still owns the
++	 * single command credit and the command timer.
++	 */
++	HCI_KEY_SIZE_EVENT_FOREIGN,
++};
++enum hci_key_size_event hci_key_size_classify(struct hci_dev *hdev, u16 opcode,
++					      struct sk_buff *skb,
++					      bool complete);
++bool hci_key_size_status(struct hci_dev *hdev, u8 status);
++bool hci_key_size_finished(struct hci_dev *hdev, u16 handle);
++void hci_key_size_reset(struct hci_dev *hdev);
+ struct link_key *hci_find_link_key(struct hci_dev *hdev, bdaddr_t *bdaddr);
+ struct link_key *hci_add_link_key(struct hci_dev *hdev, struct hci_conn *conn,
+ 				  bdaddr_t *bdaddr, u8 *val, u8 type,
+@@ -2227,6 +2301,12 @@ static inline void hci_disconn_cfm(struct hci_conn *conn, __u8 reason)
+ {
+ 	struct hci_cb *cb;
+
++	hci_conn_security_invalidate(conn);
++	spin_lock_bh(&conn->security_lock);
++	conn->security_normal_cookie = 0;
++	conn->security_normal_epoch = 0;
++	spin_unlock_bh(&conn->security_lock);
++
+ 	mutex_lock(&hci_cb_list_lock);
+ 	list_for_each_entry(cb, &hci_cb_list, list) {
+ 		if (cb->disconn_cfm)
+@@ -2242,12 +2322,24 @@ static inline void hci_auth_cfm(struct hci_conn *conn, __u8 status)
+ {
+ 	struct hci_cb *cb;
+ 	__u8 encrypt;
++	int err;
++	bool dispatch = false;
+
+ 	if (test_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags))
+ 		return;
+
+ 	encrypt = test_bit(HCI_CONN_ENCRYPT, &conn->flags) ? 0x01 : 0x00;
+
++	if (!status) {
++		err = hci_conn_security_deferred(conn, &dispatch);
++		if (!err)
++			return;
++		if (err < 0)
++			status = bt_acl_sec_hci_status(err);
++	} else {
++		dispatch = bt_acl_sec_followup_dispatch(conn);
++	}
++
+ 	mutex_lock(&hci_cb_list_lock);
+ 	list_for_each_entry(cb, &hci_cb_list, list) {
+ 		if (cb->security_cfm)
+@@ -2257,12 +2349,16 @@ static inline void hci_auth_cfm(struct hci_conn *conn, __u8 status)
+
+ 	if (conn->security_cfm_cb)
+ 		conn->security_cfm_cb(conn, status);
++	if (dispatch)
++		bt_acl_sec_dispatch_end(&conn->acl_sec);
+ }
+
+ static inline void hci_encrypt_cfm(struct hci_conn *conn, __u8 status)
+ {
+ 	struct hci_cb *cb;
+ 	__u8 encrypt;
++	int err;
++	bool dispatch = false;
+
+ 	if (conn->state == BT_CONFIG) {
+ 		if (!status)
+@@ -2284,8 +2380,23 @@ static inline void hci_encrypt_cfm(struct hci_conn *conn, __u8 status)
+ 		if (conn->sec_level == BT_SECURITY_SDP)
+ 			conn->sec_level = BT_SECURITY_LOW;
+
+-		if (conn->pending_sec_level > conn->sec_level)
++		/* A READ result must not promote the connection while an
++		 * independent AUTH that owns that transition is queued.
++		 * Without that AUTH (the legacy link-key/connection-complete
++		 * path) the READ completion is the transition itself.
++		 */
++		if (conn->pending_sec_level > conn->sec_level &&
++		    !(conn->security_cfm_read &&
++		      test_bit(HCI_CONN_AUTH_PEND, &conn->flags)))
+ 			conn->sec_level = conn->pending_sec_level;
++
++		err = hci_conn_security_deferred(conn, &dispatch);
++		if (!err)
++			return;
++		if (err < 0)
++			status = bt_acl_sec_hci_status(err);
++	} else {
++		dispatch = bt_acl_sec_followup_dispatch(conn);
+ 	}
+
+ 	mutex_lock(&hci_cb_list_lock);
+@@ -2297,6 +2408,21 @@ static inline void hci_encrypt_cfm(struct hci_conn *conn, __u8 status)
+
+ 	if (conn->security_cfm_cb)
+ 		conn->security_cfm_cb(conn, status);
++	if (dispatch)
++		bt_acl_sec_dispatch_end(&conn->acl_sec);
++}
++
++/* Deliver a key-size READ result.  The marker lets hci_encrypt_cfm() hold
++ * the pending-level promotion while an independent AUTH is queued and lets
++ * security callbacks tell a READ result from an ordinary completion.
++ */
++static inline void hci_encrypt_cfm_read(struct hci_conn *conn, __u8 status)
++{
++	bool cfm_read = conn->security_cfm_read;
++
++	conn->security_cfm_read = true;
++	hci_encrypt_cfm(conn, status);
++	conn->security_cfm_read = cfm_read;
+ }
+
+ static inline void hci_key_change_cfm(struct hci_conn *conn, __u8 status)
+@@ -2413,6 +2539,12 @@ int __hci_cmd_send(struct hci_dev *hdev, u16 opcode, u32 plen,
+
+ int hci_send_cmd(struct hci_dev *hdev, __u16 opcode, __u32 plen,
+ 		 const void *param);
++int hci_send_acl_cmd(struct hci_conn *conn, __u16 opcode, __u32 plen,
++		     const void *param);
++int hci_send_acl_followup_cmd(struct hci_conn *conn, __u16 opcode, __u32 plen,
++			      const void *param, u32 cookie);
++int hci_send_cmd_security(struct hci_dev *hdev, __u16 opcode, __u32 plen,
++			  const void *param, u32 cookie, bool verify_only);
+ void hci_send_acl(struct hci_chan *chan, struct sk_buff *skb, __u16 flags);
+ void hci_send_sco(struct hci_conn *conn, struct sk_buff *skb);
+ void hci_send_iso(struct hci_conn *conn, struct sk_buff *skb);
+diff --git a/include/net/bluetooth/l2cap.h b/include/net/bluetooth/l2cap.h
+index 49dbd8e..2af7e2d 100644
+--- a/include/net/bluetooth/l2cap.h
++++ b/include/net/bluetooth/l2cap.h
+@@ -540,6 +540,7 @@ struct l2cap_chan {
+ 	__u8		chan_policy;
+
+ 	__u8		sec_level;
++	u64 classic_wait_epoch;
+
+ 	__u8		ident;
+ 	__u8 conn_result_set;
+@@ -637,6 +638,7 @@ struct l2cap_ops {
+ 	void			(*defer) (struct l2cap_chan *chan);
+ 	void			(*resume) (struct l2cap_chan *chan);
+ 	void			(*suspend) (struct l2cap_chan *chan);
++	void (*security_rejected)(struct l2cap_chan *chan);
+ 	void			(*set_shutdown) (struct l2cap_chan *chan);
+ 	long			(*get_sndtimeo) (struct l2cap_chan *chan);
+ 	struct pid		*(*get_peer_pid) (struct l2cap_chan *chan);
+@@ -647,6 +649,9 @@ struct l2cap_ops {
+ 					   struct sk_buff *skb);
+ };
+
++int l2cap_chan_check_security_wait(struct l2cap_chan *chan, bool initiator,
++				   u64 *read_epoch);
++
+ struct l2cap_conn {
+ 	struct hci_conn		*hcon;
+ 	struct hci_chan		*hchan;
+diff --git a/include/net/bluetooth/rfcomm.h b/include/net/bluetooth/rfcomm.h
+index 4ff71c8..af8e194 100644
+--- a/include/net/bluetooth/rfcomm.h
++++ b/include/net/bluetooth/rfcomm.h
+@@ -274,6 +274,9 @@ static inline void rfcomm_dlc_unthrottle(struct rfcomm_dlc *d)
+ }
+
+ /* ---- RFCOMM sessions ---- */
++u8 rfcomm_security_accepted(struct sock *sk);
++void rfcomm_security_lock(void);
++void rfcomm_security_unlock(void);
+ void   rfcomm_session_getaddr(struct rfcomm_session *s, bdaddr_t *src,
+ 								bdaddr_t *dst);
+
+diff --git a/net/bluetooth/Makefile b/net/bluetooth/Makefile
+index b14e66f..d0a6e33 100644
+--- a/net/bluetooth/Makefile
++++ b/net/bluetooth/Makefile
+@@ -14,7 +14,7 @@ bluetooth_6lowpan-y := 6lowpan.o
+ bluetooth-y := af_bluetooth.o hci_core.o hci_conn.o hci_event.o mgmt.o \
+ 	hci_sock.o hci_sysfs.o l2cap_core.o l2cap_sock.o smp.o lib.o \
+ 	ecdh_helper.o mgmt_util.o mgmt_config.o hci_codec.o eir.o hci_sync.o \
+-	hci_drv.o hci_name.o hci_name_kernel.o
++	hci_drv.o hci_name.o hci_name_kernel.o acl_security.o hci_key_size.o
+
+ bluetooth-$(CONFIG_DEV_COREDUMP) += coredump.o
+
+diff --git a/net/bluetooth/hci_conn.c b/net/bluetooth/hci_conn.c
+index 0a3aed8..76be7fb 100644
+--- a/net/bluetooth/hci_conn.c
++++ b/net/bluetooth/hci_conn.c
+@@ -35,6 +35,8 @@
+ #include "smp.h"
+ #include "eir.h"
+
++static atomic_t acl_instance_next = ATOMIC_INIT(0);
++
+ struct sco_param {
+ 	u16 pkt_type;
+ 	u16 max_latency;
+@@ -1087,6 +1089,11 @@ static struct hci_conn *__hci_conn_add(struct hci_dev *hdev, int type,
+ 	conn->sync_handle = HCI_SYNC_HANDLE_INVALID;
+ 	conn->sid = HCI_SID_INVALID;
+
++	bt_acl_sec_init(&conn->acl_sec);
++	conn->acl_instance = (u32)atomic_inc_return(&acl_instance_next);
++	if (!conn->acl_instance)
++		conn->acl_instance = (u32)atomic_inc_return(&acl_instance_next);
++
+ 	set_bit(HCI_CONN_POWER_SAVE, &conn->flags);
+ 	conn->disc_timeout = HCI_DISCONN_TIMEOUT;
+
+@@ -1155,6 +1162,8 @@ static struct hci_conn *__hci_conn_add(struct hci_dev *hdev, int type,
+ 	INIT_DELAYED_WORK(&conn->le_conn_timeout, le_conn_timeout);
+
+ 	spin_lock_init(&conn->proto_lock);
++	spin_lock_init(&conn->security_lock);
++	conn->security_wait_epoch = 1;
+
+ 	atomic_set(&conn->refcnt, 0);
+
+@@ -2571,12 +2580,15 @@ int hci_conn_check_link_mode(struct hci_conn *conn)
+ }
+
+ /* Authenticate remote device */
+-static int hci_conn_auth(struct hci_conn *conn, __u8 sec_level, __u8 auth_type)
++static int hci_conn_auth(struct hci_conn *conn, __u8 sec_level, __u8 auth_type,
++			 bool optin, bool followup)
+ {
++	int err;
++
+ 	BT_DBG("hcon %p", conn);
+
+-	if (conn->pending_sec_level > sec_level)
+-		sec_level = conn->pending_sec_level;
++	sec_level =
++		bt_acl_sec_effective_level(conn->pending_sec_level, sec_level);
+
+ 	if (sec_level > conn->sec_level)
+ 		conn->pending_sec_level = sec_level;
+@@ -2590,15 +2602,54 @@ static int hci_conn_auth(struct hci_conn *conn, __u8 sec_level, __u8 auth_type)
+
+ 	if (!test_and_set_bit(HCI_CONN_AUTH_PEND, &conn->flags)) {
+ 		struct hci_cp_auth_requested cp;
++		bool encrypt_pending = false;
++		u32 followup_cookie = 0;
+
+ 		cp.handle = cpu_to_le16(conn->handle);
+-		hci_send_cmd(conn->hdev, HCI_OP_AUTH_REQUESTED,
+-			     sizeof(cp), &cp);
++		if (optin) {
++			conn->acl_sec.phase = BT_ACL_SEC_AUTH;
++			conn->acl_sec.owned = true;
++			conn->acl_sec.error = 0;
++			if (!test_bit(HCI_CONN_ENCRYPT, &conn->flags)) {
++				set_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags);
++				encrypt_pending = true;
++			}
++		} else if (followup) {
++			followup_cookie = bt_acl_sec_next_cookie();
++			conn->acl_sec.followup_cookie = followup_cookie;
++			conn->acl_sec.followup_pending = true;
++		}
++		if (optin)
++			err = hci_send_acl_cmd(conn, HCI_OP_AUTH_REQUESTED,
++					       sizeof(cp), &cp);
++		else if (followup)
++			err = hci_send_acl_followup_cmd(conn,
++							HCI_OP_AUTH_REQUESTED,
++							sizeof(cp), &cp,
++							followup_cookie);
++		else
++			err = hci_send_cmd(conn->hdev, HCI_OP_AUTH_REQUESTED,
++					   sizeof(cp), &cp);
++		if (err) {
++			clear_bit(HCI_CONN_AUTH_PEND, &conn->flags);
++			if (optin) {
++				if (encrypt_pending)
++					clear_bit(HCI_CONN_ENCRYPT_PEND,
++						  &conn->flags);
++				conn->acl_sec.phase = BT_ACL_SEC_FAILED;
++				conn->acl_sec.owned = false;
++				conn->acl_sec.error = err;
++			} else if (followup) {
++				conn->acl_sec.followup_cookie = 0;
++				conn->acl_sec.followup_pending = false;
++			}
++			return err;
++		}
+
+ 		/* Set the ENCRYPT_PEND to trigger encryption after
+ 		 * authentication.
+ 		 */
+-		if (!test_bit(HCI_CONN_ENCRYPT, &conn->flags))
++		if (!optin && !test_bit(HCI_CONN_ENCRYPT, &conn->flags))
+ 			set_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags);
+ 	}
+
+@@ -2606,27 +2657,55 @@ static int hci_conn_auth(struct hci_conn *conn, __u8 sec_level, __u8 auth_type)
+ }
+
+ /* Encrypt the link */
+-static void hci_conn_encrypt(struct hci_conn *conn)
++static int hci_conn_encrypt(struct hci_conn *conn, bool optin)
+ {
++	int err;
++
+ 	BT_DBG("hcon %p", conn);
+
+ 	if (!test_and_set_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags)) {
+ 		struct hci_cp_set_conn_encrypt cp;
+ 		cp.handle  = cpu_to_le16(conn->handle);
+ 		cp.encrypt = 0x01;
+-		hci_send_cmd(conn->hdev, HCI_OP_SET_CONN_ENCRYPT, sizeof(cp),
+-			     &cp);
++		if (optin) {
++			conn->acl_sec.phase = BT_ACL_SEC_ENCRYPT;
++			conn->acl_sec.owned = true;
++			conn->acl_sec.error = 0;
++		}
++		if (optin)
++			err = hci_send_acl_cmd(conn, HCI_OP_SET_CONN_ENCRYPT,
++					       sizeof(cp), &cp);
++		else
++			err = hci_send_cmd(conn->hdev, HCI_OP_SET_CONN_ENCRYPT,
++					   sizeof(cp), &cp);
++		if (err) {
++			clear_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags);
++			if (optin) {
++				conn->acl_sec.phase = BT_ACL_SEC_FAILED;
++				conn->acl_sec.owned = false;
++				conn->acl_sec.error = err;
++			}
++			return err;
++		}
+ 	}
++
++	return 0;
+ }
+
+-/* Enable security */
+-int hci_conn_security(struct hci_conn *conn, __u8 sec_level, __u8 auth_type,
+-		      bool initiator)
++/* Enable security; returns 1 when satisfied, 0 while pending, or the first
++ * negative hci_send_cmd() error.  Baseline callers use hci_conn_security()
++ * which keeps the historical 0/1 contract.
++ */
++static int hci_conn_security_classic(struct hci_conn *conn, __u8 sec_level,
++				     __u8 auth_type, bool initiator, bool optin,
++				     bool followup, u64 *read_epoch)
+ {
++	int err;
++
+ 	BT_DBG("hcon %p", conn);
+
+-	if (conn->type == LE_LINK)
+-		return smp_conn_security(conn, sec_level);
++	if (read_epoch)
++		*read_epoch = 0;
+
+ 	/* For sdp we don't need the link key. */
+ 	if (sec_level == BT_SECURITY_SDP)
+@@ -2684,7 +2763,10 @@ auth:
+ 	if (initiator)
+ 		set_bit(HCI_CONN_AUTH_INITIATOR, &conn->flags);
+
+-	if (!hci_conn_auth(conn, sec_level, auth_type))
++	err = hci_conn_auth(conn, sec_level, auth_type, optin, followup);
++	if (err < 0)
++		return err;
++	if (!err)
+ 		return 0;
+
+ encrypt:
+@@ -2692,15 +2774,222 @@ encrypt:
+ 		/* Ensure that the encryption key size has been read,
+ 		 * otherwise stall the upper layer responses.
+ 		 */
+-		if (!conn->enc_key_size)
++		if (!conn->enc_key_size) {
++			if (read_epoch && conn->security_read_status)
++				return -bt_to_errno(conn->security_read_status);
++			if (read_epoch)
++				*read_epoch = conn->security_read_epoch;
+ 			return 0;
++		}
+
+ 		/* Nothing else needed, all requirements are met */
+ 		return 1;
+ 	}
+
+-	hci_conn_encrypt(conn);
+-	return 0;
++	return hci_conn_encrypt(conn, optin);
++}
++
++int hci_conn_security_deferred(struct hci_conn *conn, bool *dispatch)
++{
++	struct bt_acl_sec_state *st = &conn->acl_sec;
++	struct bt_acl_sec_deferred deferred;
++	unsigned long flags;
++	u8 pending, auth_type;
++	bool initiator;
++	int err = 1;
++
++	*dispatch = false;
++	if (conn->type != ACL_LINK)
++		return 1;
++
++	spin_lock_irqsave(&st->lock, flags);
++	if (!st->owned) {
++		if (st->followup_policy) {
++			st->followup_policy =
++				test_bit(HCI_CONN_AUTH_PEND, &conn->flags);
++			st->dispatch = true;
++			*dispatch = true;
++		}
++		goto unlock;
++	}
++	if (!test_bit(HCI_CONN_ENCRYPT, &conn->flags) || !conn->enc_key_size)
++		goto unlock;
++
++	/* enc_key_size is only prefilled while the READ is outstanding.
++	 * Do not promote a deferred HIGH request to a follow-up before the
++	 * real READ result has been applied for the current procedure.
++	 * Report pending (0), not a completed decision, so the caller does
++	 * not deliver a success CFM before the READ finishes.
++	 */
++	if (READ_ONCE(conn->security_normal_cookie)) {
++		err = 0;
++		goto unlock;
++	}
++
++	/* Separate policy preservation from command ownership during callbacks. */
++	*dispatch = true;
++	st->dispatch = true;
++	err = bt_acl_sec_take_deferred_locked(st, st->procedure_gen, &deferred);
++	st->phase = BT_ACL_SEC_DONE;
++	st->owned = false;
++	st->baseline_waiter = false;
++	if (!err) {
++		err = 1;
++		goto unlock;
++	}
++	pending = conn->pending_sec_level;
++	auth_type = conn->auth_type;
++	initiator = test_bit(HCI_CONN_AUTH_INITIATOR, &conn->flags);
++	err = hci_conn_security_classic(conn, deferred.level,
++					deferred.auth_type, deferred.initiator,
++					false, true, NULL);
++	if (err == 1 && conn->sec_level < deferred.level) {
++		if (deferred.initiator)
++			set_bit(HCI_CONN_AUTH_INITIATOR, &conn->flags);
++		err = hci_conn_auth(conn, deferred.level, deferred.auth_type,
++				    false, true);
++	}
++	if (err < 0) {
++		conn->pending_sec_level = pending;
++		conn->auth_type = auth_type;
++		if (!initiator)
++			clear_bit(HCI_CONN_AUTH_INITIATOR, &conn->flags);
++	}
++	if (!err) {
++		if (test_bit(HCI_CONN_AUTH_PEND, &conn->flags))
++			st->followup_policy = true;
++		st->dispatch = false;
++		*dispatch = false;
++	}
++unlock:
++	spin_unlock_irqrestore(&st->lock, flags);
++	return err;
++}
++
++int hci_conn_security_internal(struct hci_conn *conn, __u8 sec_level,
++			       __u8 auth_type, bool initiator,
++			       const u32 *optin_gen, u64 *read_epoch)
++{
++	struct bt_acl_sec_state *st = &conn->acl_sec;
++	unsigned long flags;
++	int err;
++
++	if (read_epoch)
++		*read_epoch = 0;
++
++	if (conn->type == LE_LINK)
++		return smp_conn_security(conn, sec_level);
++
++	if (!optin_gen) {
++		bool pending;
++
++		spin_lock_irqsave(&st->lock, flags);
++		if (st->owned && sec_level > BT_SECURITY_MEDIUM) {
++			/* The READ may already have published its terminal
++			 * result while owned is still set (its CFM is being
++			 * delivered).  Do not register a waiter for a READ
++			 * that has already finished.
++			 *
++			 * The status belongs to a READ only while that READ
++			 * epoch is still current.  A status left by an older
++			 * procedure must not fail the new opt-in before its
++			 * Encrypt Change establishes a new READ epoch.
++			 */
++			u8 read_status = READ_ONCE(conn->security_read_status);
++			u64 read_epoch_now =
++				READ_ONCE(conn->security_read_epoch);
++
++			if (read_status && read_epoch_now) {
++				spin_unlock_irqrestore(&st->lock, flags);
++				return -bt_to_errno(read_status);
++			}
++			/* The in-flight command cannot adopt a stronger request. */
++			bt_acl_sec_defer_locked(st, sec_level,
++						auth_type | (conn->auth_type &
++							     0x01),
++						initiator);
++			st->baseline_waiter = true;
++			/* The deferred request depends on the READ that the
++			 * in-flight procedure started after Encrypt Change.
++			 * Return its epoch so a READ failure terminates this
++			 * waiter instead of leaving it suspended.
++			 */
++			if (read_epoch)
++				*read_epoch = conn->security_read_epoch;
++			spin_unlock_irqrestore(&st->lock, flags);
++			return 0;
++		}
++		pending = st->owned &&
++			  (test_bit(HCI_CONN_AUTH_PEND, &conn->flags) ||
++			   test_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags));
++		err = hci_conn_security_classic(conn, sec_level, auth_type,
++						initiator, false, st->dispatch,
++						read_epoch);
++		if (st->dispatch && err == 1 &&
++		    sec_level > BT_SECURITY_MEDIUM &&
++		    conn->sec_level < sec_level) {
++			if (initiator)
++				set_bit(HCI_CONN_AUTH_INITIATOR, &conn->flags);
++			err = hci_conn_auth(conn, sec_level, auth_type, false,
++					    true);
++		}
++		if (st->dispatch && !err && sec_level > BT_SECURITY_MEDIUM &&
++		    test_bit(HCI_CONN_AUTH_PEND, &conn->flags))
++			st->followup_policy = true;
++		if (pending && !err)
++			st->baseline_waiter = true;
++		spin_unlock_irqrestore(&st->lock, flags);
++		return err;
++	}
++
++	spin_lock_irqsave(&st->lock, flags);
++	if (st->gen != *optin_gen || st->owned || st->dispatch ||
++	    st->followup_policy || st->baseline_count || st->delivery_count ||
++	    st->read_barrier || test_bit(HCI_CONN_AUTH_PEND, &conn->flags) ||
++	    test_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags) ||
++	    conn->pending_sec_level > sec_level) {
++		err = 0;
++	} else {
++		u8 pending_sec_level = conn->pending_sec_level;
++		u8 old_auth_type = conn->auth_type;
++		bool was_initiator =
++			test_bit(HCI_CONN_AUTH_INITIATOR, &conn->flags);
++
++		/* hci_send_cmd() queues with GFP_ATOMIC; no callbacks run here. */
++		err = hci_conn_security_classic(conn, sec_level, auth_type,
++						initiator, true, false, NULL);
++		if (err < 0) {
++			conn->pending_sec_level = pending_sec_level;
++			conn->auth_type = old_auth_type;
++			if (!was_initiator)
++				clear_bit(HCI_CONN_AUTH_INITIATOR,
++					  &conn->flags);
++		}
++	}
++	spin_unlock_irqrestore(&st->lock, flags);
++	return err;
++}
++
++/* Enable security */
++int hci_conn_security(struct hci_conn *conn, __u8 sec_level, __u8 auth_type,
++		      bool initiator)
++{
++	int err;
++
++	bt_acl_sec_note_baseline(&conn->acl_sec);
++
++	err = hci_conn_security_internal(conn, sec_level, auth_type, initiator,
++					 NULL, NULL);
++	bt_acl_sec_note_baseline_done(&conn->acl_sec);
++	return err < 0 ? 0 : err;
++}
++
++/* Caller holds security_lock while associating the result with a waiter. */
++int hci_conn_security_wait(struct hci_conn *conn, __u8 sec_level,
++			   __u8 auth_type, bool initiator, u64 *read_epoch)
++{
++	return hci_conn_security_internal(conn, sec_level, auth_type, initiator,
++					  NULL, read_epoch);
+ }
+ EXPORT_SYMBOL(hci_conn_security);
+
+diff --git a/net/bluetooth/hci_core.c b/net/bluetooth/hci_core.c
+index 3c515d8..0a0082e 100644
+--- a/net/bluetooth/hci_core.c
++++ b/net/bluetooth/hci_core.c
+@@ -1426,21 +1426,34 @@ static void hci_cmd_timeout(struct work_struct *work)
+ {
+ 	struct hci_dev *hdev = container_of(work, struct hci_dev,
+ 					    cmd_timer.work);
++	bool had_req;
+
+-	if (hdev->req_skb) {
++	/* A late completion can no longer be associated with a command. */
++	hci_key_size_cancel_credit(hdev);
++
++	/* Retire the timed-out request before waking its waiter, so a later
++	 * request cannot inherit its pending flag or completion callback.
++	 */
++	hci_dev_lock(hdev);
++	had_req = !!hdev->req_skb;
++	if (had_req) {
+ 		u16 opcode = hci_skb_opcode(hdev->req_skb);
+
+ 		bt_dev_err(hdev, "command 0x%4.4x tx timeout", opcode);
+-
+-		hci_cmd_sync_cancel_sync(hdev, ETIMEDOUT);
++		kfree_skb(hdev->req_skb);
++		hdev->req_skb = NULL;
++		hci_dev_clear_flag(hdev, HCI_CMD_PENDING);
+ 	} else {
+ 		bt_dev_err(hdev, "command tx timeout");
+ 	}
++	hci_dev_unlock(hdev);
++
++	if (had_req)
++		hci_cmd_sync_cancel_sync(hdev, ETIMEDOUT);
+
+ 	if (hdev->reset)
+ 		hdev->reset(hdev);
+
+-	atomic_set(&hdev->cmd_cnt, 1);
+ 	queue_work(hdev->workqueue, &hdev->cmd_work);
+ }
+
+@@ -2806,7 +2819,7 @@ static void hci_cancel_cmd_sync(struct hci_dev *hdev, int err)
+ 		cancel_delayed_work_sync(&hdev->ncmd_timer);
+ 	}
+
+-	atomic_set(&hdev->cmd_cnt, 1);
++	hci_key_size_cancel_credit(hdev);
+
+ 	hci_cmd_sync_cancel_sync(hdev, err);
+ }
+@@ -3072,11 +3085,13 @@ static int hci_send_conn_frame(struct hci_dev *hdev, struct hci_conn *conn,
+ }
+
+ /* Send HCI command */
+-int hci_send_cmd(struct hci_dev *hdev, __u16 opcode, __u32 plen,
+-		 const void *param)
++static int hci_send_cmd_instance(struct hci_dev *hdev, __u16 opcode, __u32 plen,
++				 const void *param, u32 instance, u32 cookie,
++				 bool verify_only)
+ {
+ 	struct sk_buff *skb;
+
++	BUILD_BUG_ON(sizeof(struct bt_skb_cb) > sizeof(skb->cb));
+ 	BT_DBG("%s opcode 0x%4.4x plen %d", hdev->name, opcode, plen);
+
+ 	skb = hci_cmd_sync_alloc(hdev, opcode, plen, param, NULL);
+@@ -3089,6 +3104,9 @@ int hci_send_cmd(struct hci_dev *hdev, __u16 opcode, __u32 plen,
+ 	 * single-command requests.
+ 	 */
+ 	bt_cb(skb)->hci.req_flags |= HCI_REQ_START;
++	bt_cb(skb)->hci.acl_instance = instance;
++	bt_cb(skb)->hci.acl_cookie = cookie;
++	bt_cb(skb)->hci.security_verify_only = verify_only;
+
+ 	skb_queue_tail(&hdev->cmd_q, skb);
+ 	queue_work(hdev->workqueue, &hdev->cmd_work);
+@@ -3096,6 +3114,33 @@ int hci_send_cmd(struct hci_dev *hdev, __u16 opcode, __u32 plen,
+ 	return 0;
+ }
+
++int hci_send_cmd(struct hci_dev *hdev, __u16 opcode, __u32 plen,
++		 const void *param)
++{
++	return hci_send_cmd_instance(hdev, opcode, plen, param, 0, 0, false);
++}
++
++int hci_send_acl_cmd(struct hci_conn *conn, __u16 opcode, __u32 plen,
++		     const void *param)
++{
++	return hci_send_cmd_instance(conn->hdev, opcode, plen, param,
++				     conn->acl_instance, conn->acl_sec.cookie,
++				     false);
++}
++
++int hci_send_acl_followup_cmd(struct hci_conn *conn, __u16 opcode, __u32 plen,
++			      const void *param, u32 cookie)
++{
++	return hci_send_cmd_instance(conn->hdev, opcode, plen, param,
++				     conn->acl_instance, cookie, false);
++}
++
++int hci_send_cmd_security(struct hci_dev *hdev, __u16 opcode, __u32 plen,
++			  const void *param, u32 cookie, bool verify_only)
++{
++	return hci_send_cmd_instance(hdev, opcode, plen, param, 0, cookie,
++				     verify_only);
++}
+ int __hci_cmd_send(struct hci_dev *hdev, u16 opcode, u32 plen,
+ 		   const void *param)
+ {
+@@ -4115,16 +4160,71 @@ static void hci_rx_work(struct work_struct *work)
+ 	}
+ }
+
++static void hci_acl_cmd_send_failed(struct hci_dev *hdev, int err)
++{
++	struct sk_buff *sent = hdev->sent_cmd;
++	struct hci_conn *conn;
++	u32 instance, cookie;
++	u16 opcode, handle;
++	u8 phase;
++	bool notify;
++
++	if (!sent || sent->len < HCI_COMMAND_HDR_SIZE + sizeof(__le16))
++		return;
++	instance = bt_cb(sent)->hci.acl_instance;
++	cookie = bt_cb(sent)->hci.acl_cookie;
++	if (!instance || !cookie)
++		return;
++	opcode = hci_skb_opcode(sent);
++	if (opcode == HCI_OP_AUTH_REQUESTED)
++		phase = BT_ACL_SEC_AUTH;
++	else if (opcode == HCI_OP_SET_CONN_ENCRYPT)
++		phase = BT_ACL_SEC_ENCRYPT;
++	else
++		return;
++	handle = get_unaligned_le16(sent->data + HCI_COMMAND_HDR_SIZE);
++	hci_dev_lock(hdev);
++	conn = hci_conn_hash_lookup_handle(hdev, handle);
++	if (conn && conn->type == ACL_LINK && conn->acl_instance == instance &&
++	    bt_acl_sec_cmd_failed(&conn->acl_sec, phase, cookie, err,
++				  &conn->flags, &notify) &&
++	    notify) {
++		if (phase == BT_ACL_SEC_AUTH)
++			hci_auth_cfm(conn, bt_acl_sec_hci_status(err));
++		else
++			hci_encrypt_cfm(conn, bt_acl_sec_hci_status(err));
++		bt_acl_sec_delivery_done(&conn->acl_sec);
++	}
++	hci_dev_unlock(hdev);
++}
++
+ static int hci_send_cmd_sync(struct hci_dev *hdev, struct sk_buff *skb)
+ {
++	bool security_read = hci_skb_opcode(skb) == HCI_OP_READ_ENC_KEY_SIZE;
++	bool security_started = true;
++	bool security_verify;
++	u16 security_handle = 0;
++	u32 security_cookie;
++	struct bt_skb_cb *cb;
+ 	int err;
+
+ 	bt_dev_dbg(hdev, "skb %p", skb);
+
++	cb = bt_cb(skb);
++	security_cookie = cb->hci.security_cookie;
++	security_verify = cb->hci.security_verify_only;
++	if (security_read && skb->len >= HCI_COMMAND_HDR_SIZE + sizeof(__le16))
++		security_handle =
++			get_unaligned_le16(skb->data + HCI_COMMAND_HDR_SIZE);
++
+ 	hci_dev_lock(hdev);
+ 	kfree_skb(hdev->sent_cmd);
+
+ 	hdev->sent_cmd = skb_clone(skb, GFP_KERNEL);
++	if (hdev->sent_cmd && security_read)
++		security_started = hci_key_size_started(hdev, security_handle,
++							security_cookie,
++							security_verify);
+ 	hci_dev_unlock(hdev);
+ 	if (!hdev->sent_cmd) {
+ 		skb_queue_head(&hdev->cmd_q, skb);
+@@ -4132,13 +4232,25 @@ static int hci_send_cmd_sync(struct hci_dev *hdev, struct sk_buff *skb)
+ 		return -EINVAL;
+ 	}
+
++	if (!security_started) {
++		hci_key_size_rejected(hdev, security_handle);
++		kfree_skb(skb);
++		queue_work(hdev->workqueue, &hdev->cmd_work);
++		return -EACCES;
++	}
++
+ 	if (hci_skb_opcode(skb) != HCI_OP_NOP) {
+ 		err = hci_send_frame(hdev, skb);
+ 		if (err < 0) {
++			if (security_read)
++				hci_key_size_send_failed(hdev);
++			hci_acl_cmd_send_failed(hdev, err);
+ 			hci_cmd_sync_cancel_sync(hdev, -err);
++			queue_work(hdev->workqueue, &hdev->cmd_work);
+ 			return err;
+ 		}
+-		atomic_dec(&hdev->cmd_cnt);
++		if (!security_read)
++			atomic_dec(&hdev->cmd_cnt);
+ 	} else {
+ 		err = -ENODATA;
+ 		kfree_skb(skb);
+@@ -4155,21 +4267,50 @@ static int hci_send_cmd_sync(struct hci_dev *hdev, struct sk_buff *skb)
+ 	return err;
+ }
+
++static bool hci_cmd_acl_current(struct hci_dev *hdev, struct sk_buff *skb)
++{
++	u32 instance = bt_cb(skb)->hci.acl_instance;
++	struct hci_conn *conn;
++	u16 handle;
++	bool matches;
++
++	if (!instance)
++		return true;
++
++	if (skb->len < HCI_COMMAND_HDR_SIZE + sizeof(__le16))
++		return false;
++	handle = get_unaligned_le16(skb->data + HCI_COMMAND_HDR_SIZE);
++	hci_dev_lock(hdev);
++	conn = hci_conn_hash_lookup_handle(hdev, handle);
++	matches = conn && conn->type == ACL_LINK &&
++		  conn->acl_instance == instance;
++	hci_dev_unlock(hdev);
++	return matches;
++}
++
+ static void hci_cmd_work(struct work_struct *work)
+ {
+ 	struct hci_dev *hdev = container_of(work, struct hci_dev, cmd_work);
+ 	struct sk_buff *skb;
++	bool security_read;
+ 	int err;
+
+ 	BT_DBG("%s cmd_cnt %d cmd queued %d", hdev->name,
+ 	       atomic_read(&hdev->cmd_cnt), skb_queue_len(&hdev->cmd_q));
+
+ 	/* Send queued commands */
+-	if (atomic_read(&hdev->cmd_cnt)) {
++	while (atomic_read(&hdev->cmd_cnt)) {
+ 		skb = skb_dequeue(&hdev->cmd_q);
+ 		if (!skb)
+ 			return;
+
++		/* RX events and command work run on the same ordered queue. */
++		if (!hci_cmd_acl_current(hdev, skb)) {
++			kfree_skb(skb);
++			continue;
++		}
++
++		security_read = hci_skb_opcode(skb) == HCI_OP_READ_ENC_KEY_SIZE;
+ 		err = hci_send_cmd_sync(hdev, skb);
+ 		if (err)
+ 			return;
+@@ -4178,9 +4319,12 @@ static void hci_cmd_work(struct work_struct *work)
+ 		if (test_bit(HCI_RESET, &hdev->flags) ||
+ 		    hci_dev_test_flag(hdev, HCI_CMD_DRAIN_WORKQUEUE))
+ 			cancel_delayed_work(&hdev->cmd_timer);
++		else if (security_read)
++			hci_key_size_arm_timer(hdev);
+ 		else
+ 			queue_delayed_work(hdev->workqueue, &hdev->cmd_timer,
+ 					   HCI_CMD_TIMEOUT);
+ 		rcu_read_unlock();
++		return;
+ 	}
+ }
+diff --git a/net/bluetooth/hci_event.c b/net/bluetooth/hci_event.c
+index a69519f..235eea0 100644
+--- a/net/bluetooth/hci_event.c
++++ b/net/bluetooth/hci_event.c
+@@ -29,9 +29,11 @@
+ #include <net/bluetooth/bluetooth.h>
+ #include <net/bluetooth/hci_core.h>
+ #include <net/bluetooth/mgmt.h>
++#include <net/bluetooth/acl_security.h>
+
+ #include "hci_debugfs.h"
+ #include "hci_codec.h"
++#include "security_wait_epoch.h"
+ #include "smp.h"
+ #include "msft.h"
+ #include "eir.h"
+@@ -275,6 +277,7 @@ static u8 hci_cc_write_def_link_policy(struct hci_dev *hdev, void *data,
+ static u8 hci_cc_reset(struct hci_dev *hdev, void *data, struct sk_buff *skb)
+ {
+ 	struct hci_ev_status *rp = data;
++	struct hci_conn *conn;
+
+ 	if (rp->status)
+ 		bt_dev_err(hdev, "status 0x%2.2x", rp->status);
+@@ -305,6 +308,14 @@ static u8 hci_cc_reset(struct hci_dev *hdev, void *data, struct sk_buff *skb)
+ 	hdev->ssp_debug_mode = 0;
+
+ 	hci_dev_lock(hdev);
++	if (hdev->sent_cmd && hdev->sent_cmd->len >= HCI_COMMAND_HDR_SIZE &&
++	    hci_skb_opcode(hdev->sent_cmd) == HCI_OP_RESET &&
++	    ((struct hci_command_hdr *)hdev->sent_cmd->data)->opcode ==
++		    cpu_to_le16(HCI_OP_RESET)) {
++		list_for_each_entry(conn, &hdev->conn_hash.list, list)
++			hci_conn_security_invalidate(conn);
++		hci_key_size_reset(hdev);
++	}
+ 	hci_bdaddr_list_clear(&hdev->le_accept_list);
+ 	hci_bdaddr_list_clear(&hdev->le_resolv_list);
+ 	hci_dev_unlock(hdev);
+@@ -726,67 +737,7 @@ static u8 hci_cc_read_local_version(struct hci_dev *hdev, void *data,
+ static u8 hci_cc_read_enc_key_size(struct hci_dev *hdev, void *data,
+ 				   struct sk_buff *skb)
+ {
+-	struct hci_rp_read_enc_key_size *rp = data;
+-	struct hci_conn *conn;
+-	u16 handle;
+-	u8 status = rp->status;
+-
+-	bt_dev_dbg(hdev, "status 0x%2.2x", status);
+-
+-	handle = le16_to_cpu(rp->handle);
+-
+-	hci_dev_lock(hdev);
+-
+-	conn = hci_conn_hash_lookup_handle(hdev, handle);
+-	if (!conn) {
+-		status = 0xFF;
+-		goto done;
+-	}
+-
+-	/* While unexpected, the read_enc_key_size command may fail. The most
+-	 * secure approach is to then assume the key size is 0 to force a
+-	 * disconnection.
+-	 */
+-	if (status) {
+-		bt_dev_err(hdev, "failed to read key size for handle %u",
+-			   handle);
+-		conn->enc_key_size = 0;
+-	} else {
+-		u8 *key_enc_size = hci_conn_key_enc_size(conn);
+-
+-		conn->enc_key_size = rp->key_size;
+-		status = 0;
+-
+-		/* Attempt to check if the key size is too small or if it has
+-		 * been downgraded from the last time it was stored as part of
+-		 * the link_key.
+-		 */
+-		if (conn->enc_key_size < hdev->min_enc_key_size ||
+-		    (key_enc_size && conn->enc_key_size < *key_enc_size)) {
+-			/* As slave role, the conn->state has been set to
+-			 * BT_CONNECTED and l2cap conn req might not be received
+-			 * yet, at this moment the l2cap layer almost does
+-			 * nothing with the non-zero status.
+-			 * So we also clear encrypt related bits, and then the
+-			 * handler of l2cap conn req will get the right secure
+-			 * state at a later time.
+-			 */
+-			status = HCI_ERROR_AUTH_FAILURE;
+-			clear_bit(HCI_CONN_ENCRYPT, &conn->flags);
+-			clear_bit(HCI_CONN_AES_CCM, &conn->flags);
+-		}
+-
+-		/* Update the key encryption size with the connection one */
+-		if (key_enc_size && *key_enc_size != conn->enc_key_size)
+-			*key_enc_size = conn->enc_key_size;
+-	}
+-
+-	hci_encrypt_cfm(conn, status);
+-
+-done:
+-	hci_dev_unlock(hdev);
+-
+-	return status;
++	return hci_key_size_complete(hdev, data);
+ }
+
+ static u8 hci_cc_read_local_commands(struct hci_dev *hdev, void *data,
+@@ -2373,9 +2324,6 @@ static void hci_cs_auth_requested(struct hci_dev *hdev, __u8 status)
+
+ 	bt_dev_dbg(hdev, "status 0x%2.2x", status);
+
+-	if (!status)
+-		return;
+-
+ 	cp = hci_sent_cmd_data(hdev, HCI_OP_AUTH_REQUESTED);
+ 	if (!cp)
+ 		return;
+@@ -2383,8 +2331,32 @@ static void hci_cs_auth_requested(struct hci_dev *hdev, __u8 status)
+ 	hci_dev_lock(hdev);
+
+ 	conn = hci_conn_hash_lookup_handle(hdev, __le16_to_cpu(cp->handle));
+-	if (conn) {
+-		if (conn->state == BT_CONFIG) {
++	if (conn && !status) {
++		u32 instance = bt_cb(hdev->sent_cmd)->hci.acl_instance;
++		u32 cookie = bt_cb(hdev->sent_cmd)->hci.acl_cookie;
++
++		/* The accepted AUTH identity is captured here, while the
++		 * command is still in sent_cmd.  A later AUTH Complete must
++		 * not rely on sent_cmd, which another command can own.
++		 */
++		if (instance && conn->acl_instance == instance)
++			bt_acl_sec_auth_accepted(&conn->acl_sec, instance,
++						 cookie);
++	} else if (conn) {
++		bool notify;
++		u32 instance = bt_cb(hdev->sent_cmd)->hci.acl_instance;
++		u32 cookie = bt_cb(hdev->sent_cmd)->hci.acl_cookie;
++
++		bt_acl_sec_auth_failed(&conn->acl_sec, instance, cookie);
++		if (instance && conn->acl_instance == instance &&
++		    bt_acl_sec_cmd_failed(&conn->acl_sec, BT_ACL_SEC_AUTH,
++					  cookie, -EIO, &conn->flags,
++					  &notify)) {
++			if (notify) {
++				hci_auth_cfm(conn, status);
++				bt_acl_sec_delivery_done(&conn->acl_sec);
++			}
++		} else if (!instance && conn->state == BT_CONFIG) {
+ 			hci_connect_cfm(conn, status);
+ 			hci_conn_drop(conn);
+ 		}
+@@ -2411,7 +2383,19 @@ static void hci_cs_set_conn_encrypt(struct hci_dev *hdev, __u8 status)
+
+ 	conn = hci_conn_hash_lookup_handle(hdev, __le16_to_cpu(cp->handle));
+ 	if (conn) {
+-		if (conn->state == BT_CONFIG) {
++		bool notify;
++		u32 instance = bt_cb(hdev->sent_cmd)->hci.acl_instance;
++		u32 cookie = bt_cb(hdev->sent_cmd)->hci.acl_cookie;
++
++		if (instance && conn->acl_instance == instance &&
++		    bt_acl_sec_cmd_failed(&conn->acl_sec, BT_ACL_SEC_ENCRYPT,
++					  cookie, -EIO, &conn->flags,
++					  &notify)) {
++			if (notify) {
++				hci_encrypt_cfm(conn, status);
++				bt_acl_sec_delivery_done(&conn->acl_sec);
++			}
++		} else if (!instance && conn->state == BT_CONFIG) {
+ 			hci_connect_cfm(conn, status);
+ 			hci_conn_drop(conn);
+ 		}
+@@ -3172,13 +3156,23 @@ static void hci_inquiry_result_evt(struct hci_dev *hdev, void *edata,
+ 	hci_dev_unlock(hdev);
+ }
+
+-static int hci_read_enc_key_size(struct hci_dev *hdev, struct hci_conn *conn)
++static int hci_read_enc_key_size(struct hci_dev *hdev, struct hci_conn *conn,
++				 bool verify_only, u64 wait_epoch)
+ {
+ 	struct hci_cp_read_enc_key_size cp;
+ 	u8 *key_enc_size = hci_conn_key_enc_size(conn);
++	u32 cookie;
++	int err;
++
++	hci_conn_security_invalidate(conn);
+
+ 	if (!read_key_size_capable(hdev)) {
+-		conn->enc_key_size = HCI_LINK_KEY_SIZE;
++		if (!verify_only) {
++			spin_lock_bh(&conn->security_lock);
++			conn->enc_key_size = HCI_LINK_KEY_SIZE;
++			conn->security_read_epoch = 0;
++			spin_unlock_bh(&conn->security_lock);
++		}
+ 		return -EOPNOTSUPP;
+ 	}
+
+@@ -3192,12 +3186,42 @@ static int hci_read_enc_key_size(struct hci_dev *hdev, struct hci_conn *conn)
+ 	 * l2cap_check_enc_key_size don't fail while waiting for
+ 	 * HCI_OP_READ_ENC_KEY_SIZE response.
+ 	 */
+-	if (key_enc_size && *key_enc_size)
+-		conn->enc_key_size = *key_enc_size;
+-	else
+-		conn->enc_key_size = hdev->min_enc_key_size;
++	if (!verify_only) {
++		spin_lock_bh(&conn->security_lock);
++		if (!wait_epoch) {
++			wait_epoch = security_wait_epoch_next(conn);
++			security_wait_epoch_next(conn);
++			conn->security_read_epoch = wait_epoch;
++			conn->security_read_status = 0;
++		}
++		if (key_enc_size && *key_enc_size)
++			conn->enc_key_size = *key_enc_size;
++		else
++			conn->enc_key_size = hdev->min_enc_key_size;
++		spin_unlock_bh(&conn->security_lock);
++	}
+
+-	return hci_send_cmd(hdev, HCI_OP_READ_ENC_KEY_SIZE, sizeof(cp), &cp);
++	cookie = bt_acl_sec_next_cookie();
++	spin_lock_bh(&conn->security_lock);
++	acl_confirm_begin(&conn->security_confirm, cookie);
++	if (!verify_only) {
++		conn->security_normal_cookie = cookie;
++		conn->security_normal_epoch = wait_epoch;
++	}
++	spin_unlock_bh(&conn->security_lock);
++	err = hci_send_cmd_security(hdev, HCI_OP_READ_ENC_KEY_SIZE, sizeof(cp),
++				    &cp, cookie, verify_only);
++	if (err) {
++		spin_lock_bh(&conn->security_lock);
++		if (conn->security_normal_cookie == cookie) {
++			conn->security_normal_cookie = 0;
++			conn->security_normal_epoch = 0;
++			if (conn->security_read_epoch == wait_epoch)
++				conn->security_read_epoch = 0;
++		}
++		spin_unlock_bh(&conn->security_lock);
++	}
++	return err;
+ }
+
+ static void hci_conn_complete_evt(struct hci_dev *hdev, void *data,
+@@ -3308,7 +3332,7 @@ static void hci_conn_complete_evt(struct hci_dev *hdev, void *data,
+ 			key = hci_find_link_key(hdev, &ev->bdaddr);
+ 			if (key) {
+ 				set_bit(HCI_CONN_ENCRYPT, &conn->flags);
+-				hci_read_enc_key_size(hdev, conn);
++				hci_read_enc_key_size(hdev, conn, false, 0);
+ 				hci_encrypt_cfm(conn, ev->status);
+ 			}
+ 		}
+@@ -3571,11 +3595,17 @@ unlock:
+ 	hci_dev_unlock(hdev);
+ }
+
++static bool conn_key_level(struct hci_conn *conn, u8 *level);
++
+ static void hci_auth_complete_evt(struct hci_dev *hdev, void *data,
+ 				  struct sk_buff *skb)
+ {
+ 	struct hci_ev_auth_complete *ev = data;
++	struct bt_acl_sec_auth_info auth_info;
+ 	struct hci_conn *conn;
++	bool have_auth = false;
++	u8 key_level;
++	int err;
+
+ 	bt_dev_dbg(hdev, "status 0x%2.2x", ev->status);
+
+@@ -3585,10 +3615,38 @@ static void hci_auth_complete_evt(struct hci_dev *hdev, void *data,
+ 	if (!conn)
+ 		goto unlock;
+
++	if (conn->type == ACL_LINK)
++		have_auth =
++			bt_acl_sec_auth_complete(&conn->acl_sec, &auth_info);
++
++	/* A terminal event with no accepted AUTH must not clear AUTH_PEND,
++	 * raise the security level or complete a still-queued follow-up.
++	 */
++	if (conn->type == ACL_LINK && conn->state == BT_CONNECTED &&
++	    !have_auth && bt_acl_sec_auth_expected(&conn->acl_sec)) {
++		bt_dev_dbg(hdev,
++			   "ignoring AUTH complete for an unaccepted command");
++		goto unlock;
++	}
++
++	hci_conn_security_invalidate(conn);
++
+ 	if (!ev->status) {
+ 		clear_bit(HCI_CONN_AUTH_FAILURE, &conn->flags);
+ 		set_bit(HCI_CONN_AUTH, &conn->flags);
+-		conn->sec_level = conn->pending_sec_level;
++		/* The accepted procedure is bound to the link key it used.
++		 * A later request may have raised pending_sec_level before
++		 * this terminal event; the achieved key level wins and the
++		 * pending level is capped to it.  A key update in a later
++		 * procedure can raise both again.
++		 */
++		if (have_auth && conn_key_level(conn, &key_level)) {
++			conn->sec_level = key_level;
++			if (conn->pending_sec_level > key_level)
++				conn->pending_sec_level = key_level;
++		} else {
++			conn->sec_level = conn->pending_sec_level;
++		}
+ 	} else {
+ 		if (ev->status == HCI_ERROR_PIN_OR_KEY_MISSING)
+ 			set_bit(HCI_CONN_AUTH_FAILURE, &conn->flags);
+@@ -3598,13 +3656,23 @@ static void hci_auth_complete_evt(struct hci_dev *hdev, void *data,
+
+ 	clear_bit(HCI_CONN_AUTH_PEND, &conn->flags);
+
++	if (conn->type == ACL_LINK && have_auth)
++		bt_acl_sec_followup_complete(&conn->acl_sec, auth_info.cookie);
++
+ 	if (conn->state == BT_CONFIG) {
+ 		if (!ev->status && hci_conn_ssp_enabled(conn)) {
+ 			struct hci_cp_set_conn_encrypt cp;
+ 			cp.handle  = ev->handle;
+ 			cp.encrypt = 0x01;
+-			hci_send_cmd(hdev, HCI_OP_SET_CONN_ENCRYPT, sizeof(cp),
+-				     &cp);
++			err = hci_send_cmd(hdev, HCI_OP_SET_CONN_ENCRYPT,
++					   sizeof(cp), &cp);
++			if (err) {
++				clear_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags);
++				conn->state = BT_CONNECTED;
++				hci_connect_cfm(conn,
++						bt_acl_sec_hci_status(err));
++				hci_conn_drop(conn);
++			}
+ 		} else {
+ 			conn->state = BT_CONNECTED;
+ 			hci_connect_cfm(conn, ev->status);
+@@ -3621,14 +3689,37 @@ static void hci_auth_complete_evt(struct hci_dev *hdev, void *data,
+ 	if (test_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags)) {
+ 		if (!ev->status) {
+ 			struct hci_cp_set_conn_encrypt cp;
++			struct bt_acl_sec_state *sec = &conn->acl_sec;
++			int notify_err;
++
++			if (bt_acl_sec_auth_encrypt(conn, &notify_err)) {
++				if (notify_err) {
++					u8 res;
++
++					res = bt_acl_sec_hci_status(notify_err);
++					hci_encrypt_cfm(conn, res);
++					bt_acl_sec_delivery_done(sec);
++				}
++				goto unlock;
++			}
++
+ 			cp.handle  = ev->handle;
+ 			cp.encrypt = 0x01;
+-			hci_send_cmd(hdev, HCI_OP_SET_CONN_ENCRYPT, sizeof(cp),
+-				     &cp);
++			err = hci_send_cmd(hdev, HCI_OP_SET_CONN_ENCRYPT,
++					   sizeof(cp), &cp);
++			if (err) {
++				clear_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags);
++				hci_encrypt_cfm(conn,
++						bt_acl_sec_hci_status(err));
++			}
+ 		} else {
+ 			clear_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags);
+ 			hci_encrypt_cfm(conn, ev->status);
+ 		}
++	} else if (!ev->status && conn->type == ACL_LINK &&
++		   conn->state == BT_CONNECTED &&
++		   test_bit(HCI_CONN_ENCRYPT, &conn->flags)) {
++		hci_read_enc_key_size(hdev, conn, true, 0);
+ 	}
+
+ unlock:
+@@ -3682,6 +3773,8 @@ static void hci_encrypt_change_evt(struct hci_dev *hdev, void *data,
+ {
+ 	struct hci_ev_encrypt_change *ev = data;
+ 	struct hci_conn *conn;
++	u64 wait_epoch = 0;
++	bool encrypt = !ev->status && ev->encrypt;
+
+ 	bt_dev_dbg(hdev, "status 0x%2.2x", ev->status);
+
+@@ -3691,6 +3784,11 @@ static void hci_encrypt_change_evt(struct hci_dev *hdev, void *data,
+ 	if (!conn)
+ 		goto unlock;
+
++	hci_conn_security_invalidate(conn);
++
++	if (conn->type == ACL_LINK)
++		spin_lock_bh(&conn->security_lock);
++
+ 	if (!ev->status) {
+ 		if (ev->encrypt) {
+ 			/* Encryption implies authentication */
+@@ -3719,12 +3817,25 @@ static void hci_encrypt_change_evt(struct hci_dev *hdev, void *data,
+ 		hci_adv_instances_set_rpa_expired(hdev, true);
+ 	}
+
+-	clear_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags);
++	if (conn->type == ACL_LINK) {
++		wait_epoch = security_wait_epoch_encrypt_change(conn, encrypt);
++		spin_unlock_bh(&conn->security_lock);
++	} else {
++		clear_bit(HCI_CONN_ENCRYPT_PEND, &conn->flags);
++	}
+
+ 	/* Check link security requirements are met */
+ 	if (!hci_conn_check_link_mode(conn))
+ 		ev->status = HCI_ERROR_AUTH_FAILURE;
+
++	if (conn->type == ACL_LINK && wait_epoch &&
++	    (ev->status || !ev->encrypt)) {
++		spin_lock_bh(&conn->security_lock);
++		if (conn->security_read_epoch == wait_epoch)
++			conn->security_read_epoch = 0;
++		spin_unlock_bh(&conn->security_lock);
++	}
++
+ 	if (ev->status && conn->state == BT_CONNECTED) {
+ 		if (ev->status == HCI_ERROR_PIN_OR_KEY_MISSING)
+ 			set_bit(HCI_CONN_AUTH_FAILURE, &conn->flags);
+@@ -3740,10 +3851,16 @@ static void hci_encrypt_change_evt(struct hci_dev *hdev, void *data,
+
+ 	/* Try reading the encryption key size for encrypted ACL links */
+ 	if (!ev->status && ev->encrypt && conn->type == ACL_LINK) {
+-		if (hci_read_enc_key_size(hdev, conn))
+-			goto notify;
++		int kerr = hci_read_enc_key_size(hdev, conn, false, wait_epoch);
+
+-		goto unlock;
++		if (!kerr)
++			goto unlock;
++		/* -EOPNOTSUPP means the controller has no key-size command;
++		 * hci_read_enc_key_size() installed the default size.
++		 */
++		if (kerr != -EOPNOTSUPP)
++			ev->status = bt_acl_sec_hci_status(kerr);
++		goto notify;
+ 	}
+
+ 	/* We skip the WRITE_AUTH_PAYLOAD_TIMEOUT for ATS2851 based controllers
+@@ -4375,12 +4492,29 @@ static void hci_cmd_complete_evt(struct hci_dev *hdev, void *data,
+ 				 hci_req_complete_skb_t *req_complete_skb)
+ {
+ 	struct hci_ev_cmd_complete *ev = data;
++	enum hci_key_size_event ks_event;
+ 	int i;
+
+ 	*opcode = __le16_to_cpu(ev->opcode);
+
+ 	bt_dev_dbg(hdev, "opcode 0x%4.4x", *opcode);
+
++	ks_event = hci_key_size_classify(hdev, *opcode, skb, true);
++	if (ks_event == HCI_KEY_SIZE_EVENT_STALE_READ)
++		return;
++
++	/* While the READ owns the command credit, only the remote-name cancel
++	 * CC is safe to hand to its handler: hci_cc_remote_name_req_cancel()
++	 * takes the peer address and status from the completion packet and
++	 * never consults sent_cmd or req_skb.  Every other foreign completion
++	 * stays filtered, as before, because its handler may call
++	 * hci_sent_cmd_data() and mix the stale req_skb with the current
++	 * sent_cmd.
++	 */
++	if (ks_event == HCI_KEY_SIZE_EVENT_FOREIGN &&
++	    *opcode != HCI_OP_REMOTE_NAME_REQ_CANCEL)
++		return;
++
+ 	for (i = 0; i < ARRAY_SIZE(hci_cc_table); i++) {
+ 		if (hci_cc_table[i].op == *opcode) {
+ 			*status = hci_cc_func(hdev, &hci_cc_table[i], skb);
+@@ -4406,6 +4540,14 @@ static void hci_cmd_complete_evt(struct hci_dev *hdev, void *data,
+ 		*status = skb->data[0];
+ 	}
+
++	/* Only the delivered 0x041a CC reaches this point as FOREIGN.  The
++	 * inflight READ still owns the command credit and the command timer,
++	 * so the late CC must not release the credit, cancel the timer or
++	 * complete another request's waiter.
++	 */
++	if (ks_event == HCI_KEY_SIZE_EVENT_FOREIGN)
++		return;
++
+ 	handle_cmd_cnt_and_timer(hdev, ev->ncmd);
+
+ 	hci_req_cmd_complete(hdev, *opcode, *status, req_complete,
+@@ -4506,6 +4648,7 @@ static void hci_cmd_status_evt(struct hci_dev *hdev, void *data,
+ 			       hci_req_complete_skb_t *req_complete_skb)
+ {
+ 	struct hci_ev_cmd_status *ev = data;
++	enum hci_key_size_event ks_event;
+ 	int i;
+
+ 	*opcode = __le16_to_cpu(ev->opcode);
+@@ -4513,6 +4656,20 @@ static void hci_cmd_status_evt(struct hci_dev *hdev, void *data,
+
+ 	bt_dev_dbg(hdev, "opcode 0x%4.4x", *opcode);
+
++	ks_event = hci_key_size_classify(hdev, *opcode, skb, false);
++
++	/* No foreign Command Status is delivered to the table while the READ
++	 * owns the command credit.  Unlike the 0x041a Command Complete, a
++	 * status handler may call hci_sent_cmd_data() and mix the stale
++	 * req_skb with the current sent_cmd.
++	 */
++	if (ks_event == HCI_KEY_SIZE_EVENT_FOREIGN)
++		return;
++
++	if (*opcode == HCI_OP_READ_ENC_KEY_SIZE &&
++	    hci_key_size_status(hdev, ev->status))
++		return;
++
+ 	for (i = 0; i < ARRAY_SIZE(hci_cs_table); i++) {
+ 		if (hci_cs_table[i].op == *opcode) {
+ 			hci_cs_table[i].func(hdev, ev->status);
+@@ -4734,36 +4891,44 @@ unlock:
+ 	hci_dev_unlock(hdev);
+ }
+
++/* The highest security level this link key can support.  The mapping is
++ * shared with conn_set_key() and by the AUTH terminal path, so the completed
++ * procedure uses the achieved key level rather than a later request.
++ */
++static bool conn_key_level(struct hci_conn *conn, u8 *level)
++{
++	switch (conn->key_type) {
++	case HCI_LK_COMBINATION:
++		*level = conn->pin_length == 16 ? BT_SECURITY_HIGH :
++						  BT_SECURITY_MEDIUM;
++		return true;
++	case HCI_LK_UNAUTH_COMBINATION_P192:
++	case HCI_LK_UNAUTH_COMBINATION_P256:
++		*level = BT_SECURITY_MEDIUM;
++		return true;
++	case HCI_LK_AUTH_COMBINATION_P192:
++		*level = BT_SECURITY_HIGH;
++		return true;
++	case HCI_LK_AUTH_COMBINATION_P256:
++		*level = BT_SECURITY_FIPS;
++		return true;
++	default:
++		return false;
++	}
++}
++
+ static void conn_set_key(struct hci_conn *conn, u8 key_type, u8 pin_len)
+ {
++	u8 level;
++
+ 	if (key_type == HCI_LK_CHANGED_COMBINATION)
+ 		return;
+
+ 	conn->pin_length = pin_len;
+ 	conn->key_type = key_type;
+
+-	switch (key_type) {
+-	case HCI_LK_LOCAL_UNIT:
+-	case HCI_LK_REMOTE_UNIT:
+-	case HCI_LK_DEBUG_COMBINATION:
+-		return;
+-	case HCI_LK_COMBINATION:
+-		if (pin_len == 16)
+-			conn->pending_sec_level = BT_SECURITY_HIGH;
+-		else
+-			conn->pending_sec_level = BT_SECURITY_MEDIUM;
+-		break;
+-	case HCI_LK_UNAUTH_COMBINATION_P192:
+-	case HCI_LK_UNAUTH_COMBINATION_P256:
+-		conn->pending_sec_level = BT_SECURITY_MEDIUM;
+-		break;
+-	case HCI_LK_AUTH_COMBINATION_P192:
+-		conn->pending_sec_level = BT_SECURITY_HIGH;
+-		break;
+-	case HCI_LK_AUTH_COMBINATION_P256:
+-		conn->pending_sec_level = BT_SECURITY_FIPS;
+-		break;
+-	}
++	if (conn_key_level(conn, &level))
++		conn->pending_sec_level = level;
+ }
+
+ static void hci_link_key_request_evt(struct hci_dev *hdev, void *data,
+@@ -4841,6 +5006,8 @@ static void hci_link_key_notify_evt(struct hci_dev *hdev, void *data,
+ 	if (!conn)
+ 		goto unlock;
+
++	hci_conn_security_invalidate(conn);
++
+ 	/* Ignore NULL link key against CVE-2020-26555 */
+ 	if (!crypto_memneq(ev->link_key, ZERO_KEY, HCI_LINK_KEY_SIZE)) {
+ 		bt_dev_dbg(hdev, "Ignore NULL link key (ZERO KEY) for %pMR",
+@@ -5317,9 +5484,15 @@ static void hci_key_refresh_complete_evt(struct hci_dev *hdev, void *data,
+ 	if (!conn)
+ 		goto unlock;
+
++	hci_conn_security_invalidate(conn);
++
+ 	/* For BR/EDR the necessary steps are taken through the
+ 	 * auth_complete event.
+ 	 */
++	if (conn->type == ACL_LINK && !ev->status &&
++	    conn->state == BT_CONNECTED &&
++	    test_bit(HCI_CONN_ENCRYPT, &conn->flags))
++		hci_read_enc_key_size(hdev, conn, true, 0);
+ 	if (conn->type != LE_LINK)
+ 		goto unlock;
+
+diff --git a/net/bluetooth/hci_sock.c b/net/bluetooth/hci_sock.c
+index d7c0b72..8c7b05d 100644
+--- a/net/bluetooth/hci_sock.c
++++ b/net/bluetooth/hci_sock.c
+@@ -1909,6 +1909,7 @@ static int hci_sock_sendmsg(struct socket *sock, struct msghdr *msg,
+ 		 * a copy of the value for later use by the drivers.
+ 		 */
+ 		hci_skb_opcode(skb) = opcode;
++		bt_cb(skb)->hci.acl_instance = 0;
+
+ 		if (ogf == 0x3f) {
+ 			skb_queue_tail(&hdev->raw_q, skb);
+diff --git a/net/bluetooth/hci_sync.c b/net/bluetooth/hci_sync.c
+index 751fb55..9691907 100644
+--- a/net/bluetooth/hci_sync.c
++++ b/net/bluetooth/hci_sync.c
+@@ -72,6 +72,7 @@ struct sk_buff *hci_cmd_sync_alloc(struct hci_dev *hdev, u16 opcode, u32 plen,
+
+ 	hci_skb_pkt_type(skb) = HCI_COMMAND_PKT;
+ 	hci_skb_opcode(skb) = opcode;
++	bt_cb(skb)->hci.acl_instance = 0;
+
+ 	/* Grab a reference if command needs to be associated with a sock (e.g.
+ 	 * likely mgmt socket that initiated the command).
+@@ -379,7 +380,7 @@ static void hci_cmd_sync_cancel_work(struct work_struct *work)
+
+ 	cancel_delayed_work_sync(&hdev->cmd_timer);
+ 	cancel_delayed_work_sync(&hdev->ncmd_timer);
+-	atomic_set(&hdev->cmd_cnt, 1);
++	hci_key_size_cancel_credit(hdev);
+
+ 	wake_up_interruptible(&hdev->req_wait_q);
+ }
+diff --git a/net/bluetooth/l2cap_core.c b/net/bluetooth/l2cap_core.c
+index 2d7d207..6c35c0e 100644
+--- a/net/bluetooth/l2cap_core.c
++++ b/net/bluetooth/l2cap_core.c
+@@ -35,6 +35,7 @@
+ #include <net/bluetooth/hci_core.h>
+ #include <net/bluetooth/l2cap.h>
+
++#include "l2cap_security_wait.h"
+ #include "smp.h"
+
+ #define LE_FLOWCTL_MAX_CREDITS 65535
+@@ -969,7 +970,8 @@ static inline u8 l2cap_get_auth_type(struct l2cap_chan *chan)
+ }
+
+ /* Service level security */
+-int l2cap_chan_check_security(struct l2cap_chan *chan, bool initiator)
++static int __l2cap_chan_check_security(struct l2cap_chan *chan, bool initiator,
++				       u64 *read_epoch)
+ {
+ 	struct l2cap_conn *conn = chan->conn;
+ 	__u8 auth_type;
+@@ -979,10 +981,24 @@ int l2cap_chan_check_security(struct l2cap_chan *chan, bool initiator)
+
+ 	auth_type = l2cap_get_auth_type(chan);
+
++	if (read_epoch)
++		return hci_conn_security_wait(conn->hcon, chan->sec_level,
++					      auth_type, initiator, read_epoch);
+ 	return hci_conn_security(conn->hcon, chan->sec_level, auth_type,
+ 				 initiator);
+ }
+
++int l2cap_chan_check_security_wait(struct l2cap_chan *chan, bool initiator,
++				   u64 *read_epoch)
++{
++	return __l2cap_chan_check_security(chan, initiator, read_epoch);
++}
++
++int l2cap_chan_check_security(struct l2cap_chan *chan, bool initiator)
++{
++	return __l2cap_chan_check_security(chan, initiator, NULL);
++}
++
+ static int l2cap_get_ident(struct l2cap_conn *conn)
+ {
+ 	u8 max;
+@@ -7760,31 +7776,92 @@ static void l2cap_security_cfm(struct hci_conn *hcon, u8 status, u8 encrypt)
+ 	__must_hold(&hcon->hdev->lock)
+ {
+ 	struct l2cap_conn *conn = hcon->l2cap_data;
+-	struct l2cap_chan *chan;
++	struct l2cap_chan *chan, *tmp;
++	unsigned long policy_flags;
++	u64 reject_epoch;
++	bool preserve_policy;
++	bool security_unmet;
++	bool security_pending;
++	bool read_auth_pending;
+
+-	if (!conn)
++	if (!conn) {
++		bt_acl_sec_cfm(&hcon->acl_sec, status, encrypt,
++			       hcon->enc_key_size);
+ 		return;
++	}
+
+ 	BT_DBG("conn %p status 0x%2.2x encrypt %u", conn, status, encrypt);
+
+ 	mutex_lock(&conn->lock);
+
+-	list_for_each_entry(chan, &conn->chan_l, list) {
++	list_for_each_entry_safe(chan, tmp, &conn->chan_l, list) {
+ 		l2cap_chan_lock(chan);
+
+ 		BT_DBG("chan %p scid 0x%4.4x state %s", chan, chan->scid,
+ 		       state_to_string(chan->state));
+
+-		if (!status && encrypt)
++		preserve_policy =
++			bt_acl_sec_policy_lock(&hcon->acl_sec, &policy_flags);
++		/* A READ result is not the DLC's terminating security result
++		 * while its independent HIGH AUTH is still queued.  Keep the
++		 * channel level and do not resume it until that AUTH runs.
++		 */
++		read_auth_pending =
++			!status && encrypt && hcon->security_cfm_read &&
++			hcon->type == ACL_LINK &&
++			chan->sec_level >= BT_SECURITY_HIGH &&
++			chan->sec_level > hcon->sec_level &&
++			test_bit(HCI_CONN_AUTH_PEND, &hcon->flags) &&
++			hcon->pending_sec_level >= chan->sec_level;
++		if (!status && encrypt && !preserve_policy &&
++		    !read_auth_pending)
+ 			chan->sec_level = hcon->sec_level;
++		security_unmet = preserve_policy && hcon->type == ACL_LINK &&
++				 chan->sec_level >= BT_SECURITY_HIGH &&
++				 chan->sec_level > hcon->sec_level;
++		security_pending =
++			(security_unmet && hcon->acl_sec.dispatch &&
++			 test_bit(HCI_CONN_AUTH_PEND, &hcon->flags) &&
++			 hcon->pending_sec_level >= chan->sec_level) ||
++			read_auth_pending;
++		bt_acl_sec_policy_unlock(&hcon->acl_sec, policy_flags);
++
++		if (security_pending) {
++			l2cap_chan_unlock(chan);
++			continue;
++		}
+
+ 		if (!__l2cap_no_conn_pending(chan)) {
+ 			l2cap_chan_unlock(chan);
+ 			continue;
+ 		}
+
++		reject_epoch = hcon->security_read_reject_epoch;
++		if (status && hcon->type == ACL_LINK &&
++		    chan->state == BT_CONNECTED && chan->classic_wait_epoch &&
++		    chan->ops->security_rejected &&
++		    (!hcon->security_read_reject_active ||
++		     l2cap_security_wait_matches(chan, reject_epoch))) {
++			chan->classic_wait_epoch = 0;
++			l2cap_chan_hold(chan);
++			l2cap_chan_close(chan, bt_to_errno(status));
++			chan->ops->security_rejected(chan);
++			l2cap_chan_unlock(chan);
++			l2cap_chan_put(chan);
++			continue;
++		}
++
+ 		if (!status && (chan->state == BT_CONNECTED ||
+ 				chan->state == BT_CONFIG)) {
++			if (hcon->type == ACL_LINK)
++				chan->classic_wait_epoch = 0;
++			if (security_unmet) {
++				l2cap_chan_hold(chan);
++				l2cap_chan_close(chan, ECONNREFUSED);
++				l2cap_chan_unlock(chan);
++				l2cap_chan_put(chan);
++				continue;
++			}
+ 			chan->ops->resume(chan);
+ 			l2cap_check_encryption(chan, encrypt);
+ 			l2cap_chan_unlock(chan);
+@@ -7792,6 +7869,14 @@ static void l2cap_security_cfm(struct hci_conn *hcon, u8 status, u8 encrypt)
+ 		}
+
+ 		if (chan->state == BT_CONNECT) {
++			if (security_unmet) {
++				l2cap_chan_hold(chan);
++				l2cap_chan_close(chan, ECONNREFUSED);
++				l2cap_chan_unlock(chan);
++				l2cap_chan_put(chan);
++				continue;
++			}
++
+ 			if (!status && l2cap_check_enc_key_size(hcon, chan))
+ 				l2cap_start_connection(chan);
+ 			else
+@@ -7802,7 +7887,8 @@ static void l2cap_security_cfm(struct hci_conn *hcon, u8 status, u8 encrypt)
+ 			struct l2cap_conn_rsp rsp;
+ 			__u16 res, stat;
+
+-			if (!status && l2cap_check_enc_key_size(hcon, chan)) {
++			if (!status && !security_unmet &&
++			    l2cap_check_enc_key_size(hcon, chan)) {
+ 				if (test_bit(FLAG_DEFER_SETUP, &chan->flags)) {
+ 					res = L2CAP_CR_PEND;
+ 					stat = L2CAP_CS_AUTHOR_PEND;
+@@ -7841,6 +7927,8 @@ static void l2cap_security_cfm(struct hci_conn *hcon, u8 status, u8 encrypt)
+ 		l2cap_chan_unlock(chan);
+ 	}
+
++	bt_acl_sec_cfm(&hcon->acl_sec, status, encrypt, hcon->enc_key_size);
++
+ 	mutex_unlock(&conn->lock);
+ }
+
+diff --git a/net/bluetooth/l2cap_sock.c b/net/bluetooth/l2cap_sock.c
+index fb16079..c7a8b02 100644
+--- a/net/bluetooth/l2cap_sock.c
++++ b/net/bluetooth/l2cap_sock.c
+@@ -33,7 +33,9 @@
+ #include <net/bluetooth/bluetooth.h>
+ #include <net/bluetooth/hci_core.h>
+ #include <net/bluetooth/l2cap.h>
++#include <net/bluetooth/acl_security.h>
+
++#include "security_wait_epoch.h"
+ #include "smp.h"
+
+ static struct bt_sock_list l2cap_sk_list = {
+@@ -619,6 +621,19 @@ static int l2cap_sock_getsockopt(struct socket *sock, int level, int optname,
+ 	lock_sock(sk);
+
+ 	switch (optname) {
++	case BT_SECURITY_ACCEPTED:
++		if (len != 1 || sk->sk_type != SOCK_SEQPACKET ||
++		    chan->chan_type != L2CAP_CHAN_CONN_ORIENTED) {
++			err = -EINVAL;
++			break;
++		}
++		conn = l2cap_chan_conn(chan);
++		mval = conn && sk->sk_state == BT_CONNECTED &&
++		       conn->hcon->type == ACL_LINK &&
++		       hci_conn_security_accepted(conn->hcon);
++		if (copy_to_iter(&mval, 1, &sopt->iter_out) != 1)
++			err = -EFAULT;
++		break;
+ 	case BT_SECURITY:
+ 		if (chan->chan_type != L2CAP_CHAN_CONN_ORIENTED &&
+ 		    chan->chan_type != L2CAP_CHAN_FIXED &&
+@@ -1019,15 +1034,67 @@ static int l2cap_sock_setsockopt(struct socket *sock, int level, int optname,
+ 		} else if ((sk->sk_state == BT_CONNECT2 &&
+ 			    test_bit(BT_SK_DEFER_SETUP, &bt_sk(sk)->flags)) ||
+ 			   sk->sk_state == BT_CONNECTED) {
+-			if (!l2cap_chan_check_security(chan, true))
++			int rc;
++			u64 epoch = 0;
++
++			if (conn->hcon->type == ACL_LINK &&
++			    sk->sk_state == BT_CONNECTED) {
++				u64 read_ep;
++
++				epoch = security_wait_epoch_lock(conn->hcon);
++				rc = l2cap_chan_check_security_wait(chan, true,
++								    &read_ep);
++				if (read_ep)
++					epoch = read_ep;
++				security_wait_epoch_unlock(conn->hcon);
++				chan->classic_wait_epoch = rc ? 0 : epoch;
++			} else {
++				rc = !!l2cap_chan_check_security(chan, true);
++			}
++			if (rc < 0) {
++				clear_bit(BT_SK_SUSPEND, &bt_sk(sk)->flags);
++				sk->sk_state_change(sk);
++				err = rc;
++			} else if (!rc) {
+ 				set_bit(BT_SK_SUSPEND, &bt_sk(sk)->flags);
+-			else
++			} else {
++				if (conn->hcon->type == ACL_LINK &&
++				    sk->sk_state == BT_CONNECTED)
++					clear_bit(BT_SK_SUSPEND,
++						  &bt_sk(sk)->flags);
+ 				sk->sk_state_change(sk);
++			}
+ 		} else {
+ 			err = -EINVAL;
+ 		}
+ 		break;
+
++	case BT_SECURITY_UPGRADE:
++		if (optlen) {
++			err = -EINVAL;
++			break;
++		}
++
++		if (sock->type != SOCK_SEQPACKET ||
++		    chan->chan_type != L2CAP_CHAN_CONN_ORIENTED) {
++			err = -EOPNOTSUPP;
++			break;
++		}
++
++		if (sk->sk_state != BT_CONNECTED) {
++			err = -ENOTCONN;
++			break;
++		}
++
++		conn = l2cap_chan_conn(chan);
++		if (!conn) {
++			err = -ENOTCONN;
++			break;
++		}
++
++		err = bt_acl_security_upgrade(conn->hcon);
++		break;
++
+ 	case BT_DEFER_SETUP:
+ 		if (sk->sk_state != BT_BOUND && sk->sk_state != BT_LISTEN) {
+ 			err = -EINVAL;
+@@ -1936,6 +2003,18 @@ static void l2cap_sock_suspend_cb(struct l2cap_chan *chan)
+ 	sk->sk_state_change(sk);
+ }
+
++static void l2cap_sock_security_rejected_cb(struct l2cap_chan *chan)
++{
++	struct sock *sk = chan->data;
++
++	if (!sk)
++		return;
++	lock_sock(sk);
++	clear_bit(BT_SK_SUSPEND, &bt_sk(sk)->flags);
++	sk->sk_state_change(sk);
++	release_sock(sk);
++}
++
+ static int l2cap_sock_filter(struct l2cap_chan *chan, struct sk_buff *skb)
+ {
+ 	struct sock *sk = chan->data;
+@@ -1950,21 +2029,22 @@ static int l2cap_sock_filter(struct l2cap_chan *chan, struct sk_buff *skb)
+ }
+
+ static const struct l2cap_ops l2cap_chan_ops = {
+-	.name			= "L2CAP Socket Interface",
+-	.new_connection		= l2cap_sock_new_connection_cb,
+-	.recv			= l2cap_sock_recv_cb,
+-	.close			= l2cap_sock_close_cb,
+-	.teardown		= l2cap_sock_teardown_cb,
+-	.state_change		= l2cap_sock_state_change_cb,
+-	.ready			= l2cap_sock_ready_cb,
+-	.defer			= l2cap_sock_defer_cb,
+-	.resume			= l2cap_sock_resume_cb,
+-	.suspend		= l2cap_sock_suspend_cb,
+-	.set_shutdown		= l2cap_sock_set_shutdown_cb,
+-	.get_sndtimeo		= l2cap_sock_get_sndtimeo_cb,
+-	.get_peer_pid		= l2cap_sock_get_peer_pid_cb,
+-	.alloc_skb		= l2cap_sock_alloc_skb_cb,
+-	.filter			= l2cap_sock_filter,
++	.name = "L2CAP Socket Interface",
++	.new_connection = l2cap_sock_new_connection_cb,
++	.recv = l2cap_sock_recv_cb,
++	.close = l2cap_sock_close_cb,
++	.teardown = l2cap_sock_teardown_cb,
++	.state_change = l2cap_sock_state_change_cb,
++	.ready = l2cap_sock_ready_cb,
++	.defer = l2cap_sock_defer_cb,
++	.resume = l2cap_sock_resume_cb,
++	.suspend = l2cap_sock_suspend_cb,
++	.security_rejected = l2cap_sock_security_rejected_cb,
++	.set_shutdown = l2cap_sock_set_shutdown_cb,
++	.get_sndtimeo = l2cap_sock_get_sndtimeo_cb,
++	.get_peer_pid = l2cap_sock_get_peer_pid_cb,
++	.alloc_skb = l2cap_sock_alloc_skb_cb,
++	.filter = l2cap_sock_filter,
+ };
+
+ static void l2cap_sock_destruct(struct sock *sk)
+diff --git a/net/bluetooth/rfcomm/Makefile b/net/bluetooth/rfcomm/Makefile
+index 15f909f..fc303e4 100644
+--- a/net/bluetooth/rfcomm/Makefile
++++ b/net/bluetooth/rfcomm/Makefile
+@@ -5,7 +5,7 @@
+
+ obj-$(CONFIG_BT_RFCOMM) += rfcomm.o
+
+-rfcomm-y			:= core.o sock.o
++rfcomm-y			:= core.o sock.o security.o
+ rfcomm-$(CONFIG_BT_RFCOMM_TTY)	+= tty.o
+
+ CONTEXT_ANALYSIS := y
+diff --git a/net/bluetooth/rfcomm/core.c b/net/bluetooth/rfcomm/core.c
+index 54ec113..8e47e3f 100644
+--- a/net/bluetooth/rfcomm/core.c
++++ b/net/bluetooth/rfcomm/core.c
+@@ -49,6 +49,16 @@ static DEFINE_MUTEX(rfcomm_mutex);
+
+ static LIST_HEAD(session_list);
+
++void rfcomm_security_lock(void)
++{
++	rfcomm_lock();
++}
++
++void rfcomm_security_unlock(void)
++{
++	rfcomm_unlock();
++}
++
+ static int rfcomm_send_frame(struct rfcomm_session *s, u8 *data, int len);
+ static int rfcomm_send_sabm(struct rfcomm_session *s, u8 dlci);
+ static int rfcomm_send_disc(struct rfcomm_session *s, u8 dlci);
+@@ -2305,6 +2315,16 @@ static void rfcomm_security_cfm(struct hci_conn *conn, u8 status, u8 encrypt)
+ 			}
+ 		}
+
++		/* Only a READ terminal CFM can belong to an earlier
++		 * procedure while this DLC's AUTH is still queued.  Ordinary
++		 * AUTH/ENCRYPT CFMs keep their existing meaning.
++		 */
++		if (test_bit(RFCOMM_AUTH_PENDING, &d->flags) &&
++		    conn->security_cfm_read && d->sec_level > conn->sec_level &&
++		    conn->pending_sec_level >= d->sec_level &&
++		    test_bit(HCI_CONN_AUTH_PEND, &conn->flags))
++			continue;
++
+ 		if (!test_and_clear_bit(RFCOMM_AUTH_PENDING, &d->flags))
+ 			continue;
+
+diff --git a/net/bluetooth/rfcomm/sock.c b/net/bluetooth/rfcomm/sock.c
+index 3066d49..014bd7a 100644
+--- a/net/bluetooth/rfcomm/sock.c
++++ b/net/bluetooth/rfcomm/sock.c
+@@ -31,6 +31,7 @@
+ #include <net/bluetooth/hci_core.h>
+ #include <net/bluetooth/l2cap.h>
+ #include <net/bluetooth/rfcomm.h>
++#include <net/bluetooth/acl_security.h>
+
+ static const struct proto_ops rfcomm_sock_ops;
+
+@@ -741,6 +742,10 @@ static int rfcomm_sock_setsockopt(struct socket *sock, int level, int optname,
+ {
+ 	struct sock *sk = sock->sk;
+ 	struct bt_security sec;
++	struct rfcomm_dlc *d;
++	struct l2cap_chan *chan;
++	struct l2cap_conn *conn;
++	struct sock *l2cap_sk;
+ 	int err = 0;
+ 	u32 opt;
+
+@@ -775,6 +780,46 @@ static int rfcomm_sock_setsockopt(struct socket *sock, int level, int optname,
+ 		rfcomm_pi(sk)->sec_level = sec.level;
+ 		break;
+
++	case BT_SECURITY_UPGRADE:
++		if (optlen) {
++			err = -EINVAL;
++			break;
++		}
++
++		if (sock->type != SOCK_STREAM || sk->sk_type != SOCK_STREAM) {
++			err = -EOPNOTSUPP;
++			break;
++		}
++
++		if (sk->sk_state != BT_CONNECTED) {
++			err = -ENOTCONN;
++			break;
++		}
++
++		/* While this socket lock is held, the DLC close path cannot
++		 * pass rfcomm_dlc_unlink(): d->state_change() takes the same
++		 * socket lock before the session pointer is cleared or the
++		 * session is freed.  Do not take rfcomm_mutex here; the close
++		 * path already takes d->lock and then this socket lock.
++		 */
++		d = rfcomm_pi(sk)->dlc;
++		if (!d || !d->session || !d->session->sock ||
++		    !d->session->sock->sk) {
++			err = -ENOTCONN;
++			break;
++		}
++
++		l2cap_sk = d->session->sock->sk;
++		chan = l2cap_pi(l2cap_sk)->chan;
++		l2cap_chan_lock(chan);
++		conn = test_bit(FLAG_DEL, &chan->flags) ? NULL : chan->conn;
++		if (!conn)
++			err = -ENOTCONN;
++		else
++			err = bt_acl_security_upgrade(conn->hcon);
++		l2cap_chan_unlock(chan);
++		break;
++
+ 	case BT_DEFER_SETUP:
+ 		if (sk->sk_state != BT_BOUND && sk->sk_state != BT_LISTEN) {
+ 			err = -EINVAL;
+@@ -888,6 +933,7 @@ static int rfcomm_sock_getsockopt(struct socket *sock, int level, int optname,
+ 	int err = 0;
+ 	size_t len;
+ 	u32 opt;
++	u8 accepted;
+
+ 	BT_DBG("sk %p", sk);
+
+@@ -897,6 +943,15 @@ static int rfcomm_sock_getsockopt(struct socket *sock, int level, int optname,
+ 	if (level != SOL_BLUETOOTH)
+ 		return -ENOPROTOOPT;
+
++	if (optname == BT_SECURITY_ACCEPTED) {
++		if (sopt->optlen != 1 || sk->sk_type != SOCK_STREAM)
++			return -EINVAL;
++		accepted = rfcomm_security_accepted(sk);
++		if (copy_to_iter(&accepted, 1, &sopt->iter_out) != 1)
++			return -EFAULT;
++		return 0;
++	}
++
+ 	len = sopt->optlen;
+
+ 	lock_sock(sk);

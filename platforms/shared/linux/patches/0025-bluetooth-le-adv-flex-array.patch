@@ -1,0 +1,22 @@
+diff --git a/include/net/bluetooth/hci.h b/include/net/bluetooth/hci.h
+index a70fdea..869a0f9 100644
+--- a/include/net/bluetooth/hci.h
++++ b/include/net/bluetooth/hci.h
+@@ -2973,7 +2973,7 @@ struct hci_ev_le_advertising_info {
+
+ struct hci_ev_le_advertising_report {
+ 	__u8    num;
+-	struct hci_ev_le_advertising_info info[];
++	__u8 reports[];
+ } __packed;
+
+ #define HCI_EV_LE_CONN_UPDATE_COMPLETE	0x03
+@@ -3059,7 +3059,7 @@ struct hci_ev_le_ext_adv_info {
+
+ struct hci_ev_le_ext_adv_report {
+ 	__u8     num;
+-	struct hci_ev_le_ext_adv_info info[];
++	__u8 reports[];
+ } __packed;
+
+ #define HCI_EV_LE_PA_SYNC_ESTABLISHED	0x0e

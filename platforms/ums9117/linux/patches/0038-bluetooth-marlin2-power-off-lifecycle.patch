@@ -1,0 +1,151 @@
+diff --git a/include/net/bluetooth/hci.h b/include/net/bluetooth/hci.h
+index 869a0f9..a0132a3 100644
+--- a/include/net/bluetooth/hci.h
++++ b/include/net/bluetooth/hci.h
+@@ -375,6 +375,15 @@ enum {
+ 	 */
+ 	HCI_QUIRK_BROKEN_READ_PAGE_SCAN_TYPE,
+ 
++	/* When this quirk is set, an explicit power off owns the lifecycle:
++	 * hci_error_reset() leaves an already-off or powering-down device
++	 * untouched, and hci_power_off_sync() still closes after a pre-close
++	 * command times out.
++	 *
++	 * This quirk must be set before hci_register_dev is called.
++	 */
++	HCI_QUIRK_STRICT_POWER_OFF,
++
+ 	__HCI_NUM_QUIRKS,
+ };
+ 
+@@ -473,6 +482,7 @@ enum {
+ 	HCI_MESH,
+ 	HCI_MESH_SENDING,
+ 	HCI_DISCOV_OFF_STALE,
++	HCI_AUTO_RECOVERING,
+ 
+ 	__HCI_NUM_FLAGS,
+ };
+diff --git a/net/bluetooth/hci_core.c b/net/bluetooth/hci_core.c
+index 0a0082e..9366526 100644
+--- a/net/bluetooth/hci_core.c
++++ b/net/bluetooth/hci_core.c
+@@ -986,6 +986,7 @@ static void hci_power_off(struct work_struct *work)
+ static void hci_error_reset(struct work_struct *work)
+ {
+ 	struct hci_dev *hdev = container_of(work, struct hci_dev, error_reset);
++	bool skip = false;
+ 
+ 	hci_dev_hold(hdev);
+ 	BT_DBG("%s", hdev->name);
+@@ -995,9 +996,32 @@ static void hci_error_reset(struct work_struct *work)
+ 	else
+ 		bt_dev_err(hdev, "hardware error 0x%2.2x", hdev->hw_error_code);
+ 
+-	if (!hci_dev_do_close(hdev))
++	/* An explicit power off owns the lifecycle: do not close or reopen a
++	 * device that is already off or being powered off. Sample the state
++	 * when the work runs, not when the work was queued.
++	 */
++	if (hci_test_quirk(hdev, HCI_QUIRK_STRICT_POWER_OFF)) {
++		/* mgmt_pending_find() drops mgmt_pending_lock before it
++		 * returns the command. Hold hdev->lock while reading its
++		 * param; the SET_POWERED completion runs on this workqueue.
++		 */
++		hci_dev_lock(hdev);
++		skip = !test_bit(HCI_UP, &hdev->flags) ||
++		       mgmt_powering_down(hdev);
++		if (!skip)
++			hci_dev_set_flag(hdev, HCI_AUTO_RECOVERING);
++		hci_dev_unlock(hdev);
++	}
++
++	if (!skip && !hci_dev_do_close(hdev))
+ 		hci_dev_do_open(hdev);
+ 
++	if (hci_test_quirk(hdev, HCI_QUIRK_STRICT_POWER_OFF)) {
++		hci_dev_lock(hdev);
++		hci_dev_clear_flag(hdev, HCI_AUTO_RECOVERING);
++		hci_dev_unlock(hdev);
++	}
++
+ 	hci_dev_put(hdev);
+ }
+ 
+diff --git a/net/bluetooth/hci_sync.c b/net/bluetooth/hci_sync.c
+index 9691907..5a89e09 100644
+--- a/net/bluetooth/hci_sync.c
++++ b/net/bluetooth/hci_sync.c
+@@ -5684,6 +5684,14 @@ int hci_dev_close_sync(struct hci_dev *hdev)
+ 	cancel_delayed_work_sync(&hdev->name_timeout);
+ 	drain_workqueue(hdev->workqueue);
+ 
++	/* RX is drained, so no hardware-error event can queue another reset.
++	 * Drop a reset already queued behind this explicit close before a new
++	 * power-on can start a fresh session.
++	 */
++	if (hci_test_quirk(hdev, HCI_QUIRK_STRICT_POWER_OFF) &&
++	    hci_dev_test_flag(hdev, HCI_POWERING_DOWN))
++		cancel_work(&hdev->error_reset);
++
+ 	hci_dev_lock(hdev);
+ 
+ 	hci_discovery_set_state(hdev, DISCOVERY_STOPPED);
+@@ -6188,28 +6196,35 @@ static int hci_power_off_sync(struct hci_dev *hdev)
+ 	    test_bit(HCI_PSCAN, &hdev->flags)) {
+ 		err = hci_write_scan_enable_sync(hdev, 0x00);
+ 		if (err)
+-			goto out;
++			goto pre_close_error;
+ 	}
+ 
+ 	err = hci_clear_adv_sync(hdev, NULL, false);
+ 	if (err)
+-		goto out;
++		goto pre_close_error;
+ 
+ 	err = hci_stop_discovery_sync(hdev);
+ 	if (err)
+-		goto out;
++		goto pre_close_error;
+ 
+ 	/* Terminated due to Power Off */
+ 	err = hci_disconnect_all_sync(hdev, HCI_ERROR_REMOTE_POWER_OFF);
+ 	if (err)
+-		goto out;
++		goto pre_close_error;
+ 
++close:
+ 	err = hci_dev_close_sync(hdev);
+ 
+ out:
+ 	hci_dev_clear_flag(hdev, HCI_POWERING_DOWN);
+ 	hci_name_resume(hdev);
+ 	return err;
++
++pre_close_error:
++	if (err == -ETIMEDOUT &&
++	    hci_test_quirk(hdev, HCI_QUIRK_STRICT_POWER_OFF))
++		goto close;
++	goto out;
+ }
+ 
+ int hci_set_powered_sync(struct hci_dev *hdev, u8 val)
+diff --git a/net/bluetooth/mgmt.c b/net/bluetooth/mgmt.c
+index d2ffc0a..dda2262 100644
+--- a/net/bluetooth/mgmt.c
++++ b/net/bluetooth/mgmt.c
+@@ -1524,6 +1524,13 @@ static int set_powered(struct sock *sk, struct hci_dev *hdev, void *data,
+ 
+ 	hci_dev_lock(hdev);
+ 
++	if (hci_test_quirk(hdev, HCI_QUIRK_STRICT_POWER_OFF) &&
++	    hci_dev_test_flag(hdev, HCI_AUTO_RECOVERING)) {
++		err = mgmt_cmd_status(sk, hdev->id, MGMT_OP_SET_POWERED,
++				      MGMT_STATUS_BUSY);
++		goto failed;
++	}
++
+ 	if (!cp->val) {
+ 		if (hci_dev_test_flag(hdev, HCI_POWERING_DOWN)) {
+ 			err = mgmt_cmd_status(sk, hdev->id, MGMT_OP_SET_POWERED,

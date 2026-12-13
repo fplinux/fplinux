@@ -22,12 +22,15 @@ struct marlin2_bluetooth {
 	struct sk_buff *rx;
 	struct completion setup_complete;
 	spinlock_t setup_lock;
+	spinlock_t reset_lock;
 	u8 pskey[MARLIN2_BLUETOOTH_PSKEY_BYTES];
 	u16 setup_opcode;
 	u16 setup_mode;
 	u8 setup_state;
 	int setup_error;
 	bool setup_pending;
+	bool reset_injected;
+	bool reset_used;
 	bool enabled;
 	size_t rx_header_bytes;
 	size_t rx_frame_bytes;
@@ -232,7 +235,20 @@ done:
 static int open(struct hci_dev *hdev)
 {
 	struct marlin2_bluetooth *bt = hci_get_drvdata(hdev);
+	unsigned long flags;
 	int ret;
+
+	/*
+	 * The hardware-error path opens once after its close. Consume that
+	 * automatic recovery here; any other open starts a new controller
+	 * power session and re-arms the one-shot guard.
+	 */
+	spin_lock_irqsave(&bt->reset_lock, flags);
+	if (bt->reset_injected)
+		bt->reset_injected = false;
+	else
+		bt->reset_used = false;
+	spin_unlock_irqrestore(&bt->reset_lock, flags);
 
 	WRITE_ONCE(bt->io_error, 0);
 	ret = marlin2_channel_open(bt->channel);
@@ -240,6 +256,46 @@ static int open(struct hci_dev *hdev)
 		dev_err(&hdev->dev, "Bluetooth transport %s failed: %pe\n",
 			__func__, ERR_PTR(ret));
 	return ret;
+}
+
+static void reset_controller(struct hci_dev *hdev)
+{
+	struct marlin2_bluetooth *bt = hci_get_drvdata(hdev);
+	unsigned long flags;
+	bool inject;
+
+	/*
+	 * Let the core run its normal hardware-error close/open so close()
+	 * can disable and re-enable only the Bluetooth function while WLAN/FM
+	 * keep the shared transport. Init and teardown have their own timeout
+	 * handling, and an explicit power off must stay off. HCI_UP is set
+	 * before hci_powered_update_sync(), so allow one automatic recovery
+	 * per power session; a timeout during that phase must not queue
+	 * another error reset. The next normal open re-arms it.
+	 */
+	if (!test_bit(HCI_UP, &hdev->flags) ||
+	    test_bit(HCI_INIT, &hdev->flags) ||
+	    hci_dev_test_flag(hdev, HCI_POWERING_DOWN) ||
+	    hci_dev_test_flag(hdev, HCI_CMD_DRAIN_WORKQUEUE) ||
+	    hci_dev_test_flag(hdev, HCI_UNREGISTER))
+		return;
+
+	spin_lock_irqsave(&bt->reset_lock, flags);
+	inject = !bt->reset_used && !bt->reset_injected;
+	if (inject) {
+		bt->reset_used = true;
+		bt->reset_injected = true;
+	}
+	spin_unlock_irqrestore(&bt->reset_lock, flags);
+	if (!inject)
+		return;
+
+	if (hci_reset_dev(hdev)) {
+		spin_lock_irqsave(&bt->reset_lock, flags);
+		bt->reset_used = false;
+		bt->reset_injected = false;
+		spin_unlock_irqrestore(&bt->reset_lock, flags);
+	}
 }
 
 static int setup_command(struct marlin2_bluetooth *bt, u16 opcode,
@@ -332,7 +388,21 @@ static int close(struct hci_dev *hdev)
 {
 	struct marlin2_bluetooth *bt = hci_get_drvdata(hdev);
 	const u8 disable[] = { 0, 0, 0 };
+	unsigned long flags;
 	int ret = 0;
+
+	/*
+	 * An explicit power off ends the controller session. Discard a
+	 * recovery event that was injected before the controller went down;
+	 * its error-reset work must not reopen the device and must not consume
+	 * the next session's recovery budget. The next open rearms it.
+	 */
+	if (hci_dev_test_flag(hdev, HCI_POWERING_DOWN)) {
+		spin_lock_irqsave(&bt->reset_lock, flags);
+		bt->reset_injected = false;
+		bt->reset_used = false;
+		spin_unlock_irqrestore(&bt->reset_lock, flags);
+	}
 
 	cancel_setup(bt, -ECANCELED);
 	flush(hdev);
@@ -387,6 +457,7 @@ marlin2_bluetooth_register(struct device *dev,
 	INIT_WORK(&bt->tx_work, transmit_work);
 	init_completion(&bt->setup_complete);
 	spin_lock_init(&bt->setup_lock);
+	spin_lock_init(&bt->reset_lock);
 	bt->channel = marlin2_channel_register(
 		transport, MARLIN2_CLIENT_BLUETOOTH, &channel_ops, bt);
 	if (IS_ERR(bt->channel)) {
@@ -399,7 +470,9 @@ marlin2_bluetooth_register(struct device *dev,
 	bt->hdev->flush = flush;
 	bt->hdev->send = send;
 	bt->hdev->setup = setup;
+	bt->hdev->reset = reset_controller;
 	hci_set_quirk(bt->hdev, HCI_QUIRK_NON_PERSISTENT_SETUP);
+	hci_set_quirk(bt->hdev, HCI_QUIRK_STRICT_POWER_OFF);
 	hci_set_drvdata(bt->hdev, bt);
 	SET_HCIDEV_DEV(bt->hdev, dev);
 	ret = hci_register_dev(bt->hdev);

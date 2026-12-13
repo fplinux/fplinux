@@ -1,0 +1,168 @@
+diff --git a/include/net/bluetooth/bluetooth.h b/include/net/bluetooth/bluetooth.h
+index 7a132c6..e68cdd9 100644
+--- a/include/net/bluetooth/bluetooth.h
++++ b/include/net/bluetooth/bluetooth.h
+@@ -414,6 +414,8 @@ enum {
+ 	BT_SK_SUSPEND,
+ 	BT_SK_PKT_STATUS,
+ 	BT_SK_PKT_SEQNUM,
++	BT_SK_RFCOMM_HOLD_REQUEST,
++	BT_SK_RFCOMM_ACCEPT_HOLD,
+ };
+
+ struct bt_sock_list {
+diff --git a/include/net/bluetooth/rfcomm.h b/include/net/bluetooth/rfcomm.h
+index 9dc5fd4..4ff71c8 100644
+--- a/include/net/bluetooth/rfcomm.h
++++ b/include/net/bluetooth/rfcomm.h
+@@ -291,6 +291,7 @@ struct rfcomm_conninfo {
+ };
+
+ #define RFCOMM_LM	0x03
++#define RFCOMM_HOLD_CHANNEL 0x04
+ #define RFCOMM_LM_MASTER	0x0001
+ #define RFCOMM_LM_AUTH		0x0002
+ #define RFCOMM_LM_ENCRYPT	0x0004
+diff --git a/net/bluetooth/rfcomm/sock.c b/net/bluetooth/rfcomm/sock.c
+index b26918d..3066d49 100644
+--- a/net/bluetooth/rfcomm/sock.c
++++ b/net/bluetooth/rfcomm/sock.c
+@@ -105,18 +105,53 @@ static void rfcomm_sk_state_change(struct rfcomm_dlc *d, int err)
+ }
+
+ /* ---- Socket functions ---- */
+-static struct sock *__rfcomm_get_listen_sock_by_addr(u8 channel, bdaddr_t *src)
++static bool rfcomm_sock_owner(struct sock *sk)
+ {
++	if (sk->sk_state == BT_BOUND || sk->sk_state == BT_LISTEN)
++		return true;
++	if (!test_bit(BT_SK_RFCOMM_ACCEPT_HOLD, &bt_sk(sk)->flags))
++		return false;
++	return sk->sk_state == BT_CONNECT2 || sk->sk_state == BT_CONFIG ||
++	       sk->sk_state == BT_CONNECTED || sk->sk_state == BT_DISCONN ||
++	       sk->sk_state == BT_CLOSED;
++}
++
++/*
++ * Find a listener or held accepted child that conflicts with this bind/listen.
++ *
++ * The ordinary pair keeps the old exact-address rule: two non-opt-in sockets
++ * may still use a concrete and a wildcard source on the same channel. If
++ * either side opted in, a wildcard on either side conflicts in both creation
++ * orders. A client socket is never an owner, even if it once set the request
++ * before bind.
++ */
++static struct sock *__rfcomm_get_listen_sock_by_addr(struct sock *caller,
++						     u8 channel, bdaddr_t *src)
++{
++	bool caller_hold =
++		test_bit(BT_SK_RFCOMM_HOLD_REQUEST, &bt_sk(caller)->flags);
+ 	struct sock *sk = NULL;
+
+ 	sk_for_each(sk, &rfcomm_sk_list.head) {
++		bool exact, wildcard, candidate_hold;
++
+ 		if (rfcomm_pi(sk)->channel != channel)
+ 			continue;
+-
+-		if (bacmp(&rfcomm_pi(sk)->src, src))
++		if (!rfcomm_sock_owner(sk))
+ 			continue;
+
+-		if (sk->sk_state == BT_BOUND || sk->sk_state == BT_LISTEN)
++		candidate_hold =
++			test_bit(BT_SK_RFCOMM_HOLD_REQUEST,
++				 &bt_sk(sk)->flags) ||
++			test_bit(BT_SK_RFCOMM_ACCEPT_HOLD, &bt_sk(sk)->flags);
++		exact = !bacmp(&rfcomm_pi(sk)->src, src);
++		wildcard = !bacmp(&rfcomm_pi(sk)->src, BDADDR_ANY) ||
++			   !bacmp(src, BDADDR_ANY);
++		if (!exact && !(wildcard && (caller_hold || candidate_hold)))
++			continue;
++		if (caller_hold || candidate_hold)
++			break;
++		if (exact)
+ 			break;
+ 	}
+
+@@ -366,8 +401,8 @@ static int rfcomm_sock_bind(struct socket *sock, struct sockaddr_unsized *addr,
+
+ 	write_lock(&rfcomm_sk_list.lock);
+
+-	if (sa.rc_channel &&
+-	    __rfcomm_get_listen_sock_by_addr(sa.rc_channel, &sa.rc_bdaddr)) {
++	if (sa.rc_channel && __rfcomm_get_listen_sock_by_addr(sk, sa.rc_channel,
++							      &sa.rc_bdaddr)) {
+ 		err = -EADDRINUSE;
+ 	} else {
+ 		/* Save source address */
+@@ -410,6 +445,12 @@ static int rfcomm_sock_connect(struct socket *sock, struct sockaddr_unsized *add
+ 		goto done;
+ 	}
+
++	/* A client never owns a server channel; drop any bind request. */
++
++	write_lock(&rfcomm_sk_list.lock);
++	clear_bit(BT_SK_RFCOMM_HOLD_REQUEST, &bt_sk(sk)->flags);
++	write_unlock(&rfcomm_sk_list.lock);
++
+ 	sk->sk_state = BT_CONNECT;
+ 	bacpy(&rfcomm_pi(sk)->dst, &sa->rc_bdaddr);
+ 	rfcomm_pi(sk)->channel = sa->rc_channel;
+@@ -460,7 +501,8 @@ static int rfcomm_sock_listen(struct socket *sock, int backlog)
+ 		write_lock(&rfcomm_sk_list.lock);
+
+ 		for (channel = 1; channel < 31; channel++)
+-			if (!__rfcomm_get_listen_sock_by_addr(channel, src)) {
++			if (!__rfcomm_get_listen_sock_by_addr(sk, channel,
++							      src)) {
+ 				rfcomm_pi(sk)->channel = channel;
+ 				err = 0;
+ 				break;
+@@ -666,6 +708,25 @@ static int rfcomm_sock_setsockopt_old(struct socket *sock, int optname,
+ 		rfcomm_pi(sk)->role_switch = (opt & RFCOMM_LM_MASTER);
+ 		break;
+
++	case RFCOMM_HOLD_CHANNEL:
++		/* The request must precede bind, where conflicts are checked. */
++		if (sk->sk_state != BT_OPEN) {
++			err = -EINVAL;
++			break;
++		}
++
++		err = copy_safe_from_sockptr(&opt, sizeof(opt), optval, optlen);
++		if (err)
++			break;
++
++		write_lock(&rfcomm_sk_list.lock);
++		if (opt)
++			set_bit(BT_SK_RFCOMM_HOLD_REQUEST, &bt_sk(sk)->flags);
++		else
++			clear_bit(BT_SK_RFCOMM_HOLD_REQUEST, &bt_sk(sk)->flags);
++		write_unlock(&rfcomm_sk_list.lock);
++		break;
++
+ 	default:
+ 		err = -ENOPROTOOPT;
+ 		break;
+@@ -997,11 +1058,19 @@ int rfcomm_connect_ind(struct rfcomm_session *s, u8 channel, struct rfcomm_dlc *
+ 	bt_sock_reclassify_lock(sk, BTPROTO_RFCOMM);
+
+ 	rfcomm_sock_init(sk, parent);
++
++	/*
++	 * A linked child is not an owner until its key and hold are published.
++	 */
++	write_lock(&rfcomm_sk_list.lock);
+ 	bacpy(&rfcomm_pi(sk)->src, &src);
+ 	bacpy(&rfcomm_pi(sk)->dst, &dst);
+ 	rfcomm_pi(sk)->channel = channel;
+-
++	if (test_bit(BT_SK_RFCOMM_HOLD_REQUEST, &bt_sk(parent)->flags))
++		set_bit(BT_SK_RFCOMM_ACCEPT_HOLD, &bt_sk(sk)->flags);
+ 	sk->sk_state = BT_CONFIG;
++	write_unlock(&rfcomm_sk_list.lock);
++
+ 	bt_accept_enqueue(parent, sk, true);
+
+ 	/* Accept connection and return socket DLC */

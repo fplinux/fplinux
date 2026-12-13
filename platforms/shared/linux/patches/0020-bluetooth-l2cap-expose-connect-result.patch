@@ -1,0 +1,107 @@
+diff --git a/include/net/bluetooth/bluetooth.h b/include/net/bluetooth/bluetooth.h
+index 314319c..7a132c6 100644
+--- a/include/net/bluetooth/bluetooth.h
++++ b/include/net/bluetooth/bluetooth.h
+@@ -127,6 +127,13 @@ struct bt_voice {
+ #define BT_RCVMTU		13
+ #define BT_PHY			14
+
++/* Read-only BR/EDR L2CAP result from the connection response that refused
++ * this channel.  The value is the raw L2CAP result code and is available
++ * until the socket is closed.  A socket without such a recorded response
++ * returns -ENOENT, so ECONNREFUSED alone never implies a specific reason.
++ */
++#define BT_L2CAP_CONNECT_RESULT 0x4003
++
+ #define BT_PHY_BR_1M_1SLOT	BIT(0)
+ #define BT_PHY_BR_1M_3SLOT	BIT(1)
+ #define BT_PHY_BR_1M_5SLOT	BIT(2)
+diff --git a/include/net/bluetooth/l2cap.h b/include/net/bluetooth/l2cap.h
+index 645c1b1..49dbd8e 100644
+--- a/include/net/bluetooth/l2cap.h
++++ b/include/net/bluetooth/l2cap.h
+@@ -525,6 +525,13 @@ struct l2cap_chan {
+ 	__u16		dcid;
+ 	__u16		scid;
+
++	/* Last L2CAP connection response that refused this channel, and
++	 * whether the response actually matched this channel's outstanding
++	 * request.  The raw result is exposed read-only to userspace; errno
++	 * and SO_ERROR keep their existing ECONNREFUSED value.
++	 */
++	__u16 conn_result;
++
+ 	__u16		imtu;
+ 	__u16		omtu;
+ 	__u16		flush_to;
+@@ -535,6 +542,7 @@ struct l2cap_chan {
+ 	__u8		sec_level;
+
+ 	__u8		ident;
++	__u8 conn_result_set;
+
+ 	__u8		conf_req[64];
+ 	__u8		conf_len;
+diff --git a/net/bluetooth/l2cap_core.c b/net/bluetooth/l2cap_core.c
+index a99c66e..2d7d207 100644
+--- a/net/bluetooth/l2cap_core.c
++++ b/net/bluetooth/l2cap_core.c
+@@ -4383,6 +4383,11 @@ static int l2cap_connect_create_rsp(struct l2cap_conn *conn,
+ 		break;
+
+ 	default:
++		/*
++		 * Record the matched refusal without changing SO_ERROR.
++		 */
++		chan->conn_result = result;
++		chan->conn_result_set = 1;
+ 		l2cap_chan_del(chan, ECONNREFUSED);
+ 		break;
+ 	}
+diff --git a/net/bluetooth/l2cap_sock.c b/net/bluetooth/l2cap_sock.c
+index d99a9cb..fb16079 100644
+--- a/net/bluetooth/l2cap_sock.c
++++ b/net/bluetooth/l2cap_sock.c
+@@ -582,6 +582,15 @@ static int l2cap_sock_getsockopt_old(struct socket *sock, int optname,
+ 	return err;
+ }
+
++static int l2cap_connect_result(struct l2cap_chan *chan, u16 *result)
++{
++	if (!chan->conn_result_set)
++		return -ENOENT;
++
++	*result = chan->conn_result;
++	return 0;
++}
++
+ static int l2cap_sock_getsockopt(struct socket *sock, int level, int optname,
+ 				 sockopt_t *sopt)
+ {
+@@ -593,6 +602,7 @@ static int l2cap_sock_getsockopt(struct socket *sock, int level, int optname,
+ 	int len, mode, err = 0;
+ 	u32 opt;
+ 	u16 mtu;
++	u16 connect_result;
+ 	u8 mval;
+
+ 	BT_DBG("sk %p", sk);
+@@ -707,6 +717,18 @@ static int l2cap_sock_getsockopt(struct socket *sock, int level, int optname,
+ 			err = -EFAULT;
+ 		break;
+
++	case BT_L2CAP_CONNECT_RESULT:
++		err = l2cap_connect_result(chan, &connect_result);
++		if (err)
++			break;
++
++		len = min_t(unsigned int, len, sizeof(connect_result));
++		if (copy_to_iter(&connect_result, len, &sopt->iter_out) != len)
++			err = -EFAULT;
++		else
++			sopt->optlen = len;
++		break;
++
+ 	case BT_PHY:
+ 		conn = l2cap_chan_conn(chan);
+

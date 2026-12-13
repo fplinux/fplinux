@@ -30,7 +30,11 @@ static size_t setup_baseline;
 static unsigned int writes;
 static unsigned int waits;
 static unsigned int pending_opcode;
+static unsigned int reset_events;
+static unsigned int channel_users;
+static bool channel_active;
 static bool fail_allocation;
+static bool suppress_reply;
 static int transfer_error;
 
 static bool is_live_storage(const void *data, size_t bytes)
@@ -130,6 +134,14 @@ int hci_recv_frame(struct hci_dev *hdev, struct sk_buff *skb)
 	abort();
 }
 
+int hci_reset_dev(struct hci_dev *hdev)
+{
+	assert(hdev == registered_hdev);
+	assert(test_bit(HCI_UP, &hdev->flags));
+	reset_events++;
+	return 0;
+}
+
 struct marlin2_channel *
 marlin2_channel_register(struct marlin2_transport *transport,
 			 enum marlin2_client client,
@@ -145,20 +157,31 @@ marlin2_channel_register(struct marlin2_transport *transport,
 void marlin2_channel_unregister(struct marlin2_channel *registered)
 {
 	assert(registered == &channel);
+	if (channel_active) {
+		channel_active = false;
+		assert(channel_users);
+		channel_users--;
+	}
 	channel = (struct marlin2_channel){ 0 };
+	channel.open = channel_users != 0;
 }
 
 int marlin2_channel_open(struct marlin2_channel *registered)
 {
-	assert(registered == &channel);
+	assert(registered == &channel && !channel_active);
+	channel_active = true;
+	channel_users++;
 	channel.open = true;
 	return 0;
 }
 
 void marlin2_channel_close(struct marlin2_channel *registered)
 {
-	assert(registered == &channel);
-	channel.open = false;
+	assert(registered == &channel && channel_active);
+	channel_active = false;
+	assert(channel_users);
+	channel_users--;
+	channel.open = channel_users != 0;
 }
 
 int marlin2_channel_send(struct marlin2_channel *registered, u8 subtype,
@@ -179,6 +202,7 @@ int marlin2_channel_write_bluetooth(struct marlin2_channel *registered,
 		0x01, 0xa0, 0xfc, 0xdc, [4 ... 219] = 0x5a,
 	};
 	const u8 enable_command[] = { 0x01, 0xa1, 0xfc, 0x03, 1, 0, 1, 0 };
+	const u8 disable_command[] = { 0x01, 0xa1, 0xfc, 0x03, 0, 0, 0, 0 };
 
 	assert(registered == &channel && channel.open);
 	/* The caller lends DMA-capable storage for the entire synchronous write. */
@@ -188,7 +212,9 @@ int marlin2_channel_write_bluetooth(struct marlin2_channel *registered,
 		pending_opcode = 0xfca0;
 	} else {
 		assert(bytes == sizeof(enable_command));
-		assert(!memcmp(data, enable_command, bytes));
+		assert(!memcmp(
+			data, suppress_reply ? disable_command : enable_command,
+			bytes));
 		pending_opcode = 0xfca1;
 	}
 	writes++;
@@ -207,6 +233,8 @@ unsigned long wait_for_completion_timeout(struct completion *completion,
 	(void)timeout;
 	/* Deliver the controller reply through the production receive callback. */
 	waits++;
+	if (suppress_reply)
+		return 0;
 	if (pending_opcode == 0xfca0)
 		channel.ops->receive(channel.context, 0, pskey_reply,
 				     sizeof(pskey_reply));
@@ -249,8 +277,152 @@ static void setup_buffers_survive_transfer_and_failure_allows_retry(int error)
 	assert(!live_allocations && !registered_hdev && !channel.ops);
 }
 
-int main(void)
+static void close_tears_down_when_disable_times_out(void)
 {
+	const u8 pskey[220] = { [0 ... 215] = 0x5a };
+	struct device dev = { 0 };
+	struct marlin2_bluetooth *bt;
+
+	bt = marlin2_bluetooth_register(&dev, NULL, pskey);
+	assert(!IS_ERR(bt));
+	assert(!registered_hdev->open(registered_hdev));
+	assert(!registered_hdev->setup(registered_hdev));
+
+	/* The core ignores close()'s error; the channel still has to go away. */
+	suppress_reply = true;
+	assert(registered_hdev->close(registered_hdev) == -ETIMEDOUT);
+	assert(!channel_active && channel_users == 0 && !channel.open);
+
+	/* A fresh open must be able to retry controller setup. */
+	suppress_reply = false;
+	assert(!registered_hdev->open(registered_hdev));
+	setup_baseline = live_allocations;
+	assert(!registered_hdev->setup(registered_hdev));
+	assert(live_allocations == setup_baseline);
+	marlin2_bluetooth_unregister(bt);
+	assert(!live_allocations && !registered_hdev && !channel.ops);
+}
+
+static void command_timeout_recovers_once_per_power_session(void)
+{
+	const u8 pskey[220] = { [0 ... 215] = 0x5a };
+	struct device dev = { 0 };
+	struct marlin2_bluetooth *bt;
+	unsigned int base;
+
+	/* Another consumer (WLAN/FM) already holds the shared transport. */
+	channel_users = 1;
+	channel.open = true;
+	bt = marlin2_bluetooth_register(&dev, NULL, pskey);
+	assert(!IS_ERR(bt));
+	assert(registered_hdev && registered_hdev->reset);
+	assert(test_bit(HCI_QUIRK_STRICT_POWER_OFF,
+			&registered_hdev->quirk_flags));
+	assert(!registered_hdev->open(registered_hdev));
+	assert(channel_users == 2);
+	set_bit(HCI_UP, &registered_hdev->flags);
+	base = reset_events;
+
+	/* Init and teardown own their timeout handling. */
+	clear_bit(HCI_UP, &registered_hdev->flags);
+	registered_hdev->reset(registered_hdev);
+	set_bit(HCI_UP, &registered_hdev->flags);
+	set_bit(HCI_INIT, &registered_hdev->flags);
+	registered_hdev->reset(registered_hdev);
+	clear_bit(HCI_INIT, &registered_hdev->flags);
+	hci_dev_set_flag(registered_hdev, HCI_CMD_DRAIN_WORKQUEUE);
+	registered_hdev->reset(registered_hdev);
+	hci_dev_clear_flag(registered_hdev, HCI_CMD_DRAIN_WORKQUEUE);
+	hci_dev_set_flag(registered_hdev, HCI_UNREGISTER);
+	registered_hdev->reset(registered_hdev);
+	hci_dev_clear_flag(registered_hdev, HCI_UNREGISTER);
+	assert(reset_events == base);
+
+	/* One runtime timeout injects the standard hardware-error event. */
+	registered_hdev->reset(registered_hdev);
+	assert(reset_events == base + 1);
+	registered_hdev->reset(registered_hdev);
+	assert(reset_events == base + 1);
+
+	/* error_reset closes and reopens; a timeout in the reopen's
+	 * hci_powered_update_sync() must not queue another recovery. */
+	clear_bit(HCI_UP, &registered_hdev->flags);
+	assert(!registered_hdev->close(registered_hdev));
+	assert(!registered_hdev->open(registered_hdev));
+	assert(channel_users == 2);
+	set_bit(HCI_UP, &registered_hdev->flags);
+	registered_hdev->reset(registered_hdev);
+	assert(reset_events == base + 1);
+
+	/* An explicit power off must not be turned into another open. */
+	hci_dev_set_flag(registered_hdev, HCI_POWERING_DOWN);
+	registered_hdev->reset(registered_hdev);
+	assert(reset_events == base + 1);
+	clear_bit(HCI_UP, &registered_hdev->flags);
+	assert(!registered_hdev->close(registered_hdev));
+	assert(channel_users == 1 && channel.open);
+	hci_dev_clear_flag(registered_hdev, HCI_POWERING_DOWN);
+
+	/* The following user power-on starts a new session and rearms the
+	 * single automatic recovery. */
+	assert(!registered_hdev->open(registered_hdev));
+	assert(channel_users == 2);
+	set_bit(HCI_UP, &registered_hdev->flags);
+	registered_hdev->reset(registered_hdev);
+	assert(reset_events == base + 2);
+
+	clear_bit(HCI_UP, &registered_hdev->flags);
+	assert(!registered_hdev->close(registered_hdev));
+	marlin2_bluetooth_unregister(bt);
+	assert(!live_allocations && !registered_hdev && !channel.ops);
+	assert(channel_users == 1);
+	channel_users = 0;
+	channel.open = false;
+}
+
+static void explicit_power_off_discards_pending_recovery(void)
+{
+	const u8 pskey[220] = { [0 ... 215] = 0x5a };
+	struct device dev = { 0 };
+	struct marlin2_bluetooth *bt;
+	unsigned int base;
+
+	bt = marlin2_bluetooth_register(&dev, NULL, pskey);
+	assert(!IS_ERR(bt));
+	assert(!registered_hdev->open(registered_hdev));
+	set_bit(HCI_UP, &registered_hdev->flags);
+	base = reset_events;
+
+	/* The user powers off while the recovery event is still pending. */
+	registered_hdev->reset(registered_hdev);
+	assert(reset_events == base + 1);
+	hci_dev_set_flag(registered_hdev, HCI_POWERING_DOWN);
+	clear_bit(HCI_UP, &registered_hdev->flags);
+	assert(!registered_hdev->close(registered_hdev));
+	hci_dev_clear_flag(registered_hdev, HCI_POWERING_DOWN);
+
+	/* The suppressed recovery must not consume the next session. */
+	assert(!registered_hdev->open(registered_hdev));
+	set_bit(HCI_UP, &registered_hdev->flags);
+	registered_hdev->reset(registered_hdev);
+	assert(reset_events == base + 2);
+
+	clear_bit(HCI_UP, &registered_hdev->flags);
+	assert(!registered_hdev->close(registered_hdev));
+	marlin2_bluetooth_unregister(bt);
+	assert(!live_allocations && !registered_hdev && !channel.ops);
+}
+
+int main(int argc, char **argv)
+{
+	assert(argc == 1 || (argc == 2 && !strcmp(argv[1], "lifecycle")));
+	if (argc == 2) {
+		command_timeout_recovers_once_per_power_session();
+		explicit_power_off_discards_pending_recovery();
+		close_tears_down_when_disable_times_out();
+		puts("Marlin2 Bluetooth command-timeout recovery host cases passed");
+		return 0;
+	}
 	setup_buffers_survive_transfer_and_failure_allows_retry(0);
 	setup_buffers_survive_transfer_and_failure_allows_retry(-ENOMEM);
 	setup_buffers_survive_transfer_and_failure_allows_retry(-EIO);

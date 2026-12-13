@@ -1,0 +1,498 @@
+diff --git a/include/net/bluetooth/hci_core.h b/include/net/bluetooth/hci_core.h
+index fa2a367..cc8b627 100644
+--- a/include/net/bluetooth/hci_core.h
++++ b/include/net/bluetooth/hci_core.h
+@@ -1871,6 +1871,10 @@ struct hci_conn_params *hci_pend_le_action_lookup(struct list_head *list,
+
+ void hci_uuids_clear(struct hci_dev *hdev);
+
++/* Private product extension: extra major-service-class byte for this adapter. */
++u8 hci_svc_class_hint(struct hci_dev *hdev, u64 skip_cookie);
++int hci_update_class_hint_sync(struct hci_dev *hdev, u64 skip_cookie, u8 extra);
++
+ void hci_link_keys_clear(struct hci_dev *hdev);
+ u8 *hci_conn_key_enc_size(struct hci_conn *conn);
+ struct link_key *hci_find_link_key(struct hci_dev *hdev, bdaddr_t *bdaddr);
+diff --git a/include/net/bluetooth/mgmt.h b/include/net/bluetooth/mgmt.h
+index 1e22eab..3c01267 100644
+--- a/include/net/bluetooth/mgmt.h
++++ b/include/net/bluetooth/mgmt.h
+@@ -911,6 +911,16 @@ struct mgmt_cp_load_conn_subrate {
+ } __packed;
+ #define MGMT_LOAD_CONN_SUBRATE_SIZE	2
+
++/*
++ * Private product command: per-management-socket major service class hint.
++ * The byte uses the Class of Device major-service-class bit positions.
++ */
++#define MGMT_OP_SET_SERVICE_CLASS_HINT 0x00C0
++struct mgmt_cp_set_service_class_hint {
++	__u8 hint;
++} __packed;
++#define MGMT_SET_SERVICE_CLASS_HINT_SIZE 1
++
+ #define MGMT_EV_CMD_COMPLETE		0x0001
+ struct mgmt_ev_cmd_complete {
+ 	__le16	opcode;
+diff --git a/net/bluetooth/hci_sync.c b/net/bluetooth/hci_sync.c
+index 5b99da7..c8b5ef7 100644
+--- a/net/bluetooth/hci_sync.c
++++ b/net/bluetooth/hci_sync.c
+@@ -932,7 +932,7 @@ int hci_update_eir_sync(struct hci_dev *hdev)
+ 				     HCI_CMD_TIMEOUT);
+ }
+
+-static u8 get_service_classes(struct hci_dev *hdev)
++static u8 get_service_classes(struct hci_dev *hdev, u64 skip_cookie)
+ {
+ 	struct bt_uuid *uuid;
+ 	u8 val = 0;
+@@ -940,28 +940,40 @@ static u8 get_service_classes(struct hci_dev *hdev)
+ 	list_for_each_entry(uuid, &hdev->uuids, list)
+ 		val |= uuid->svc_hint;
+
++	val |= hci_svc_class_hint(hdev, skip_cookie);
++
+ 	return val;
+ }
+
+-int hci_update_class_sync(struct hci_dev *hdev)
++static int __hci_update_class_sync(struct hci_dev *hdev, u64 skip_cookie,
++				   u8 extra, bool wait_cache)
+ {
+ 	u8 cod[3];
+
+ 	bt_dev_dbg(hdev, "");
+
++	if (hci_dev_test_flag(hdev, HCI_UNREGISTER))
++		return -ENODEV;
++
+ 	if (!hdev_is_powered(hdev))
+ 		return 0;
+
+ 	if (!hci_dev_test_flag(hdev, HCI_BREDR_ENABLED))
+ 		return 0;
+
+-	if (hci_dev_test_flag(hdev, HCI_SERVICE_CACHE))
+-		return 0;
++	if (hci_dev_test_flag(hdev, HCI_SERVICE_CACHE)) {
++		/* The UUID cache owns the pending EIR update.  Do not flush
++		 * it as a side effect of a service-class request: on a class
++		 * or EIR failure that would leave EIR altered without the
++		 * corresponding committed record state.
++		 */
++		return wait_cache ? -EBUSY : 0;
++	}
+
+ 	hci_dev_lock(hdev);
+ 	cod[0] = hdev->minor_class;
+ 	cod[1] = hdev->major_class;
+-	cod[2] = get_service_classes(hdev);
++	cod[2] = get_service_classes(hdev, skip_cookie) | extra;
+
+ 	if (hci_dev_test_flag(hdev, HCI_LIMITED_DISCOVERABLE))
+ 		cod[1] |= 0x20;
+@@ -977,6 +989,16 @@ int hci_update_class_sync(struct hci_dev *hdev)
+ 				     sizeof(cod), cod, HCI_CMD_TIMEOUT);
+ }
+
++int hci_update_class_sync(struct hci_dev *hdev)
++{
++	return __hci_update_class_sync(hdev, 0, 0, false);
++}
++
++int hci_update_class_hint_sync(struct hci_dev *hdev, u64 skip_cookie, u8 extra)
++{
++	return __hci_update_class_sync(hdev, skip_cookie, extra, true);
++}
++
+ static bool is_advertising_allowed(struct hci_dev *hdev, bool connectable)
+ {
+ 	/* If there is no connection we are OK to advertise. */
+diff --git a/net/bluetooth/mgmt.c b/net/bluetooth/mgmt.c
+index bc70e1f..34eb84c 100644
+--- a/net/bluetooth/mgmt.c
++++ b/net/bluetooth/mgmt.c
+@@ -40,6 +40,109 @@
+ #define MGMT_VERSION	1
+ #define MGMT_REVISION	23
+
++/*
++ * One management socket's private major-service-class contribution.  Entries
++ * are kept outside hci_dev so socket teardown can drop them and refresh the
++ * class without taking the device-list and device locks in one order.
++ */
++struct hci_svc_class_hint {
++	struct list_head list;
++	struct hci_dev *hdev;
++	u64 cookie;
++	u8 mask;
++};
++
++struct hci_svc_class_socket {
++	struct list_head list;
++	struct sock *sk;
++	u64 cookie;
++};
++
++static LIST_HEAD(hci_svc_class_hints);
++static LIST_HEAD(hci_svc_class_sockets);
++static u64 hci_svc_class_next_cookie = 1;
++static DEFINE_MUTEX(hci_svc_class_hints_lock);
++
++static struct hci_svc_class_socket *hci_svc_class_socket_locked(struct sock *sk)
++{
++	struct hci_svc_class_socket *slot;
++
++	list_for_each_entry(slot, &hci_svc_class_sockets, list) {
++		if (slot->sk == sk)
++			return slot;
++	}
++
++	return NULL;
++}
++
++static bool hci_svc_class_cookie_active_locked(u64 cookie)
++{
++	struct hci_svc_class_socket *slot;
++
++	list_for_each_entry(slot, &hci_svc_class_sockets, list) {
++		if (slot->cookie == cookie)
++			return true;
++	}
++
++	return false;
++}
++
++u8 hci_svc_class_hint(struct hci_dev *hdev, u64 skip_cookie)
++{
++	struct hci_svc_class_hint *hint;
++	u8 mask = 0;
++
++	mutex_lock(&hci_svc_class_hints_lock);
++	list_for_each_entry(hint, &hci_svc_class_hints, list) {
++		if (hint->hdev == hdev && hint->cookie != skip_cookie)
++			mask |= hint->mask;
++	}
++	mutex_unlock(&hci_svc_class_hints_lock);
++
++	return mask;
++}
++
++static struct hci_svc_class_hint *
++hci_svc_class_find_locked(struct hci_dev *hdev, u64 cookie)
++{
++	struct hci_svc_class_hint *hint;
++
++	list_for_each_entry(hint, &hci_svc_class_hints, list) {
++		if (hint->hdev == hdev && hint->cookie == cookie)
++			return hint;
++	}
++
++	return NULL;
++}
++
++static void hci_svc_class_remove_cookie_locked(struct hci_dev *hdev, u64 cookie)
++{
++	struct hci_svc_class_hint *hint;
++
++	hint = hci_svc_class_find_locked(hdev, cookie);
++	if (!hint)
++		return;
++
++	list_del(&hint->list);
++	hci_dev_put(hint->hdev);
++	kfree(hint);
++}
++
++static void hci_svc_class_hints_remove_dev(struct hci_dev *hdev)
++{
++	struct hci_svc_class_hint *hint, *tmp;
++
++	mutex_lock(&hci_svc_class_hints_lock);
++	list_for_each_entry_safe(hint, tmp, &hci_svc_class_hints, list) {
++		if (hint->hdev != hdev)
++			continue;
++		list_del(&hint->list);
++		hci_dev_put(hint->hdev);
++		kfree(hint);
++	}
++	mutex_unlock(&hci_svc_class_hints_lock);
++}
++
+ static const u16 mgmt_commands[] = {
+ 	MGMT_OP_READ_INDEX_LIST,
+ 	MGMT_OP_READ_INFO,
+@@ -130,6 +233,7 @@ static const u16 mgmt_commands[] = {
+ 	MGMT_OP_MESH_SEND,
+ 	MGMT_OP_MESH_SEND_CANCEL,
+ 	MGMT_OP_HCI_CMD_SYNC,
++	MGMT_OP_SET_SERVICE_CLASS_HINT,
+ };
+
+ static const u16 mgmt_events[] = {
+@@ -2953,6 +3057,191 @@ unlock:
+ 	return err;
+ }
+
++struct hci_svc_class_work {
++	struct mgmt_pending_cmd *cmd;
++	struct hci_svc_class_hint *spare;
++	struct hci_svc_class_hint *removed;
++	u64 cookie;
++	u8 hint;
++};
++
++static void hci_svc_class_commit(struct hci_svc_class_work *work,
++				 struct hci_dev *hdev)
++{
++	struct hci_svc_class_hint *hint;
++
++	mutex_lock(&hci_svc_class_hints_lock);
++
++	/* The management socket may have closed while the HCI command was in
++	 * flight.  In that case cleanup owns the final aggregate and a late
++	 * commit must not recreate the removed contribution.
++	 */
++	if (!hci_svc_class_cookie_active_locked(work->cookie)) {
++		mutex_unlock(&hci_svc_class_hints_lock);
++		return;
++	}
++
++	hint = hci_svc_class_find_locked(hdev, work->cookie);
++	if (work->hint == 0) {
++		if (hint) {
++			list_del(&hint->list);
++			work->removed = hint;
++		}
++	} else if (hint) {
++		hint->mask = work->hint;
++		kfree(work->spare);
++		work->spare = NULL;
++	} else if (work->spare) {
++		hint = work->spare;
++		hint->hdev = hdev;
++		hint->cookie = work->cookie;
++		hint->mask = work->hint;
++		hci_dev_hold(hdev);
++		list_add_tail(&hint->list, &hci_svc_class_hints);
++		work->spare = NULL;
++	}
++
++	mutex_unlock(&hci_svc_class_hints_lock);
++}
++
++static int hci_svc_class_update_sync(struct hci_dev *hdev, void *data)
++{
++	struct hci_svc_class_work *work = data;
++	int err;
++
++	if (hci_dev_test_flag(hdev, HCI_UNREGISTER))
++		return -ENODEV;
++
++	err = hci_update_class_hint_sync(hdev, work->cookie, work->hint);
++	if (err < 0)
++		return err;
++
++	if (hci_dev_test_flag(hdev, HCI_UNREGISTER))
++		return -ENODEV;
++
++	hci_svc_class_commit(work, hdev);
++	return 0;
++}
++
++static void hci_svc_class_update_destroy(struct hci_dev *hdev, void *data,
++					 int err)
++{
++	struct hci_svc_class_work *work = data;
++
++	if (work->removed) {
++		hci_dev_put(work->removed->hdev);
++		kfree(work->removed);
++	}
++	kfree(work->spare);
++	mgmt_class_complete(hdev, work->cmd, err);
++	kfree(work);
++}
++
++static int set_service_class_hint(struct sock *sk, struct hci_dev *hdev,
++				  void *data, u16 len)
++{
++	struct mgmt_cp_set_service_class_hint *cp = data;
++	struct hci_svc_class_socket *slot;
++	struct hci_svc_class_work *work;
++	struct mgmt_pending_cmd *cmd;
++	int err;
++
++	if (!hdev)
++		return mgmt_cmd_status(sk, MGMT_INDEX_NONE,
++				       MGMT_OP_SET_SERVICE_CLASS_HINT,
++				       MGMT_STATUS_INVALID_INDEX);
++
++	bt_dev_dbg(hdev, "sock %p", sk);
++
++	if (len < sizeof(*cp))
++		return mgmt_cmd_status(sk, hdev->id,
++				       MGMT_OP_SET_SERVICE_CLASS_HINT,
++				       MGMT_STATUS_INVALID_PARAMS);
++
++	work = kzalloc_obj(*work);
++	if (!work)
++		return -ENOMEM;
++
++	mutex_lock(&hci_svc_class_hints_lock);
++	slot = hci_svc_class_socket_locked(sk);
++	if (!slot) {
++		slot = kzalloc_obj(*slot);
++		if (!slot) {
++			mutex_unlock(&hci_svc_class_hints_lock);
++			kfree(work);
++			return -ENOMEM;
++		}
++		slot->sk = sk;
++		slot->cookie = hci_svc_class_next_cookie++;
++		list_add_tail(&slot->list, &hci_svc_class_sockets);
++	}
++	work->cookie = slot->cookie;
++	mutex_unlock(&hci_svc_class_hints_lock);
++
++	work->hint = cp->hint;
++
++	if (cp->hint) {
++		work->spare = kzalloc_obj(*work->spare);
++		if (!work->spare) {
++			kfree(work);
++			return -ENOMEM;
++		}
++	}
++
++	cmd = mgmt_pending_new(sk, MGMT_OP_SET_SERVICE_CLASS_HINT, hdev, data,
++			       len);
++	if (!cmd) {
++		kfree(work->spare);
++		kfree(work);
++		return -ENOMEM;
++	}
++	work->cmd = cmd;
++
++	err = hci_cmd_sync_queue(hdev, hci_svc_class_update_sync, work,
++				 hci_svc_class_update_destroy);
++	if (err < 0) {
++		if (err == -ENETDOWN)
++			err = hci_cmd_sync_submit(hdev,
++						  hci_svc_class_update_sync,
++						  work,
++						  hci_svc_class_update_destroy);
++		if (err == 0)
++			return 0;
++
++		kfree(work->spare);
++		mgmt_pending_free(cmd);
++		kfree(work);
++		return mgmt_cmd_status(sk, hdev->id,
++				       MGMT_OP_SET_SERVICE_CLASS_HINT,
++				       MGMT_STATUS_FAILED);
++	}
++
++	return 0;
++}
++
++static int hci_svc_class_cleanup_sync(struct hci_dev *hdev, void *data)
++{
++	struct hci_svc_class_hint *entry = data;
++
++	mutex_lock(&hci_svc_class_hints_lock);
++	hci_svc_class_remove_cookie_locked(hdev, entry->cookie);
++	mutex_unlock(&hci_svc_class_hints_lock);
++
++	if (hci_dev_test_flag(hdev, HCI_UNREGISTER))
++		return 0;
++
++	return hci_update_class_hint_sync(hdev, entry->cookie, 0);
++}
++
++static void hci_svc_class_cleanup_destroy(struct hci_dev *hdev, void *data,
++					  int err)
++{
++	struct hci_svc_class_hint *entry = data;
++
++	hci_dev_put(entry->hdev);
++	kfree(entry);
++}
++
+ static int set_class_sync(struct hci_dev *hdev, void *data)
+ {
+ 	int err = 0;
+@@ -9752,6 +10041,10 @@ static const struct hci_mgmt_handler mgmt_handlers[] = {
+ 	{ mgmt_hci_cmd_sync,       MGMT_HCI_CMD_SYNC_SIZE, HCI_MGMT_VAR_LEN },
+ 	{ load_conn_subrate,       MGMT_LOAD_CONN_SUBRATE_SIZE,
+ 						HCI_MGMT_VAR_LEN },
++	[MGMT_OP_SET_SERVICE_CLASS_HINT] = {
++		.func = set_service_class_hint,
++		.data_len = MGMT_SET_SERVICE_CLASS_HINT_SIZE,
++	},
+ };
+
+ void mgmt_index_added(struct hci_dev *hdev)
+@@ -9785,6 +10078,8 @@ void mgmt_index_removed(struct hci_dev *hdev)
+ 	if (hci_test_quirk(hdev, HCI_QUIRK_RAW_DEVICE))
+ 		return;
+
++	hci_svc_class_hints_remove_dev(hdev);
++
+ 	mgmt_pending_foreach(0, hdev, true, cmd_complete_rsp, &match);
+
+ 	if (hci_dev_test_flag(hdev, HCI_UNCONFIGURED)) {
+@@ -10928,8 +11223,12 @@ void mgmt_exit(void)
+
+ void mgmt_cleanup(struct sock *sk)
+ {
++	struct hci_svc_class_socket *slot;
++	struct hci_svc_class_hint *hint, *tmp;
+ 	struct mgmt_mesh_tx *mesh_tx;
+ 	struct hci_dev *hdev;
++	u64 cookie;
++	LIST_HEAD(removed);
+
+ 	read_lock(&hci_dev_list_lock);
+
+@@ -10943,4 +11242,39 @@ void mgmt_cleanup(struct sock *sk)
+ 	}
+
+ 	read_unlock(&hci_dev_list_lock);
++
++	/*
++	 * A closed management socket must not leave a class contribution
++	 * behind.  Detach entries under the list lock, then refresh each
++	 * affected adapter without holding it.
++	 */
++	mutex_lock(&hci_svc_class_hints_lock);
++	slot = hci_svc_class_socket_locked(sk);
++	if (!slot) {
++		mutex_unlock(&hci_svc_class_hints_lock);
++		return;
++	}
++	cookie = slot->cookie;
++	list_del(&slot->list);
++	kfree(slot);
++
++	list_for_each_entry_safe(hint, tmp, &hci_svc_class_hints, list) {
++		if (hint->cookie != cookie)
++			continue;
++		list_del(&hint->list);
++		list_add_tail(&hint->list, &removed);
++	}
++	mutex_unlock(&hci_svc_class_hints_lock);
++
++	list_for_each_entry_safe(hint, tmp, &removed, list) {
++		int err;
++
++		list_del(&hint->list);
++		err = hci_cmd_sync_queue(hint->hdev, hci_svc_class_cleanup_sync,
++					 hint, hci_svc_class_cleanup_destroy);
++		if (err < 0) {
++			hci_dev_put(hint->hdev);
++			kfree(hint);
++		}
++	}
+ }
