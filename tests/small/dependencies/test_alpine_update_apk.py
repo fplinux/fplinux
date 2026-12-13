@@ -82,6 +82,28 @@ def test_solve_only_classifies_actual_dependency_conflicts(
         sandbox.solves("armv7", [], base=False)
 
 
+def test_base_solve_matches_rootfs_package_manager_composition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = _sandbox(tmp_path)
+    calls: list[list[str]] = []
+    monkeypatch.setattr(native, "resolve_source", lambda *_args: Mock())
+    monkeypatch.setattr(sandbox, "_extract", lambda *_args: None)
+
+    def run(args: list[str], *, arch: str | None = None) -> subprocess.CompletedProcess[bytes]:
+        del arch
+        calls.append(list(args))
+        return subprocess.CompletedProcess([], 0, b"", b"")
+
+    monkeypatch.setattr(sandbox, "_run", run)
+    assert sandbox.solves("armv7", [], base=True) is True
+    assert calls[0][-2:] == ["del", "apk-tools"]
+    assert "add" in calls[1]
+    calls.clear()
+    assert sandbox.solves("x86_64", [], base=True) is True
+    assert all("del" not in call for call in calls)
+
+
 def test_x86_base_requires_a_pinned_vendor_root(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="no pinned x86"):
         _sandbox(tmp_path).solves("x86", [], base=True)

@@ -44,7 +44,7 @@ apk_groups = [
     "unzip=6.0-r16",
     "wget=1.25.0-r3",
     "which=2.23-r0",
-    "xz=5.8.4-r0",
+    "xz=5.8.5-r0",
     "zip=3.0-r13",
     "zstd=1.6.0-r1",
   ],
@@ -81,20 +81,20 @@ apk_groups = [
     "glib-static=2.88.4-r0",
     "json-c-dev=0.18-r1",
     "libevdev-dev=1.13.6-r0",
-    "libffi-dev=3.8.2-r0",
+    "libffi-dev=3.8.3-r0",
     "libusb-dev=1.0.30-r0",
     "llvm23-dev=23.1.6-r0",
     "mbedtls3-dev=3.6.8-r0",
     "mpdecimal-dev=4.0.1-r0",
     "ncurses-dev=6.6_p20260516-r0",
-    "openssl-dev=3.5.9-r1",
+    "openssl-dev=3.5.10-r0",
     "pcre2-static=10.49-r0",
     "pixman-dev=0.46.4-r0",
     "spirv-llvm-translator-dev=23.1.1-r0",
     "spirv-tools-dev=1.4.357.0-r0",
     "swig=4.4.1-r1",
     "tinycbor-dev=7.0-r0",
-    "xz-dev=5.8.4-r0",
+    "xz-dev=5.8.5-r0",
     "zlib-dev=1.4-r0",
     "zlib-static=1.4-r0",
   ],
@@ -116,8 +116,8 @@ apk_groups = [
     "py3-ruamel.yaml=0.19.1-r0",
     "py3-setuptools=82.0.1-r1",
     "py3-wheel=0.47.0-r0",
-    "python3-dev=3.14.10-r2",
-    "python3=3.14.10-r2",
+    "python3-dev=3.14.11-r0",
+    "python3=3.14.11-r0",
     "shellcheck=0.11.0-r1",
     "taplo=0.10.0-r0",
     "yamllint=1.38.0-r0",
@@ -158,11 +158,11 @@ bootstrap_apks = [
   "environment:apk:x86_64:libarchive-3.8.11-r0.apk",
   "environment:apk:x86_64:libatomic-15.2.0-r5.apk",
   "environment:apk:x86_64:libbz2-1.0.8-r6.apk",
-  "environment:apk:x86_64:libcrypto3-3.5.9-r1.apk",
+  "environment:apk:x86_64:libcrypto3-3.5.10-r0.apk",
   "environment:apk:x86_64:libcurl-8.23.0-r0.apk",
   "environment:apk:x86_64:libexpat-2.11.0-r0.apk",
-  "environment:apk:x86_64:libffi-3.8.2-r0.apk",
-  "environment:apk:x86_64:libffi-dev-3.8.2-r0.apk",
+  "environment:apk:x86_64:libffi-3.8.3-r0.apk",
+  "environment:apk:x86_64:libffi-dev-3.8.3-r0.apk",
   "environment:apk:x86_64:libgcc-15.2.0-r5.apk",
   "environment:apk:x86_64:libgcc-static-15.2.0-r5.apk",
   "environment:apk:x86_64:libgomp-15.2.0-r5.apk",
@@ -173,7 +173,7 @@ bootstrap_apks = [
   "environment:apk:x86_64:libpsl-0.21.5-r3.apk",
   "environment:apk:x86_64:libpsl-dev-0.21.5-r3.apk",
   "environment:apk:x86_64:libpsl-utils-0.21.5-r3.apk",
-  "environment:apk:x86_64:libssl3-3.5.9-r1.apk",
+  "environment:apk:x86_64:libssl3-3.5.10-r0.apk",
   "environment:apk:x86_64:libstdc++-15.2.0-r5.apk",
   "environment:apk:x86_64:libstdc++-dev-15.2.0-r5.apk",
   "environment:apk:x86_64:libunistring-1.4.2-r0.apk",
@@ -195,23 +195,23 @@ bootstrap_apks = [
   "environment:apk:x86_64:nghttp2-dev-1.70.0-r0.apk",
   "environment:apk:x86_64:nghttp2-libs-1.70.0-r0.apk",
   "environment:apk:x86_64:ninja-build-1.13.2-r1.apk",
-  "environment:apk:x86_64:openssl-3.5.9-r1.apk",
-  "environment:apk:x86_64:openssl-dev-3.5.9-r1.apk",
+  "environment:apk:x86_64:openssl-3.5.10-r0.apk",
+  "environment:apk:x86_64:openssl-dev-3.5.10-r0.apk",
   "environment:apk:x86_64:patch-2.8.1-r0.apk",
   "environment:apk:x86_64:patchelf-0.18.0-r3.apk",
   "environment:apk:x86_64:pkgconf-2.5.1-r0.apk",
   "environment:apk:x86_64:pyc-3.14.10-r2.apk",
-  "environment:apk:x86_64:python3-3.14.10-r2.apk",
-  "environment:apk:x86_64:python3-pyc-3.14.10-r2.apk",
-  "environment:apk:x86_64:python3-pycache-pyc0-3.14.10-r2.apk",
+  "environment:apk:x86_64:python3-3.14.11-r0.apk",
+  "environment:apk:x86_64:python3-pyc-3.14.11-r0.apk",
+  "environment:apk:x86_64:python3-pycache-pyc0-3.14.11-r0.apk",
   "environment:apk:x86_64:readline-8.3.3-r1.apk",
   "environment:apk:x86_64:rhash-libs-1.4.6-r0.apk",
   "environment:apk:x86_64:scudo-malloc-22.1.3-r0.apk",
-  "environment:apk:x86_64:sqlite-libs-3.53.4-r0.apk",
+  "environment:apk:x86_64:sqlite-libs-3.54.1-r0.apk",
   "environment:apk:x86_64:tar-1.35-r5.apk",
-  "environment:apk:x86_64:xz-5.8.4-r0.apk",
-  "environment:apk:x86_64:xz-dev-5.8.4-r0.apk",
-  "environment:apk:x86_64:xz-libs-5.8.4-r0.apk",
+  "environment:apk:x86_64:xz-5.8.5-r0.apk",
+  "environment:apk:x86_64:xz-dev-5.8.5-r0.apk",
+  "environment:apk:x86_64:xz-libs-5.8.5-r0.apk",
   "environment:apk:x86_64:zlib-1.4-r0.apk",
   "environment:apk:x86_64:zlib-dev-1.4-r0.apk",
   "environment:apk:x86_64:zstd-1.6.0-r1.apk",
@@ -586,11 +586,11 @@ purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:apk-tools-3.0.9-r0.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/apk-tools-3.0.9-r0.apk"
-sha256 = "11e164b878d143d9062ca28ffc72b17e9379e2db7724d5b0bad13d879f879445"
-bytes = 55597
-destination = "downloads/environment/apk/main/x86_64/apk-tools-3.0.9-r0.apk"
+key = "environment:apk:x86_64:apk-tools-3.0.12-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/apk-tools-3.0.12-r0.apk"
+sha256 = "98239ea644e80a15919036b316e47cf182aeba291ea27627072ae7a8c87f70f0"
+bytes = 56078
+destination = "downloads/environment/apk/main/x86_64/apk-tools-3.0.12-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
@@ -712,20 +712,20 @@ purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:busybox-1.37.0-r31.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-1.37.0-r31.apk"
-sha256 = "0e626fa97cf937fda7bba4ed4dde8e2f2dbb5083ac34e02180cec0c4eba9351b"
-bytes = 504769
-destination = "downloads/environment/apk/main/x86_64/busybox-1.37.0-r31.apk"
+key = "environment:apk:x86_64:busybox-1.37.0-r32.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-1.37.0-r32.apk"
+sha256 = "5aa726009dd00e4b0f07cc78b8ed7310c02dd628e2cc093cd8d2af577538b88b"
+bytes = 504768
+destination = "downloads/environment/apk/main/x86_64/busybox-1.37.0-r32.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:busybox-binsh-1.37.0-r31.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-binsh-1.37.0-r31.apk"
-sha256 = "93f803ae5db6b729c0f66f4afba6e907ccc17d7d5f8b8c3d25bdb4636de2c48a"
-bytes = 1571
-destination = "downloads/environment/apk/main/x86_64/busybox-binsh-1.37.0-r31.apk"
+key = "environment:apk:x86_64:busybox-binsh-1.37.0-r32.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/busybox-binsh-1.37.0-r32.apk"
+sha256 = "d07c503fd58968b3246c37a03084f053e58aaa81e7317a89983e603e93c30b8b"
+bytes = 1565
+destination = "downloads/environment/apk/main/x86_64/busybox-binsh-1.37.0-r32.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
@@ -1315,11 +1315,11 @@ purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:libapk-3.0.9-r0.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libapk-3.0.9-r0.apk"
-sha256 = "24c6116eac6162e74be22026087de1a45bb43351a89f2914f62243b6d1deb76c"
-bytes = 134348
-destination = "downloads/environment/apk/main/x86_64/libapk-3.0.9-r0.apk"
+key = "environment:apk:x86_64:libapk-3.0.12-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libapk-3.0.12-r0.apk"
+sha256 = "f4096e560465609147d075bd6a80f6fe1d1000b173aba83ee2e46c27ce85c7cd"
+bytes = 141030
+destination = "downloads/environment/apk/main/x86_64/libapk-3.0.12-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
@@ -1405,11 +1405,11 @@ purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:libcrypto3-3.5.9-r1.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcrypto3-3.5.9-r1.apk"
-sha256 = "042026082cc9bc7872d1baa81755c50efa70b05f03b5369fdc5f0a1303009720"
-bytes = 1980117
-destination = "downloads/environment/apk/main/x86_64/libcrypto3-3.5.9-r1.apk"
+key = "environment:apk:x86_64:libcrypto3-3.5.10-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libcrypto3-3.5.10-r0.apk"
+sha256 = "4d83ddbbfb98473a7a203abcef0388a1ded210d9e08d9605cc3efb1f5904c817"
+bytes = 1981271
+destination = "downloads/environment/apk/main/x86_64/libcrypto3-3.5.10-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
@@ -1531,20 +1531,20 @@ purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:libffi-3.8.2-r0.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libffi-3.8.2-r0.apk"
-sha256 = "626b8ca00072038446b7d3a369fa466e185f1d0de10125c00873768a65eeb368"
-bytes = 21171
-destination = "downloads/environment/apk/main/x86_64/libffi-3.8.2-r0.apk"
+key = "environment:apk:x86_64:libffi-3.8.3-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libffi-3.8.3-r0.apk"
+sha256 = "b20cb6ad84888133688e3b90e3bf10dcb11d2264e74465bcda9b728f2ffacbe4"
+bytes = 22833
+destination = "downloads/environment/apk/main/x86_64/libffi-3.8.3-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:libffi-dev-3.8.2-r0.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libffi-dev-3.8.2-r0.apk"
-sha256 = "d418e78f909ea2cc567ee4e8211e2bba8d574e2a29606c094dc7533d4099d703"
-bytes = 105390
-destination = "downloads/environment/apk/main/x86_64/libffi-dev-3.8.2-r0.apk"
+key = "environment:apk:x86_64:libffi-dev-3.8.3-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libffi-dev-3.8.3-r0.apk"
+sha256 = "628aa5a0aa17a7bb9579f11da44c967138ae241d6f99bf620f7d43d4556e450e"
+bytes = 112989
+destination = "downloads/environment/apk/main/x86_64/libffi-dev-3.8.3-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
@@ -1801,11 +1801,11 @@ purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:libssl3-3.5.9-r1.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssl3-3.5.9-r1.apk"
-sha256 = "18c5778cbe52e1991303f8531970b05d4e6e036ea08349322f7422f42a689dc7"
-bytes = 382098
-destination = "downloads/environment/apk/main/x86_64/libssl3-3.5.9-r1.apk"
+key = "environment:apk:x86_64:libssl3-3.5.10-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/libssl3-3.5.10-r0.apk"
+sha256 = "f854b75592662f5cf4057386deda2af70b88cf24c688ab516c45bb08039534a4"
+bytes = 383411
+destination = "downloads/environment/apk/main/x86_64/libssl3-3.5.10-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
@@ -2341,20 +2341,20 @@ purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:openssl-3.5.9-r1.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openssl-3.5.9-r1.apk"
-sha256 = "ed11241475e5757ce8eb9788b18116a804a579395d4813605df12989a2acbabf"
-bytes = 340122
-destination = "downloads/environment/apk/main/x86_64/openssl-3.5.9-r1.apk"
+key = "environment:apk:x86_64:openssl-3.5.10-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openssl-3.5.10-r0.apk"
+sha256 = "c6e17c4f37efd8d7393ee1b674a05dc529acedc1c10c20e3ee81eff682d491a6"
+bytes = 340446
+destination = "downloads/environment/apk/main/x86_64/openssl-3.5.10-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:openssl-dev-3.5.9-r1.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openssl-dev-3.5.9-r1.apk"
-sha256 = "6a5734c3a00cf03aaa9cb0f4ff8c6d12d3b0c0c5f1490a3491eaf13a16ae044c"
-bytes = 365989
-destination = "downloads/environment/apk/main/x86_64/openssl-dev-3.5.9-r1.apk"
+key = "environment:apk:x86_64:openssl-dev-3.5.10-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/openssl-dev-3.5.10-r0.apk"
+sha256 = "6f9fcaff7887ca5bb899b3007c2460a0f2dcc9bfd904a9d065a9a740f7ee32dd"
+bytes = 366038
+destination = "downloads/environment/apk/main/x86_64/openssl-dev-3.5.10-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
@@ -2953,38 +2953,38 @@ purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:python3-3.14.10-r2.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/python3-3.14.10-r2.apk"
-sha256 = "ef4c4688fa4360e7b544aa723374fb202af25ff662b0b6adef2cd34f03254c7b"
-bytes = 8482165
-destination = "downloads/environment/apk/main/x86_64/python3-3.14.10-r2.apk"
+key = "environment:apk:x86_64:python3-3.14.11-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/python3-3.14.11-r0.apk"
+sha256 = "3dc2d992ef64c95061ce07b0c555dcedfeb422360f08d65bec919e59bdcaa5d6"
+bytes = 8615590
+destination = "downloads/environment/apk/main/x86_64/python3-3.14.11-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:python3-dev-3.14.10-r2.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/python3-dev-3.14.10-r2.apk"
-sha256 = "12b8f97958f10c6f5bf52ddf0ea6793c0597ff71a23ea2e2b577a42069884f32"
-bytes = 58985152
-destination = "downloads/environment/apk/main/x86_64/python3-dev-3.14.10-r2.apk"
+key = "environment:apk:x86_64:python3-dev-3.14.11-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/python3-dev-3.14.11-r0.apk"
+sha256 = "037db26b85fc8a0bba6f921b979f67a2f8b29869aa6bb4993804525f71f05dd9"
+bytes = 59044509
+destination = "downloads/environment/apk/main/x86_64/python3-dev-3.14.11-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:python3-pyc-3.14.10-r2.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/python3-pyc-3.14.10-r2.apk"
-sha256 = "95ee050d81b33e4565a7d1267152f63fb054141e719df5e7ec3d7eb7f7a4d659"
-bytes = 1327
-destination = "downloads/environment/apk/main/x86_64/python3-pyc-3.14.10-r2.apk"
+key = "environment:apk:x86_64:python3-pyc-3.14.11-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/python3-pyc-3.14.11-r0.apk"
+sha256 = "74c1f91332eeccdcc34639ac0e5b4f807216f56ccbd69db677bf6b733cec5373"
+bytes = 1326
+destination = "downloads/environment/apk/main/x86_64/python3-pyc-3.14.11-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:python3-pycache-pyc0-3.14.10-r2.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/python3-pycache-pyc0-3.14.10-r2.apk"
-sha256 = "95c7b4733bd86b55b68732e367d5fca30c3c1bdd13f937f64168605d8ef8b6c1"
-bytes = 4641951
-destination = "downloads/environment/apk/main/x86_64/python3-pycache-pyc0-3.14.10-r2.apk"
+key = "environment:apk:x86_64:python3-pycache-pyc0-3.14.11-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/python3-pycache-pyc0-3.14.11-r0.apk"
+sha256 = "1906b02879e4be11816c114b7416ccbfeddb238aa389dc849be28a3811e9876c"
+bytes = 4651471
+destination = "downloads/environment/apk/main/x86_64/python3-pycache-pyc0-3.14.11-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
@@ -3070,29 +3070,29 @@ purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:sqlite-3.53.4-r0.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/sqlite-3.53.4-r0.apk"
-sha256 = "c51f4aae4fdbbec678639cdaa7af6758eef331dbf7299e2777fa7020b41ff194"
-bytes = 1094286
-destination = "downloads/environment/apk/main/x86_64/sqlite-3.53.4-r0.apk"
+key = "environment:apk:x86_64:sqlite-3.54.1-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/sqlite-3.54.1-r0.apk"
+sha256 = "a3f531b2d3633b0dee87caebb6a36c7533329307e4765e067ce1ba6bc3f9c317"
+bytes = 1120144
+destination = "downloads/environment/apk/main/x86_64/sqlite-3.54.1-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:sqlite-dev-3.53.4-r0.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/sqlite-dev-3.53.4-r0.apk"
-sha256 = "c30a6155ebd456f37524242c2a60690e516666fa487fba6630280e7ecdf9442f"
-bytes = 186458
-destination = "downloads/environment/apk/main/x86_64/sqlite-dev-3.53.4-r0.apk"
+key = "environment:apk:x86_64:sqlite-dev-3.54.1-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/sqlite-dev-3.54.1-r0.apk"
+sha256 = "69349d271d49e56d0eb15c2d03b9f9c86d3cdf9fda048a44a81386207a0ef47c"
+bytes = 188044
+destination = "downloads/environment/apk/main/x86_64/sqlite-dev-3.54.1-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:sqlite-libs-3.53.4-r0.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/sqlite-libs-3.53.4-r0.apk"
-sha256 = "a8a216e53d22faa3f04d2e3650c1991af66f8d0b42fadff5afcdb9afb60b19e5"
-bytes = 877769
-destination = "downloads/environment/apk/main/x86_64/sqlite-libs-3.53.4-r0.apk"
+key = "environment:apk:x86_64:sqlite-libs-3.54.1-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/sqlite-libs-3.54.1-r0.apk"
+sha256 = "af2609a06b57442f410b6e49d8037243d6fd4a5d9810449ba29f7f00383217a9"
+bytes = 891644
+destination = "downloads/environment/apk/main/x86_64/sqlite-libs-3.54.1-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
@@ -3295,29 +3295,29 @@ purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:xz-5.8.4-r0.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/xz-5.8.4-r0.apk"
-sha256 = "547866cbe6f4a93efc9cee3bba03629d37f5590446677bb800cf4eada4b22c7c"
-bytes = 64573
-destination = "downloads/environment/apk/main/x86_64/xz-5.8.4-r0.apk"
+key = "environment:apk:x86_64:xz-5.8.5-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/xz-5.8.5-r0.apk"
+sha256 = "c0d2a4bd889115a998f89c220340da1858a461e1664a60f750862cda3a5b3e83"
+bytes = 64585
+destination = "downloads/environment/apk/main/x86_64/xz-5.8.5-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:xz-dev-5.8.4-r0.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/xz-dev-5.8.4-r0.apk"
-sha256 = "9292f2044e1f93fff3997b449f95567fcd9356b931cdac1baa2578f24592732a"
-bytes = 56209
-destination = "downloads/environment/apk/main/x86_64/xz-dev-5.8.4-r0.apk"
+key = "environment:apk:x86_64:xz-dev-5.8.5-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/xz-dev-5.8.5-r0.apk"
+sha256 = "9547aed9ae115d5b0cb09ec5aebf599ae51a16a4efffa4787979dfe7c737022a"
+bytes = 56622
+destination = "downloads/environment/apk/main/x86_64/xz-dev-5.8.5-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 
 [[input]]
-key = "environment:apk:x86_64:xz-libs-5.8.4-r0.apk"
-url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/xz-libs-5.8.4-r0.apk"
-sha256 = "ab362dd515ead04c31a6c302163248da7aa4813e283c971e6dd3f789b453a1d9"
-bytes = 118503
-destination = "downloads/environment/apk/main/x86_64/xz-libs-5.8.4-r0.apk"
+key = "environment:apk:x86_64:xz-libs-5.8.5-r0.apk"
+url = "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/xz-libs-5.8.5-r0.apk"
+sha256 = "5cd1ac132a17db86562fa5858331739d54e07186981595dd7e878e25f9f7af2c"
+bytes = 120375
+destination = "downloads/environment/apk/main/x86_64/xz-libs-5.8.5-r0.apk"
 purpose = "environment-package"
 arch = "x86_64"
 

@@ -70,6 +70,26 @@ def _recipe(package: str, version: str) -> tuple[str, str, list[str]]:
             f"https://github.com/libffi/libffi/releases/download/v{version}/{name}",
             [f"libffi-{version}/LICENSE"],
         )
+    if package == "openssl":
+        name = f"openssl-{version}.tar.gz"
+        return (
+            name,
+            f"https://github.com/openssl/openssl/releases/download/openssl-{version}/{name}",
+            [f"openssl-{version}/LICENSE.txt"],
+        )
+    if package == "xz":
+        name = f"xz-{version}.tar.gz"
+        return (
+            name,
+            f"https://github.com/tukaani-project/xz/archive/refs/tags/v{version}/{name}",
+            [
+                f"xz-{version}/COPYING",
+                f"xz-{version}/COPYING.0BSD",
+                f"xz-{version}/COPYING.GPLv2",
+                f"xz-{version}/COPYING.GPLv3",
+                f"xz-{version}/COPYING.LGPLv2.1",
+            ],
+        )
     if package == "zstd":
         name = f"zstd-{version}.tar.gz"
         return (

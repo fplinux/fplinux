@@ -143,7 +143,7 @@ class BusyBoxOptionalExtrasTests:
             )
             extra_apk = signed_apk_tree(
                 temporary,
-                ApkIdentity("busybox-extras", arch, "1.37.0-r31", depends=("busybox=1.37.0-r31",)),
+                ApkIdentity("busybox-extras", arch, "1.37.0-r32", depends=("busybox=1.37.0-r32",)),
                 extra,
                 private_key=private_key,
             )

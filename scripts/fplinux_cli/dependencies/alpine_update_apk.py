@@ -180,6 +180,25 @@ class ApkSandbox:
             source = resolve_source(self.root, source_id)
             archive = source.acquire(self.cache, offline=False)
             self._extract(archive, solve_root)
+            if source_id == "alpine_target":
+                # Rootfs composition removes the minirootfs package manager and
+                # its orphaned OpenSSL libraries before installing the selected
+                # packages. Model the same base so the solve does not retain the
+                # minirootfs libssl3 pin against a newer libcrypto3.
+                result = self._run(
+                    [
+                        "--root",
+                        f"/data/{directory.name}/root",
+                        "--repositories-file",
+                        "/dev/null",
+                        "--no-scripts",
+                        "--no-logfile",
+                        "del",
+                        "apk-tools",
+                    ],
+                    arch=arch,
+                )
+                self._check(result, "remove minirootfs package manager from solve base")
         else:
             (solve_root / "etc/apk").mkdir(parents=True)
             (solve_root / "etc/apk/world").touch()

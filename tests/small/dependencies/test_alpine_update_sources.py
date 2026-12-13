@@ -47,6 +47,20 @@ checksum = "old"
 [linux_host_bzip2]
 version = "1.0.8"
 
+[linux_host_openssl]
+version = "3.5.9"
+name = "openssl-3.5.9.tar.gz"
+url = "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz"
+algorithm = "sha256"
+checksum = "old"
+
+[linux_host_xz]
+version = "5.8.4"
+name = "xz-5.8.4.tar.gz"
+url = "https://github.com/tukaani-project/xz/archive/refs/tags/v5.8.4/xz-5.8.4.tar.gz"
+algorithm = "sha256"
+checksum = "old"
+
 [linux_host_zstd]
 version = "1.5.7"
 name = "zstd-1.5.7.tar.gz"
@@ -65,6 +79,22 @@ licenses = ["expat-2.10.0/COPYING"]
 [bzip2]
 version = "1.0.8-r6"
 source = "linux_host_bzip2"
+
+[openssl]
+version = "3.5.9-r1"
+source = "linux_host_openssl"
+licenses = ["openssl-3.5.9/LICENSE.txt"]
+
+[xz]
+version = "5.8.4-r0"
+source = "linux_host_xz"
+licenses = [
+  "xz-5.8.4/COPYING",
+  "xz-5.8.4/COPYING.0BSD",
+  "xz-5.8.4/COPYING.GPLv2",
+  "xz-5.8.4/COPYING.GPLv3",
+  "xz-5.8.4/COPYING.LGPLv2.1",
+]
 
 [zstd]
 version = "1.5.7-r2"
@@ -129,6 +159,65 @@ def test_arm_libffi_license_matches_official_archive(coupled_root: Path) -> None
     assert source["checksum"] == hashlib.sha512(b"license text").hexdigest()
     assert source["url"].endswith("/v3.6.0/LICENSE")
     assert "linux-host.lock.toml" not in projected
+
+
+@pytest.mark.parametrize(
+    ("package", "old_version", "new_version", "upstream", "name", "url", "licenses"),
+    [
+        (
+            "openssl",
+            "3.5.9-r1",
+            "3.5.10-r0",
+            "3.5.10",
+            "openssl-3.5.10.tar.gz",
+            "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+            ["openssl-3.5.10/LICENSE.txt"],
+        ),
+        (
+            "xz",
+            "5.8.4-r0",
+            "5.8.5-r0",
+            "5.8.5",
+            "xz-5.8.5.tar.gz",
+            "https://github.com/tukaani-project/xz/archive/refs/tags/v5.8.5/xz-5.8.5.tar.gz",
+            [
+                "xz-5.8.5/COPYING",
+                "xz-5.8.5/COPYING.0BSD",
+                "xz-5.8.5/COPYING.GPLv2",
+                "xz-5.8.5/COPYING.GPLv3",
+                "xz-5.8.5/COPYING.LGPLv2.1",
+            ],
+        ),
+    ],
+)
+def test_x86_host_archive_uses_recognized_upstream_pattern(  # noqa: PLR0913, PLR0917 -- archive fields stay explicit.
+    coupled_root: Path,
+    package: str,
+    old_version: str,
+    new_version: str,
+    upstream: str,
+    name: str,
+    url: str,
+    licenses: list[str],
+) -> None:
+    old = f"{BASE}/x86_64/{package}-{old_version}.apk"
+    content = archive(dict.fromkeys(licenses, b"license"))
+    projected = project_coupled_updates(
+        coupled_root,
+        {old: replacement(new_version)},
+        {old: package},
+        {},
+        fetch=lambda _: content,
+    )
+    sources = tomllib.loads(projected["sources.lock.toml"].decode())
+    host = tomllib.loads(projected["linux-host.lock.toml"].decode())
+    source = sources[f"linux_host_{package}"]
+    assert host[package]["version"] == new_version
+    assert host[package]["licenses"] == licenses
+    assert source["version"] == upstream
+    assert source["name"] == name
+    assert source["url"] == url
+    assert source["checksum"] == hashlib.sha256(content).hexdigest()
 
 
 def test_revision_only_preserves_source_and_never_fetches(coupled_root: Path) -> None:

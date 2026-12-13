@@ -11,8 +11,8 @@ version = "2.11.0-r0"
 
 [libffi]
 source = "linux_host_libffi"
-licenses = ["libffi-3.8.2/LICENSE"]
-version = "3.8.2-r0"
+licenses = ["libffi-3.8.3/LICENSE"]
+version = "3.8.3-r0"
 
 [libedit]
 source = "linux_host_libedit"
@@ -46,8 +46,8 @@ version = "10.3_p1-r2"
 
 [openssl]
 source = "linux_host_openssl"
-licenses = ["openssl-3.5.9/LICENSE.txt"]
-version = "3.5.9-r1"
+licenses = ["openssl-3.5.10/LICENSE.txt"]
+version = "3.5.10-r0"
 
 [python3]
 source = "linux_host_python3"
@@ -60,13 +60,13 @@ license_headers = [
 [xz]
 source = "linux_host_xz"
 licenses = [
-  "xz-5.8.4/COPYING",
-  "xz-5.8.4/COPYING.0BSD",
-  "xz-5.8.4/COPYING.GPLv2",
-  "xz-5.8.4/COPYING.GPLv3",
-  "xz-5.8.4/COPYING.LGPLv2.1",
+  "xz-5.8.5/COPYING",
+  "xz-5.8.5/COPYING.0BSD",
+  "xz-5.8.5/COPYING.GPLv2",
+  "xz-5.8.5/COPYING.GPLv3",
+  "xz-5.8.5/COPYING.LGPLv2.1",
 ]
-version = "5.8.4-r0"
+version = "5.8.5-r0"
 
 [zlib]
 source = "linux_host_zlib"

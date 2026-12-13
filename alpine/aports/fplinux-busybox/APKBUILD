@@ -7,7 +7,7 @@ url="https://busybox.net/"
 arch="armv7"
 license="GPL-2.0-only AND ISC"
 # Alpine 3.24 companion packages depend on the exact BusyBox package version.
-provides="busybox=1.37.0-r31 busybox-binsh=1.37.0-r31 /bin/sh"
+provides="busybox=1.37.0-r32 busybox-binsh=1.37.0-r32 /bin/sh"
 provider_priority=100
 replaces="busybox busybox-binsh busybox-initscripts"
 makedepends_build="clang23 lld23 make perl llvm23"

@@ -12,7 +12,7 @@ source = "alpine_target"
 
 [runtime]
 packages = [
-  "busybox-ifupdown-1.37.0-r31.apk",
+  "busybox-ifupdown-1.37.0-r32.apk",
   "doas-6.8.2-r8.apk",
   "libcap2-2.78-r0.apk",
   "libgcc-15.2.0-r5.apk",
@@ -25,13 +25,17 @@ fplinux-audiod = ["libtinycbor-7.0-r0.apk"]
 fplinux-base = ["libtinycbor-7.0-r0.apk"]
 fplinux-bluetooth = [
   "dbus-1.16.2-r2.apk",
-  "dbus-libs-1.16.2-r2.apk",
-  "dbus-openrc-1.16.2-r2.apk",
+  "dbus-libs-1.16.6-r0.apk",
+  "dbus-openrc-1.16.6-r0.apk",
   "libexpat-2.11.0-r0.apk",
   "libtinycbor-7.0-r0.apk",
   "ncurses-terminfo-base-6.6_p20260516-r0.apk",
 ]
-fplinux-bluez = ["dbus-daemon-launch-helper-1.16.2-r2.apk"]
+fplinux-bluez = [
+  "dbus-daemon-launch-helper-1.16.6-r0.apk",
+  "dbus-libs-1.16.6-r0.apk",
+  "libexpat-2.11.0-r0.apk",
+]
 fplinux-calculator = ["libtinycbor-7.0-r0.apk"]
 fplinux-debug-tools = [
   "libbz2-1.0.8-r6.apk",
@@ -39,14 +43,15 @@ fplinux-debug-tools = [
   "libelf-0.195-r0.apk",
   "musl-fts-1.2.7-r7.apk",
   "strace-6.19-r1.apk",
-  "xz-libs-5.8.4-r0.apk",
+  "xz-libs-5.8.5-r0.apk",
   "zstd-libs-1.6.0-r1.apk",
 ]
 fplinux-dropbear = ["libtinycbor-7.0-r0.apk"]
 fplinux-fluidsynth = ["libstdc++-15.2.0-r5.apk"]
 fplinux-fm = ["libtinycbor-7.0-r0.apk"]
-fplinux-launcher = ["dbus-libs-1.16.2-r2.apk"]
+fplinux-launcher = ["dbus-libs-1.16.6-r0.apk"]
 fplinux-libweston = [
+  "eudev-libs-3.2.14-r6.apk",
   "libdisplay-info-0.3.0-r0.apk",
   "libevdev-1.13.6-r0.apk",
   "libinput-libs-1.31.3-r0.apk",
@@ -78,23 +83,23 @@ fplinux-phoneme = [
   "ca-certificates-bundle-20261020-r0.apk",
   "libtinycbor-7.0-r0.apk",
 ]
-fplinux-session = ["dbus-libs-1.16.2-r2.apk", "libtinycbor-7.0-r0.apk"]
+fplinux-session = ["dbus-libs-1.16.6-r0.apk", "libtinycbor-7.0-r0.apk"]
 fplinux-session-preparation = ["libtinycbor-7.0-r0.apk"]
-fplinux-settings = ["dbus-libs-1.16.2-r2.apk", "libtinycbor-7.0-r0.apk"]
+fplinux-settings = ["dbus-libs-1.16.6-r0.apk", "libtinycbor-7.0-r0.apk"]
 fplinux-terminal = ["libtinycbor-7.0-r0.apk"]
 fplinux-uclient = ["ca-certificates-bundle-20261020-r0.apk"]
 fplinux-ui = ["libtinycbor-7.0-r0.apk"]
 fplinux-usb-gadget = ["libtinycbor-7.0-r0.apk"]
-fplinux-wayland = ["libffi-3.8.2-r0.apk"]
+fplinux-wayland = ["libffi-3.8.3-r0.apk"]
 fplinux-wifi = [
   "dbus-1.16.2-r2.apk",
-  "dbus-libs-1.16.2-r2.apk",
-  "dbus-openrc-1.16.2-r2.apk",
+  "dbus-libs-1.16.6-r0.apk",
+  "dbus-openrc-1.16.6-r0.apk",
   "libexpat-2.11.0-r0.apk",
   "openresolv-3.17.4-r0.apk",
   "wireless-regdb-2025.10.07-r0.apk",
 ]
-fplinux-wpa-supplicant = ["libcrypto3-3.5.9-r1.apk"]
+fplinux-wpa-supplicant = ["libcrypto3-3.5.10-r0.apk"]
 
 [sysroot]
 packages = [
@@ -105,19 +110,19 @@ packages = [
   "libpsl-dev-0.21.5-r3.apk",
   "libpsl-utils-0.21.5-r3.apk",
   "nghttp2-dev-1.70.0-r0.apk",
-  "openssl-dev-3.5.9-r1.apk",
+  "openssl-dev-3.5.10-r0.apk",
   "binutils-2.45.1-r1.apk",
   "brotli-libs-1.2.1-r0.apk",
   "bsd-compat-headers-0.7.2-r6.apk",
-  "busybox-1.37.0-r31.apk",
-  "busybox-binsh-1.37.0-r31.apk",
+  "busybox-1.37.0-r32.apk",
+  "busybox-binsh-1.37.0-r32.apk",
   "c-ares-1.34.9-r0.apk",
   "ca-certificates-bundle-20261020-r0.apk",
   "dbus-1.16.2-r2.apk",
-  "dbus-daemon-launch-helper-1.16.2-r2.apk",
+  "dbus-daemon-launch-helper-1.16.6-r0.apk",
   "curl-dev-8.23.0-r0.apk",
-  "dbus-dev-1.16.2-r2.apk",
-  "dbus-libs-1.16.2-r2.apk",
+  "dbus-dev-1.16.6-r0.apk",
+  "dbus-libs-1.16.6-r0.apk",
   "e2fsprogs-libs-1.47.4-r0.apk",
   "elfutils-dev-0.195-r0.apk",
   "eudev-dev-3.2.14-r6.apk",
@@ -134,7 +139,7 @@ packages = [
   "libcap-dev-2.78-r0.apk",
   "libcap2-2.78-r0.apk",
   "libcom_err-1.47.4-r0.apk",
-  "libcrypto3-3.5.9-r1.apk",
+  "libcrypto3-3.5.10-r0.apk",
   "libcurl-8.23.0-r0.apk",
   "libdebuginfod-0.195-r0.apk",
   "libdisplay-info-0.3.0-r0.apk",
@@ -146,8 +151,8 @@ packages = [
   "libevdev-1.13.6-r0.apk",
   "libevdev-dev-1.13.6-r0.apk",
   "libexpat-2.11.0-r0.apk",
-  "libffi-3.8.2-r0.apk",
-  "libffi-dev-3.8.2-r0.apk",
+  "libffi-3.8.3-r0.apk",
+  "libffi-dev-3.8.3-r0.apk",
   "libformw-6.6_p20260516-r0.apk",
   "libgcc-15.2.0-r5.apk",
   "libgcc-static-15.2.0-r5.apk",
@@ -169,7 +174,7 @@ packages = [
   "libpcre2-16-10.49-r0.apk",
   "libpcre2-32-10.49-r0.apk",
   "libpsl-0.21.5-r3.apk",
-  "libssl3-3.5.9-r1.apk",
+  "libssl3-3.5.10-r0.apk",
   "libstdc++-15.2.0-r5.apk",
   "libstdc++-dev-15.2.0-r5.apk",
   "libtinycbor-7.0-r0.apk",
@@ -203,9 +208,9 @@ packages = [
   "utmps-dev-0.1.3.3-r0.apk",
   "utmps-libs-0.1.3.3-r0.apk",
   "utmps-static-0.1.3.3-r0.apk",
-  "xz-5.8.4-r0.apk",
-  "xz-dev-5.8.4-r0.apk",
-  "xz-libs-5.8.4-r0.apk",
+  "xz-5.8.5-r0.apk",
+  "xz-dev-5.8.5-r0.apk",
+  "xz-libs-5.8.5-r0.apk",
   "zlib-1.4-r0.apk",
   "zlib-dev-1.4-r0.apk",
   "zlib-static-1.4-r0.apk",
@@ -246,21 +251,21 @@ bytes = 12020
 
 [[package]]
 repository = "main"
-file = "busybox-1.37.0-r31.apk"
-sha256 = "032c499bfa5ea22944fc8ffce2aa5d0603f1f8810f91b73c453d053692fe2f32"
-bytes = 504882
+file = "busybox-1.37.0-r32.apk"
+sha256 = "17d41cd9aabb845169822287dacdee49c38b54250708d8e6218dcdca13a25a19"
+bytes = 504877
 
 [[package]]
 repository = "main"
-file = "busybox-binsh-1.37.0-r31.apk"
-sha256 = "8d2751fc05267dba06c962879c2242ca3a01a4971e72a46a2540360b00387c64"
-bytes = 1546
+file = "busybox-binsh-1.37.0-r32.apk"
+sha256 = "ffb2d841125e675dd4f94e506336ccf393a0bf71be6ebfeef1630bf5c509724c"
+bytes = 1544
 
 [[package]]
 repository = "main"
-file = "busybox-ifupdown-1.37.0-r31.apk"
-sha256 = "d1df402b1fab015df50f6054960b29aa2da9f185cdad9b523f811c74d691948c"
-bytes = 1303
+file = "busybox-ifupdown-1.37.0-r32.apk"
+sha256 = "2ae5835517fa26523e74ddc6f46351eb35a732544b4dff9f5340db07b3a352e5"
+bytes = 1297
 
 [[package]]
 repository = "main"
@@ -300,27 +305,27 @@ bytes = 107802
 
 [[package]]
 repository = "main"
-file = "dbus-daemon-launch-helper-1.16.2-r2.apk"
-sha256 = "5699bdd86f55299acc22eab37ba75a3322d3b7b128cf81a856d95c2771b747cb"
-bytes = 19700
+file = "dbus-daemon-launch-helper-1.16.6-r0.apk"
+sha256 = "75f79e428ea852f447ac0078f38c992b29e65fd7ff1c3b3a77c50bcde9f453a3"
+bytes = 19705
 
 [[package]]
 repository = "main"
-file = "dbus-dev-1.16.2-r2.apk"
-sha256 = "99d6292830566b5e8d20f965fdb27a143c9b56f9187ed805ae82ed5906377e8c"
-bytes = 28138
+file = "dbus-dev-1.16.6-r0.apk"
+sha256 = "d2a64cb97d549bc0dcd3137a0a4faec17fb43749a0f11b68356c8329a8499803"
+bytes = 28134
 
 [[package]]
 repository = "main"
-file = "dbus-libs-1.16.2-r2.apk"
-sha256 = "817faaf79c5b5251c3f256e6972f5f2835c6a80525f416da660fc61d058d51c9"
-bytes = 110121
+file = "dbus-libs-1.16.6-r0.apk"
+sha256 = "72f0c5f90d7fe87238defb2acf71459574108abdb7dd9389ea060885172cf0d5"
+bytes = 110311
 
 [[package]]
 repository = "main"
-file = "dbus-openrc-1.16.2-r2.apk"
-sha256 = "4c7a378a388a10c50faae5d0cfd4357073266b4557196166075f3b761d6f1d84"
-bytes = 2799
+file = "dbus-openrc-1.16.6-r0.apk"
+sha256 = "159542ffe682284e2bca6ef4e61c6bf3934848b715ca16324c113bc66df11601"
+bytes = 2789
 
 [[package]]
 repository = "main"
@@ -432,9 +437,9 @@ bytes = 5889
 
 [[package]]
 repository = "main"
-file = "libcrypto3-3.5.9-r1.apk"
-sha256 = "0a5d3a724fdc869c672256d0adb6e083c3bdfde674e5f0fb47578d5f4105a1ca"
-bytes = 1554218
+file = "libcrypto3-3.5.10-r0.apk"
+sha256 = "b54b63fd36a5f550240d5cf895477f0f8cc53546f6d17741c6d6506aa4efde03"
+bytes = 1554482
 
 [[package]]
 repository = "main"
@@ -516,15 +521,15 @@ bytes = 125946
 
 [[package]]
 repository = "main"
-file = "libffi-3.8.2-r0.apk"
-sha256 = "e90550be8b94480b452949c8e612a7f0aab19aea2931e50c7639db556eed3f68"
-bytes = 15958
+file = "libffi-3.8.3-r0.apk"
+sha256 = "f500095f8983cbf079c6d33163394366d78e7786c1b94cc647b9ed2d24a86c0f"
+bytes = 17539
 
 [[package]]
 repository = "main"
-file = "libffi-dev-3.8.2-r0.apk"
-sha256 = "021999adb39f961639bdd958666851581485cd370d883067750efe6878d80f4a"
-bytes = 79197
+file = "libffi-dev-3.8.3-r0.apk"
+sha256 = "6f21ed75e9c67140fd90e7cf3fb3cfefb50eb45f595b9a54e895c5299d81727a"
+bytes = 86514
 
 [[package]]
 repository = "main"
@@ -678,9 +683,9 @@ bytes = 50771
 
 [[package]]
 repository = "main"
-file = "libssl3-3.5.9-r1.apk"
-sha256 = "183119c1b5ae6c75e8a73db6742cb154bf718f637c6ba32195df9f990e8b8d14"
-bytes = 341456
+file = "libssl3-3.5.10-r0.apk"
+sha256 = "b46bddfc24bf7def3cdbbf8b922a9597ddb1a839242d1df1304437dbff0473ac"
+bytes = 342385
 
 [[package]]
 repository = "main"
@@ -816,9 +821,9 @@ bytes = 56328
 
 [[package]]
 repository = "main"
-file = "openssl-dev-3.5.9-r1.apk"
-sha256 = "dc64c076b6c7c029b9fa4b6911dd2e1ef95cd05cdcc99ba78549cf199c6db201"
-bytes = 366012
+file = "openssl-dev-3.5.10-r0.apk"
+sha256 = "40e7772b71d676e8da7ac0110b2500381383e70df39c4e4f81daec4ef23a543c"
+bytes = 366040
 
 [[package]]
 repository = "main"
@@ -936,21 +941,21 @@ bytes = 8592
 
 [[package]]
 repository = "main"
-file = "xz-5.8.4-r0.apk"
-sha256 = "c871a124107db14baa432f73d533768aaf306a6a06736f730b76ebdbe6d391a2"
-bytes = 61410
+file = "xz-5.8.5-r0.apk"
+sha256 = "80c023c2d39db84ec7e088daa99f96a39a88bd737ae90fe51cbdfe127ed578c4"
+bytes = 61435
 
 [[package]]
 repository = "main"
-file = "xz-dev-5.8.4-r0.apk"
-sha256 = "783fe1819f554c356d93b45688ab8ec0b4f712438784c2a8bbc853e50bd02235"
-bytes = 56190
+file = "xz-dev-5.8.5-r0.apk"
+sha256 = "47d5f386989825550a9e5c20dfffa00b883aee499aed9ca88f3273bd2b564486"
+bytes = 56607
 
 [[package]]
 repository = "main"
-file = "xz-libs-5.8.4-r0.apk"
-sha256 = "b784e85dfcf30cfc39ae2fdcae719a12f3de3b7a0ecfc7cfa77230626ec320f9"
-bytes = 104175
+file = "xz-libs-5.8.5-r0.apk"
+sha256 = "7ed88ba8bf5682f46f7ae41411a9d30d6eef4784caecbb3a04e1bb90a9389fea"
+bytes = 105887
 
 [[package]]
 repository = "main"

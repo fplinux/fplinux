@@ -346,6 +346,9 @@ def test_preflight_solves_local_apk_without_changing_package_state(
             private_key=tmp_path / "fixture.rsa",
         )
         archive.replace(card_packages.admitted / "fixture-app.apk")
+        # The alternate provider can otherwise satisfy this name and hide the
+        # direct package's conflict in the add solver.
+        (card_packages.admitted / "fixture-alias.apk").unlink()
         _index(card_packages.admitted, card_packages.release_key)
 
     preflight = tmp_path / "preflight-root"
