@@ -38,7 +38,7 @@ public class AnimationTrack extends Object3D {
         if (targetProperty < ALPHA || targetProperty > VISIBILITY) {
             throw new IllegalArgumentException("animation property");
         }
-        if (!compatibleComponents(targetProperty, values.getComponentCount())) {
+        if (!compatibleComponents(targetProperty, values.componentCountInternal())) {
             throw new IllegalArgumentException("animation track component count");
         }
         sequence = values;
@@ -68,11 +68,19 @@ public class AnimationTrack extends Object3D {
     }
 
     public AnimationController getController() {
+        synchronized (STATE_LOCK) {
+            return controller;
+        }
+    }
+
+    final AnimationController controllerInternal() {
         return controller;
     }
 
     public void setController(AnimationController value) {
-        controller = value;
+        synchronized (STATE_LOCK) {
+            controller = value;
+        }
     }
 
     public KeyframeSequence getKeyframeSequence() {

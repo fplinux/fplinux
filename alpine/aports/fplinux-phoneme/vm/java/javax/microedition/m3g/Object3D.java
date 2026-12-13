@@ -1,47 +1,64 @@
 // SPDX-License-Identifier: GPL-2.0-only
 package javax.microedition.m3g;
 
+import java.util.Enumeration;
 import java.util.Hashtable;
 import java.util.Vector;
 
 public abstract class Object3D {
+    static final Object STATE_LOCK = new Object();
+
     private final Vector tracks = new Vector();
     private int userId;
     private Object userObject;
 
+    Object3D() {}
+
     public int getUserID() {
-        return userId;
+        synchronized (STATE_LOCK) {
+            return userId;
+        }
     }
 
     public void setUserID(int id) {
-        userId = id;
+        synchronized (STATE_LOCK) {
+            userId = id;
+        }
     }
 
     public Object getUserObject() {
-        return userObject;
+        synchronized (STATE_LOCK) {
+            return userObject;
+        }
     }
 
     public void setUserObject(Object value) {
-        userObject = value;
+        synchronized (STATE_LOCK) {
+            userObject = value;
+        }
     }
 
     public int getReferences(Object3D[] result) {
-        Vector objects = new Vector();
-        references(objects);
-        if (result != null) {
-            if (result.length < objects.size()) throw new IllegalArgumentException("references");
-            for (int i = 0; i < objects.size(); i++) result[i] = (Object3D) objects.elementAt(i);
+        synchronized (STATE_LOCK) {
+            Vector objects = new Vector();
+            references(objects);
+            if (result != null) {
+                if (result.length < objects.size()) throw new IllegalArgumentException("references");
+                for (int i = 0; i < objects.size(); i++) result[i] = (Object3D) objects.elementAt(i);
+            }
+            return objects.size();
         }
-        return objects.size();
     }
 
     public Object3D find(int id) {
-        return find(id, new Hashtable());
+        synchronized (STATE_LOCK) {
+            return find(id, new Hashtable());
+        }
     }
 
     private Object3D find(int id, Hashtable visited) {
         if (id == userId) return this;
-        if (visited.put(this, this) != null) return null;
+        if (visited.put(new IdentityKey(this), this) != null) return null;
         Vector objects = new Vector();
         references(objects);
         for (int i = 0; i < objects.size(); i++) {
@@ -60,54 +77,70 @@ public abstract class Object3D {
     }
 
     public void addAnimationTrack(AnimationTrack track) {
-        if (track == null) {
-            throw new NullPointerException();
-        }
-        if (!animatable(track.property)) {
-            throw new IllegalArgumentException("animation property for object");
-        }
-        for (int i = 0; i < tracks.size(); i++) {
-            AnimationTrack existing = (AnimationTrack) tracks.elementAt(i);
-            if (existing == track) {
-                throw new IllegalArgumentException("duplicate animation track");
+        synchronized (STATE_LOCK) {
+            if (track == null) {
+                throw new NullPointerException();
             }
-            if (existing.property == track.property &&
-                    existing.sequence.getComponentCount() != track.sequence.getComponentCount()) {
-                throw new IllegalArgumentException("animation track component count");
+            if (!animatable(track.property)) {
+                throw new IllegalArgumentException("animation property for object");
             }
+            for (int i = 0; i < tracks.size(); i++) {
+                AnimationTrack existing = (AnimationTrack) tracks.elementAt(i);
+                if (existing == track) {
+                    throw new IllegalArgumentException("duplicate animation track");
+                }
+                if (existing.property == track.property &&
+                        existing.sequence.componentCountInternal() !=
+                            track.sequence.componentCountInternal()) {
+                    throw new IllegalArgumentException("animation track component count");
+                }
+            }
+            tracks.addElement(track);
         }
-        tracks.addElement(track);
     }
 
     public void removeAnimationTrack(AnimationTrack track) {
-        tracks.removeElement(track);
+        synchronized (STATE_LOCK) {
+            for (int i = 0; i < tracks.size(); i++) {
+                if (tracks.elementAt(i) == track) {
+                    tracks.removeElementAt(i);
+                    return;
+                }
+            }
+        }
     }
 
     public int getAnimationTrackCount() {
-        return tracks.size();
+        synchronized (STATE_LOCK) {
+            return tracks.size();
+        }
     }
 
     public AnimationTrack getAnimationTrack(int index) {
-        return (AnimationTrack) tracks.elementAt(index);
+        synchronized (STATE_LOCK) {
+            return (AnimationTrack) tracks.elementAt(index);
+        }
     }
 
-    public int animate(int time) {
-        return animate(time, new Hashtable());
+    public final int animate(int time) {
+        synchronized (STATE_LOCK) {
+            return animate(time, new Hashtable());
+        }
     }
 
     private int animate(int time, Hashtable visited) {
-        if (visited.put(this, this) != null) return Integer.MAX_VALUE;
+        if (visited.put(new IdentityKey(this), this) != null) return Integer.MAX_VALUE;
         int nextChange = Integer.MAX_VALUE;
         float[][] values = null;
         for (int index = 0; index < tracks.size(); index++) {
-            AnimationTrack track = getAnimationTrack(index);
-            AnimationController controller = track.getController();
-            float weight = controller == null ? 0 : controller.getWeight();
+            AnimationTrack track = (AnimationTrack) tracks.elementAt(index);
+            AnimationController controller = track.controllerInternal();
+            float weight = controller == null ? 0 : controller.weightInternal();
             if (weight == 0) {
                 continue;
             }
-            int from = controller.getActiveIntervalStart();
-            int until = controller.getActiveIntervalEnd();
+            int from = controller.activeStartInternal();
+            int until = controller.activeEndInternal();
             if (from != until && time < from) {
                 nextChange = Math.min(nextChange,
                     (int) Math.min(Integer.MAX_VALUE, (long) from - time));
@@ -115,7 +148,8 @@ public abstract class Object3D {
                 if (values == null) {
                     values = new float[AnimationTrack.VISIBILITY - AnimationTrack.ALPHA + 1][];
                 }
-                float[] sample = track.sequence.sample(controller.getPosition(time));
+                track.sequence.validate();
+                float[] sample = track.sequence.sample(controller.positionInternal(time));
                 int property = track.property - AnimationTrack.ALPHA;
                 float[] sum = values[property];
                 if (sum == null) {
@@ -168,20 +202,57 @@ public abstract class Object3D {
     }
 
     public final Object3D duplicate() {
-        return duplicate(new Hashtable());
+        synchronized (STATE_LOCK) {
+            Hashtable copies = new Hashtable();
+            Object3D copy = duplicate(copies);
+            // A duplicate set is complete only after every copied object exists, so
+            // remap references that pointed inside the set in a second pass.
+            for (Enumeration values = copies.elements(); values.hasMoreElements();) {
+                ((Object3D) values.nextElement()).remapReferences(copies);
+            }
+            return copy;
+        }
     }
 
     final Object3D duplicate(Hashtable copies) {
-        Object3D copy = (Object3D) copies.get(this);
+        Object3D copy = copyOf(copies, this);
         if (copy == null) {
             copy = newCopy();
-            copies.put(this, copy);
+            copies.put(new IdentityKey(this), copy);
             copyFields(copy, copies);
         }
         return copy;
     }
 
+    // The copy map is keyed by object identity: distinct nodes may legally
+    // compare equal, and remapping must not fold them into one copy.
+    static Object3D copyOf(Hashtable copies, Object3D original) {
+        return (Object3D) copies.get(new IdentityKey(original));
+    }
+
+    private static final class IdentityKey {
+        private final Object3D object;
+        private final int hash;
+
+        IdentityKey(Object3D object) {
+            this.object = object;
+            hash = System.identityHashCode(object);
+        }
+
+        public int hashCode() {
+            return hash;
+        }
+
+        public boolean equals(Object other) {
+            return other instanceof IdentityKey && ((IdentityKey) other).object == object;
+        }
+    }
+
     abstract Object3D newCopy();
+
+    // Replaces references to objects in an original duplicate set with their
+    // copies; every other reference is left as it is.
+    void remapReferences(Hashtable copies) {}
 
     void copyFields(Object3D copy, Hashtable copies) {
         copy.userId = userId;

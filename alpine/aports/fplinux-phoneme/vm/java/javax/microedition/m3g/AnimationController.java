@@ -12,49 +12,77 @@ public class AnimationController extends Object3D {
         if (first > last) {
             throw new IllegalArgumentException("animation interval");
         }
-        lower = first;
-        upper = last;
+        synchronized (STATE_LOCK) {
+            lower = first;
+            upper = last;
+        }
     }
 
     public int getActiveIntervalStart() {
-        return lower;
+        synchronized (STATE_LOCK) {
+            return lower;
+        }
     }
 
     public int getActiveIntervalEnd() {
-        return upper;
+        synchronized (STATE_LOCK) {
+            return upper;
+        }
     }
 
     public void setPosition(float position, int worldTime) {
-        reference = position;
-        referenceTime = worldTime;
+        synchronized (STATE_LOCK) {
+            reference = position;
+            referenceTime = worldTime;
+        }
     }
 
     public int getRefWorldTime() {
-        return referenceTime;
+        synchronized (STATE_LOCK) {
+            return referenceTime;
+        }
     }
 
     public float getPosition(int worldTime) {
-        return reference + speed * ((long) worldTime - referenceTime);
+        synchronized (STATE_LOCK) {
+            return reference + speed * ((long) worldTime - referenceTime);
+        }
     }
 
     public void setSpeed(float value, int worldTime) {
-        setPosition(getPosition(worldTime), worldTime);
-        speed = value;
+        synchronized (STATE_LOCK) {
+            reference += speed * ((long) worldTime - referenceTime);
+            referenceTime = worldTime;
+            speed = value;
+        }
     }
 
     public float getSpeed() {
-        return speed;
+        synchronized (STATE_LOCK) {
+            return speed;
+        }
     }
 
     public void setWeight(float value) {
         if (value < 0) {
             throw new IllegalArgumentException("animation weight");
         }
-        weight = value;
+        synchronized (STATE_LOCK) {
+            weight = value;
+        }
     }
 
     public float getWeight() {
-        return weight;
+        synchronized (STATE_LOCK) {
+            return weight;
+        }
+    }
+
+    final float weightInternal() { return weight; }
+    final int activeStartInternal() { return lower; }
+    final int activeEndInternal() { return upper; }
+    final float positionInternal(int worldTime) {
+        return reference + speed * ((long) worldTime - referenceTime);
     }
 
     Object3D newCopy() {
@@ -68,6 +96,7 @@ public class AnimationController extends Object3D {
         target.upper = upper;
         target.speed = speed;
         target.weight = weight;
-        target.setPosition(reference, referenceTime);
+        target.reference = reference;
+        target.referenceTime = referenceTime;
     }
 }

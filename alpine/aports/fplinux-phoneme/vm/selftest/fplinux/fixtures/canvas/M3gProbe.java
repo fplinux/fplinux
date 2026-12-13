@@ -35,8 +35,41 @@ import javax.microedition.m3g.Transform;
 import javax.microedition.m3g.TriangleStripArray;
 import javax.microedition.m3g.VertexArray;
 import javax.microedition.m3g.VertexBuffer;
+import javax.microedition.m3g.World;
 
 final class M3gProbe {
+    // Distinct sibling nodes may legally compare equal; transform paths use
+    // object identity, never equals/hashCode.
+    private static final class EqualGroup extends Group {
+        public boolean equals(Object other) {
+            return other instanceof EqualGroup;
+        }
+
+        public int hashCode() {
+            return 1;
+        }
+    }
+
+    private static final class HostileGroup extends Group {
+        boolean childRead;
+
+        public Node getChild(int index) {
+            childRead = true;
+            return super.getChild(index);
+        }
+    }
+
+    // Records and corrupts any Transform handed to the overridable set method.
+    // Accessors must copy the owned matrix directly instead of dispatching here.
+    private static final class HostileTransform extends Transform {
+        Transform retained;
+
+        public void set(Transform other) {
+            retained = other;
+            if (other != null) other.setIdentity();
+            super.set(other);
+        }
+    }
     // M3G 1.0 header and a zlib section with controller 42, plus an outer prefix and suffix.
     private static final byte[] CONTROLLER = {
         102, 112, -85, 74, 83, 82, 49, 56, 52, -69, 13, 10,
@@ -123,7 +156,12 @@ final class M3gProbe {
             " sparseSubmeshes=" + submeshRanges(renderer, true) +
             " transformVectors=" + transformVectors() + " transformMath=" + transformMath() +
             " alphaAndHud=" + alphaAndHud + " skinning=" + skinning(renderer, pixels) +
+            " skinningTopN=" + skinningTopN() +
+            " skinningParentage=" + skinningParentage() +
+            " threading=" + threading() +
             " sprite=" + sprite(renderer, pixels) + " morphing=" + morphing(renderer, pixels) +
+            " morphAttributes=" + morphAttributes(renderer, pixels) +
+            " morphRejection=" + morphRejection(renderer) +
             " poseAndTexture=" + poseAndTexture() + " textureFilters=" + textureFilters() +
             " polygonMode=" + polygonModeDefaults() +
             " m3gDiscovery=" + discovery(renderer, pixels) +
@@ -139,6 +177,8 @@ final class M3gProbe {
             " textureFormats=" + textureFormats(renderer, pixels) +
             " clippedTextureUnits=" + clippedTextureUnits(renderer, pixels) +
             " picking=" + picking() + " lightColor=" + lightColor(renderer, pixels) +
+            " alphaFactor=" + alphaFactorZero(renderer, pixels) +
+            " depthOffset=" + depthOffset(renderer, graphics, target, pixels) +
             " imageData=" + imageData(renderer, pixels) +
             " paletteLoader=" + paletteLoader(renderer, pixels) +
             " mutableImage=" + mutableImage(renderer, pixels) +
@@ -148,7 +188,15 @@ final class M3gProbe {
             " pickFacing=" + pickFacing() +
             " stateAccessors=" + stateAccessors(renderer) +
             " nodeAccessors=" + nodeAccessors() + " vertexAccessors=" + vertexAccessors() +
-            " wideRows=" + wideRows(renderer);
+            " wideRows=" + wideRows(renderer) +
+            " graphicsState=" + graphicsStateAccessors(renderer, graphics, target, pixels) +
+            " renderTargets=" + renderTargets(renderer, pixels) +
+            " backgroundFormats=" + backgroundContracts(renderer) +
+            " textureSizes=" + textureSizes() +
+            " alphaConversion=" + alphaConversion(renderer, pixels) +
+            " positionalLighting=" + positionalLighting(renderer, pixels) +
+            " geometryContracts=" + geometryContracts(renderer, pixels) +
+            " spritePicking=" + spritePicking();
     }
 
     // The four texels of a 2x2 RGB image, row by row.
@@ -242,7 +290,8 @@ final class M3gProbe {
         Hashtable properties = Graphics3D.getProperties();
         boolean version = "1.1".equals(System.getProperty("microedition.m3g.version"));
         boolean limits = Boolean.TRUE.equals(properties.get("supportMipmapping")) &&
-            ((Integer) properties.get("numTextureUnits")).intValue() == 2;
+            ((Integer) properties.get("numTextureUnits")).intValue() == 2 &&
+            ((Integer) properties.get("maxTransformsPerVertex")).intValue() == 4;
         Appearance look = new Appearance();
         Texture2D texture = new Texture2D(pattern(0xff000000, 0xff402010,
             0xff804020, 0xffc06030));
@@ -857,35 +906,82 @@ final class M3gProbe {
             (blue << 3 | blue >> 2);
     }
 
-    // A white diffuse quad facing the light takes the light's color.
+    // An alpha factor of zero only scales alpha; an opaque RGBA texture in
+    // REPLACE mode still draws a red fragment from its actual texel.
+    private static boolean alphaFactorZero(Graphics3D renderer, int[] pixels) {
+        Mesh mesh = texturedQuad(solid(0xffff0000));
+        Image target = DirectUtils.createImage(10, 10, 0);
+        mesh.setAlphaFactor(0);
+        renderMesh(renderer, target, mesh, pixels);
+        boolean faded = pixels[45] == 0xffff0000;
+        mesh.setAlphaFactor(1);
+        renderMesh(renderer, target, mesh, pixels);
+        return faded && pixels[45] == 0xffff0000;
+    }
+
+    // The near plane has depth zero. Units -65535 must clamp to zero so the
+    // coplanar green triangle passes the LEQUAL test and replaces red.
+    private static boolean depthOffset(Graphics3D renderer, Graphics graphics, Image target,
+                                       int[] pixels) {
+        Appearance red = new Appearance();
+        CompositingMode offsetMode = new CompositingMode();
+        offsetMode.setBlending(CompositingMode.REPLACE);
+        offsetMode.setDepthOffset(0, -65535);
+        red.setCompositingMode(offsetMode);
+        Appearance green = new Appearance();
+        renderer.bindTarget(graphics, true, 0);
+        try {
+            renderer.clear(null);
+            renderer.setCamera(new Camera(), null);
+            Transform near = new Transform();
+            near.postTranslate(0, 0, -1);
+            renderer.render(quad(0xffff0000, red).getVertexBuffer(), strip(), red, near);
+            renderer.render(quad(0xff00ff00, green).getVertexBuffer(), strip(), green, near);
+        } finally {
+            renderer.releaseTarget();
+        }
+        target.getRGB(pixels, 0, 10, 0, 0, 10, 10);
+        return pixels[45] == 0xff00ff00;
+    }
+
+    // A white diffuse quad lit by a +Z directional light. Byte normals decode
+    // to (2c+1)/255 before the identity normal transform, so (1,0,0) points
+    // along (3,1,1) and (0,0,1) along (1,1,3).
+    private static Mesh normalQuad(Appearance look, int x, int y, int z) {
+        Mesh mesh = quad(0xffffffff, look);
+        VertexArray normals = new VertexArray(4, 3, 1);
+        normals.set(0, 4, new byte[] { (byte) x, (byte) y, (byte) z,
+            (byte) x, (byte) y, (byte) z, (byte) x, (byte) y, (byte) z,
+            (byte) x, (byte) y, (byte) z });
+        mesh.getVertexBuffer().setNormals(normals);
+        return mesh;
+    }
+
     private static boolean lightColor(Graphics3D renderer, int[] pixels) {
         Appearance look = new Appearance();
         Material material = new Material();
+        material.setColor(Material.AMBIENT, 0);
         material.setColor(Material.DIFFUSE, 0xffffffff);
+        material.setColor(Material.EMISSIVE, 0);
+        material.setColor(Material.SPECULAR, 0);
         look.setMaterial(material);
-        Mesh mesh = quad(0xffffffff, look);
-        VertexArray normals = new VertexArray(4, 3, 1);
-        normals.set(0, 4, new byte[] { 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1 });
-        mesh.getVertexBuffer().setNormals(normals);
-        Light light = new Light();
-        light.setColor(0x4080c0);
         Light dark = new Light();
         dark.setMode(Light.AMBIENT);
         dark.setIntensity(0);
+        Light light = new Light();
+        light.setColor(0xffffff);
+        light.setIntensity(1);
         Image target = DirectUtils.createImage(10, 10, 0);
         try {
             renderer.resetLights();
-            renderer.addLight(light, null);
-            renderMesh(renderer, target, mesh, pixels);
-            int directional = pixels[45];
-            // An ambient light as well takes the renderer's other lighting path.
             renderer.addLight(dark, null);
-            renderMesh(renderer, target, mesh, pixels);
-            int withAmbient = pixels[45];
-            light.setColor(0xffffff);
-            renderMesh(renderer, target, mesh, pixels);
-            return directional == rgb565(0xff4080c0) && withAmbient == rgb565(0xff4080c0) &&
-                pixels[45] == 0xffffffff;
+            renderer.addLight(light, null);
+            renderMesh(renderer, target, normalQuad(look, 1, 0, 0), pixels);
+            int xNormal = pixels[45];
+            renderMesh(renderer, target, normalQuad(look, 0, 0, 1), pixels);
+            int zNormal = pixels[45];
+            // 1/sqrt(11) of full white is 77; RGB565 keeps 6 green bits.
+            return xNormal == rgb565(0xff4d4d4d) && zNormal == rgb565(0xffe7e7e7);
         } finally {
             renderer.resetLights();
         }
@@ -944,11 +1040,19 @@ final class M3gProbe {
             rejectsImage(Image2D.RGB, 0, 2, new byte[12], null) &&
             rejectsImage(Image2D.ALPHA - 1, 2, 2, new byte[12], null) &&
             rejectsImage(Image2D.RGB, 2, 2, indices, new byte[] { 1, 2, 3, 4 }) &&
-            rejectsImage(Image2D.RGB, 2, 2, new byte[] { 2, 0, 0, 0 }, palette) &&
-            rejectsImage(Image2D.RGB, 2, 2, indices, new byte[0]) &&
+            !rejectsImage(Image2D.RGB, 2, 2, new byte[] { 2, 0, 0, 0 }, palette) &&
+            !rejectsImage(Image2D.RGB, 2, 2, indices, new byte[0]) &&
             !rejectsImage(Image2D.RGBA, 2, 2, new byte[16], null);
+        boolean paletteBoundary = true;
+        try {
+            new Image2D(Image2D.RGB, 1, 1, new byte[] { 0 }, null);
+            paletteBoundary = false;
+        } catch (NullPointerException expected) {}
+        byte[] longPalette = new byte[257 * 3];
+        longPalette[0] = -1;
+        new Image2D(Image2D.RGB, 1, 1, new byte[] { 0 }, longPalette);
         return direct && paletted && luminance && luminanceAlpha && thirdCoordinate && rejected &&
-            level.getFormat() == Image2D.LUMINANCE && !level.isMutable() &&
+            paletteBoundary && level.getFormat() == Image2D.LUMINANCE && !level.isMutable() &&
             indexed.getWidth() == 2 && indexed.getHeight() == 2;
     }
 
@@ -1018,6 +1122,1064 @@ final class M3gProbe {
             bounds = false;
         } catch (IllegalArgumentException expected) {}
         return state && written && refused && bounds;
+    }
+
+    private static boolean renderTargets(Graphics3D renderer, int[] pixels) {
+        Image2D rgb = new Image2D(Image2D.RGB, 2, 2);
+        boolean bound = false;
+        renderer.bindTarget(rgb, false, 0);
+        try {
+            bound = renderer.getTarget() == rgb;
+            renderer.clear(null);
+            renderer.setCamera(new Camera(), null);
+            renderer.render(quad(0xff3366cc, new Appearance()), null);
+        } finally {
+            renderer.releaseTarget();
+        }
+        Image screen = DirectUtils.createImage(10, 10, 0);
+        Appearance look = new Appearance();
+        Texture2D texture = new Texture2D(rgb);
+        texture.setBlending(Texture2D.FUNC_REPLACE);
+        texture.setFiltering(Texture2D.FILTER_BASE_LEVEL, Texture2D.FILTER_NEAREST);
+        look.setTexture(0, texture);
+        renderMesh(renderer, screen, cornerQuad(look), pixels);
+        boolean color = pixels[45] == rgb565(0xff3366cc);
+
+        // Sampling with a mipmap level filter generates levels from the
+        // rendered base; rendering again must discard them. Each 2x2 pattern
+        // averages to a color that matches no base texel.
+        Mesh levels = levelQuad(rgb, 64);
+        levels.getAppearance(0).getTexture(0).setFiltering(
+            Texture2D.FILTER_NEAREST, Texture2D.FILTER_NEAREST);
+        renderPatternTarget(renderer, rgb, pattern(0xff000000, 0xff402010,
+            0xff804020, 0xffc06030));
+        renderMesh(renderer, screen, levels, pixels);
+        boolean before = pixels[45] == rgb565(0xff603018);
+        renderPatternTarget(renderer, rgb, pattern(0xff000408, 0xff140810,
+            0xff280c18, 0xff3c1020));
+        renderMesh(renderer, screen, levels, pixels);
+        boolean after = pixels[45] == rgb565(0xff1e0a14);
+        bound &= renderer.getTarget() == null;
+
+        // An RGB target has no alpha channel; a translucent source still has
+        // to leave an opaque stored base. The same source keeps its alpha in
+        // an RGBA target.
+        renderTarget(renderer, rgb, quad(0x803366cc, new Appearance()));
+        Texture2D opaque = new Texture2D(rgb);
+        opaque.setBlending(Texture2D.FUNC_MODULATE);
+        opaque.setFiltering(Texture2D.FILTER_BASE_LEVEL, Texture2D.FILTER_NEAREST);
+        look.setTexture(0, opaque);
+        renderMesh(renderer, screen, cornerQuad(look), pixels);
+        boolean rgbOpaque = pixels[45] == rgb565(0xff3366cc);
+
+        Image2D rgba = new Image2D(Image2D.RGBA, 2, 2);
+        renderTarget(renderer, rgba, quad(0x803366cc, new Appearance()));
+        Texture2D preserved = new Texture2D(rgba);
+        preserved.setBlending(Texture2D.FUNC_REPLACE);
+        preserved.setFiltering(Texture2D.FILTER_BASE_LEVEL, Texture2D.FILTER_NEAREST);
+        look.setTexture(0, preserved);
+        renderMesh(renderer, screen, cornerQuad(look), pixels);
+        boolean rgbaAlpha = pixels[45] == rgb565(0x803366cc);
+
+        renderTarget(renderer, rgba, quad(0xffff0000, new Appearance()));
+        Texture2D rgbaTexture = new Texture2D(rgba);
+        rgbaTexture.setBlending(Texture2D.FUNC_REPLACE);
+        look.setTexture(0, rgbaTexture);
+        renderMesh(renderer, screen, cornerQuad(look), pixels);
+        boolean rgbaColor = pixels[45] == rgb565(0xffff0000);
+        return bound && color && before && after && rgbOpaque && rgbaAlpha && rgbaColor;
+    }
+
+    private static void renderTarget(Graphics3D renderer, Image2D target, Mesh mesh) {
+        renderer.bindTarget(target, false, 0);
+        try {
+            renderer.clear(null);
+            renderer.setCamera(new Camera(), null);
+            renderer.render(mesh, null);
+        } finally {
+            renderer.releaseTarget();
+        }
+    }
+
+    private static void renderPatternTarget(Graphics3D renderer, Image2D target, Image2D source) {
+        Appearance look = new Appearance();
+        Texture2D texture = new Texture2D(source);
+        texture.setBlending(Texture2D.FUNC_REPLACE);
+        texture.setFiltering(Texture2D.FILTER_BASE_LEVEL, Texture2D.FILTER_NEAREST);
+        look.setTexture(0, texture);
+        renderTarget(renderer, target, cornerQuad(look));
+    }
+
+    private static boolean backgroundContracts(Graphics3D renderer) {
+        Image2D rgba = new Image2D(Image2D.RGBA, 1, 1, new byte[] { 0, 0, -1, -1 });
+        Image2D rgba2 = new Image2D(Image2D.RGBA, 2, 2, new byte[16]);
+        Background background = new Background();
+        boolean format = false;
+        try {
+            background.setImage(alphaSolid(0x80));
+        } catch (IllegalArgumentException expected) {
+            format = true;
+        }
+        format &= background.getImage() == null;
+        background.setImage(rgba);
+        background.setCrop(2, 3, 1, 1);
+        background.setImage(rgba2);
+        boolean crop = background.getCropX() == 0 && background.getCropY() == 0 &&
+            background.getCropWidth() == 2 && background.getCropHeight() == 2;
+
+        Image screen = DirectUtils.createImage(10, 10, 0);
+        renderer.bindTarget(screen.getGraphics(), false, 0);
+        boolean clearFormat = false;
+        try {
+            renderer.clear(background);
+        } catch (IllegalArgumentException expected) {
+            clearFormat = true;
+        } finally {
+            renderer.releaseTarget();
+        }
+
+        World world = new World();
+        Camera camera = new Camera();
+        world.addChild(camera);
+        world.setActiveCamera(camera);
+        Background worldBackground = new Background();
+        worldBackground.setImage(rgba);
+        world.setBackground(worldBackground);
+        renderer.bindTarget(screen.getGraphics(), false, 0);
+        boolean renderFormat = false;
+        try {
+            renderer.render(world);
+        } catch (IllegalStateException expected) {
+            renderFormat = true;
+        } finally {
+            renderer.releaseTarget();
+        }
+
+        Image2D target = new Image2D(Image2D.RGBA, 2, 2);
+        Background matching = new Background();
+        matching.setImage(rgba);
+        renderer.bindTarget(target, false, 0);
+        boolean matchingFormat = true;
+        try {
+            renderer.clear(matching);
+        } catch (IllegalArgumentException unexpected) {
+            matchingFormat = false;
+        } finally {
+            renderer.releaseTarget();
+        }
+        return format && crop && clearFormat && renderFormat && matchingFormat;
+    }
+
+    private static boolean textureSizes() {
+        Image2D npot = new Image2D(Image2D.RGB, 3, 2, new byte[18]);
+        boolean rejected = false;
+        try {
+            new Texture2D(npot);
+        } catch (IllegalArgumentException expected) {
+            rejected = true;
+        }
+        Texture2D texture = new Texture2D(solid(0xff00ff00));
+        Image2D prior = texture.getImage();
+        try {
+            texture.setImage(npot);
+            rejected = false;
+        } catch (IllegalArgumentException expected) {}
+        boolean preserved = texture.getImage() == prior;
+        boolean maximum = false, over = false;
+        try {
+            new Texture2D(new Image2D(Image2D.RGB, 1024, 1, new byte[1024 * 3]));
+            maximum = true;
+        } catch (IllegalArgumentException unexpected) {}
+        try {
+            new Texture2D(new Image2D(Image2D.RGB, 2048, 1, new byte[2048 * 3]));
+        } catch (IllegalArgumentException expected) {
+            over = true;
+        }
+        return rejected && preserved && maximum && over;
+    }
+
+    private static boolean alphaConversion(Graphics3D renderer, int[] pixels) {
+        Image black = Image.createImage(1, 1);
+        Graphics blackGraphics = black.getGraphics();
+        blackGraphics.setColor(0x000000);
+        blackGraphics.fillRect(0, 0, 1, 1);
+        Image white = Image.createImage(1, 1);
+        Graphics whiteGraphics = white.getGraphics();
+        whiteGraphics.setColor(0xffffff);
+        whiteGraphics.fillRect(0, 0, 1, 1);
+        Image red = Image.createImage(1, 1);
+        Graphics redGraphics = red.getGraphics();
+        redGraphics.setColor(0xff0000);
+        redGraphics.fillRect(0, 0, 1, 1);
+        return alphaPixel(renderer, new Image2D(Image2D.ALPHA, black), pixels) == 0xff000000 &&
+            alphaPixel(renderer, new Image2D(Image2D.ALPHA, white), pixels) == 0xffffffff &&
+            alphaPixel(renderer, new Image2D(Image2D.ALPHA, red), pixels) ==
+                rgb565(0xc6555555) &&
+            alphaPixel(renderer, new Image2D(Image2D.ALPHA,
+                DirectUtils.createImage(1, 1, 0x80ff0000)), pixels) ==
+                rgb565(0xbf808080) &&
+            alphaPixel(renderer, new Image2D(Image2D.ALPHA,
+                Image.createRGBImage(new int[] { 0 }, 1, 1, true)), pixels) == 0xff000000;
+    }
+
+    private static int alphaPixel(Graphics3D renderer, Image2D image, int[] pixels) {
+        Appearance look = new Appearance();
+        Texture2D texture = new Texture2D(image);
+        texture.setBlending(Texture2D.FUNC_MODULATE);
+        look.setTexture(0, texture);
+        CompositingMode blend = new CompositingMode();
+        blend.setBlending(CompositingMode.ALPHA);
+        look.setCompositingMode(blend);
+        Mesh mesh = quad(0xffffffff, look);
+        fillCoordinates(mesh);
+        Image target = DirectUtils.createImage(10, 10, 0);
+        renderer.bindTarget(target.getGraphics());
+        try {
+            Background background = new Background();
+            background.setColor(0xff000000);
+            renderer.clear(background);
+            renderer.setCamera(new Camera(), null);
+            renderer.render(mesh, null);
+        } finally {
+            renderer.releaseTarget();
+        }
+        target.getRGB(pixels, 0, 10, 0, 0, 10, 10);
+        return pixels[45];
+    }
+
+    private static Appearance lightingAppearance(Material material) {
+        Appearance look = new Appearance();
+        look.setMaterial(material);
+        return look;
+    }
+
+    private static Material lightingMaterial(int diffuse, int specular, float shininess) {
+        Material material = new Material();
+        material.setColor(Material.AMBIENT, 0);
+        material.setColor(Material.DIFFUSE, diffuse);
+        material.setColor(Material.EMISSIVE, 0);
+        material.setColor(Material.SPECULAR, specular);
+        material.setShininess(shininess);
+        return material;
+    }
+
+    private static Mesh lightingMesh(Appearance look, short[] normals) {
+        Mesh mesh = quad(0xffffffff, look);
+        VertexArray values = new VertexArray(4, 3, 2);
+        values.set(0, 4, normals);
+        mesh.getVertexBuffer().setNormals(values);
+        return mesh;
+    }
+
+    private static Mesh lightingQuad(Appearance look, short[] positions, short[] normals) {
+        VertexArray vertices = new VertexArray(4, 3, 2);
+        vertices.set(0, 4, positions);
+        VertexBuffer buffer = new VertexBuffer();
+        buffer.setPositions(vertices, 1f / 32768, null);
+        buffer.setDefaultColor(0xffffffff);
+        VertexArray values = new VertexArray(4, 3, 2);
+        values.set(0, 4, normals);
+        buffer.setNormals(values);
+        return new Mesh(buffer, strip(), look);
+    }
+
+    private static Mesh lightingTriangle(Appearance look, short[] positions, short[] normals) {
+        VertexArray vertices = new VertexArray(3, 3, 2);
+        vertices.set(0, 3, positions);
+        VertexBuffer buffer = new VertexBuffer();
+        buffer.setPositions(vertices, 1f / 32768, null);
+        buffer.setDefaultColor(0xffffffff);
+        VertexArray values = new VertexArray(3, 3, 2);
+        values.set(0, 3, normals);
+        buffer.setNormals(values);
+        return new Mesh(buffer, new TriangleStripArray(new int[] { 0, 1, 2 },
+                                                      new int[] { 3 }), look);
+    }
+
+    private static int lightingPixel(Graphics3D renderer, Mesh mesh, Camera camera,
+                                     Transform cameraPose, int[] pixels) {
+        Image target = DirectUtils.createImage(10, 10, 0);
+        renderer.bindTarget(target.getGraphics());
+        try {
+            renderer.clear(null);
+            renderer.setCamera(camera, cameraPose);
+            renderer.render(mesh, null);
+        } finally {
+            renderer.releaseTarget();
+        }
+        target.getRGB(pixels, 0, 10, 0, 0, 10, 10);
+        return pixels[45];
+    }
+
+    private static boolean positionalLighting(Graphics3D renderer, int[] pixels) {
+        Camera camera = new Camera();
+        short[] plusZ = {
+            0, 0, 32767, 0, 0, 32767, 0, 0, 32767, 0, 0, 32767,
+        };
+        short[] towardZ1 = {
+            18919, -18919, 18919, 18919, 18919, 18919,
+            -18919, -18919, 18919, -18919, 18919, 18919,
+        };
+        short[] towardOrigin = {
+            23170, -23170, 0, 23170, 23170, 0,
+            -23170, -23170, 0, -23170, 23170, 0,
+        };
+        short[] tilted = {
+            23170, 0, 23170, 23170, 0, 23170, 23170, 0, 23170, 23170, 0, 23170,
+        };
+
+        Appearance look = lightingAppearance(lightingMaterial(0xffffffff, 0, 0));
+        Mesh plusZMesh = lightingMesh(look, plusZ);
+        Light omni = new Light();
+        omni.setMode(Light.OMNI);
+        omni.setColor(0xffffff);
+        omni.setAttenuation(0, 1, 0);
+        Transform pose = new Transform();
+        pose.postTranslate(0, 0, 1);
+        renderer.resetLights();
+        renderer.addLight(omni, pose);
+        boolean values = lightingPixel(renderer, plusZMesh, camera, null, pixels) ==
+            rgb565(0xff555555);
+        pose.setIdentity();
+        pose.postTranslate(0, 0, 4);
+        renderer.resetLights();
+        renderer.addLight(omni, pose);
+        values &= lightingPixel(renderer, plusZMesh, camera, null, pixels) ==
+            rgb565(0xff393939);
+
+        pose.setIdentity();
+        pose.postTranslate(0, 0, 1);
+        renderer.resetLights();
+        renderer.addLight(omni, pose);
+        Transform cameraScale = new Transform();
+        cameraScale.postScale(2, 2, 2);
+        values &= lightingPixel(renderer, plusZMesh, camera, cameraScale, pixels) ==
+            rgb565(0xffaaaaaa);
+
+        Appearance spotLook = lightingAppearance(lightingMaterial(0xffffffff, 0, 0));
+        Mesh spotMesh = lightingMesh(spotLook, towardZ1);
+        Light spot = new Light();
+        spot.setMode(Light.SPOT);
+        spot.setColor(0xffffff);
+        spot.setIntensity(1);
+        spot.setAttenuation(0, 1, 0);
+        renderer.resetLights();
+        renderer.addLight(spot, pose);
+        spot.setSpotAngle(60);
+        spot.setSpotExponent(0);
+        values &= lightingPixel(renderer, spotMesh, camera, null, pixels) ==
+            rgb565(0xff939393);
+        spot.setSpotAngle(30);
+        values &= lightingPixel(renderer, spotMesh, camera, null, pixels) == 0xff000000;
+        spot.setSpotAngle(60);
+        spot.setSpotExponent(2);
+        values &= lightingPixel(renderer, spotMesh, camera, null, pixels) ==
+            rgb565(0xff313131);
+
+        Mesh edgeMesh = lightingMesh(spotLook, towardOrigin);
+        Light edge = new Light();
+        edge.setMode(Light.SPOT);
+        edge.setColor(0xffffff);
+        edge.setIntensity(1);
+        edge.setAttenuation(1, 0, 0);
+        edge.setSpotAngle(90);
+        edge.setSpotExponent(0);
+        renderer.resetLights();
+        renderer.addLight(edge, null);
+        values &= lightingPixel(renderer, edgeMesh, camera, null, pixels) ==
+            rgb565(0xffffffff);
+
+        Transform spotAxis = new Transform();
+        spotAxis.set(new float[] {
+            1, 0, 0, 0,
+            0, 3, 1, 0,
+            0, -1, 3, 0,
+            0, 0, 0, 1,
+        });
+        short[] provoking = {
+            16384, 8192, -9830, -16384, 8192, -9830, 0, -6553, -19659,
+        };
+        short[] offAxis = {
+            16384, 8192, -9830, -16384, 8192, -9830, 16, -6553, -19659,
+        };
+        short[] antiAxis = {
+            16384, -8192, -9830, -16384, -8192, -9830, 0, 6553, 19659,
+        };
+        short[] triangleNormals = {
+            0, 0, 32767, 0, 0, 32767, 0, 0, 32767,
+        };
+        short[] antiNormals = {
+            0, -8192, -24576, 0, -8192, -24576, 0, -8192, -24576,
+        };
+        Appearance flatLook = lightingAppearance(lightingMaterial(0xffffffff, 0, 0));
+        PolygonMode flat = new PolygonMode();
+        flat.setShading(PolygonMode.SHADE_FLAT);
+        flat.setCulling(PolygonMode.CULL_NONE);
+        flatLook.setPolygonMode(flat);
+        Mesh flatMesh = lightingTriangle(flatLook, provoking, triangleNormals);
+        Mesh offAxisMesh = lightingTriangle(flatLook, offAxis, triangleNormals);
+        Mesh antiAxisMesh = lightingTriangle(flatLook, antiAxis, antiNormals);
+        Light axisSpot = new Light();
+        axisSpot.setMode(Light.SPOT);
+        axisSpot.setColor(0xffffff);
+        axisSpot.setIntensity(1);
+        axisSpot.setAttenuation(1, 0, 0);
+        axisSpot.setSpotAngle(0);
+        axisSpot.setSpotExponent(0);
+        renderer.resetLights();
+        renderer.addLight(axisSpot, spotAxis);
+        values &= lightingPixel(renderer, flatMesh, camera, null, pixels) ==
+            rgb565(0xfff2f2f2);
+        values &= lightingPixel(renderer, offAxisMesh, camera, null, pixels) == 0xff000000;
+        values &= lightingPixel(renderer, antiAxisMesh, camera, null, pixels) == 0xff000000;
+
+        Appearance specularLook = lightingAppearance(lightingMaterial(0xff000000, 0xffff0000, 4));
+        Mesh specularMesh = lightingMesh(specularLook, plusZ);
+        Light specular = new Light();
+        specular.setMode(Light.OMNI);
+        specular.setColor(0xffffff);
+        specular.setIntensity(1);
+        specular.setAttenuation(1, 0, 0);
+        renderer.resetLights();
+        renderer.addLight(specular, pose);
+        values &= lightingPixel(renderer, specularMesh, camera, null, pixels) ==
+            rgb565(0xff9f0000);
+
+        Appearance zeroSpecularLook = lightingAppearance(
+            lightingMaterial(0xff000000, 0xffff0000, 0));
+        short[] minusZ = {
+            0, 0, -32767, 0, 0, -32767, 0, 0, -32767, 0, 0, -32767,
+        };
+        Mesh zeroSpecularMesh = lightingMesh(zeroSpecularLook, minusZ);
+        Light zeroSpecular = new Light();
+        zeroSpecular.setMode(Light.OMNI);
+        zeroSpecular.setColor(0xffffff);
+        zeroSpecular.setIntensity(1);
+        zeroSpecular.setAttenuation(1, 0, 0);
+        Transform lightBehind = new Transform();
+        lightBehind.postTranslate(0, 0, -1);
+        renderer.resetLights();
+        renderer.addLight(zeroSpecular, lightBehind);
+        values &= lightingPixel(renderer, zeroSpecularMesh, camera, null, pixels) ==
+            rgb565(0xffff0000);
+
+        Material ambientMaterial = new Material();
+        ambientMaterial.setColor(Material.AMBIENT, 0x00aa0000);
+        ambientMaterial.setColor(Material.DIFFUSE, 0xff000000);
+        ambientMaterial.setColor(Material.EMISSIVE, 0);
+        ambientMaterial.setColor(Material.SPECULAR, 0);
+        Mesh ambientMesh = lightingMesh(lightingAppearance(ambientMaterial), plusZ);
+        Light dimAmbient = new Light();
+        dimAmbient.setMode(Light.AMBIENT);
+        dimAmbient.setColor(0x1b0000);
+        dimAmbient.setIntensity(1.75f);
+        renderer.resetLights();
+        renderer.addLight(dimAmbient, null);
+        values &= lightingPixel(renderer, ambientMesh, camera, null, pixels) ==
+            rgb565(0xff1f0000);
+
+        Appearance directionalLook = lightingAppearance(lightingMaterial(0xffffffff, 0, 0));
+        Mesh directionalMesh = lightingMesh(directionalLook, tilted);
+        Light ambient = new Light();
+        ambient.setMode(Light.AMBIENT);
+        ambient.setIntensity(0);
+        Light directional = new Light();
+        directional.setIntensity(1);
+        renderer.resetLights();
+        renderer.addLight(ambient, null);
+        renderer.addLight(directional, null);
+        values &= lightingPixel(renderer, directionalMesh, camera, null, pixels) ==
+            rgb565(0xffb4b4b4);
+        Transform nonuniform = new Transform();
+        nonuniform.postScale(2, 1, 1);
+        values &= lightingPixel(renderer, directionalMesh, camera, nonuniform, pixels) ==
+            rgb565(0xff727272);
+        PolygonMode polygon = new PolygonMode();
+        polygon.setLocalCameraLightingEnable(true);
+        directionalLook.setPolygonMode(polygon);
+        int javaDirectional = lightingPixel(renderer, directionalMesh, camera, null, pixels);
+        values &= javaDirectional == rgb565(0xffb4b4b4);
+        values &= lightingPixel(renderer, directionalMesh, camera, nonuniform, pixels) ==
+            rgb565(0xff727272);
+
+        short[] quarter = {
+            -8192, 8192, 8192, -8192, -8192, 8192,
+            8192, 8192, 8192, 8192, -8192, 8192,
+        };
+        Mesh projectiveMesh = lightingQuad(
+            lightingAppearance(lightingMaterial(0xffffffff, 0, 0)), quarter, plusZ);
+        Transform projectiveCamera = new Transform();
+        projectiveCamera.set(new float[] {
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 1, 0,
+            -2, 0, 0, 1,
+        });
+        renderer.resetLights();
+        renderer.addLight(ambient, null);
+        renderer.addLight(directional, null);
+        values &= lightingPixel(renderer, projectiveMesh, camera, projectiveCamera, pixels) ==
+            rgb565(0xffe4e4e4);
+
+        Light infinite = new Light();
+        infinite.setMode(Light.OMNI);
+        infinite.setColor(0xffffff);
+        infinite.setIntensity(1);
+        infinite.setAttenuation(2, 0, 0);
+        Transform lightAtOne = new Transform();
+        lightAtOne.postTranslate(0, 0, 1);
+        Transform infiniteCamera = new Transform();
+        infiniteCamera.set(new float[] {
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 1, 0,
+            0, 0, 1, 1,
+        });
+        renderer.resetLights();
+        renderer.addLight(infinite, lightAtOne);
+        values &= lightingPixel(renderer, plusZMesh, camera, infiniteCamera, pixels) ==
+            rgb565(0xffffffff);
+
+        Light projectiveDirectional = new Light();
+        projectiveDirectional.setColor(0xffffff);
+        projectiveDirectional.setIntensity(1);
+        projectiveDirectional.setAttenuation(2, 0, 0);
+        Transform projectivePose = new Transform();
+        projectivePose.set(new float[] {
+            1, 0, 0, 0,
+            0, 1, 0, 0,
+            0, 0, 1, 0,
+            0, 0, 1, 1,
+        });
+        renderer.resetLights();
+        renderer.addLight(projectiveDirectional, projectivePose);
+        values &= lightingPixel(renderer, plusZMesh, camera, null, pixels) ==
+            rgb565(0xffffffff);
+
+        Light black = new Light();
+        black.setIntensity(0);
+        Light red = new Light();
+        red.setColor(0xff0000);
+        red.setIntensity(1);
+        renderer.resetLights();
+        for (int i = 0; i < 8; i++) renderer.addLight(black, null);
+        renderer.addLight(red, null);
+        values &= lightingPixel(renderer, plusZMesh, camera, null, pixels) == 0xff000000;
+        renderer.setLight(0, red, null);
+        values &= lightingPixel(renderer, plusZMesh, camera, null, pixels) ==
+            rgb565(0xffff0000);
+
+        Mesh scopeMesh = lightingMesh(look, plusZ);
+        scopeMesh.setScope(3);
+        Camera scopeCamera = new Camera();
+        scopeCamera.setScope(1);
+        Light scopeLight = new Light();
+        scopeLight.setColor(0xff0000);
+        scopeLight.setIntensity(1);
+        scopeLight.setScope(2);
+        renderer.resetLights();
+        renderer.addLight(scopeLight, null);
+        values &= lightingPixel(renderer, scopeMesh, scopeCamera, null, pixels) ==
+            rgb565(0xffff0000);
+        scopeMesh.setScope(1);
+        scopeCamera.setScope(2);
+        values &= lightingPixel(renderer, scopeMesh, scopeCamera, null, pixels) == 0;
+        scopeCamera.setScope(1);
+        scopeLight.setScope(2);
+        values &= lightingPixel(renderer, scopeMesh, scopeCamera, null, pixels) == 0xff000000;
+
+        Appearance freshLook = lightingAppearance(lightingMaterial(0xffffffff, 0, 0));
+        Mesh freshMesh = lightingMesh(freshLook, plusZ);
+        Light fresh = new Light();
+        fresh.setIntensity(0);
+        renderer.resetLights();
+        renderer.addLight(ambient, null);
+        renderer.addLight(fresh, null);
+        values &= lightingPixel(renderer, freshMesh, camera, null, pixels) == 0xff000000;
+        fresh.setIntensity(1);
+        values &= lightingPixel(renderer, freshMesh, camera, null, pixels) ==
+            rgb565(0xffffffff);
+        fresh.setColor(0x00ff00);
+        values &= lightingPixel(renderer, freshMesh, camera, null, pixels) ==
+            rgb565(0xff00ff00);
+        KeyframeSequence intensity = new KeyframeSequence(2, 1, KeyframeSequence.STEP);
+        intensity.setKeyframe(0, 0, new float[] { 0 });
+        intensity.setKeyframe(1, 1, new float[] { 1 });
+        intensity.setDuration(1);
+        AnimationTrack track = new AnimationTrack(intensity, AnimationTrack.INTENSITY);
+        track.setController(new AnimationController());
+        fresh.addAnimationTrack(track);
+        fresh.setColor(0xffffff);
+        fresh.animate(0);
+        values &= lightingPixel(renderer, freshMesh, camera, null, pixels) == 0xff000000;
+        fresh.animate(1);
+        values &= lightingPixel(renderer, freshMesh, camera, null, pixels) ==
+            rgb565(0xffffffff);
+
+        renderer.resetLights();
+        return values;
+    }
+
+    private static boolean indexContracts() {
+        TriangleStripArray strips = new TriangleStripArray(
+            new int[] { 0, 1, 2, 3, 4, 5, 6 }, new int[] { 4, 3 });
+        int count = strips.getIndexCount();
+        int[] output = new int[count + 2];
+        output[count] = 7;
+        output[count + 1] = 8;
+        strips.getIndices(output);
+        int[] expected = { 0, 1, 2, 2, 1, 3, 4, 5, 6 };
+        boolean result = count == expected.length;
+        for (int i = 0; i < expected.length; i++) result &= output[i] == expected[i];
+        result &= output[count] == 7 && output[count + 1] == 8;
+
+        boolean shortOutput = false;
+        try {
+            strips.getIndices(new int[count - 1]);
+        } catch (IllegalArgumentException expectedFailure) {
+            shortOutput = true;
+        }
+        result &= shortOutput;
+        boolean nullOutput = false;
+        try {
+            strips.getIndices(null);
+        } catch (NullPointerException expectedFailure) {
+            nullOutput = true;
+        }
+        result &= nullOutput;
+        boolean nullInput = false;
+        try {
+            new TriangleStripArray((int[]) null, new int[] { 3 });
+        } catch (NullPointerException expectedFailure) {
+            nullInput = true;
+        }
+        result &= nullInput;
+        nullInput = false;
+        try {
+            new TriangleStripArray(new int[] { 0, 1, 2 }, (int[]) null);
+        } catch (NullPointerException expectedFailure) {
+            nullInput = true;
+        }
+        result &= nullInput;
+
+        TriangleStripArray unused = new TriangleStripArray(
+            new int[] { 0, 1, 2, 9 }, new int[] { 3 });
+        int[] unusedOutput = new int[3];
+        unused.getIndices(unusedOutput);
+        result &= unused.getIndexCount() == 3 && unusedOutput[0] == 0 &&
+            unusedOutput[1] == 1 && unusedOutput[2] == 2;
+        boolean unusedRejected = false;
+        try {
+            new TriangleStripArray(new int[] { 0, 1, 2, 65536 }, new int[] { 3 });
+        } catch (IndexOutOfBoundsException expectedFailure) {
+            unusedRejected = true;
+        }
+        result &= unusedRejected;
+
+        boolean errors = false;
+        try {
+            new TriangleStripArray(new int[] { 0, 1, 2 }, new int[0]);
+        } catch (IllegalArgumentException expectedFailure) {
+            errors = true;
+        }
+        result &= errors;
+        errors = false;
+        try {
+            new TriangleStripArray(new int[] { 0, 1 }, new int[] { 3 });
+        } catch (IllegalArgumentException expectedFailure) {
+            errors = true;
+        }
+        result &= errors;
+        errors = false;
+        try {
+            new TriangleStripArray(0, new int[] { 3, Integer.MAX_VALUE });
+        } catch (IndexOutOfBoundsException expectedFailure) {
+            errors = true;
+        }
+        result &= errors;
+        new TriangleStripArray(65532, new int[] { 3 });
+        errors = false;
+        try {
+            new TriangleStripArray(65533, new int[] { 3 });
+        } catch (IndexOutOfBoundsException expectedFailure) {
+            errors = true;
+        }
+        result &= errors;
+        return result;
+    }
+
+    private static boolean vertexContracts() {
+        VertexArray bytes = new VertexArray(3, 3, 1);
+        VertexArray shorts = new VertexArray(3, 3, 2);
+        boolean result = true;
+        try {
+            bytes.set(0, 1, new short[3]);
+            result = false;
+        } catch (IllegalStateException expectedFailure) {}
+        try {
+            shorts.set(0, 1, new byte[3]);
+            result = false;
+        } catch (IllegalStateException expectedFailure) {}
+        try {
+            bytes.get(0, 1, new short[3]);
+            result = false;
+        } catch (IllegalStateException expectedFailure) {}
+        try {
+            bytes.set(0, -1, new byte[0]);
+            result = false;
+        } catch (IllegalArgumentException expectedFailure) {}
+        try {
+            bytes.set(0, 1, new byte[2]);
+            result = false;
+        } catch (IllegalArgumentException expectedFailure) {}
+        try {
+            bytes.set(3, 1, new byte[3]);
+            result = false;
+        } catch (IndexOutOfBoundsException expectedFailure) {}
+        try {
+            bytes.set(0, 4, new byte[12]);
+            result = false;
+        } catch (IndexOutOfBoundsException expectedFailure) {}
+        bytes.set(3, 0, new byte[0]);
+        bytes.get(3, 0, new byte[0]);
+        byte[] source = { 1, 2, 3, 4 };
+        byte[] target = { 9, 9, 9, 9 };
+        bytes.set(0, 1, source);
+        bytes.get(0, 1, target);
+        result &= target[0] == 1 && target[1] == 2 && target[2] == 3 &&
+            target[3] == 9;
+
+        VertexBuffer buffer = new VertexBuffer();
+        result &= buffer.getVertexCount() == 0;
+        try {
+            buffer.getPositions(new float[3]);
+            result = false;
+        } catch (IllegalArgumentException expectedFailure) {}
+        buffer.setPositions(null, 1, new float[1]);
+        result &= buffer.getPositions(null) == null;
+        VertexArray normals = new VertexArray(2, 3, 1);
+        buffer.setNormals(normals);
+        result &= buffer.getVertexCount() == 2;
+        result &= buffer.getTexCoords(0, new float[1]) == null;
+        VertexBuffer colorsOnly = new VertexBuffer();
+        colorsOnly.setColors(new VertexArray(4, 3, 1));
+        result &= colorsOnly.getVertexCount() == 4;
+        return result;
+    }
+
+    private static boolean renderThrows(Graphics3D renderer, Mesh mesh) {
+        try {
+            renderer.render(mesh, null);
+            return false;
+        } catch (IllegalStateException expectedFailure) {
+            return true;
+        }
+    }
+
+    private static boolean pickThrows(Group root, int scope) {
+        try {
+            root.pick(scope, 0, 0, 0, 0, 0, -1, null);
+            return false;
+        } catch (IllegalStateException expectedFailure) {
+            return true;
+        }
+    }
+
+    private static boolean activationContracts(Graphics3D renderer, int[] pixels) {
+        VertexBuffer positionsMissing = new VertexBuffer();
+        positionsMissing.setNormals(new VertexArray(3, 3, 1));
+        TriangleStripArray strip = new TriangleStripArray(0, new int[] { 3 });
+        Appearance look = new Appearance();
+        Mesh missing = new Mesh(positionsMissing, strip, look);
+        Camera camera = new Camera();
+        int oldColor = 0xff00ff00;
+        Image screen = DirectUtils.createImage(10, 10, oldColor);
+        boolean result = true;
+        result &= rgb565(oldColor) != rgb565(0xff112233);
+        renderer.bindTarget(screen.getGraphics());
+        try {
+            renderer.setCamera(camera, null);
+            result &= renderThrows(renderer, missing);
+
+            missing.setRenderingEnable(false);
+            result &= !renderThrows(renderer, missing);
+            missing.setRenderingEnable(true);
+
+            Mesh missingScope = new Mesh(positionsMissing, strip, look);
+            missingScope.setScope(2);
+            camera.setScope(1);
+            result &= !renderThrows(renderer, missingScope);
+            camera.setScope(-1);
+
+            Mesh noAppearance = new Mesh(positionsMissing, strip, null);
+            result &= !renderThrows(renderer, noAppearance);
+
+            VertexArray positions = new VertexArray(3, 3, 1);
+            positions.set(0, 3, new byte[] { 0, 0, 0, 1, 0, 0, 2, 0, 0 });
+            VertexBuffer validPositions = new VertexBuffer();
+            validPositions.setPositions(positions, 1, null);
+            Mesh badIndices = new Mesh(validPositions,
+                new TriangleStripArray(new int[] { 0, 1, 3 }, new int[] { 3 }), look);
+            result &= renderThrows(renderer, badIndices);
+
+            Camera zero = new Camera();
+            zero.setParallel(1, 1, 1, 1);
+            renderer.setCamera(zero, null);
+            result &= !renderThrows(renderer, badIndices);
+
+            World world = new World();
+            Camera active = new Camera();
+            active.setParallel(1, 1, 1, 1);
+            world.addChild(active);
+            world.setActiveCamera(active);
+            Background background = new Background();
+            background.setColor(0xff112233);
+            world.setBackground(background);
+            world.addChild(badIndices);
+            try {
+                renderer.render(world);
+            } catch (IllegalStateException unexpected) {
+                result = false;
+            }
+            result &= renderer.getCamera(null) == active;
+
+            World outside = new World();
+            Camera external = new Camera();
+            outside.setActiveCamera(external);
+            try {
+                renderer.render(outside);
+                result = false;
+            } catch (IllegalStateException expected) {}
+            result &= outside.getActiveCamera() == external;
+
+            Group root = new Group();
+            root.addChild(missing);
+            result &= pickThrows(root, -1);
+            missing.setPickingEnable(false);
+            result &= !pickThrows(root, -1);
+            missing.setPickingEnable(true);
+            missing.setScope(2);
+            result &= !pickThrows(root, 1);
+            missing.setScope(-1);
+
+            Group noLook = new Group();
+            noLook.addChild(new Mesh(positionsMissing, strip, null));
+            result &= !pickThrows(noLook, -1);
+
+            Group badPick = new Group();
+            Mesh badPickMesh = new Mesh(validPositions,
+                new TriangleStripArray(new int[] { 0, 1, 3 }, new int[] { 3 }), look);
+            badPick.addChild(badPickMesh);
+            result &= pickThrows(badPick, -1);
+        } finally {
+            renderer.releaseTarget();
+        }
+        screen.getRGB(pixels, 0, 10, 0, 0, 10, 10);
+        result &= pixels[45] == rgb565(0xff112233);
+        return result;
+    }
+
+    private static boolean geometryContracts(Graphics3D renderer, int[] pixels) {
+        return indexContracts() && vertexContracts() && activationContracts(renderer, pixels);
+    }
+
+    private static boolean pickCamera(Group group, Camera camera, float x, float y,
+                                      RayIntersection hit) {
+        return pickCamera(group, camera, -1, x, y, hit);
+    }
+
+    private static boolean pickCamera(Group group, Camera camera, int scope, float x, float y,
+                                      RayIntersection hit) {
+        group.addChild(camera);
+        try {
+            return group.pick(scope, x, y, camera, hit);
+        } finally {
+            group.removeChild(camera);
+        }
+    }
+
+    private static boolean spritePicking() {
+        RayIntersection defaults = new RayIntersection();
+        float[] defaultRay = new float[6];
+        defaults.getRay(defaultRay);
+        boolean result = defaults.getIntersected() == null && defaults.getDistance() == 0 &&
+            defaults.getSubmeshIndex() == 0 && defaults.getNormalX() == 0 &&
+            defaults.getNormalY() == 0 && defaults.getNormalZ() == 1 &&
+            defaults.getTextureS(0) == 0 && defaults.getTextureT(0) == 0 &&
+            defaultRay[0] == 0 && defaultRay[1] == 0 && defaultRay[2] == 0 &&
+            defaultRay[3] == 0 && defaultRay[4] == 0 && defaultRay[5] == 1;
+
+        int[] pixels = { 0x00ffffff, 0xffffffff };
+        Image2D image = new Image2D(Image2D.RGBA,
+            Image.createRGBImage(pixels, 2, 1, true));
+        Appearance look = new Appearance();
+        CompositingMode blend = new CompositingMode();
+        blend.setAlphaThreshold(.5f);
+        look.setCompositingMode(blend);
+        Camera camera = new Camera();
+        camera.setParallel(2, 1, 1, 9);
+        RayIntersection hit = new RayIntersection();
+
+        Group root = new Group();
+        Sprite3D sprite = new Sprite3D(true, image, look);
+        sprite.setTranslation(0, 0, -3);
+        root.addChild(sprite);
+        Appearance meshLook = new Appearance();
+        PolygonMode polygon = new PolygonMode();
+        polygon.setCulling(PolygonMode.CULL_NONE);
+        meshLook.setPolygonMode(polygon);
+        Mesh fallback = quad(0xffffffff, meshLook);
+        fallback.setTranslation(0, 0, -5);
+        root.addChild(fallback);
+
+        result &= pickCamera(root, camera, .375f, .5f, hit) &&
+            hit.getIntersected() == fallback && near(hit.getDistance(), .5f);
+        sprite.setCrop(0, 0, -2, 1);
+        result &= pickCamera(root, camera, .375f, .5f, hit) &&
+            hit.getIntersected() == sprite && near(hit.getDistance(), .25f) &&
+            near(hit.getTextureS(0), .25f) && near(hit.getTextureT(0), .5f) &&
+            hit.getSubmeshIndex() == 0 && near(hit.getNormalX(), 0) &&
+            near(hit.getNormalY(), 0) && near(hit.getNormalZ(), 1);
+        sprite.setCrop(0, 0, 2, 1);
+        blend.setAlphaThreshold(0);
+        result &= pickCamera(root, camera, .375f, .5f, hit) &&
+            hit.getIntersected() == sprite && near(hit.getDistance(), .25f) &&
+            near(hit.getTextureS(0), .25f) && near(hit.getTextureT(0), .5f);
+
+        sprite.setCrop(0, 0, -2, 1);
+        sprite.setAlphaFactor(0);
+        blend.setAlphaThreshold(.5f);
+        result &= pickCamera(root, camera, .375f, .5f, hit) &&
+            hit.getIntersected() == sprite && near(hit.getDistance(), .25f);
+        sprite.setAlphaFactor(1);
+
+        Group viewport = new Group();
+        Sprite3D wide = new Sprite3D(true, image, look);
+        wide.setTranslation(0, 0, -3);
+        wide.setScale(4, 4, 1);
+        viewport.addChild(wide);
+        result &= pickCamera(viewport, camera, 1.125f, .5f, hit) &&
+            hit.getIntersected() == wide && near(hit.getDistance(), .25f);
+
+        int[] halfAlpha = { 0x80ffffff };
+        Image2D halfImage = new Image2D(Image2D.RGBA,
+            Image.createRGBImage(halfAlpha, 1, 1, true));
+        Appearance halfLook = new Appearance();
+        CompositingMode halfBlend = new CompositingMode();
+        halfBlend.setAlphaThreshold(.502f);
+        halfLook.setCompositingMode(halfBlend);
+        Group halfGroup = new Group();
+        Sprite3D half = new Sprite3D(true, halfImage, halfLook);
+        half.setTranslation(0, 0, -3);
+        halfGroup.addChild(half);
+        result &= !pickCamera(halfGroup, camera, .5f, .5f, hit);
+        halfBlend.setAlphaThreshold(128f / 255f);
+        result &= pickCamera(halfGroup, camera, .5f, .5f, hit) &&
+            hit.getIntersected() == half;
+
+        Group onlySprite = new Group();
+        Sprite3D unscaled = new Sprite3D(false, image, look);
+        unscaled.setTranslation(0, 0, -3);
+        onlySprite.addChild(unscaled);
+        result &= !pickCamera(onlySprite, camera, .5f, .5f, hit);
+        Group scaledOnly = new Group();
+        Sprite3D threeD = new Sprite3D(true, image, look);
+        threeD.setTranslation(0, 0, -3);
+        scaledOnly.addChild(threeD);
+        result &= !scaledOnly.pick(-1, 0, 0, 0, 0, 0, -1, null);
+
+        Group disabled = new Group();
+        Sprite3D off = new Sprite3D(true, image, look);
+        off.setTranslation(0, 0, -3);
+        off.setPickingEnable(false);
+        disabled.addChild(off);
+        result &= !pickCamera(disabled, camera, .5f, .5f, hit);
+        off.setPickingEnable(true);
+        off.setScope(2);
+        result &= !pickCamera(disabled, camera, 1, .5f, .5f, hit);
+        off.setScope(-1);
+
+        Group beyond = new Group();
+        Sprite3D far = new Sprite3D(true, image, look);
+        far.setTranslation(0, 0, -11);
+        beyond.addChild(far);
+        result &= pickCamera(beyond, camera, .5f, .5f, hit) &&
+            near(hit.getDistance(), 1.25f) && near(hit.getTextureS(0), .5f) &&
+            near(hit.getTextureT(0), .5f);
+
+        Group imaginary = new Group();
+        Sprite3D clipped = new Sprite3D(true, image, look);
+        clipped.setTranslation(0, 0, -3);
+        clipped.setCrop(-1, 0, -3, 1);
+        imaginary.addChild(clipped);
+        blend.setAlphaThreshold(0);
+        result &= !pickCamera(imaginary, camera, .625f, .5f, hit);
+
+        Camera deepCamera = new Camera();
+        deepCamera.setPerspective(90, 1, 1f / 1024, 2f / 1024);
+        Group deepGroup = new Group();
+        Sprite3D deep = new Sprite3D(true, image, look);
+        deep.setTranslation(0, 0, -1000);
+        deepGroup.addChild(deep);
+        Mesh deepMesh = quad(0xffffffff, meshLook);
+        deepMesh.setTranslation(0, 0, -1001);
+        deepGroup.addChild(deepMesh);
+        result &= pickCamera(deepGroup, deepCamera, .5f, .5f, hit) &&
+            hit.getIntersected() == deep && hit.getDistance() > 1023900 &&
+            hit.getDistance() < 1024100;
+
+        Group deepOnly = new Group();
+        Sprite3D farther = new Sprite3D(true, image, look);
+        farther.setTranslation(0, 0, -32768);
+        deepOnly.addChild(farther);
+        result &= pickCamera(deepOnly, deepCamera, .5f, .5f, hit) &&
+            hit.getIntersected() == farther && hit.getDistance() > 33554000 &&
+            hit.getDistance() < 33554800;
+
+        Group before = new Group();
+        Sprite3D early = new Sprite3D(true, image, look);
+        early.setTranslation(0, 0, -1f / 2048);
+        before.addChild(early);
+        result &= !pickCamera(before, deepCamera, .5f, .5f, hit);
+
+        Camera shifted = new Camera();
+        shifted.setParallel(2, 1, 1f / 32768, 3f / 32768);
+        shifted.setTranslation(0, 0, 1024);
+        Group translated = new Group();
+        Sprite3D nearSprite = new Sprite3D(true, image, look);
+        nearSprite.setTranslation(0, 0, 1023.25f);
+        translated.addChild(nearSprite);
+        Mesh nearMesh = quad(0xffffffff, meshLook);
+        nearMesh.setTranslation(0, 0, 1023);
+        translated.addChild(nearMesh);
+        result &= pickCamera(translated, shifted, .5f, .5f, hit) &&
+            hit.getIntersected() == nearSprite && near(hit.getDistance(), 12287.5f);
+        float[] nearRay = new float[6];
+        hit.getRay(nearRay);
+        result &= nearRay[3] == 0 && nearRay[4] == 0 &&
+            Math.abs(nearRay[5] + 1f / 16384) < 1e-7f;
+
+        Image2D large = new Image2D(Image2D.RGB, 1025, 1);
+        Sprite3D oversized = new Sprite3D(true, large, look);
+        result &= oversized.getCropWidth() == 1024 && oversized.getCropHeight() == 1;
+        boolean rejected = false;
+        try {
+            oversized.setCrop(0, 0, 1025, 1);
+        } catch (IllegalArgumentException expected) {
+            rejected = true;
+        }
+        result &= rejected;
+        rejected = false;
+        try {
+            oversized.setCrop(0, 0, -1025, 1);
+        } catch (IllegalArgumentException expected) {
+            rejected = true;
+        }
+        result &= rejected;
+        oversized.setCrop(0, 0, -1024, 1);
+        oversized.setImage(image);
+        result &= oversized.getCropWidth() == 2 && oversized.getCropHeight() == 1;
+        return result;
     }
 
     private static boolean vertexColors(Graphics3D renderer, int[] pixels) {
@@ -1225,10 +2387,11 @@ final class M3gProbe {
         Group morphRoot = new Group();
         morphRoot.addChild(morph);
         RayIntersection hit = new RayIntersection();
-        // The midpoint of the two normals is (2, 3, 2), with length sqrt(17).
+        // Byte normals decode to (2c+1)/255 first: (0,3,4) is (1,7,9) and
+        // (4,3,0) is (9,7,1). Their midpoint normalizes to (5,7,5)/sqrt(99).
         boolean morphed = morphRoot.pick(-1, -.5f, .5f, 3, 0, 0, -1, hit) &&
-            hit.getIntersected() == morph && near(hit.getNormalX(), .485071f) &&
-            near(hit.getNormalY(), .727607f) && near(hit.getNormalZ(), .485071f);
+            hit.getIntersected() == morph && near(hit.getNormalX(), .502519f) &&
+            near(hit.getNormalY(), .703526f) && near(hit.getNormalZ(), .502519f);
 
         Group bone = new Group();
         Group skeleton = new Group();
@@ -1238,10 +2401,11 @@ final class M3gProbe {
         bone.setOrientation(90, 0, 1, 0);
         Group skinRoot = new Group();
         skinRoot.addChild(skin);
-        // A 90-degree turn about +y rotates (0, 3, 4) to (4, 3, 0), with length 5.
+        // A 90-degree turn about +y rotates decoded (1, 7, 9) to (9, 7, -1),
+        // which normalizes to (9,7,-1)/sqrt(131).
         boolean skinned = skinRoot.pick(-1, 3, .5f, .5f, -1, 0, 0, hit) &&
-            hit.getIntersected() == skin && near(hit.getNormalX(), .8f) &&
-            near(hit.getNormalY(), .6f) && near(hit.getNormalZ(), 0);
+            hit.getIntersected() == skin && near(hit.getNormalX(), .786334f) &&
+            near(hit.getNormalY(), .611593f) && near(hit.getNormalZ(), -.087370f);
         return morphed && skinned;
     }
 
@@ -1441,6 +2605,7 @@ final class M3gProbe {
         Graphics graphics = target.getGraphics();
         boolean unbound = renderer.getTarget() == null && !renderer.isDepthBufferEnabled() &&
             renderer.getHints() == 0;
+        boolean result;
         renderer.bindTarget(graphics, false, Graphics3D.TRUE_COLOR);
         try {
             boolean bound = renderer.getTarget() == graphics && !renderer.isDepthBufferEnabled() &&
@@ -1462,13 +2627,174 @@ final class M3gProbe {
             Object lights = properties.get("maxLights");
             Object units = properties.get("numTextureUnits");
             Object dithering = properties.get("supportDithering");
-            return unbound && bound && lights instanceof Integer &&
+            Object trueColor = properties.get("supportTrueColor");
+            int maxViewport = ((Integer) properties.get("maxViewportWidth")).intValue();
+            renderer.setViewport(0, 0, maxViewport, 1);
+            bound &= renderer.getViewportWidth() == maxViewport &&
+                renderer.getViewportHeight() == 1;
+            try {
+                renderer.setViewport(0, 0, maxViewport + 1, 1);
+                bound = false;
+            } catch (IllegalArgumentException expected) {}
+            bound &= renderer.getViewportWidth() == maxViewport;
+            renderer.setViewport(1, 2, 3, 4);
+            result = unbound && bound && lights instanceof Integer &&
                 ((Integer) lights).intValue() >= 1 && units instanceof Integer &&
-                ((Integer) units).intValue() >= 1 && dithering instanceof Boolean;
+                ((Integer) units).intValue() >= 1 && dithering instanceof Boolean &&
+                Boolean.FALSE.equals(trueColor);
         } finally {
             renderer.releaseTarget();
             renderer.setDepthRange(0, 1);
         }
+        return result && targetLimit(renderer);
+    }
+
+    private static boolean targetLimit(Graphics3D renderer) {
+        Image large = Image.createImage(1025, 1);
+        Graphics largeGraphics = large.getGraphics();
+        largeGraphics.setClip(0, 0, 1, 1);
+        boolean rejected = false;
+        try {
+            renderer.bindTarget(largeGraphics);
+        } catch (IllegalArgumentException expected) {
+            rejected = true;
+        }
+        if (renderer.getTarget() != null) renderer.releaseTarget();
+
+        Image allowed = Image.createImage(1024, 1);
+        Graphics allowedGraphics = allowed.getGraphics();
+        allowedGraphics.setClip(0, 0, 1, 1);
+        boolean accepted = true;
+        try {
+            renderer.bindTarget(allowedGraphics);
+        } catch (IllegalArgumentException unexpected) {
+            accepted = false;
+        }
+        if (renderer.getTarget() != null) renderer.releaseTarget();
+        return rejected && accepted;
+    }
+
+    private static boolean graphicsStateAccessors(Graphics3D renderer, Graphics graphics,
+                                                  Image target, int[] pixels) {
+        Camera camera = new Camera();
+        Transform pose = new Transform();
+        pose.postTranslate(4, 5, 6);
+        renderer.setCamera(camera, pose);
+        HostileTransform hostile = new HostileTransform();
+        float[] matrix = new float[16];
+        boolean cameraState = renderer.getCamera(hostile) == camera;
+        hostile.get(matrix);
+        cameraState &= near(matrix[3], 4) && near(matrix[7], 5) && near(matrix[11], 6) &&
+            hostile.retained == null;
+        pose.postTranslate(1, 0, 0);
+        hostile.setIdentity();
+        renderer.getCamera(hostile);
+        hostile.get(matrix);
+        cameraState &= near(matrix[3], 4) && hostile.retained == null;
+        renderer.setCamera(null, null);
+        cameraState &= renderer.getCamera(null) == null;
+
+        renderer.resetLights();
+        boolean slots = renderer.getLightCount() == 0;
+        // OMNI and SPOT positions are meaningful; a DIRECTIONAL light may
+        // legitimately discard the translation passed to addLight.
+        Light spot = new Light();
+        spot.setMode(Light.SPOT);
+        spot.setColor(0xff0000);
+        Light omni = new Light();
+        omni.setMode(Light.OMNI);
+        omni.setColor(0x00ff00);
+        Transform lightPose = new Transform();
+        lightPose.postTranslate(7, 8, 9);
+        int first = renderer.addLight(spot, lightPose);
+        int second = renderer.addLight(omni, null);
+        slots &= first == 0 && second == 1 && renderer.getLightCount() == 2;
+        HostileTransform hostileLight = new HostileTransform();
+        slots &= renderer.getLight(0, hostileLight) == spot;
+        hostileLight.get(matrix);
+        slots &= near(matrix[3], 7) && near(matrix[7], 8) && near(matrix[11], 9) &&
+            hostileLight.retained == null;
+        lightPose.postTranslate(1, 0, 0);
+        hostileLight.setIdentity();
+        renderer.getLight(0, hostileLight);
+        hostileLight.get(matrix);
+        slots &= near(matrix[3], 7) && hostileLight.retained == null;
+        slots &= renderer.getLight(1, null) == omni;
+        renderer.setLight(1, spot, null);
+        slots &= renderer.getLightCount() == 2 && renderer.getLight(1, null) == spot;
+
+        boolean bounds = false;
+        try {
+            renderer.getLight(-1, null);
+        } catch (IndexOutOfBoundsException expected) {
+            try {
+                renderer.setLight(2, null, null);
+            } catch (IndexOutOfBoundsException secondExpected) {
+                bounds = true;
+            }
+        }
+        slots &= bounds;
+        renderer.setLight(0, null, null);
+        slots &= renderer.getLight(0, null) == null && renderer.getLightCount() == 2;
+        int third = renderer.addLight(omni, null);
+        slots &= third == 2 && renderer.getLightCount() == 3;
+
+        // Put the removed light before the contributing one: stopping at the
+        // first empty slot would leave the mesh unlit.
+        renderer.resetLights();
+        Light removed = new Light();
+        removed.setColor(0x00ff00);
+        Light live = new Light();
+        live.setColor(0xff0000);
+        renderer.addLight(removed, null);
+        renderer.addLight(live, null);
+        renderer.setLight(0, null, null);
+        Appearance look = new Appearance();
+        Material material = new Material();
+        material.setColor(Material.AMBIENT, 0);
+        material.setColor(Material.DIFFUSE, 0xffffffff);
+        material.setColor(Material.EMISSIVE, 0);
+        material.setColor(Material.SPECULAR, 0);
+        look.setMaterial(material);
+        renderMesh(renderer, target, normalQuad(look, 0, 0, 1), pixels);
+        boolean removedSlot = (pixels[45] & 0x00ff0000) != 0 &&
+            (pixels[45] & 0x0000ff00) == 0;
+
+        World world = new World();
+        Camera worldCamera = new Camera();
+        worldCamera.setTranslation(1, 2, 3);
+        world.addChild(worldCamera);
+        world.setActiveCamera(worldCamera);
+        Light enabled = new Light();
+        enabled.setColor(0xff0000);
+        world.addChild(enabled);
+        Light disabled = new Light();
+        disabled.setColor(0x00ff00);
+        disabled.setRenderingEnable(false);
+        world.addChild(disabled);
+        renderer.bindTarget(graphics, true, 0);
+        try {
+            renderer.clear(null);
+            renderer.render(world);
+        } finally {
+            renderer.releaseTarget();
+        }
+        boolean worldState = renderer.getCamera(hostile) == worldCamera;
+        hostile.get(matrix);
+        worldState &= near(matrix[3], 1) && near(matrix[7], 2) && near(matrix[11], 3) &&
+            hostile.retained == null;
+        worldState &= renderer.getLightCount() == 1 && renderer.getLight(0, null) == enabled;
+        boolean cameraNull = false;
+        try {
+            world.setActiveCamera(null);
+        } catch (NullPointerException expected) {
+            cameraNull = world.getActiveCamera() == worldCamera;
+        }
+        worldState &= cameraNull;
+
+        renderer.resetLights();
+        renderer.setCamera(new Camera(), null);
+        return cameraState && slots && removedSlot && worldState;
     }
 
     private static boolean nodeAccessors() {
@@ -1503,12 +2829,64 @@ final class M3gProbe {
         boolean related = a.getTransformTo(b, relative);
         relative.transform(origin);
         related &= near(origin[0], -4.5f) && near(origin[1], 1) && near(origin[2], 1.5f);
-        Transform untouched = new Transform();
-        boolean unrelated = !a.getTransformTo(new Group(), untouched);
-        untouched.get(values);
-        unrelated &= values[0] == 1 && values[3] == 0;
+        boolean unrelated = !a.getTransformTo(new Group(), new Transform());
         b.setScale(0, 1, 1);
-        unrelated &= !a.getTransformTo(b, untouched);
+        boolean singular = false;
+        try {
+            a.getTransformTo(b, new Transform());
+        } catch (ArithmeticException expected) {
+            singular = true;
+        }
+        Group singularRoot = new Group();
+        singularRoot.setScale(0, 1, 1);
+        Group localChild = new Group();
+        localChild.setTranslation(7, 2, 3);
+        singularRoot.addChild(localChild);
+        boolean local = localChild.getTransformTo(singularRoot, relative);
+        float[] localMatrix = new float[16];
+        relative.get(localMatrix);
+        local &= near(localMatrix[3], 7);
+
+        Group equalRoot = new Group();
+        EqualGroup equalLeft = new EqualGroup();
+        EqualGroup equalRight = new EqualGroup();
+        equalRoot.addChild(equalLeft);
+        equalRoot.addChild(equalRight);
+        equalLeft.setTranslation(1, 2, 3);
+        boolean sibling = false;
+        try {
+            sibling = equalLeft.getTransformTo(equalRight, relative);
+            float[] siblingOrigin = { 0, 0, 0, 1 };
+            relative.transform(siblingOrigin);
+            sibling &= near(siblingOrigin[0], 1) && near(siblingOrigin[1], 2) &&
+                near(siblingOrigin[2], 3);
+        } catch (RuntimeException failure) {
+            sibling = false;
+        }
+
+        // Distinct equal nodes outside the copied set must not be confused
+        // with an internal node during reference remapping.
+        EqualGroup equalSource = new EqualGroup();
+        EqualGroup internal = new EqualGroup();
+        EqualGroup external = new EqualGroup();
+        EqualGroup aligned = new EqualGroup();
+        equalSource.addChild(internal);
+        equalSource.addChild(aligned);
+        internal.setUserID(41);
+        aligned.setUserID(42);
+        aligned.setAlignment(internal, Node.Z_AXIS, external, Node.Y_AXIS);
+        Group equalCopy = (Group) equalSource.duplicate();
+        Node copiedAligned = (Node) equalCopy.find(42);
+        boolean identityMap = copiedAligned != null && equalCopy.find(41) != null &&
+            equalCopy.find(41) != internal &&
+            copiedAligned.getAlignmentReference(Node.Z_AXIS) == equalCopy.find(41) &&
+            copiedAligned.getAlignmentReference(Node.Y_AXIS) == external &&
+            aligned.getAlignmentReference(Node.Z_AXIS) == internal &&
+            aligned.getAlignmentReference(Node.Y_AXIS) == external;
+        HostileGroup hostileGroup = new HostileGroup();
+        hostileGroup.addChild(new Group());
+        Group hostileCopy = (Group) hostileGroup.duplicate();
+        boolean copyIdentity = !hostileGroup.childRead && hostileCopy.getChildCount() == 1;
 
         Camera camera = new Camera();
         camera.setScope(6);
@@ -1550,7 +2928,8 @@ final class M3gProbe {
             mesh.getReferences(new Object3D[2]);
             objects = false;
         } catch (IllegalArgumentException expected) {}
-        return preRotated && transpose && related && unrelated && factors && alignment && objects;
+        return preRotated && transpose && related && unrelated && singular && local && sibling &&
+            identityMap && copyIdentity && factors && alignment && objects;
     }
 
     private static boolean vertexAccessors() {
@@ -1647,7 +3026,10 @@ final class M3gProbe {
         PolygonMode polygon = new PolygonMode();
         polygon.setCulling(PolygonMode.CULL_FRONT);
         look.setPolygonMode(polygon);
-        look.setTexture(1, new Texture2D(image));
+        // Unit 1 is intentionally ignored for sprites; keep it a valid texture
+        // because the 3x2 sprite image itself is not a power of two.
+        look.setTexture(1, new Texture2D(new Image2D(Image2D.RGBA, 1, 1,
+            new byte[] { 0, 0, 0, -1 })));
         Sprite3D scaled = new Sprite3D(true, image, look);
         scaled.setCrop(-1, -1, -4, -3);
         Group scene = new Group();
@@ -1764,6 +3146,392 @@ final class M3gProbe {
             pixels[51] == 0 && pixels[56] == 0xff00ff00;
     }
 
+    private static boolean skinningTopN() {
+        VertexArray positions = new VertexArray(4, 3, 1);
+        positions.set(0, 4, new byte[] { -1, 1, 0, -1, -1, 0, 1, 1, 0, 1, -1, 0 });
+        VertexBuffer buffer = new VertexBuffer();
+        buffer.setPositions(positions, .1f, null);
+        buffer.setDefaultColor(0xffffffff);
+        Appearance look = new Appearance();
+        PolygonMode polygon = new PolygonMode();
+        polygon.setCulling(PolygonMode.CULL_NONE);
+        look.setPolygonMode(polygon);
+        Group skeleton = new Group();
+        Group[] bones = new Group[5];
+        for (int i = 0; i < bones.length; i++) {
+            bones[i] = new Group();
+            skeleton.addChild(bones[i]);
+        }
+        SkinnedMesh mesh = new SkinnedMesh(buffer, strip(), look, skeleton);
+        int[] raw = { 8, 4, 3, 2, 1 };
+        for (int i = 0; i < raw.length; i++) {
+            mesh.addTransform(bones[i], raw[i], 0, 4);
+        }
+        Group root = new Group();
+        root.addChild(mesh);
+
+        int[] indices = new int[6];
+        float[] weights = new float[6];
+        indices[4] = 77;
+        indices[5] = 88;
+        weights[4] = -1;
+        weights[5] = -2;
+        boolean top = mesh.getBoneVertices(bones[0], indices, weights) == 4 &&
+            near(weights[0], 8f / 17) && indices[0] == 0 && indices[1] == 1 &&
+            indices[2] == 2 && indices[3] == 3 && indices[4] == 77 &&
+            indices[5] == 88 && weights[4] == -1 && weights[5] == -2;
+        top &= mesh.getBoneVertices(bones[0], null, weights) == 4 &&
+            weights[4] == -1;
+        top &= mesh.getBoneVertices(bones[0], indices, null) == 4;
+        top &= mesh.getBoneVertices(bones[1], indices, weights) == 4 &&
+            near(weights[0], 4f / 17);
+        top &= mesh.getBoneVertices(bones[2], indices, weights) == 4 &&
+            near(weights[0], 3f / 17);
+        top &= mesh.getBoneVertices(bones[3], indices, weights) == 4 &&
+            near(weights[0], 2f / 17);
+        top &= mesh.getBoneVertices(bones[4], null, null) == 0;
+
+        boolean rest = root.pick(-1, 0, 0, 3, 0, 0, -1, null);
+        bones[4].setTranslation(3, 0, 0);
+        boolean dropped = root.pick(-1, 0, 0, 3, 0, 0, -1, null) &&
+            !root.pick(-1, .75f, 0, 3, 0, 0, -1, null);
+        bones[4].setTranslation(0, 0, 0);
+        mesh.addTransform(bones[4], 4, 0, 4);
+        boolean promoted = mesh.getBoneVertices(bones[3], null, null) == 0;
+        promoted &= mesh.getBoneVertices(bones[0], indices, weights) == 4 &&
+            near(weights[0], .4f);
+        promoted &= mesh.getBoneVertices(bones[1], indices, weights) == 4 &&
+            near(weights[0], .2f);
+        promoted &= mesh.getBoneVertices(bones[2], indices, weights) == 4 &&
+            near(weights[0], .15f);
+        promoted &= mesh.getBoneVertices(bones[4], indices, weights) == 4 &&
+            near(weights[0], .25f);
+        bones[4].setTranslation(3, 0, 0);
+        boolean moved = !root.pick(-1, 0, 0, 3, 0, 0, -1, null) &&
+            root.pick(-1, .75f, 0, 3, 0, 0, -1, null);
+        bones[4].setTranslation(0, 0, 0);
+
+        VertexBuffer shortBuffer = new VertexBuffer();
+        shortBuffer.setPositions(morphQuad(), 1, null);
+        shortBuffer.setDefaultColor(0xffffffff);
+        Group shortSkeleton = new Group();
+        Group[] shortBones = new Group[5];
+        for (int i = 0; i < shortBones.length; i++) {
+            shortBones[i] = new Group();
+            shortSkeleton.addChild(shortBones[i]);
+        }
+        SkinnedMesh shortMesh = new SkinnedMesh(shortBuffer, strip(), look, shortSkeleton);
+        for (int i = 0; i < raw.length; i++) {
+            shortMesh.addTransform(shortBones[i], raw[i], 0, 5);
+        }
+        Group shortRoot = new Group();
+        shortRoot.addChild(shortMesh);
+        boolean droppedRange = shortMesh.getBoneVertices(shortBones[4], null, null) == 0;
+        boolean rangeDeferred = false;
+        try {
+            shortRoot.pick(-1, 0, 0, 3, 0, 0, -1, null);
+        } catch (IllegalStateException expected) {
+            rangeDeferred = true;
+        }
+
+        Group tieSkeleton = new Group();
+        Group[] tieBones = new Group[5];
+        for (int i = 0; i < tieBones.length; i++) {
+            tieBones[i] = new Group();
+            tieSkeleton.addChild(tieBones[i]);
+        }
+        SkinnedMesh tieMesh = new SkinnedMesh(shortBuffer, strip(), look, tieSkeleton);
+        for (int i = 0; i < tieBones.length; i++) {
+            tieMesh.addTransform(tieBones[i], 1, 0, 4);
+        }
+        int tieMask = activeBones(tieMesh, tieBones);
+        int active = 0;
+        for (int i = 0; i < tieBones.length; i++) {
+            if ((tieMask & 1 << i) != 0) active++;
+        }
+        // Duplicate the equal weights; the same deterministic choice must survive.
+        for (int i = 0; i < tieBones.length; i++) {
+            tieMesh.addTransform(tieBones[i], 1, 0, 4);
+        }
+        boolean tie = active == 4 && tieMask == activeBones(tieMesh, tieBones);
+
+        return top && rest && dropped && promoted && moved &&
+            droppedRange && rangeDeferred && tie;
+    }
+
+    private static int activeBones(SkinnedMesh mesh, Group[] bones) {
+        int mask = 0;
+        for (int i = 0; i < bones.length; i++) {
+            if (mesh.getBoneVertices(bones[i], null, null) > 0) mask |= 1 << i;
+        }
+        return mask;
+    }
+
+    private static boolean skinningParentage() {
+        VertexBuffer buffer = new VertexBuffer();
+        buffer.setPositions(morphQuad(), 1, null);
+        buffer.setDefaultColor(0xffffffff);
+        Appearance look = new Appearance();
+        PolygonMode polygon = new PolygonMode();
+        polygon.setCulling(PolygonMode.CULL_NONE);
+        look.setPolygonMode(polygon);
+        Group skeleton = new Group();
+        Group middle = new Group();
+        Group dropped = new Group();
+        middle.addChild(dropped);
+        skeleton.addChild(middle);
+        Group[] bones = new Group[4];
+        for (int i = 0; i < bones.length; i++) {
+            bones[i] = new Group();
+            skeleton.addChild(bones[i]);
+        }
+        SkinnedMesh mesh = new SkinnedMesh(buffer, strip(), look, skeleton);
+        mesh.addTransform(dropped, 1, 0, 4);
+        int[] raw = { 8, 4, 3, 2 };
+        for (int i = 0; i < raw.length; i++) {
+            mesh.addTransform(bones[i], raw[i], 0, 4);
+        }
+        Group root = new Group();
+        root.addChild(mesh);
+
+        boolean droppedWeight = mesh.getBoneVertices(dropped, null, null) == 0;
+        boolean protectedRemoval = false;
+        try {
+            skeleton.removeChild(middle);
+        } catch (IllegalArgumentException expected) {
+            protectedRemoval = true;
+        }
+        boolean unchanged = middle.getParent() == skeleton &&
+            dropped.getParent() == middle && skeleton.getParent() == mesh;
+
+        Group unused = new Group();
+        skeleton.addChild(unused);
+        skeleton.removeChild(unused);
+        boolean unusedRemoved = unused.getParent() == null;
+
+        root.removeChild(mesh);
+        boolean branchRemoved = mesh.getParent() == null && skeleton.getParent() == mesh;
+
+        EqualGroup equalChild = new EqualGroup();
+        EqualGroup equalNeighbor = new EqualGroup();
+        skeleton.addChild(equalChild);
+        skeleton.removeChild(equalNeighbor);
+        boolean identity = equalChild.getParent() == skeleton &&
+            equalNeighbor.getParent() == null;
+        skeleton.removeChild(equalChild);
+        identity &= equalChild.getParent() == null;
+
+        return droppedWeight && protectedRemoval && unchanged &&
+            unusedRemoved && branchRemoved && identity;
+    }
+
+    private static boolean threading() {
+        final Graphics3D renderer = Graphics3D.getInstance();
+        if (renderer.getTarget() != null) renderer.releaseTarget();
+
+        Image firstImage = DirectUtils.createImage(10, 10, 0);
+        Graphics first = firstImage.getGraphics();
+        final Graphics competing = DirectUtils.createImage(1, 1, 0).getGraphics();
+        renderer.bindTarget(first);
+        final Object busyGate = new Object();
+        final boolean[] busyTerminal = { false };
+        final boolean[] occupied = { false };
+        Thread contender = new Thread() {
+            public void run() {
+                boolean rejected = false;
+                try {
+                    renderer.bindTarget(competing);
+                } catch (IllegalStateException expected) {
+                    rejected = true;
+                }
+                synchronized (busyGate) {
+                    occupied[0] = rejected;
+                    busyTerminal[0] = true;
+                    busyGate.notifyAll();
+                }
+            }
+        };
+        boolean firstUsable = false;
+        synchronized (competing) {
+            contender.start();
+            synchronized (busyGate) {
+                long deadline = System.currentTimeMillis() + 2000;
+                while (!busyTerminal[0]) {
+                    long remaining = deadline - System.currentTimeMillis();
+                    if (remaining <= 0) break;
+                    try {
+                        busyGate.wait(remaining);
+                    } catch (InterruptedException interrupted) {
+                        break;
+                    }
+                }
+            }
+            firstUsable = busyTerminal[0] && occupied[0] &&
+                renderer.getTarget() == first;
+        }
+        try {
+            contender.join();
+        } catch (InterruptedException interrupted) {}
+        renderer.clear(null);
+        renderer.releaseTarget();
+
+        final Group parentA = new Group();
+        final Group parentB = new Group();
+        final Group child = new Group();
+        final boolean[] go = { false };
+        final boolean[] wonA = { false };
+        final boolean[] wonB = { false };
+        final Object gate = new Object();
+        Thread addA = new Thread() {
+            public void run() {
+                awaitStart(gate, go);
+                try {
+                    parentA.addChild(child);
+                    wonA[0] = true;
+                } catch (IllegalArgumentException expected) {}
+            }
+        };
+        Thread addB = new Thread() {
+            public void run() {
+                awaitStart(gate, go);
+                try {
+                    parentB.addChild(child);
+                    wonB[0] = true;
+                } catch (IllegalArgumentException expected) {}
+            }
+        };
+        addA.start();
+        addB.start();
+        synchronized (gate) {
+            go[0] = true;
+            gate.notifyAll();
+        }
+        try {
+            addA.join();
+            addB.join();
+        } catch (InterruptedException interrupted) {}
+        Group winner = wonA[0] ? parentA : parentB;
+        Group loser = wonA[0] ? parentB : parentA;
+        boolean contest = (wonA[0] ^ wonB[0]) && child.getParent() == winner &&
+            winner.getChildCount() == 1 && winner.getChild(0) == child &&
+            loser.getChildCount() == 0;
+
+        final Group root = new Group();
+        final Group removedA = new Group();
+        final Group removedB = new Group();
+        final Group survivor = new Group();
+        root.addChild(removedA);
+        root.addChild(removedB);
+        root.addChild(survivor);
+        final boolean[] go2 = { false };
+        final boolean[] removeA = { false };
+        final boolean[] removeB = { false };
+        final Object gate2 = new Object();
+        Thread takeA = new Thread() {
+            public void run() {
+                awaitStart(gate2, go2);
+                try {
+                    root.removeChild(removedA);
+                    removeA[0] = true;
+                } catch (RuntimeException expected) {}
+            }
+        };
+        Thread takeB = new Thread() {
+            public void run() {
+                awaitStart(gate2, go2);
+                try {
+                    root.removeChild(removedB);
+                    removeB[0] = true;
+                } catch (RuntimeException expected) {}
+            }
+        };
+        takeA.start();
+        takeB.start();
+        synchronized (gate2) {
+            go2[0] = true;
+            gate2.notifyAll();
+        }
+        try {
+            takeA.join();
+            takeB.join();
+        } catch (InterruptedException interrupted) {}
+        boolean removals = removeA[0] && removeB[0] &&
+            root.getChildCount() == 1 && root.getChild(0) == survivor &&
+            survivor.getParent() == root && removedA.getParent() == null &&
+            removedB.getParent() == null;
+
+        Image renderImage = DirectUtils.createImage(10, 10, 0);
+        Graphics renderGraphics = renderImage.getGraphics();
+        renderer.bindTarget(renderGraphics);
+        renderer.setCamera(new Camera(), null);
+        final Mesh red = quad(0xffff0000, new Appearance());
+        final Mesh green = quad(0xff00ff00, new Appearance());
+        final Transform redPose = new Transform();
+        redPose.set(new float[] { .5f, 0, 0, -.5f, 0, .5f, 0, 0,
+                                  0, 0, 1, 0, 0, 0, 0, 1 });
+        final Transform greenPose = new Transform();
+        greenPose.set(new float[] { .5f, 0, 0, .5f, 0, .5f, 0, 0,
+                                    0, 0, 1, 0, 0, 0, 0, 1 });
+        final boolean[] go3 = { false };
+        final boolean[] renderedRed = { false };
+        final boolean[] renderedGreen = { false };
+        final Object gate3 = new Object();
+        Thread drawRed = new Thread() {
+            public void run() {
+                awaitStart(gate3, go3);
+                try {
+                    renderer.render(red, redPose);
+                    renderedRed[0] = true;
+                } catch (RuntimeException failed) {}
+            }
+        };
+        Thread drawGreen = new Thread() {
+            public void run() {
+                awaitStart(gate3, go3);
+                try {
+                    renderer.render(green, greenPose);
+                    renderedGreen[0] = true;
+                } catch (RuntimeException failed) {}
+            }
+        };
+        drawRed.start();
+        drawGreen.start();
+        synchronized (gate3) {
+            go3[0] = true;
+            gate3.notifyAll();
+        }
+        try {
+            drawRed.join();
+            drawGreen.join();
+        } catch (InterruptedException interrupted) {}
+        boolean targetKept = renderer.getTarget() == renderGraphics;
+        renderer.releaseTarget();
+        int[] renderPixels = new int[100];
+        renderImage.getRGB(renderPixels, 0, 10, 0, 0, 10, 10);
+        int left = renderPixels[5 * 10 + 2], right = renderPixels[5 * 10 + 8];
+        boolean regions = left == rgb565(0xffff0000) &&
+            right == rgb565(0xff00ff00);
+        boolean concurrentRender = renderedRed[0] && renderedGreen[0] &&
+            targetKept && regions;
+
+        return firstUsable && contest && removals && concurrentRender;
+    }
+
+    private static void awaitStart(Object gate, boolean[] go) {
+        synchronized (gate) {
+            long deadline = System.currentTimeMillis() + 2000;
+            while (!go[0]) {
+                long remaining = deadline - System.currentTimeMillis();
+                if (remaining <= 0) return;
+                try {
+                    gate.wait(remaining);
+                } catch (InterruptedException interrupted) {
+                    return;
+                }
+            }
+        }
+    }
+
     private static void renderMesh(Graphics3D renderer, Image target, Mesh mesh, int[] pixels) {
         renderMesh(renderer, target, mesh, null, pixels);
     }
@@ -1800,7 +3568,317 @@ final class M3gProbe {
 
         mesh.setWeights(new float[] { .5f });
         renderMesh(renderer, target, mesh, pixels);
-        return atRest && pixels[51] == 0 && pixels[56] == 0xff00ff00;
+        return atRest && pixels[51] == 0 && pixels[56] == rgb565(0xff80ff80);
+    }
+
+    private static VertexArray morphQuad() {
+        VertexArray positions = new VertexArray(4, 3, 1);
+        positions.set(0, 4, new byte[] { -1, 1, 0, -1, -1, 0, 1, 1, 0, 1, -1, 0 });
+        return positions;
+    }
+
+    // Morphing covers texture coordinates and colors as well as positions.
+    // Raw target values are blended before the base scale/bias and the full
+    // texture matrix; a three-component color implies alpha 255.
+    private static boolean morphAttributes(Graphics3D renderer, int[] pixels) {
+        Image target = DirectUtils.createImage(10, 10, 0);
+        VertexArray quad = morphQuad();
+        VertexArray zero2 = new VertexArray(4, 2, 1);
+        zero2.set(0, 4, new byte[] { 0, 0, 0, 0, 0, 0, 0, 0 });
+        VertexArray one2 = new VertexArray(4, 2, 1);
+        one2.set(0, 4, new byte[] { 1, 1, 1, 1, 1, 1, 1, 1 });
+        VertexArray two2 = new VertexArray(4, 2, 1);
+        two2.set(0, 4, new byte[] { 2, 2, 2, 2, 2, 2, 2, 2 });
+        VertexBuffer base = new VertexBuffer();
+        base.setPositions(quad, 1, null);
+        base.setDefaultColor(0xffffffff);
+        base.setTexCoords(0, zero2, 1, null);
+        VertexBuffer destination = new VertexBuffer();
+        destination.setPositions(quad, 1, null);
+        destination.setDefaultColor(0xffffffff);
+        destination.setTexCoords(0, one2, 0, null);
+        Appearance look = new Appearance();
+        PolygonMode polygon = new PolygonMode();
+        polygon.setCulling(PolygonMode.CULL_NONE);
+        look.setPolygonMode(polygon);
+        Texture2D texture = new Texture2D(row(0xffff0000, 0xff00ff00,
+                                              0xff0000ff, 0xffffffff));
+        texture.setFiltering(Texture2D.FILTER_BASE_LEVEL, Texture2D.FILTER_NEAREST);
+        texture.setWrapping(Texture2D.WRAP_CLAMP, Texture2D.WRAP_CLAMP);
+        texture.setBlending(Texture2D.FUNC_REPLACE);
+        look.setTexture(0, texture);
+        MorphingMesh mesh = new MorphingMesh(base, new VertexBuffer[] { destination },
+                                            strip(), look);
+
+        mesh.setWeights(new float[] { 3f / 8 });
+        renderMesh(renderer, target, mesh, pixels);
+        boolean fraction = pixels[45] == rgb565(0xff00ff00);
+
+        // The base scale and bias apply after the raw blend; the target scale
+        // is ignored. At s + .25 the 3/8 coordinate is .625 (blue); omitting
+        // the bias leaves .375 (green).
+        base.setTexCoords(0, zero2, 1, new float[] { .25f, 0 });
+        destination.setTexCoords(0, one2, 0, null);
+        renderMesh(renderer, target, mesh, pixels);
+        boolean baseScale = pixels[45] == rgb565(0xff0000ff);
+
+        // Unit 1 morphs its own raw coordinates and replaces unit 0. A raw
+        // target of 2 at weight 3/8 gives .75 (white), distinct from unit 0.
+        base.setTexCoords(0, zero2, 1, null);
+        base.setTexCoords(1, zero2, 1, null);
+        destination.setTexCoords(1, two2, 0, null);
+        texture.setImage(row(0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff));
+        Texture2D second = new Texture2D(row(0xffff0000, 0xff00ff00,
+                                             0xff0000ff, 0xffffffff));
+        second.setFiltering(Texture2D.FILTER_BASE_LEVEL, Texture2D.FILTER_NEAREST);
+        second.setWrapping(Texture2D.WRAP_CLAMP, Texture2D.WRAP_CLAMP);
+        second.setBlending(Texture2D.FUNC_REPLACE);
+        look.setTexture(1, second);
+        mesh.setWeights(new float[] { 3f / 8 });
+        renderMesh(renderer, target, mesh, pixels);
+        boolean twoUnits = pixels[45] == rgb565(0xffffffff);
+
+        // Without perspective correction the Java pass stores u/q and v/q.
+        // At 3/4 with q = 1 + s the coordinate .4286 selects the green texel;
+        // leaving u undivided would select the fourth (white) texel.
+        look.setTexture(1, null);
+        destination.setTexCoords(1, null, 1, null);
+        texture.setImage(row(0xffff0000, 0xff00ff00, 0xff0000ff, 0xffffffff));
+        Transform projective = new Transform();
+        projective.set(new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1 });
+        texture.setTransform(projective);
+        polygon.setPerspectiveCorrectionEnable(false);
+        mesh.setWeights(new float[] { .75f });
+        renderMesh(renderer, target, mesh, pixels);
+        boolean affineQ = pixels[45] == rgb565(0xff00ff00);
+
+        // The third raw coordinate is morphed and scaled by the base too; the
+        // texture matrix maps r to s. r = 8 * 1/8 * .375 = .375.
+        VertexArray zero3 = new VertexArray(4, 3, 1);
+        zero3.set(0, 4, new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
+        VertexArray far3 = new VertexArray(4, 3, 1);
+        far3.set(0, 4, new byte[] { 0, 0, 8, 0, 0, 8, 0, 0, 8, 0, 0, 8 });
+        base.setTexCoords(0, zero3, .375f, new float[] { 0, 0, 0 });
+        destination.setTexCoords(0, far3, 100, null);
+        Transform rMap = new Transform();
+        rMap.set(new float[] { 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 });
+        texture.setTransform(rMap);
+        mesh.setWeights(new float[] { 1f / 8 });
+        renderMesh(renderer, target, mesh, pixels);
+        boolean third = pixels[45] == rgb565(0xff00ff00);
+
+        // Perspective correction keeps morphed S and Q separate until the
+        // fragment: at x=.1, S=1.1 and q=2.1 give .524 (blue). Pre-divided
+        // vertices would interpolate to .367 (green). The same homogeneous
+        // coordinates give S=9/17 and T=4/17 on a 3D pick without depending on
+        // the polygon mode.
+        VertexArray uvBase = new VertexArray(4, 2, 1);
+        uvBase.set(0, 4, new byte[] { 0, 0, 0, 0, 0, 0, 0, 0 });
+        VertexArray uvTarget = new VertexArray(4, 2, 1);
+        uvTarget.set(0, 4, new byte[] { 0, 1, 0, 1, 4, 1, 4, 1 });
+        VertexBuffer uvBaseBuffer = new VertexBuffer();
+        uvBaseBuffer.setPositions(morphQuad(), 1, null);
+        uvBaseBuffer.setDefaultColor(0xffffffff);
+        uvBaseBuffer.setTexCoords(0, uvBase, 1, null);
+        VertexBuffer uvTargetBuffer = new VertexBuffer();
+        uvTargetBuffer.setPositions(morphQuad(), 1, null);
+        uvTargetBuffer.setDefaultColor(0xffffffff);
+        uvTargetBuffer.setTexCoords(0, uvTarget, 1, null);
+        Appearance uvLook = new Appearance();
+        PolygonMode uvPolygon = new PolygonMode();
+        uvPolygon.setCulling(PolygonMode.CULL_NONE);
+        uvPolygon.setPerspectiveCorrectionEnable(true);
+        uvLook.setPolygonMode(uvPolygon);
+        Texture2D uvTexture = new Texture2D(row(0xffff0000, 0xff00ff00,
+                                                0xff0000ff, 0xffffffff));
+        uvTexture.setFiltering(Texture2D.FILTER_BASE_LEVEL, Texture2D.FILTER_NEAREST);
+        uvTexture.setWrapping(Texture2D.WRAP_CLAMP, Texture2D.WRAP_CLAMP);
+        uvTexture.setBlending(Texture2D.FUNC_REPLACE);
+        Transform uvProjection = new Transform();
+        uvProjection.set(new float[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1 });
+        uvTexture.setTransform(uvProjection);
+        uvLook.setTexture(0, uvTexture);
+        MorphingMesh uvMesh = new MorphingMesh(uvBaseBuffer,
+            new VertexBuffer[] { uvTargetBuffer }, strip(), uvLook);
+        uvMesh.setWeights(new float[] { .5f });
+        renderMesh(renderer, target, uvMesh, pixels);
+        boolean perspectiveUV = pixels[45] == rgb565(0xff0000ff);
+
+        uvPolygon.setPerspectiveCorrectionEnable(false);
+        Group uvGroup = new Group();
+        uvGroup.addChild(uvMesh);
+        RayIntersection uvHit = new RayIntersection();
+        boolean pickUV = uvGroup.pick(-1, .125f, 0, 3, 0, 0, -1, uvHit) &&
+            uvHit.getIntersected() == uvMesh &&
+            near(uvHit.getTextureS(0), 9f / 17) &&
+            near(uvHit.getTextureT(0), 4f / 17);
+        uvGroup.removeChild(uvMesh);
+
+        // The default color is blended in the constant path and feeds vertex
+        // color tracking; without tracking the material colors are used.
+        VertexBuffer plainBase = new VertexBuffer();
+        plainBase.setPositions(morphQuad(), 1, null);
+        plainBase.setDefaultColor(0xffff0000);
+        VertexBuffer plainTarget = new VertexBuffer();
+        plainTarget.setPositions(morphQuad(), 1, null);
+        plainTarget.setDefaultColor(0xff0000ff);
+        MorphingMesh plain = new MorphingMesh(plainBase, new VertexBuffer[] { plainTarget },
+                                             strip(), new Appearance());
+        plain.setWeights(new float[] { .5f });
+        renderMesh(renderer, target, plain, pixels);
+        boolean midpoint = pixels[45] == rgb565(0xff800080);
+
+        Material material = new Material();
+        material.setVertexColorTrackingEnable(true);
+        material.setColor(Material.AMBIENT, 0xffffffff);
+        material.setColor(Material.DIFFUSE, 0xffffffff);
+        material.setColor(Material.EMISSIVE, 0);
+        material.setColor(Material.SPECULAR, 0);
+        Appearance tracked = new Appearance();
+        tracked.setMaterial(material);
+        PolygonMode trackedPolygon = new PolygonMode();
+        trackedPolygon.setCulling(PolygonMode.CULL_NONE);
+        tracked.setPolygonMode(trackedPolygon);
+        plain.setAppearance(0, tracked);
+        Light ambient = new Light();
+        ambient.setMode(Light.AMBIENT);
+        ambient.setColor(0xffffff);
+        ambient.setIntensity(1);
+        renderer.resetLights();
+        renderer.addLight(ambient, null);
+        boolean tracking = false;
+        boolean materialColor = false;
+        try {
+            renderMesh(renderer, target, plain, pixels);
+            tracking = pixels[45] == rgb565(0xff800080);
+            material.setVertexColorTrackingEnable(false);
+            renderMesh(renderer, target, plain, pixels);
+            materialColor = pixels[45] == rgb565(0xffffffff);
+        } finally {
+            renderer.resetLights();
+        }
+
+        // Per-vertex colors are blended as unsigned channels; RGB implies 255.
+        VertexArray baseRgb = new VertexArray(4, 3, 1);
+        baseRgb.set(0, 4, new byte[] { -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0 });
+        VertexArray targetRgb = new VertexArray(4, 3, 1);
+        targetRgb.set(0, 4, new byte[] { 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1 });
+        plainBase.setColors(baseRgb);
+        plainTarget.setColors(targetRgb);
+        plain.setAppearance(0, new Appearance());
+        renderMesh(renderer, target, plain, pixels);
+        boolean rgb = pixels[45] == rgb565(0xff800080);
+
+        VertexArray baseRgba = new VertexArray(4, 4, 1);
+        baseRgba.set(0, 4, new byte[] { -1, 0, 0, 64, -1, 0, 0, 64,
+                                       -1, 0, 0, 64, -1, 0, 0, 64 });
+        VertexArray targetRgba = new VertexArray(4, 4, 1);
+        targetRgba.set(0, 4, new byte[] { 0, 0, -1, -64, 0, 0, -1, -64,
+                                         0, 0, -1, -64, 0, 0, -1, -64 });
+        plainBase.setColors(baseRgba);
+        plainTarget.setColors(targetRgba);
+        renderMesh(renderer, target, plain, pixels);
+        boolean rgba = pixels[45] == rgb565(0x80800080);
+
+        return fraction && baseScale && twoUnits && affineQ && third &&
+            perspectiveUV && pickUV &&
+            midpoint && tracking && materialColor && rgb && rgba;
+    }
+
+    private static boolean morphRejection(Graphics3D renderer) {
+        boolean result = true;
+        for (int slot = 0; slot < 5; slot++) {
+            VertexBuffer base = new VertexBuffer();
+            VertexArray positions = morphQuad();
+            base.setPositions(positions, 1, null);
+            base.setDefaultColor(0xffffffff);
+            VertexBuffer target = new VertexBuffer();
+            if (slot == 0) {
+                VertexArray wide = new VertexArray(4, 3, 2);
+                wide.set(0, 4, new short[12]);
+                target.setPositions(wide, 1f / 32768, null);
+            } else {
+                target.setPositions(positions, 1, null);
+            }
+            if (slot == 1) {
+                target.setNormals(new VertexArray(4, 3, 1));
+            } else if (slot == 2) {
+                target.setColors(new VertexArray(4, 3, 1));
+            } else if (slot == 3) {
+                VertexArray two = new VertexArray(4, 2, 1);
+                VertexArray three = new VertexArray(4, 3, 1);
+                base.setTexCoords(0, two, 1, null);
+                target.setTexCoords(0, three, 1, null);
+            } else if (slot == 4) {
+                target.setTexCoords(1, new VertexArray(4, 2, 1), 1, null);
+            }
+            MorphingMesh mesh = new MorphingMesh(base, new VertexBuffer[] { target },
+                                                 strip(), new Appearance());
+            mesh.setWeights(new float[] { 0 });
+            result &= morphRejects(renderer, mesh);
+        }
+
+        VertexBuffer pairBase = new VertexBuffer();
+        pairBase.setPositions(morphQuad(), 1, null);
+        pairBase.setColors(new VertexArray(4, 3, 1));
+        VertexBuffer narrow = new VertexBuffer();
+        narrow.setPositions(morphQuad(), 1, null);
+        narrow.setColors(new VertexArray(4, 3, 1));
+        VertexBuffer wide = new VertexBuffer();
+        wide.setPositions(morphQuad(), 1, null);
+        MorphingMesh mixed = new MorphingMesh(pairBase, new VertexBuffer[] { narrow, wide },
+                                             strip(), new Appearance());
+        mixed.setWeights(new float[] { 0, 0 });
+        result &= morphRejects(renderer, mixed);
+        MorphingMesh reversed = new MorphingMesh(pairBase,
+            new VertexBuffer[] { wide, narrow }, strip(), new Appearance());
+        reversed.setWeights(new float[] { 0, 0 });
+        result &= morphRejects(renderer, reversed);
+
+        // Correcting the base arrays recovers rendering and picking.
+        VertexBuffer base = new VertexBuffer();
+        base.setPositions(morphQuad(), 1, null);
+        base.setDefaultColor(0xff00ff00);
+        VertexBuffer target = new VertexBuffer();
+        target.setPositions(morphQuad(), 1, null);
+        VertexArray coordinates = new VertexArray(4, 2, 1);
+        target.setTexCoords(0, coordinates, 1, null);
+        MorphingMesh recovered = new MorphingMesh(base, new VertexBuffer[] { target },
+                                                  strip(), new Appearance());
+        recovered.setWeights(new float[] { 0 });
+        if (!morphRejects(renderer, recovered)) return false;
+        base.setTexCoords(0, coordinates, 1, null);
+
+        Image image = DirectUtils.createImage(10, 10, 0);
+        int[] pixels = new int[100];
+        renderMesh(renderer, image, recovered, pixels);
+        boolean rendered = pixels[45] == 0xff00ff00;
+        Group group = new Group();
+        group.addChild(recovered);
+        boolean picked = group.pick(-1, 0, 0, 3, 0, 0, -1, new RayIntersection());
+        group.removeChild(recovered);
+        return result && rendered && picked;
+    }
+
+    private static boolean morphRejects(Graphics3D renderer, MorphingMesh mesh) {
+        boolean render = false;
+        Image target = DirectUtils.createImage(10, 10, 0);
+        try {
+            renderMesh(renderer, target, mesh, new int[100]);
+        } catch (IllegalStateException expected) {
+            render = true;
+        }
+        Group group = new Group();
+        group.addChild(mesh);
+        boolean pick = false;
+        try {
+            group.pick(-1, 0, 0, 3, 0, 0, -1, new RayIntersection());
+        } catch (IllegalStateException expected) {
+            pick = true;
+        } finally {
+            group.removeChild(mesh);
+        }
+        return render && pick;
     }
 
     private static boolean poseAndTexture() {
@@ -2187,8 +4265,11 @@ final class M3gProbe {
         look.setPolygonMode(polygon);
 
         VertexBuffer buffer = quad(0xff000000, look).getVertexBuffer();
-        VertexArray normals = new VertexArray(4, 3, 1);
-        normals.set(0, 4, new byte[] { 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1 });
+        // Short 32767 decodes to 65535/65535 = +Z; byte 1 would decode to
+        // (1,1,3)/255 and change the intended +Z lighting case.
+        VertexArray normals = new VertexArray(4, 3, 2);
+        normals.set(0, 4, new short[] { 0, 0, 32767, 0, 0, 32767,
+            0, 0, 32767, 0, 0, 32767 });
         buffer.setNormals(normals);
         Transform direction = new Transform();
         direction.postRotate(60, 0, 1, 0);
@@ -2260,6 +4341,8 @@ final class M3gProbe {
         mesh.addAnimationTrack(fade);
         mesh.animate(0);
         VertexArray normals = new VertexArray(4, 3, 2);
+        // The decode maps these to (5,1,9)/65535; after the model inverse the
+        // red channel is 77, which RGB565 keeps in the 0x48 bucket.
         normals.set(0, 4, new short[] { 2, 0, 4, 2, 0, 4, 2, 0, 4, 2, 0, 4 });
         mesh.getVertexBuffer().setNormals(normals);
 
@@ -2267,7 +4350,9 @@ final class M3gProbe {
         ambient.setMode(Light.AMBIENT);
         ambient.setIntensity(1.046875f);
         Light directional = new Light();
-        // The two addition orders round the red channel to 79 and 80, on either side of RGB565's boundary.
+        // The two addition orders use the same decoded normal; the red channel
+        // is 77, which RGB565 keeps in the 0x48 bucket. The loop still checks
+        // the native and Java paths for both light orders.
         directional.setIntensity(Float.intBitsToFloat(0x3ebc6d0b));
         Light extra = new Light();
         extra.setMode(Light.AMBIENT);
@@ -2287,7 +4372,7 @@ final class M3gProbe {
                 extra.setRenderingEnable(true);
                 renderMesh(renderer, target, mesh, placement, javaPixels);
                 extra.setRenderingEnable(false);
-                int expected = order == 0 ? 0x30480000 : 0x30500000;
+                int expected = 0x30480000;
                 if ((javaPixels[45] & 0xfff8ff00) != expected) {
                     System.err.println("M3G directional lighting order " + order +
                         ", Java center pixel 0x" + Integer.toHexString(javaPixels[45]) +

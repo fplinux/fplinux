@@ -9,19 +9,36 @@ public class World extends Group {
     private Background background;
 
     public Camera getActiveCamera() {
-        return activeCamera;
+        synchronized (STATE_LOCK) {
+            return activeCamera;
+        }
     }
 
     public void setActiveCamera(Camera camera) {
-        activeCamera = camera;
+        if (camera == null) throw new NullPointerException();
+        synchronized (STATE_LOCK) {
+            activeCamera = camera;
+        }
     }
 
     public Background getBackground() {
-        return background;
+        synchronized (STATE_LOCK) {
+            return background;
+        }
     }
 
     public void setBackground(Background value) {
-        background = value;
+        synchronized (STATE_LOCK) {
+            background = value;
+        }
+    }
+
+    final Camera activeCameraInternal() {
+        return activeCamera;
+    }
+
+    final Background backgroundInternal() {
+        return background;
     }
 
     void references(Vector objects) {
@@ -37,7 +54,7 @@ public class World extends Group {
     void copyFields(Object3D copy, Hashtable copies) {
         super.copyFields(copy, copies);
         World target = (World) copy;
-        Camera mapped = activeCamera == null ? null : (Camera) copies.get(activeCamera);
+        Camera mapped = activeCamera == null ? null : (Camera) copyOf(copies, activeCamera);
         target.activeCamera = mapped == null ? activeCamera : mapped;
         target.background = background;
     }

@@ -33,31 +33,61 @@ public class Mesh extends Node {
     }
 
     public Appearance getAppearance(int submesh) {
-        return appearances[submesh];
+        synchronized (STATE_LOCK) {
+            return appearances[submesh];
+        }
     }
 
     public VertexBuffer getVertexBuffer() {
-        return vertices;
+        synchronized (STATE_LOCK) {
+            return vertices;
+        }
     }
 
     public IndexBuffer getIndexBuffer(int submesh) {
-        return indices[submesh];
+        synchronized (STATE_LOCK) {
+            return indices[submesh];
+        }
     }
 
     public void setAppearance(int submesh, Appearance appearance) {
-        appearances[submesh] = appearance;
+        synchronized (STATE_LOCK) {
+            appearances[submesh] = appearance;
+        }
     }
 
     public int getSubmeshCount() {
-        return indices.length;
+        synchronized (STATE_LOCK) {
+            return indices.length;
+        }
+    }
+
+    static void validateGeometry(VertexBuffer vertices, TriangleStripArray triangles) {
+        if (vertices.positions == null || triangles.maxIndex >= vertices.positions.vertices) {
+            throw new IllegalStateException("mesh geometry");
+        }
     }
 
     // Tests the triangles of the submeshes that have an appearance, except
     // those their polygon mode culls as seen along the ray. Skinned and
     // morphed vertices are in their current pose.
-    void pickNode(int pickScope, Transform model, float[] ray, RayIntersection best) {
-        int count = vertices.getVertexCount();
-        if ((scope & pickScope) == 0 || count == 0) return;
+    void pickNode(int pickScope, Transform model, float[] ray, RayIntersection best,
+                  Group.CameraPick context) {
+        synchronized (STATE_LOCK) {
+            pickMesh(pickScope, model, ray, best);
+        }
+    }
+
+    private void pickMesh(int pickScope, Transform model, float[] ray, RayIntersection best) {
+        if ((scope & pickScope) == 0) return;
+        boolean active = false;
+        for (int i = 0; i < appearances.length; i++) {
+            if (appearances[i] == null) continue;
+            validateGeometry(vertices, (TriangleStripArray) indices[i]);
+            active = true;
+        }
+        if (!active) return;
+        int count = vertices.vertexCountInternal();
         Transform inverse = new Transform(model);
         try {
             inverse.invert();
@@ -76,6 +106,7 @@ public class Mesh extends Node {
         if (morph != null) morph.prepareMorphing();
         float[] points = new float[3 * count];
         float[] point = new float[3];
+        double[] textureScratch = new double[3];
         VertexArray baseNormals = vertices.normals;
         float[] normals = (skin != null || morph != null) && baseNormals != null ?
             new float[3 * count] : null;
@@ -83,7 +114,9 @@ public class Mesh extends Node {
         for (int i = 0; i < count; i++) {
             vertices.point(i, point);
             if (normal != null) {
-                for (int axis = 0; axis < 3; axis++) normal[axis] = baseNormals.get(i, axis);
+                for (int axis = 0; axis < 3; axis++) {
+                    normal[axis] = baseNormals.normalComponent(i, axis);
+                }
             }
             if (skin != null) skin.skin(i, point, normal);
             else if (morph != null) morph.morph(i, point, normal);
@@ -93,7 +126,7 @@ public class Mesh extends Node {
         for (int submesh = 0; submesh < indices.length; submesh++) {
             TriangleStripArray triangles = (TriangleStripArray) indices[submesh];
             Appearance look = appearances[submesh];
-            if (look == null || triangles.maxIndex >= count) continue;
+            if (look == null) continue;
             int culling = look.polygon == null ? PolygonMode.CULL_BACK : look.polygon.culling;
             boolean clockwise = look.polygon != null &&
                 look.polygon.winding == PolygonMode.WINDING_CW;
@@ -110,8 +143,8 @@ public class Mesh extends Node {
                         a = b;
                         b = swap;
                     }
-                    pickTriangle(submesh, a, b, c, points, normals, local, culling,
-                                 clockwise != mirrored, best);
+                    pickTriangle(submesh, a, b, c, points, normals, morph, textureScratch,
+                                 local, culling, clockwise != mirrored, best);
                 }
                 offset += length;
             }
@@ -127,7 +160,8 @@ public class Mesh extends Node {
     // those in the group's coordinates. Seen along the ray, a, b and c run
     // counterclockwise round a front face, or clockwise when reversed is set.
     private void pickTriangle(int submesh, int a, int b, int c, float[] points, float[] normals,
-                              float[] ray, int culling, boolean reversed, RayIntersection best) {
+                              MorphingMesh morph, double[] textureScratch, float[] ray,
+                              int culling, boolean reversed, RayIntersection best) {
         int ia = 3 * a, ib = 3 * b, ic = 3 * c;
         float e1x = points[ib] - points[ia];
         float e1y = points[ib + 1] - points[ia + 1];
@@ -173,8 +207,9 @@ public class Mesh extends Node {
             }
         } else if (vertices.normals != null) {
             for (int axis = 0; axis < 3; axis++) {
-                best.normal[axis] = wa * vertices.normals.get(a, axis) +
-                    u * vertices.normals.get(b, axis) + v * vertices.normals.get(c, axis);
+                best.normal[axis] = wa * vertices.normals.normalComponent(a, axis) +
+                    u * vertices.normals.normalComponent(b, axis) +
+                    v * vertices.normals.normalComponent(c, axis);
             }
         } else {
             best.normal[0] = e1y * e2z - e1z * e2y;
@@ -193,9 +228,27 @@ public class Mesh extends Node {
             Transform transform = null;
             if (texture != null) {
                 transform = new Transform();
-                texture.getCompositeTransform(transform);
+                texture.compositeTransform(transform);
             }
             float[] scaleBias = vertices.texTransform[unit];
+            if (morph != null && morph.hasTargetTexture(unit)) {
+                float[] matrix = transform == null ? null : transform.matrix;
+                morph.textureCoordinates(a, unit, scaleBias, matrix, textureScratch, 0);
+                double s = wa * textureScratch[0];
+                double t = wa * textureScratch[1];
+                double q = wa * textureScratch[2];
+                morph.textureCoordinates(b, unit, scaleBias, matrix, textureScratch, 0);
+                s += u * textureScratch[0];
+                t += u * textureScratch[1];
+                q += u * textureScratch[2];
+                morph.textureCoordinates(c, unit, scaleBias, matrix, textureScratch, 0);
+                s += v * textureScratch[0];
+                t += v * textureScratch[1];
+                q += v * textureScratch[2];
+                best.textureS[unit] = (float) (s / q);
+                best.textureT[unit] = (float) (t / q);
+                continue;
+            }
             textureCorner(coordinates, scaleBias, transform, a, corners, 0);
             textureCorner(coordinates, scaleBias, transform, b, corners, 3);
             textureCorner(coordinates, scaleBias, transform, c, corners, 6);

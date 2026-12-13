@@ -19,6 +19,10 @@ public final class FPLinuxNokiaImage {
         return image != null && image.getImageData().hasAlpha();
     }
 
+    public static boolean hasAlpha(Image image) {
+        return image != null && image.getImageData().hasAlpha();
+    }
+
     public static void setARGBColor(Graphics graphics, int argb) {
         synchronized (graphics) {
             graphics.setColor(argb & 0xffffff);

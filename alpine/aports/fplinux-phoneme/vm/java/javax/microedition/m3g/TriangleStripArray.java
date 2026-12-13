@@ -2,60 +2,70 @@
 package javax.microedition.m3g;
 
 public class TriangleStripArray extends IndexBuffer {
-    final int[] strips;
     final int minIndex;
     final int maxIndex;
     final int[] vertexRanges;
 
     public TriangleStripArray(int firstIndex, int[] lengths) {
+        if (lengths == null) throw new NullPointerException();
         if (lengths.length == 0) {
             throw new IllegalArgumentException("triangle strip length");
         }
-        if (firstIndex < 0 || firstIndex > 65535) {
+        if (firstIndex < 0) {
             throw new IndexOutOfBoundsException("triangle strip index");
         }
-        int total = 0;
-        int available = 65535 - firstIndex;
+        long total = 0;
         strips = new int[lengths.length];
         for (int i = 0; i < strips.length; i++) {
             int length = lengths[i];
             if (length < 3) {
                 throw new IllegalArgumentException("triangle strip length");
             }
-            if (length > available - total) {
-                throw new IndexOutOfBoundsException("triangle strip index");
-            }
-            strips[i] = length;
             total += length;
+            strips[i] = length;
         }
-        indices = new int[total];
-        for (int i = 0; i < total; i++) {
+        if (firstIndex + total > 65535) {
+            throw new IndexOutOfBoundsException("triangle strip index");
+        }
+        int count = (int) total;
+        indices = new int[count];
+        for (int i = 0; i < count; i++) {
             indices[i] = firstIndex + i;
         }
         minIndex = firstIndex;
-        maxIndex = firstIndex + total - 1;
+        maxIndex = firstIndex + count - 1;
         vertexRanges = null;
     }
 
     public TriangleStripArray(int[] indices, int[] lengths) {
-        int total = 0;
+        if (indices == null || lengths == null) throw new NullPointerException();
+        if (lengths.length == 0) {
+            throw new IllegalArgumentException("triangle strip length");
+        }
         strips = new int[lengths.length];
+        long total = 0;
         for (int i = 0; i < strips.length; i++) {
             int length = lengths[i];
-            if (length < 3 || length > indices.length - total) {
+            if (length < 3) {
+                throw new IllegalArgumentException("triangle strip length");
+            }
+            total += length;
+            if (total > indices.length) {
                 throw new IllegalArgumentException("triangle strip length");
             }
             strips[i] = length;
-            total += length;
         }
-        this.indices = new int[total];
-        int smallest = 65535;
-        int largest = -1;
-        for (int i = 0; i < total; i++) {
+        for (int i = 0; i < indices.length; i++) {
             int index = indices[i];
             if (index < 0 || index > 65535) {
-                throw new IllegalArgumentException("triangle strip index");
+                throw new IndexOutOfBoundsException("triangle strip index");
             }
+        }
+        this.indices = new int[(int) total];
+        int smallest = 65535;
+        int largest = -1;
+        for (int i = 0; i < this.indices.length; i++) {
+            int index = indices[i];
             this.indices[i] = index;
             smallest = Math.min(smallest, index);
             largest = Math.max(largest, index);

@@ -835,6 +835,7 @@ static void rasterize_reference(struct target *target,
 			    (wc == 0 && !edge_c))
 				continue;
 			float z = z_first + wb * z_to_b + wc * z_to_c;
+			z = fminf(1.0f, fmaxf(0.0f, z));
 
 			if ((flags & DEPTH_TEST) &&
 			    z > target->depths[position])
@@ -1334,6 +1335,7 @@ INLINE void raster_rows(const struct raster *r, const int mode)
 			     !EDGE_PASS(wc, edge_c)))
 				break;
 			float z = z_first + wb * z_to_b + wc * z_to_c;
+			z = fminf(1.0f, fmaxf(0.0f, z));
 
 			if ((mode & MODE_TEST) && z > *depth)
 				continue;
@@ -2504,7 +2506,7 @@ struct directional_lighting {
 static bool shade_directional_vertices(
 	jfloat *vertices, const struct vertex_ranges *ranges,
 	const jshort *normals, const jfloat *inverse, const jfloat *direction,
-	const struct directional_lighting *light, float alpha)
+	const struct directional_lighting *light, int normal_size, float alpha)
 {
 	/* Match the Java float operations and light accumulation order. */
 #pragma STDC FP_CONTRACT OFF
@@ -2512,6 +2514,7 @@ static bool shade_directional_vertices(
 	float emissive[3], ambient[3], base[3], diffuse[3], directional[3];
 	float ambient_gain = light->ambient_intensity / 255;
 	float directional_gain = light->directional_intensity / 255;
+	float normal_scale = normal_size == 1 ? 1.0f / 255 : 1.0f / 65535;
 
 	for (int axis = 0; axis < 3; ++axis) {
 		if (!isfinite(direction[axis]) || !isfinite(inverse[axis]) ||
@@ -2537,11 +2540,14 @@ static bool shade_directional_vertices(
 		for (int i = first; i < end;
 		     ++i, values += 3, vertex += VERTEX_COMPONENTS) {
 			float normal[3];
+			float x = (2.0f * values[0] + 1.0f) * normal_scale;
+			float y = (2.0f * values[1] + 1.0f) * normal_scale;
+			float z = (2.0f * values[2] + 1.0f) * normal_scale;
 
 			for (int axis = 0; axis < 3; ++axis)
-				normal[axis] = values[0] * inverse[axis] +
-					       values[1] * inverse[4 + axis] +
-					       values[2] * inverse[8 + axis];
+				normal[axis] = x * inverse[axis] +
+					       y * inverse[4 + axis] +
+					       z * inverse[8 + axis];
 			float length = (float)sqrt(normal[0] * normal[0] +
 						   normal[1] * normal[1] +
 						   normal[2] * normal[2]);
@@ -2582,6 +2588,7 @@ KNIEXPORT KNI_RETURNTYPE_BOOLEAN
 KNIDECL(javax_microedition_m3g_Rasterizer_shadeDirectional0)
 {
 	int count = KNI_GetParameterAsInt(2);
+	int normal_size = KNI_GetParameterAsInt(17);
 	const struct directional_lighting light = {
 		.emissive = (uint32_t)KNI_GetParameterAsInt(5),
 		.ambient = (uint32_t)KNI_GetParameterAsInt(6),
@@ -2613,6 +2620,7 @@ KNIDECL(javax_microedition_m3g_Rasterizer_shadeDirectional0)
 	    count <= KNI_GetArrayLength(vertices) / VERTEX_COMPONENTS &&
 	    !KNI_IsNullHandle(normals) &&
 	    count <= KNI_GetArrayLength(normals) / 3 &&
+	    (normal_size == 1 || normal_size == 2) &&
 	    !KNI_IsNullHandle(inverse) && KNI_GetArrayLength(inverse) >= 16 &&
 	    !KNI_IsNullHandle(direction) &&
 	    KNI_GetArrayLength(direction) >= 3 &&
@@ -2627,7 +2635,7 @@ KNIDECL(javax_microedition_m3g_Rasterizer_shadeDirectional0)
 				SNI_GetRawArrayPointer(normals),
 				SNI_GetRawArrayPointer(inverse),
 				SNI_GetRawArrayPointer(direction), &light,
-				alpha);
+				normal_size, alpha);
 		SNI_END_RAW_POINTERS
 	}
 	KNI_EndHandles();

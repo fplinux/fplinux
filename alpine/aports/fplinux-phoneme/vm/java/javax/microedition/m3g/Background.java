@@ -15,13 +15,19 @@ public class Background extends Object3D {
     boolean depthClear = true, colorClear = true;
 
     public Image2D getImage() {
-        return image;
+        synchronized (STATE_LOCK) { return image; }
     }
 
     public void setImage(Image2D value) {
-        image = value;
-        if (value != null && width == 0 && height == 0) {
-            setCrop(0, 0, value.getWidth(), value.getHeight());
+        if (value != null && value.formatInternal() != Image2D.RGB &&
+                value.formatInternal() != Image2D.RGBA) {
+            throw new IllegalArgumentException("background image format");
+        }
+        synchronized (STATE_LOCK) {
+            image = value;
+            if (value != null) {
+                setCropInternal(0, 0, value.widthInternal(), value.heightInternal());
+            }
         }
     }
 
@@ -30,62 +36,67 @@ public class Background extends Object3D {
                 (vertical != BORDER && vertical != REPEAT)) {
             throw new IllegalArgumentException("background image mode");
         }
-        modeX = horizontal;
-        modeY = vertical;
+        synchronized (STATE_LOCK) { modeX = horizontal; modeY = vertical; }
     }
 
     public int getImageModeX() {
-        return modeX;
+        synchronized (STATE_LOCK) { return modeX; }
     }
 
     public int getImageModeY() {
-        return modeY;
+        synchronized (STATE_LOCK) { return modeY; }
     }
 
     public void setColor(int argb) {
-        color = argb;
+        synchronized (STATE_LOCK) { color = argb; }
     }
 
     public int getColor() {
-        return color;
+        synchronized (STATE_LOCK) { return color; }
     }
 
     public boolean isColorClearEnabled() {
-        return colorClear;
+        synchronized (STATE_LOCK) { return colorClear; }
     }
 
     public boolean isDepthClearEnabled() {
-        return depthClear;
+        synchronized (STATE_LOCK) { return depthClear; }
     }
 
     public int getCropX() {
-        return x;
+        synchronized (STATE_LOCK) { return x; }
     }
 
     public int getCropY() {
-        return y;
+        synchronized (STATE_LOCK) { return y; }
     }
 
     public int getCropWidth() {
-        return width;
+        synchronized (STATE_LOCK) { return width; }
     }
 
     public int getCropHeight() {
-        return height;
+        synchronized (STATE_LOCK) { return height; }
     }
 
     public void setColorClearEnable(boolean enabled) {
-        colorClear = enabled;
+        synchronized (STATE_LOCK) { colorClear = enabled; }
     }
 
     public void setDepthClearEnable(boolean enabled) {
-        depthClear = enabled;
+        synchronized (STATE_LOCK) { depthClear = enabled; }
     }
 
     public void setCrop(int x, int y, int width, int height) {
         if (width < 0 || height < 0) {
             throw new IllegalArgumentException("background crop");
         }
+        synchronized (STATE_LOCK) {
+            setCropInternal(x, y, width, height);
+        }
+    }
+
+    private void setCropInternal(int x, int y, int width, int height) {
         this.x = x;
         this.y = y;
         this.width = width;
@@ -127,8 +138,12 @@ public class Background extends Object3D {
         Background target = (Background) copy;
         target.color = color;
         target.image = image;
-        target.setImageMode(modeX, modeY);
-        target.setCrop(x, y, width, height);
+        target.modeX = modeX;
+        target.modeY = modeY;
+        target.x = x;
+        target.y = y;
+        target.width = width;
+        target.height = height;
         target.depthClear = depthClear;
         target.colorClear = colorClear;
     }

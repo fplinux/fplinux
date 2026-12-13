@@ -12,7 +12,7 @@ public class Transform {
     final float[] matrix = new float[16];
 
     public Transform() {
-        setIdentity();
+        identityInternal();
     }
 
     public Transform(Transform other) {
@@ -20,42 +20,76 @@ public class Transform {
     }
 
     public void setIdentity() {
+        synchronized (Object3D.STATE_LOCK) {
+            identityInternal();
+        }
+    }
+
+    final void identityInternal() {
         System.arraycopy(IDENTITY, 0, matrix, 0, 16);
     }
 
-    public void set(Transform other) {
+    final void copyInternal(Transform other) {
         System.arraycopy(other.matrix, 0, matrix, 0, 16);
+    }
+
+    final void postMultiplyInternal(Transform other) {
+        multiply0(matrix, other.matrix);
+    }
+
+    final void postTranslateInternal(float x, float y, float z) {
+        for (int i = 0; i < 16; i += 4) {
+            matrix[i + 3] += matrix[i] * x + matrix[i + 1] * y + matrix[i + 2] * z;
+        }
+    }
+
+    final void postScaleInternal(float x, float y, float z) {
+        for (int i = 0; i < 16; i += 4) {
+            matrix[i] *= x;
+            matrix[i + 1] *= y;
+            matrix[i + 2] *= z;
+        }
+    }
+
+    public void set(Transform other) {
+        synchronized (Object3D.STATE_LOCK) {
+            copyInternal(other);
+        }
     }
 
     public void set(float[] source) {
         if (source.length < 16) {
             throw new IllegalArgumentException("transform elements");
         }
-        System.arraycopy(source, 0, matrix, 0, 16);
+        synchronized (Object3D.STATE_LOCK) {
+            System.arraycopy(source, 0, matrix, 0, 16);
+        }
     }
 
     public void get(float[] target) {
         if (target.length < 16) {
             throw new IllegalArgumentException("transform elements");
         }
-        System.arraycopy(matrix, 0, target, 0, 16);
+        synchronized (Object3D.STATE_LOCK) {
+            System.arraycopy(matrix, 0, target, 0, 16);
+        }
     }
 
     public void postMultiply(Transform other) {
-        multiply0(matrix, other.matrix);
+        synchronized (Object3D.STATE_LOCK) {
+            postMultiplyInternal(other);
+        }
     }
 
     public void postTranslate(float x, float y, float z) {
-        for (int i = 0; i < 16; i += 4) {
-            matrix[i + 3] += matrix[i] * x + matrix[i + 1] * y + matrix[i + 2] * z;
+        synchronized (Object3D.STATE_LOCK) {
+            postTranslateInternal(x, y, z);
         }
     }
 
     public void postScale(float x, float y, float z) {
-        for (int i = 0; i < 16; i += 4) {
-            matrix[i] *= x;
-            matrix[i + 1] *= y;
-            matrix[i + 2] *= z;
+        synchronized (Object3D.STATE_LOCK) {
+            postScaleInternal(x, y, z);
         }
     }
 
@@ -69,11 +103,19 @@ public class Transform {
         }
         double radians = angle * Math.PI / 360;
         double normalized = Math.sin(radians) / length;
-        postRotateQuat((float) (x * normalized), (float) (y * normalized),
-                       (float) (z * normalized), (float) Math.cos(radians));
+        synchronized (Object3D.STATE_LOCK) {
+            postRotateQuatInternal((float) (x * normalized), (float) (y * normalized),
+                                   (float) (z * normalized), (float) Math.cos(radians));
+        }
     }
 
     public void postRotateQuat(float x, float y, float z, float w) {
+        synchronized (Object3D.STATE_LOCK) {
+            postRotateQuatInternal(x, y, z, w);
+        }
+    }
+
+    private void postRotateQuatInternal(float x, float y, float z, float w) {
         float magnitude = x * x + y * y + z * z + w * w;
         if (magnitude == 0) {
             throw new IllegalArgumentException("rotation quaternion");
@@ -89,21 +131,25 @@ public class Transform {
             xz - wy, yz + wx, 1 - xx - yy, 0,
             0, 0, 0, 1,
         });
-        postMultiply(rotation);
+        postMultiplyInternal(rotation);
     }
 
     public void invert() {
-        if (!invert0(matrix)) {
-            throw new ArithmeticException("singular transform");
+        synchronized (Object3D.STATE_LOCK) {
+            if (!invert0(matrix)) {
+                throw new ArithmeticException("singular transform");
+            }
         }
     }
 
     public void transpose() {
-        for (int row = 0; row < 4; row++) {
-            for (int column = row + 1; column < 4; column++) {
-                float value = matrix[4 * row + column];
-                matrix[4 * row + column] = matrix[4 * column + row];
-                matrix[4 * column + row] = value;
+        synchronized (Object3D.STATE_LOCK) {
+            for (int row = 0; row < 4; row++) {
+                for (int column = row + 1; column < 4; column++) {
+                    float value = matrix[4 * row + column];
+                    matrix[4 * row + column] = matrix[4 * column + row];
+                    matrix[4 * column + row] = value;
+                }
             }
         }
     }
@@ -112,8 +158,29 @@ public class Transform {
         if (vectors.length % 4 != 0) {
             throw new IllegalArgumentException("transform vectors");
         }
-        for (int i = 0; i < vectors.length; i += 4) {
-            apply(vectors[i], vectors[i + 1], vectors[i + 2], vectors[i + 3], vectors, i);
+        synchronized (Object3D.STATE_LOCK) {
+            for (int i = 0; i < vectors.length; i += 4) {
+                apply(vectors[i], vectors[i + 1], vectors[i + 2], vectors[i + 3], vectors, i);
+            }
+        }
+    }
+
+    // The VertexArray supplies signed 8- or 16-bit components; a missing third
+    // component is zero and the implied fourth component is selected by W.
+    public void transform(VertexArray in, float[] out, boolean W) {
+        if (in == null || out == null) throw new NullPointerException();
+        synchronized (Object3D.STATE_LOCK) {
+            if (in.components == 4) {
+                throw new IllegalArgumentException("transform vertex array components");
+            }
+            int vertices = in.vertices;
+            if (out.length < 4 * vertices) {
+                throw new IllegalArgumentException("transform vertex array output");
+            }
+            float w = W ? 1 : 0;
+            for (int i = 0; i < vertices; i++) {
+                apply(in.get(i, 0), in.get(i, 1), in.get(i, 2), w, out, 4 * i);
+            }
         }
     }
 

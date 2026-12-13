@@ -1,0 +1,15 @@
+PNG grayscale tRNS at 8-bit depth must compare the current sample with the
+transparency key. The decoder compared the following sample instead, which
+reversed the alpha of every pixel in the row.
+
+--- a/midp/src/lowlevelui/image_decode/reference/native/imgdcd_png_decode.c
++++ b/midp/src/lowlevelui/image_decode/reference/native/imgdcd_png_decode.c
+@@ -820,7 +820,7 @@
+                  (s[1] == tmap[1]) )    \
+                 ? 0x00: 0xFF;           \
+      } else {                           \
+-        *(d)++ = ((s[1] == tmap[1]))    \
++        *(d)++ = ((s[0] == tmap[1]))    \
+                  ? 0x00: 0xFF;          \
+      }                                  \
+     (s) += (a)

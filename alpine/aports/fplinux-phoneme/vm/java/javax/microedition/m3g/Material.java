@@ -17,22 +17,23 @@ public class Material extends Object3D {
 
     public void setShininess(float value) {
         if (!(value >= 0 && value <= 128)) throw new IllegalArgumentException("shininess");
-        shininess = value;
+        synchronized (STATE_LOCK) { shininess = value; }
     }
 
     public float getShininess() {
-        return shininess;
+        synchronized (STATE_LOCK) { return shininess; }
     }
 
     public void setVertexColorTrackingEnable(boolean enabled) {
-        vertexColorTracking = enabled;
+        synchronized (STATE_LOCK) { vertexColorTracking = enabled; }
     }
 
     public boolean isVertexColorTrackingEnabled() {
-        return vertexColorTracking;
+        synchronized (STATE_LOCK) { return vertexColorTracking; }
     }
 
     public int getColor(int target) {
+        synchronized (STATE_LOCK) {
         switch (target) {
             case AMBIENT: return ambient;
             case DIFFUSE: return diffuse;
@@ -40,17 +41,20 @@ public class Material extends Object3D {
             case SPECULAR: return specular;
             default: throw new IllegalArgumentException("material color");
         }
+        }
     }
 
     public void setColor(int target, int argb) {
         if (target == 0 || (target & ~(AMBIENT | DIFFUSE | EMISSIVE | SPECULAR)) != 0) {
             throw new IllegalArgumentException("material color");
         }
-        int rgb = argb & 0x00ffffff;
-        if ((target & AMBIENT) != 0) ambient = rgb;
-        if ((target & DIFFUSE) != 0) diffuse = argb;
-        if ((target & EMISSIVE) != 0) emissive = rgb;
-        if ((target & SPECULAR) != 0) specular = rgb;
+        synchronized (STATE_LOCK) {
+            int rgb = argb & 0x00ffffff;
+            if ((target & AMBIENT) != 0) ambient = rgb;
+            if ((target & DIFFUSE) != 0) diffuse = argb;
+            if ((target & EMISSIVE) != 0) emissive = rgb;
+            if ((target & SPECULAR) != 0) specular = rgb;
+        }
     }
 
     boolean animatable(int property) {
@@ -63,6 +67,7 @@ public class Material extends Object3D {
     }
 
     void animated(int property, float[] values) {
+        synchronized (STATE_LOCK) {
         switch (property) {
             case AnimationTrack.ALPHA:
                 diffuse = channel(values[0]) << 24 | (diffuse & 0x00ffffff);
@@ -81,6 +86,7 @@ public class Material extends Object3D {
                 break;
             default:
                 shininess = Math.min(128, Math.max(0, values[0]));
+        }
         }
     }
 

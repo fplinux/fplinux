@@ -19,53 +19,85 @@ public class VertexArray extends Object3D {
     }
 
     public int getVertexCount() {
-        return vertices;
+        synchronized (STATE_LOCK) {
+            return vertices;
+        }
     }
 
     public int getComponentCount() {
+        synchronized (STATE_LOCK) {
+            return components;
+        }
+    }
+
+    final int componentCountInternal() {
         return components;
     }
 
     public void set(int firstVertex, int numVertices, byte[] values) {
-        int count = checkRange(firstVertex, numVertices, values.length, 1);
-        int offset = firstVertex * components;
-        for (int i = 0; i < count; i++) data[offset + i] = values[i];
+        if (values == null) throw new NullPointerException();
+        synchronized (STATE_LOCK) {
+            if (componentSize != 1) throw new IllegalStateException("vertex component size");
+            int count = checkRange(firstVertex, numVertices, values.length);
+            int offset = firstVertex * components;
+            for (int i = 0; i < count; i++) data[offset + i] = values[i];
+        }
     }
 
     public void set(int firstVertex, int numVertices, short[] values) {
-        int count = checkRange(firstVertex, numVertices, values.length, 2);
-        System.arraycopy(values, 0, data, firstVertex * components, count);
+        if (values == null) throw new NullPointerException();
+        synchronized (STATE_LOCK) {
+            if (componentSize != 2) throw new IllegalStateException("vertex component size");
+            int count = checkRange(firstVertex, numVertices, values.length);
+            System.arraycopy(values, 0, data, firstVertex * components, count);
+        }
     }
 
     public int getComponentType() {
-        return componentSize;
+        synchronized (STATE_LOCK) {
+            return componentSize;
+        }
     }
 
     public void get(int firstVertex, int numVertices, byte[] values) {
-        int count = checkReadRange(firstVertex, numVertices, values.length, 1);
-        int offset = firstVertex * components;
-        for (int i = 0; i < count; i++) values[i] = (byte) data[offset + i];
+        if (values == null) throw new NullPointerException();
+        synchronized (STATE_LOCK) {
+            if (componentSize != 1) throw new IllegalStateException("vertex component size");
+            int count = checkRange(firstVertex, numVertices, values.length);
+            int offset = firstVertex * components;
+            for (int i = 0; i < count; i++) values[i] = (byte) data[offset + i];
+        }
     }
 
     public void get(int firstVertex, int numVertices, short[] values) {
-        int count = checkReadRange(firstVertex, numVertices, values.length, 2);
-        System.arraycopy(data, firstVertex * components, values, 0, count);
+        if (values == null) throw new NullPointerException();
+        synchronized (STATE_LOCK) {
+            if (componentSize != 2) throw new IllegalStateException("vertex component size");
+            int count = checkRange(firstVertex, numVertices, values.length);
+            System.arraycopy(data, firstVertex * components, values, 0, count);
+        }
     }
 
-    private int checkReadRange(int first, int count, int length, int size) {
-        if (size != componentSize) throw new IllegalStateException("vertex component size");
-        return checkRange(first, count, length, size);
-    }
-
-    private int checkRange(int first, int count, int length, int size) {
-        if (size != componentSize || count < 0 || count > vertices ||
-                length / components < count) throw new IllegalArgumentException("vertex values");
-        if (first < 0 || first > vertices - count) throw new IndexOutOfBoundsException();
+    private int checkRange(int first, int count, int length) {
+        if (count < 0 || (long) count * components > length) {
+            throw new IllegalArgumentException("vertex values");
+        }
+        if (first < 0 || (long) first + count > vertices) {
+            throw new IndexOutOfBoundsException();
+        }
         return count * components;
     }
 
     int get(int index, int axis) {
         return axis < components ? data[index * components + axis] : 0;
+    }
+
+    // Normals map linearly to [-1, 1]: the minimum integer is -1, the maximum
+    // is +1, and zero is not representable exactly.
+    float normalComponent(int index, int axis) {
+        if (axis >= components) return 0;
+        return (2f * data[index * components + axis] + 1f) /
+            (componentSize == 1 ? 255f : 65535f);
     }
 
     Object3D newCopy() {

@@ -20,8 +20,10 @@ public class Camera extends Node {
                 nearPlane <= 0 || farPlane <= 0) {
             throw new IllegalArgumentException("perspective projection");
         }
-        remember(PERSPECTIVE, fovy, aspectRatio, nearPlane, farPlane);
-        updateProjection();
+        synchronized (STATE_LOCK) {
+            remember(PERSPECTIVE, fovy, aspectRatio, nearPlane, farPlane);
+            updateProjection();
+        }
     }
 
     public void setParallel(float height, float aspectRatio, float nearPlane,
@@ -29,8 +31,10 @@ public class Camera extends Node {
         if (height <= 0 || aspectRatio <= 0) {
             throw new IllegalArgumentException("parallel projection");
         }
-        remember(PARALLEL, height, aspectRatio, nearPlane, farPlane);
-        updateProjection();
+        synchronized (STATE_LOCK) {
+            remember(PARALLEL, height, aspectRatio, nearPlane, farPlane);
+            updateProjection();
+        }
     }
 
     private void updateProjection() {
@@ -57,33 +61,44 @@ public class Camera extends Node {
     }
 
     public void setGeneric(Transform value) {
-        projection.set(value);
-        projectionMode = GENERIC;
+        synchronized (STATE_LOCK) {
+            projection.copyInternal(value);
+            projectionMode = GENERIC;
+        }
+    }
+
+    // A parallel or perspective camera with near == far has a zero view volume.
+    boolean hasViewVolume() {
+        return projectionMode == GENERIC || near != far;
     }
 
     public int getProjection(Transform result) {
-        if (result != null) {
-            if (projectionMode != GENERIC && near == far) {
-                throw new ArithmeticException("projection has no volume");
+        synchronized (STATE_LOCK) {
+            if (result != null) {
+                if (projectionMode != GENERIC && near == far) {
+                    throw new ArithmeticException("projection has no volume");
+                }
+                result.copyInternal(projection);
             }
-            result.set(projection);
+            return projectionMode;
         }
-        return projectionMode;
     }
 
     // Perspective: field of view, aspect ratio, near and far; parallel: height,
     // aspect ratio, near and far. A generic projection leaves params untouched.
     public int getProjection(float[] params) {
-        if (params != null) {
-            if (params.length < 4) throw new IllegalArgumentException("projection parameters");
-            if (projectionMode != GENERIC) {
-                params[0] = extent;
-                params[1] = aspect;
-                params[2] = near;
-                params[3] = far;
+        synchronized (STATE_LOCK) {
+            if (params != null) {
+                if (params.length < 4) throw new IllegalArgumentException("projection parameters");
+                if (projectionMode != GENERIC) {
+                    params[0] = extent;
+                    params[1] = aspect;
+                    params[2] = near;
+                    params[3] = far;
+                }
             }
+            return projectionMode;
         }
-        return projectionMode;
     }
 
     private void remember(int mode, float size, float ratio, float front, float back) {
@@ -116,6 +131,7 @@ public class Camera extends Node {
     }
 
     void animated(int property, float[] values) {
+        synchronized (STATE_LOCK) {
         if (!isProjectionProperty(property)) {
             super.animated(property, values);
             return;
@@ -139,6 +155,7 @@ public class Camera extends Node {
         } else {
             far = value;
         }
+        }
     }
 
     Object3D newCopy() {
@@ -148,7 +165,7 @@ public class Camera extends Node {
     void copyFields(Object3D copy, Hashtable copies) {
         super.copyFields(copy, copies);
         Camera target = (Camera) copy;
-        target.projection.set(projection);
+        target.projection.copyInternal(projection);
         target.remember(projectionMode, extent, aspect, near, far);
     }
 }

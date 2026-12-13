@@ -13,52 +13,76 @@ public class Appearance extends Object3D {
     int layer;
 
     public void setPolygonMode(PolygonMode value) {
-        polygon = value;
+        synchronized (STATE_LOCK) {
+            polygon = value;
+        }
     }
 
     public PolygonMode getPolygonMode() {
-        return polygon;
+        synchronized (STATE_LOCK) {
+            return polygon;
+        }
     }
 
     public void setTexture(int index, Texture2D value) {
-        textures[index] = value;
+        synchronized (STATE_LOCK) {
+            textures[index] = value;
+        }
     }
 
     public Texture2D getTexture(int index) {
-        return textures[index];
+        synchronized (STATE_LOCK) {
+            return textures[index];
+        }
     }
 
     public void setCompositingMode(CompositingMode value) {
-        compositing = value;
+        synchronized (STATE_LOCK) {
+            compositing = value;
+        }
     }
 
     public CompositingMode getCompositingMode() {
-        return compositing;
+        synchronized (STATE_LOCK) {
+            return compositing;
+        }
     }
 
     public Material getMaterial() {
-        return material;
+        synchronized (STATE_LOCK) {
+            return material;
+        }
     }
 
     public void setMaterial(Material value) {
-        material = value;
+        synchronized (STATE_LOCK) {
+            material = value;
+        }
     }
 
     public void setLayer(int index) {
         if (index < -63 || index > 64) throw new IllegalArgumentException("appearance layer");
-        layer = index;
+        synchronized (STATE_LOCK) {
+            layer = index;
+        }
     }
 
     public int getLayer() {
-        return layer;
+        synchronized (STATE_LOCK) {
+            return layer;
+        }
     }
 
     public void setFog(Fog value) {
-        fog = value;
+        synchronized (STATE_LOCK) {
+            fog = value;
+        }
     }
 
     public Fog getFog() {
-        return fog;
+        synchronized (STATE_LOCK) {
+            return fog;
+        }
     }
 
     void references(Vector objects) {

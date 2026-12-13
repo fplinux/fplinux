@@ -31,15 +31,19 @@ build_jar() {
 		>"${work}/${name}/sources.txt"
 	"${jdk}/bin/javac" -source 1.3 -target 1.3 -g:none -nowarn \
 		-encoding UTF-8 -bootclasspath "${classes}" \
-		-d "${work}/${name}/classes" "@${work}/${name}/sources.txt"
+		-d "${work}/${name}/classes" "@${work}/${name}/sources.txt" ||
+		fail "${name} fixture does not compile"
 	"${preverify}" -classpath "${classes}" -d "${work}/${name}/preverified" \
-		"${work}/${name}/classes"
+		"${work}/${name}/classes" ||
+		fail "${name} fixture does not preverify"
 	cp "${manifest}" "${work}/${name}/preverified/META-INF/MANIFEST.MF"
 	"${jdk}/bin/jar" cfm "${work}/${name}.jar" "${manifest}" \
-		-C "${work}/${name}/preverified" fplinux
+		-C "${work}/${name}/preverified" fplinux ||
+		fail "${name} fixture does not package"
 }
 
 fail() {
+	echo "phoneME self-test: FAIL: $1"
 	echo "phoneME self-test: FAIL: $1" >&2
 	exit 1
 }
@@ -63,6 +67,9 @@ python3 "${here}/run-network.py" "${work}/network.jar"
 
 build_jar httpempty "${here}/httpempty.mf"
 python3 "${here}/run-http-empty.py" "${work}/httpempty.jar"
+
+build_jar loader "${here}/loader.mf"
+python3 "${here}/run-loader.py" "${work}/loader.jar"
 
 build_jar jit "${here}/jit.mf"
 # Classes with hand-made stack maps for the verifier check below.
@@ -163,23 +170,23 @@ for kind in LongMath FloatBits Regression; do
 				pending[full] = 1
 			}
 		}
-		regression && $0 == copy_marker {
+		regression && index($0, copy_marker) {
 			if (!startapp_done) copy_marker_before_start = 1
 			if (loop_done) copy_marker_after_loop = 1
 			copy_marker_seen = 1
 			next
 		}
-		regression && $0 == "PM-JIT-REGRESSION loop-done" {
+		regression && index($0, "PM-JIT-REGRESSION loop-done") {
 			if (!alias_done) alias_after_loop = 1
 			loop_done = 1
 			next
 		}
-		regression && $0 == counts {
+		regression && index($0, counts) {
 			if (!loop_done) counts_before_loop = 1
 			counts_seen = 1
 			next
 		}
-		regression && $0 == bad_line {
+		regression && index($0, bad_line) {
 			if (!loop_done) bad_before_loop = 1
 			bad_seen = 1
 			next

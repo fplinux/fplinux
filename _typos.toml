@@ -176,3 +176,50 @@ extend-glob = ["driver-cli.patch"]
 [type.windows-driver-patch.extend-identifiers]
 # Preserve the Windows CRT flag in unchanged patch context.
 _O_WRONLY = "_O_WRONLY"
+
+[type.bluetooth-hci-address-patches]
+extend-glob = [
+  "0023-bluetooth-serialize-remote-name-procedures.patch",
+  "0007-fplinux-bredr-device-found-signal.patch",
+  "0011-fplinux-remote-name.patch",
+]
+
+[type.bluetooth-hci-address-patches.extend-identifiers]
+# Bluetooth address and HCI lookup helper names in the patch content.
+ba2str = "ba2str"
+hci_conn_hash_lookup_ba = "hci_conn_hash_lookup_ba"
+str2ba = "str2ba"
+
+[type.phoneme-m3g-source]
+extend-glob = ["fplinux-pm-m3g.c"]
+
+[type.phoneme-m3g-source.extend-words]
+# Level-of-detail abbreviation in the M3G texture sampler.
+lod = "lod"
+
+[type.phoneme-m3g-probe]
+extend-glob = ["M3gProbe.java", "canvas.expected"]
+
+[type.phoneme-m3g-probe.extend-words]
+# Level-of-detail abbreviation in the M3G probe and its expected output.
+Lod = "Lod"
+
+[type.phoneme-sdp-delta-test]
+extend-glob = ["TypedSdpDeltaTest.java", "SdpTextLogicTest.java"]
+
+[type.phoneme-sdp-delta-test.extend-words]
+# The escaped sample is "Café"; the \u00e9 escape is not prose.
+Caf = "Caf"
+
+[type.bluetooth-acl-security]
+extend-glob = [
+  "0024-bluetooth-acl-security-upgrade.patch",
+  "acl_security.c",
+  "acl_security.h",
+]
+
+[type.bluetooth-acl-security.extend-identifiers]
+# Opt-in security upgrade identifiers in the ACL-security files.
+optin = "optin"
+optin_gen = "optin_gen"
+bt_acl_sec_begin_optin = "bt_acl_sec_begin_optin"

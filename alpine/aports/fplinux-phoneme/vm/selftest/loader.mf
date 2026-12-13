@@ -1,0 +1,7 @@
+Manifest-Version: 1.0
+MIDlet-Name: M3G loader URI and resources
+MIDlet-Version: 1.0
+MIDlet-Vendor: FPLinux
+MIDlet-1: M3G loader URI and resources, , fplinux.fixtures.loader.M3gLoaderMIDlet
+MicroEdition-Profile: MIDP-2.0
+MicroEdition-Configuration: CLDC-1.1

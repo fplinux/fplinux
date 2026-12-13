@@ -15,44 +15,76 @@ public class VertexBuffer extends Object3D {
     int defaultColor = 0xffffffff;
 
     public int getVertexCount() {
-        return positions == null ? 0 : positions.vertices;
+        synchronized (STATE_LOCK) {
+            return vertexCountInternal();
+        }
+    }
+
+    final int vertexCountInternal() {
+        if (positions != null) return positions.vertices;
+        if (normals != null) return normals.vertices;
+        if (colors != null) return colors.vertices;
+        for (int i = 0; i < texCoords.length; i++) {
+            if (texCoords[i] != null) return texCoords[i].vertices;
+        }
+        return 0;
     }
 
     public void setDefaultColor(int argb) {
-        defaultColor = argb;
+        synchronized (STATE_LOCK) {
+            defaultColor = argb;
+        }
     }
 
     public int getDefaultColor() {
-        return defaultColor;
+        synchronized (STATE_LOCK) {
+            return defaultColor;
+        }
     }
 
     public void setColors(VertexArray values) {
-        if (values != null && ((values.components != 3 && values.components != 4) ||
-                values.componentSize != 1)) {
-            throw new IllegalArgumentException("color format");
+        synchronized (STATE_LOCK) {
+            if (values != null && ((values.components != 3 && values.components != 4) ||
+                    values.componentSize != 1)) {
+                throw new IllegalArgumentException("color format");
+            }
+            checkVertexCount(-3, values);
+            colors = values;
         }
-        checkVertexCount(-3, values);
-        colors = values;
     }
 
     public VertexArray getColors() {
-        return colors;
+        synchronized (STATE_LOCK) {
+            return colors;
+        }
     }
 
     public VertexArray getNormals() {
-        return normals;
+        synchronized (STATE_LOCK) {
+            return normals;
+        }
     }
 
     // Fills scaleBias with the scale followed by the bias of each coordinate.
     public VertexArray getPositions(float[] scaleBias) {
-        if (positions != null) copyScaleBias(position, scaleBias, 3);
-        return positions;
+        if (scaleBias != null && scaleBias.length < 4) {
+            throw new IllegalArgumentException("scale and bias");
+        }
+        synchronized (STATE_LOCK) {
+            if (positions != null) copyScaleBias(position, scaleBias, 3);
+            return positions;
+        }
     }
 
     public VertexArray getTexCoords(int index, float[] scaleBias) {
-        VertexArray coordinates = texCoords[index];
-        if (coordinates != null) copyScaleBias(texTransform[index], scaleBias, coordinates.components);
-        return coordinates;
+        if (index < 0 || index >= texCoords.length) {
+            throw new IndexOutOfBoundsException("texture unit");
+        }
+        synchronized (STATE_LOCK) {
+            VertexArray coordinates = texCoords[index];
+            if (coordinates != null) copyScaleBias(texTransform[index], scaleBias, coordinates.components);
+            return coordinates;
+        }
     }
 
     private static void copyScaleBias(float[] source, float[] target, int dimensions) {
@@ -62,29 +94,40 @@ public class VertexBuffer extends Object3D {
     }
 
     public void setPositions(VertexArray coordinates, float scale, float[] bias) {
-        if (coordinates != null && coordinates.components != 3) {
-            throw new IllegalArgumentException("position components");
+        synchronized (STATE_LOCK) {
+            if (coordinates == null) {
+                positions = null;
+                return;
+            }
+            if (coordinates.components != 3) {
+                throw new IllegalArgumentException("position components");
+            }
+            checkVertexCount(-1, coordinates);
+            setScaleBias(position, scale, bias, 3);
+            positions = coordinates;
         }
-        checkVertexCount(-1, coordinates);
-        setScaleBias(position, scale, bias, 3);
-        positions = coordinates;
     }
 
     public void setTexCoords(int index, VertexArray coordinates, float scale, float[] bias) {
-        if (coordinates != null && coordinates.components > 3) {
-            throw new IllegalArgumentException("texture components");
+        synchronized (STATE_LOCK) {
+            if (coordinates != null && coordinates.components > 3) {
+                throw new IllegalArgumentException("texture components");
+            }
+            checkVertexCount(index, coordinates);
+            setScaleBias(texTransform[index], scale, bias,
+                         coordinates == null ? 0 : coordinates.components);
+            texCoords[index] = coordinates;
         }
-        checkVertexCount(index, coordinates);
-        setScaleBias(texTransform[index], scale, bias, coordinates == null ? 0 : coordinates.components);
-        texCoords[index] = coordinates;
     }
 
     public void setNormals(VertexArray values) {
-        if (values != null && values.getComponentCount() != 3) {
-            throw new IllegalArgumentException("normal components");
+        synchronized (STATE_LOCK) {
+            if (values != null && values.componentCountInternal() != 3) {
+                throw new IllegalArgumentException("normal components");
+            }
+            checkVertexCount(-2, values);
+            normals = values;
         }
-        checkVertexCount(-2, values);
-        normals = values;
     }
 
     private void checkVertexCount(int slot, VertexArray value) {

@@ -9,60 +9,91 @@ public abstract class Transformable extends Object3D {
     private float x, y, z;
     private float sx = 1, sy = 1, sz = 1;
 
+    Transformable() {}
+
     public void setTranslation(float tx, float ty, float tz) {
-        x = tx;
-        y = ty;
-        z = tz;
+        synchronized (STATE_LOCK) {
+            x = tx;
+            y = ty;
+            z = tz;
+        }
     }
 
     public void translate(float tx, float ty, float tz) {
-        setTranslation(x + tx, y + ty, z + tz);
+        synchronized (STATE_LOCK) {
+            x += tx;
+            y += ty;
+            z += tz;
+        }
     }
 
     public void getTranslation(float[] translation) {
         if (translation.length < 3) throw new IllegalArgumentException("translation");
+        synchronized (STATE_LOCK) {
+            translation[0] = x;
+            translation[1] = y;
+            translation[2] = z;
+        }
+    }
+
+    final void translationInternal(float[] translation) {
         translation[0] = x;
         translation[1] = y;
         translation[2] = z;
     }
 
     public void setScale(float x, float y, float z) {
-        sx = x;
-        sy = y;
-        sz = z;
+        synchronized (STATE_LOCK) {
+            sx = x;
+            sy = y;
+            sz = z;
+        }
     }
 
     public void scale(float x, float y, float z) {
-        setScale(sx * x, sy * y, sz * z);
+        synchronized (STATE_LOCK) {
+            sx *= x;
+            sy *= y;
+            sz *= z;
+        }
     }
 
     public void getScale(float[] scale) {
         if (scale.length < 3) throw new IllegalArgumentException("scale");
-        scale[0] = sx;
-        scale[1] = sy;
-        scale[2] = sz;
+        synchronized (STATE_LOCK) {
+            scale[0] = sx;
+            scale[1] = sy;
+            scale[2] = sz;
+        }
     }
 
     public void setOrientation(float angle, float x, float y, float z) {
-        Transform updated = new Transform();
-        updated.postRotate(angle, x, y, z);
-        orientation.set(updated);
+        synchronized (STATE_LOCK) {
+            Transform updated = new Transform();
+            updated.postRotate(angle, x, y, z);
+            orientation.copyInternal(updated);
+        }
     }
 
     public void postRotate(float angle, float x, float y, float z) {
-        orientation.postRotate(angle, x, y, z);
+        synchronized (STATE_LOCK) {
+            orientation.postRotate(angle, x, y, z);
+        }
     }
 
     public void preRotate(float angle, float x, float y, float z) {
-        Transform rotation = new Transform();
-        rotation.postRotate(angle, x, y, z);
-        rotation.postMultiply(orientation);
-        orientation.set(rotation);
+        synchronized (STATE_LOCK) {
+            Transform rotation = new Transform();
+            rotation.postRotate(angle, x, y, z);
+            rotation.postMultiply(orientation);
+            orientation.copyInternal(rotation);
+        }
     }
 
     public void getOrientation(float[] angleAxis) {
         if (angleAxis.length < 4) throw new IllegalArgumentException("orientation");
-        float[] matrix = orientation.matrix;
+        synchronized (STATE_LOCK) {
+            float[] matrix = orientation.matrix;
         float trace = matrix[0] + matrix[5] + matrix[10];
         float w;
         if (trace >= 0) {
@@ -97,28 +128,47 @@ public abstract class Transformable extends Object3D {
         angleAxis[0] = angleDegrees0(length, Math.abs(w));
         float signedLength = w < 0 ? -length : length;
         for (int i = 1; i <= 3; i++) angleAxis[i] /= signedLength;
+        }
     }
 
     private static native float angleDegrees0(float halfSine, float halfCosine);
 
     public void setTransform(Transform value) {
-        if (value == null) {
-            generic.setIdentity();
-        } else {
-            generic.set(value);
+        synchronized (STATE_LOCK) {
+            if (value == null) {
+                generic.identityInternal();
+                return;
+            }
+            // Scene graph nodes keep an affine generic matrix; Texture2D and the
+            // immediate mode accept projective ones.
+            if (this instanceof Node) {
+                float[] matrix = value.matrix;
+                if (matrix[12] != 0 || matrix[13] != 0 || matrix[14] != 0 || matrix[15] != 1) {
+                    throw new IllegalArgumentException("node matrix bottom row");
+                }
+            }
+            generic.copyInternal(value);
         }
     }
 
     public void getTransform(Transform result) {
-        result.set(generic);
+        synchronized (STATE_LOCK) {
+            result.copyInternal(generic);
+        }
     }
 
     public void getCompositeTransform(Transform result) {
-        result.setIdentity();
-        result.postTranslate(x, y, z);
-        result.postMultiply(orientation);
-        result.postScale(sx, sy, sz);
-        result.postMultiply(generic);
+        synchronized (STATE_LOCK) {
+            compositeTransform(result);
+        }
+    }
+
+    final void compositeTransform(Transform result) {
+        result.identityInternal();
+        result.postTranslateInternal(x, y, z);
+        result.postMultiplyInternal(orientation);
+        result.postScaleInternal(sx, sy, sz);
+        result.postMultiplyInternal(generic);
     }
 
     boolean animatable(int property) {
@@ -128,35 +178,44 @@ public abstract class Transformable extends Object3D {
     }
 
     void animated(int property, float[] values) {
-        switch (property) {
-            case AnimationTrack.TRANSLATION:
-                setTranslation(values[0], values[1], values[2]);
-                break;
-            case AnimationTrack.SCALE:
-                setScale(values[0], values.length == 1 ? values[0] : values[1],
-                         values.length == 1 ? values[0] : values[2]);
-                break;
-            case AnimationTrack.ORIENTATION:
-                orientation.setIdentity();
-                // Rescale before taking the norm so small weights do not underflow.
-                float scale = Math.max(Math.max(Math.abs(values[0]), Math.abs(values[1])),
-                                       Math.max(Math.abs(values[2]), Math.abs(values[3])));
-                if (scale != 0) {
-                    orientation.postRotateQuat(values[0] / scale, values[1] / scale,
-                                               values[2] / scale, values[3] / scale);
-                }
-                break;
-            default:
-                super.animated(property, values);
+        synchronized (STATE_LOCK) {
+            switch (property) {
+                case AnimationTrack.TRANSLATION:
+                    x = values[0];
+                    y = values[1];
+                    z = values[2];
+                    break;
+                case AnimationTrack.SCALE:
+                    sx = values[0];
+                    sy = values.length == 1 ? values[0] : values[1];
+                    sz = values.length == 1 ? values[0] : values[2];
+                    break;
+                case AnimationTrack.ORIENTATION:
+                    orientation.identityInternal();
+                    // Rescale before taking the norm so small weights do not underflow.
+                    float scale = Math.max(Math.max(Math.abs(values[0]), Math.abs(values[1])),
+                                           Math.max(Math.abs(values[2]), Math.abs(values[3])));
+                    if (scale != 0) {
+                        orientation.postRotateQuat(values[0] / scale, values[1] / scale,
+                                                   values[2] / scale, values[3] / scale);
+                    }
+                    break;
+                default:
+                    super.animated(property, values);
+            }
         }
     }
 
     void copyFields(Object3D copy, Hashtable copies) {
         super.copyFields(copy, copies);
         Transformable target = (Transformable) copy;
-        target.setTranslation(x, y, z);
-        target.setScale(sx, sy, sz);
-        target.orientation.set(orientation);
-        target.generic.set(generic);
+        target.x = x;
+        target.y = y;
+        target.z = z;
+        target.sx = sx;
+        target.sy = sy;
+        target.sz = sz;
+        target.orientation.copyInternal(orientation);
+        target.generic.copyInternal(generic);
     }
 }

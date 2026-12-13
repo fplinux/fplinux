@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 package javax.microedition.m3g;
 
+import javax.microedition.lcdui.FPLinuxNokiaImage;
 import javax.microedition.lcdui.Image;
 
 public class Image2D extends Object3D {
@@ -23,6 +24,7 @@ public class Image2D extends Object3D {
     private int[] levels;
 
     public Image2D(int format, Object provider) {
+        if (provider == null) throw new NullPointerException();
         if (format < ALPHA || format > RGBA || !(provider instanceof Image)) {
             throw new IllegalArgumentException("image format or source");
         }
@@ -47,18 +49,26 @@ public class Image2D extends Object3D {
                 pixels[i] = alpha << 24 | gray * 0x010101;
             }
         } else if (format == ALPHA) {
+            boolean sourceAlpha = !image.isMutable() || FPLinuxNokiaImage.hasAlpha(image);
             for (int i = 0; i < pixels.length; i++) {
-                pixels[i] = pixels[i] & 0xff000000 | 0x00ffffff;
+                if (sourceAlpha) {
+                    pixels[i] = pixels[i] & 0xff000000 | 0x00ffffff;
+                } else {
+                    int argb = pixels[i];
+                    int gray = ((argb >>> 16 & 255) + (argb >>> 8 & 255) +
+                        (argb & 255)) / 3;
+                    pixels[i] = gray << 24 | 0x00ffffff;
+                }
             }
         }
     }
 
     public Image2D(int format, int width, int height, byte[] image) {
-        this(format, width, height, texels(format, width, height, image, null), false);
+        this(format, width, height, texels(format, width, height, image, false, null), false);
     }
 
     public Image2D(int format, int width, int height, byte[] image, byte[] palette) {
-        this(format, width, height, texels(format, width, height, image, palette), false);
+        this(format, width, height, texels(format, width, height, image, true, palette), false);
     }
 
     public Image2D(int format, int width, int height) {
@@ -89,35 +99,57 @@ public class Image2D extends Object3D {
         return mutable;
     }
 
+    final int widthInternal() { return width; }
+
+    final int heightInternal() { return height; }
+
+    final int formatInternal() { return format; }
+
+    final boolean mutableInternal() { return mutable; }
+
     public void set(int x, int y, int w, int h, byte[] values) {
         if (values == null) throw new NullPointerException();
-        if (!mutable) throw new IllegalStateException("immutable image");
-        int stride = bytesPerPixel(format);
-        if (x < 0 || y < 0 || w < 0 || h < 0 || (long) x + w > width || (long) y + h > height ||
-                (long) w * h * stride > values.length) {
-            throw new IllegalArgumentException("image region");
-        }
-        // The generated levels describe the previous texels; the next mipmap
-        // sample regenerates them from the new base level.
-        levels = null;
-        for (int row = 0; row < h; row++) {
-            for (int column = 0; column < w; column++) {
-                pixels[(y + row) * width + x + column] =
-                    texel(format, values, (row * w + column) * stride);
+        synchronized (STATE_LOCK) {
+            if (!mutable) throw new IllegalStateException("immutable image");
+            int stride = bytesPerPixel(format);
+            if (x < 0 || y < 0 || w <= 0 || h <= 0 || (long) x + w > width ||
+                    (long) y + h > height || (long) w * h * stride > values.length) {
+                throw new IllegalArgumentException("image region");
+            }
+            // The generated levels describe the previous texels; the next mipmap
+            // sample regenerates them from the new base level.
+            levels = null;
+            for (int row = 0; row < h; row++) {
+                for (int column = 0; column < w; column++) {
+                    pixels[(y + row) * width + x + column] =
+                        texel(format, values, (row * w + column) * stride);
+                }
             }
         }
     }
 
     int[] pixels() {
-        return pixels;
+        synchronized (STATE_LOCK) {
+            return pixels;
+        }
+    }
+
+    // The rendered base level changed; generated mipmap levels no longer
+    // describe it and are rebuilt on the next mipmap sample.
+    void invalidateLevels() {
+        synchronized (STATE_LOCK) {
+            levels = null;
+        }
     }
 
     // Returns { width, height, offset } for the base level and every smaller
     // level, generating them with a 2x2 box filter on first use. The levels are
     // part of this image, so every Texture2D that references it shares them.
     int[] levels() {
-        if (levels == null) generateLevels();
-        return levels;
+        synchronized (STATE_LOCK) {
+            if (levels == null) generateLevels();
+            return levels;
+        }
     }
 
     private void generateLevels() {
@@ -184,7 +216,7 @@ public class Image2D extends Object3D {
         return alpha << 24 | red << 16 | green << 8 | blue;
     }
 
-    private static int bytesPerPixel(int format) {
+    static int bytesPerPixel(int format) {
         switch (format) {
             case ALPHA:
             case LUMINANCE:
@@ -214,29 +246,37 @@ public class Image2D extends Object3D {
         return white;
     }
 
-    private static int[] texels(int format, int width, int height, byte[] image, byte[] palette) {
+    private static int[] texels(int format, int width, int height, byte[] image,
+                                boolean indexed, byte[] palette) {
         if (image == null) throw new NullPointerException();
+        if (indexed && palette == null) throw new NullPointerException();
         int stride = bytesPerPixel(format);
         checkedCount(format, width, height);
         long count = (long) width * height;
-        if (palette == null) {
-            if (count * stride > image.length) throw new IllegalArgumentException("image data");
-        } else {
-            if (count > image.length || palette.length == 0 || palette.length % stride != 0 ||
-                    palette.length > 256 * stride) {
-                throw new IllegalArgumentException("image data or palette");
+        if (indexed) {
+            if (count > image.length) throw new IllegalArgumentException("image data");
+            // A short palette must contain complete entries; with 256 entries
+            // or more any trailing bytes are ignored. Indices into undefined
+            // entries are allowed and read as fully transparent black.
+            if (palette.length < 256 * stride && palette.length % stride != 0) {
+                throw new IllegalArgumentException("palette data");
             }
+        } else if (count * stride > image.length) {
+            throw new IllegalArgumentException("image data");
         }
         int[] argb = new int[(int) count];
         for (int i = 0; i < argb.length; i++) {
-            if (palette == null) {
-                argb[i] = texel(format, image, i * stride);
-            } else {
+            if (indexed) {
                 int index = image[i] & 255;
-                if (index * stride >= palette.length) {
-                    throw new IllegalArgumentException("palette index");
+                if ((index + 1) * stride <= palette.length) {
+                    argb[i] = texel(format, palette, index * stride);
+                } else {
+                    // Undefined palette entries have undefined color, but the
+                    // formats without an alpha channel are still opaque.
+                    argb[i] = format == RGB || format == LUMINANCE ? 0xff000000 : 0;
                 }
-                argb[i] = texel(format, palette, index * stride);
+            } else {
+                argb[i] = texel(format, image, i * stride);
             }
         }
         return argb;

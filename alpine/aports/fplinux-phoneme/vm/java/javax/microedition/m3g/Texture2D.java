@@ -28,45 +28,70 @@ public class Texture2D extends Transformable {
     }
 
     public void setImage(Image2D image) {
-        this.image = requireImage(image);
+        synchronized (STATE_LOCK) {
+            this.image = requireImage(image);
+        }
     }
 
     private static Image2D requireImage(Image2D image) {
         if (image == null) {
             throw new NullPointerException();
         }
+        int width = image.widthInternal();
+        int height = image.heightInternal();
+        if (width <= 0 || height <= 0 ||
+                (width & (width - 1)) != 0 || (height & (height - 1)) != 0) {
+            throw new IllegalArgumentException("texture dimensions");
+        }
+        if (width > Graphics3D.MAX_DIMENSION || height > Graphics3D.MAX_DIMENSION) {
+            throw new IllegalArgumentException("texture dimensions");
+        }
         return image;
     }
 
     public Image2D getImage() {
-        return image;
+        synchronized (STATE_LOCK) {
+            return image;
+        }
     }
 
     public void setBlending(int function) {
         if (function < FUNC_ADD || function > FUNC_REPLACE) {
             throw new IllegalArgumentException("texture function");
         }
-        blending = function;
+        synchronized (STATE_LOCK) {
+            blending = function;
+        }
     }
 
     public int getBlending() {
-        return blending;
+        synchronized (STATE_LOCK) {
+            return blending;
+        }
     }
 
     public void setBlendColor(int rgb) {
-        blendColor = rgb & 0x00ffffff;
+        synchronized (STATE_LOCK) {
+            blendColor = rgb & 0x00ffffff;
+        }
     }
 
     public int getBlendColor() {
-        return blendColor;
+        synchronized (STATE_LOCK) {
+            return blendColor;
+        }
     }
 
     public int getWrappingS() {
-        return wrapS;
+        synchronized (STATE_LOCK) {
+            return wrapS;
+        }
     }
 
     public int getWrappingT() {
-        return wrapT;
+        synchronized (STATE_LOCK) {
+            return wrapT;
+        }
     }
 
     public void setWrapping(int horizontal, int vertical) {
@@ -74,8 +99,10 @@ public class Texture2D extends Transformable {
                 (vertical != WRAP_CLAMP && vertical != WRAP_REPEAT)) {
             throw new IllegalArgumentException("texture wrapping");
         }
-        wrapS = horizontal;
-        wrapT = vertical;
+        synchronized (STATE_LOCK) {
+            wrapS = horizontal;
+            wrapT = vertical;
+        }
     }
 
     public void setFiltering(int levelFilter, int imageFilter) {
@@ -84,17 +111,25 @@ public class Texture2D extends Transformable {
                 (imageFilter != FILTER_LINEAR && imageFilter != FILTER_NEAREST)) {
             throw new IllegalArgumentException("texture filtering");
         }
-        // The renderer samples the base image and preserves the requested level hint.
-        this.levelFilter = levelFilter;
-        this.imageFilter = imageFilter;
+        synchronized (STATE_LOCK) {
+            // The renderer samples the base image and preserves the requested level hint.
+            this.levelFilter = levelFilter;
+            this.imageFilter = imageFilter;
+        }
     }
 
     public int getLevelFilter() {
-        return levelFilter;
+        synchronized (STATE_LOCK) {
+            return levelFilter;
+        }
     }
 
+    final int levelFilterInternal() { return levelFilter; }
+
     public int getImageFilter() {
-        return imageFilter;
+        synchronized (STATE_LOCK) {
+            return imageFilter;
+        }
     }
 
     void references(Vector objects) {

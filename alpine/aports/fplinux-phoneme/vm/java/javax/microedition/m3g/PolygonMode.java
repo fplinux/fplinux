@@ -19,60 +19,60 @@ public class PolygonMode extends Object3D {
     boolean twoSidedLighting, localCameraLighting;
 
     public void setPerspectiveCorrectionEnable(boolean enabled) {
-        perspective = enabled;
+        synchronized (STATE_LOCK) { perspective = enabled; }
     }
 
     public boolean isPerspectiveCorrectionEnabled() {
-        return perspective;
+        synchronized (STATE_LOCK) { return perspective; }
     }
 
     public void setLocalCameraLightingEnable(boolean enabled) {
-        localCameraLighting = enabled;
+        synchronized (STATE_LOCK) { localCameraLighting = enabled; }
     }
 
     public boolean isLocalCameraLightingEnabled() {
-        return localCameraLighting;
+        synchronized (STATE_LOCK) { return localCameraLighting; }
     }
 
     public void setTwoSidedLightingEnable(boolean enabled) {
-        twoSidedLighting = enabled;
+        synchronized (STATE_LOCK) { twoSidedLighting = enabled; }
     }
 
     public boolean isTwoSidedLightingEnabled() {
-        return twoSidedLighting;
+        synchronized (STATE_LOCK) { return twoSidedLighting; }
     }
 
     public void setWinding(int mode) {
         if (mode != WINDING_CCW && mode != WINDING_CW) {
             throw new IllegalArgumentException("winding mode");
         }
-        winding = mode;
+        synchronized (STATE_LOCK) { winding = mode; }
     }
 
     public int getWinding() {
-        return winding;
+        synchronized (STATE_LOCK) { return winding; }
     }
 
     public void setCulling(int mode) {
         if (mode < CULL_BACK || mode > CULL_NONE) {
             throw new IllegalArgumentException("culling mode");
         }
-        culling = mode;
+        synchronized (STATE_LOCK) { culling = mode; }
     }
 
     public int getCulling() {
-        return culling;
+        synchronized (STATE_LOCK) { return culling; }
     }
 
     public void setShading(int mode) {
         if (mode != SHADE_FLAT && mode != SHADE_SMOOTH) {
             throw new IllegalArgumentException("shading mode");
         }
-        shading = mode;
+        synchronized (STATE_LOCK) { shading = mode; }
     }
 
     public int getShading() {
-        return shading;
+        synchronized (STATE_LOCK) { return shading; }
     }
 
     Object3D newCopy() {

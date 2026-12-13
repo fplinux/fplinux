@@ -12,7 +12,10 @@ public class RayIntersection {
     final float[] textureT = new float[2];
     final float[] ray = new float[6];
 
-    public RayIntersection() {}
+    public RayIntersection() {
+        normal[2] = 1;
+        ray[5] = 1;
+    }
 
     public Node getIntersected() {
         return node;

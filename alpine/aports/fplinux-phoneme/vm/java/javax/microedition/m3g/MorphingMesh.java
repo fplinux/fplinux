@@ -5,6 +5,8 @@ import java.util.Hashtable;
 import java.util.Vector;
 
 public class MorphingMesh extends Mesh {
+    private static final int ARRAYS = 5;
+
     private final VertexBuffer[] targets;
     private final float[] weights;
 
@@ -27,21 +29,25 @@ public class MorphingMesh extends Mesh {
     }
 
     public VertexBuffer getMorphTarget(int index) {
-        return targets[index];
+        synchronized (STATE_LOCK) { return targets[index]; }
     }
 
     public int getMorphTargetCount() {
-        return targets.length;
+        synchronized (STATE_LOCK) { return targets.length; }
     }
 
     public void setWeights(float[] values) {
         checkWeightCount(values);
-        System.arraycopy(values, 0, weights, 0, weights.length);
+        synchronized (STATE_LOCK) {
+            System.arraycopy(values, 0, weights, 0, weights.length);
+        }
     }
 
     public void getWeights(float[] values) {
         checkWeightCount(values);
-        System.arraycopy(weights, 0, values, 0, weights.length);
+        synchronized (STATE_LOCK) {
+            System.arraycopy(weights, 0, values, 0, weights.length);
+        }
     }
 
     private void checkWeightCount(float[] values) {
@@ -64,24 +70,124 @@ public class MorphingMesh extends Mesh {
     }
 
     void prepareMorphing() {
-        VertexBuffer first = targets[0];
-        checkBaseFormat(vertices.positions, first.positions);
-        checkBaseFormat(vertices.normals, first.normals);
-        for (int i = 1; i < targets.length; i++) {
-            checkFormat(first.positions, targets[i].positions);
-            checkFormat(first.normals, targets[i].normals);
+        for (int slot = 0; slot < ARRAYS; slot++) {
+            VertexArray first = array(targets[0], slot);
+            for (int i = 1; i < targets.length; i++) {
+                VertexArray other = array(targets[i], slot);
+                if (!sameFormat(first, other)) {
+                    throw new IllegalStateException("morph target vertex format");
+                }
+            }
+            if (first != null) {
+                VertexArray base = array(vertices, slot);
+                if (base == null || !sameFormat(base, first)) {
+                    throw new IllegalStateException("morph target vertex format");
+                }
+            }
         }
     }
 
-    private static void checkBaseFormat(VertexArray base, VertexArray target) {
-        if (target != null) checkFormat(base, target);
+    private static VertexArray array(VertexBuffer buffer, int slot) {
+        switch (slot) {
+            case 0: return buffer.positions;
+            case 1: return buffer.normals;
+            case 2: return buffer.colors;
+            case 3: return buffer.texCoords[0];
+            default: return buffer.texCoords[1];
+        }
     }
 
-    private static void checkFormat(VertexArray a, VertexArray b) {
-        if (a != b && (a == null || b == null || a.vertices != b.vertices ||
-                a.components != b.components || a.componentSize != b.componentSize)) {
-            throw new IllegalStateException("morph target vertex format");
+    private static boolean sameFormat(VertexArray a, VertexArray b) {
+        return a == b || (a != null && b != null && a.vertices == b.vertices &&
+            a.components == b.components && a.componentSize == b.componentSize);
+    }
+
+    boolean hasTargetTexture(int unit) {
+        return targets[0].texCoords[unit] != null;
+    }
+
+    // Homogeneous texture coordinates after morphing, the base scale/bias and
+    // the full texture matrix. The target scale and bias are ignored.
+    void textureCoordinates(int index, int unit, float[] scaleBias, float[] matrix,
+                            double[] stq, int offset) {
+        VertexArray base = vertices.texCoords[unit];
+        double s = base.get(index, 0);
+        double t = base.get(index, 1);
+        double r = base.components > 2 ? base.get(index, 2) : 0;
+        double baseS = s, baseT = t, baseR = r;
+        for (int i = 0; i < targets.length; i++) {
+            float weight = weights[i];
+            if (weight == 0) continue;
+            VertexArray target = targets[i].texCoords[unit];
+            if (target == null) continue;
+            s += weight * (target.get(index, 0) - baseS);
+            t += weight * (target.get(index, 1) - baseT);
+            r += weight * ((target.components > 2 ? target.get(index, 2) : 0) - baseR);
         }
+        s = scaleBias[0] * s + scaleBias[1];
+        t = scaleBias[0] * t + scaleBias[2];
+        r = scaleBias[0] * r + scaleBias[3];
+        if (matrix == null) {
+            stq[offset] = s;
+            stq[offset + 1] = t;
+            stq[offset + 2] = 1;
+            return;
+        }
+        stq[offset] = matrix[0] * s + matrix[1] * t + matrix[2] * r + matrix[3];
+        stq[offset + 1] = matrix[4] * s + matrix[5] * t + matrix[6] * r + matrix[7];
+        stq[offset + 2] = matrix[12] * s + matrix[13] * t + matrix[14] * r + matrix[15];
+    }
+
+    // The morphed per-vertex color. The caller uses this only when the base has
+    // a color array; otherwise it blends the default color once per draw.
+    // A three-component color implies alpha 255.
+    int color(int index) {
+        VertexArray colors = vertices.colors;
+        boolean alpha = colors.components == 4;
+        double a = alpha ? colors.get(index, 3) & 255 : 255;
+        double r = colors.get(index, 0) & 255;
+        double g = colors.get(index, 1) & 255;
+        double b = colors.get(index, 2) & 255;
+        double baseA = a, baseR = r, baseG = g, baseB = b;
+        for (int i = 0; i < targets.length; i++) {
+            float weight = weights[i];
+            if (weight == 0) continue;
+            VertexArray target = targets[i].colors;
+            if (target == null) continue;
+            double ta = alpha ? target.get(index, 3) & 255 : 255;
+            r += weight * ((target.get(index, 0) & 255) - baseR);
+            g += weight * ((target.get(index, 1) & 255) - baseG);
+            b += weight * ((target.get(index, 2) & 255) - baseB);
+            a += weight * (ta - baseA);
+        }
+        return byteChannel(a) << 24 | byteChannel(r) << 16 | byteChannel(g) << 8 | byteChannel(b);
+    }
+
+    // Blended default ARGB; the renderer calls this once per draw when the base
+    // has no per-vertex colors.
+    int blendDefaultColor() {
+        int base = vertices.defaultColor;
+        double a = base >>> 24 & 255;
+        double r = base >> 16 & 255;
+        double g = base >> 8 & 255;
+        double b = base & 255;
+        double baseA = a, baseR = r, baseG = g, baseB = b;
+        for (int i = 0; i < targets.length; i++) {
+            float weight = weights[i];
+            if (weight == 0) continue;
+            int color = targets[i].defaultColor;
+            a += weight * ((color >>> 24 & 255) - baseA);
+            r += weight * ((color >> 16 & 255) - baseR);
+            g += weight * ((color >> 8 & 255) - baseG);
+            b += weight * ((color & 255) - baseB);
+        }
+        return byteChannel(a) << 24 | byteChannel(r) << 16 | byteChannel(g) << 8 | byteChannel(b);
+    }
+
+    private static int byteChannel(double value) {
+        if (value <= 0) return 0;
+        if (value >= 255) return 255;
+        return (int) (value + .5);
     }
 
     // Apply raw target deltas to the decoded base position and the optional base normal.
@@ -95,7 +201,11 @@ public class MorphingMesh extends Mesh {
                          weight * vertices.position[0]);
             }
             if (normal != null && target.normals != null && target.normals != vertices.normals) {
-                addDelta(index, normal, vertices.normals, target.normals, weight);
+                for (int axis = 0; axis < 3; axis++) {
+                    normal[axis] += weight *
+                        (target.normals.normalComponent(index, axis) -
+                         vertices.normals.normalComponent(index, axis));
+                }
             }
         }
     }

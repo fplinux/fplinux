@@ -13,41 +13,42 @@ public class Fog extends Object3D {
 
     public void setMode(int value) {
         if (value != EXPONENTIAL && value != LINEAR) throw new IllegalArgumentException("fog mode");
-        mode = value;
+        synchronized (STATE_LOCK) { mode = value; }
     }
 
     public int getMode() {
-        return mode;
+        synchronized (STATE_LOCK) { return mode; }
     }
 
     public void setColor(int rgb) {
-        color = rgb & 0x00ffffff;
+        synchronized (STATE_LOCK) { color = rgb & 0x00ffffff; }
     }
 
     public int getColor() {
-        return color;
+        synchronized (STATE_LOCK) { return color; }
     }
 
+    final int colorInternal() { return color; }
+
     public void setLinear(float from, float to) {
-        near = from;
-        far = to;
+        synchronized (STATE_LOCK) { near = from; far = to; }
     }
 
     public float getNearDistance() {
-        return near;
+        synchronized (STATE_LOCK) { return near; }
     }
 
     public float getFarDistance() {
-        return far;
+        synchronized (STATE_LOCK) { return far; }
     }
 
     public void setDensity(float value) {
         if (!(value >= 0)) throw new IllegalArgumentException("fog density");
-        density = value;
+        synchronized (STATE_LOCK) { density = value; }
     }
 
     public float getDensity() {
-        return density;
+        synchronized (STATE_LOCK) { return density; }
     }
 
     float visibility(float distance) {
@@ -68,6 +69,7 @@ public class Fog extends Object3D {
     }
 
     void animated(int property, float[] values) {
+        synchronized (STATE_LOCK) {
         if (property == AnimationTrack.COLOR) {
             color = rgb(values);
         } else if (property == AnimationTrack.DENSITY) {
@@ -76,6 +78,7 @@ public class Fog extends Object3D {
             near = values[0];
         } else {
             far = values[0];
+        }
         }
     }
 

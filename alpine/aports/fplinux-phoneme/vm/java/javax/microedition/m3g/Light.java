@@ -12,8 +12,6 @@ public class Light extends Node {
     int mode = DIRECTIONAL;
     int color = 0xffffff;
     float intensity = 1;
-    // The renderer does not light with omni and spot lights; their attenuation
-    // and spot settings are only kept for the getters.
     private float constant = 1, linear, quadratic;
     private float spotAngle = 45, spotExponent;
 
@@ -21,27 +19,27 @@ public class Light extends Node {
         if (value < AMBIENT || value > SPOT) {
             throw new IllegalArgumentException("light mode");
         }
-        mode = value;
+        synchronized (STATE_LOCK) { mode = value; }
     }
 
     public int getMode() {
-        return mode;
+        synchronized (STATE_LOCK) { return mode; }
     }
 
     public void setColor(int rgb) {
-        color = rgb & 0x00ffffff;
+        synchronized (STATE_LOCK) { color = rgb & 0x00ffffff; }
     }
 
     public int getColor() {
-        return color;
+        synchronized (STATE_LOCK) { return color; }
     }
 
     public void setIntensity(float value) {
-        intensity = value;
+        synchronized (STATE_LOCK) { intensity = value; }
     }
 
     public float getIntensity() {
-        return intensity;
+        synchronized (STATE_LOCK) { return intensity; }
     }
 
     public void setAttenuation(float constantTerm, float linearTerm, float quadraticTerm) {
@@ -49,40 +47,48 @@ public class Light extends Node {
                 (constantTerm == 0 && linearTerm == 0 && quadraticTerm == 0)) {
             throw new IllegalArgumentException("light attenuation");
         }
-        constant = constantTerm;
-        linear = linearTerm;
-        quadratic = quadraticTerm;
+        synchronized (STATE_LOCK) {
+            constant = constantTerm;
+            linear = linearTerm;
+            quadratic = quadraticTerm;
+        }
     }
 
     public float getConstantAttenuation() {
-        return constant;
+        synchronized (STATE_LOCK) { return constant; }
     }
 
     public float getLinearAttenuation() {
-        return linear;
+        synchronized (STATE_LOCK) { return linear; }
     }
 
     public float getQuadraticAttenuation() {
-        return quadratic;
+        synchronized (STATE_LOCK) { return quadratic; }
     }
 
     public void setSpotAngle(float angle) {
         if (!(angle >= 0 && angle <= 90)) throw new IllegalArgumentException("spot angle");
-        spotAngle = angle;
+        synchronized (STATE_LOCK) { spotAngle = angle; }
     }
 
     public float getSpotAngle() {
-        return spotAngle;
+        synchronized (STATE_LOCK) { return spotAngle; }
     }
 
     public void setSpotExponent(float exponent) {
         if (!(exponent >= 0 && exponent <= 128)) throw new IllegalArgumentException("spot exponent");
-        spotExponent = exponent;
+        synchronized (STATE_LOCK) { spotExponent = exponent; }
     }
 
     public float getSpotExponent() {
-        return spotExponent;
+        synchronized (STATE_LOCK) { return spotExponent; }
     }
+
+    final float constantInternal() { return constant; }
+    final float linearInternal() { return linear; }
+    final float quadraticInternal() { return quadratic; }
+    final float spotAngleInternal() { return spotAngle; }
+    final float spotExponentInternal() { return spotExponent; }
 
     boolean animatable(int property) {
         return property == AnimationTrack.COLOR ||
@@ -95,7 +101,7 @@ public class Light extends Node {
         if (property == AnimationTrack.COLOR) {
             color = rgb(values);
         } else if (property == AnimationTrack.INTENSITY) {
-            setIntensity(values[0]);
+            intensity = values[0];
         } else if (property == AnimationTrack.SPOT_ANGLE) {
             spotAngle = Math.min(90, Math.max(0, values[0]));
         } else if (property == AnimationTrack.SPOT_EXPONENT) {
