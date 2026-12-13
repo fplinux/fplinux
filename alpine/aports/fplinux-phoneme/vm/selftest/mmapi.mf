@@ -1,0 +1,7 @@
+Manifest-Version: 1.0
+MIDlet-Name: MMAPI DataSource test
+MIDlet-Version: 1.0
+MIDlet-Vendor: FPLinux
+MIDlet-1: MMAPI DataSource,,fplinux.fixtures.mmapi.DataSourceMIDlet
+MicroEdition-Configuration: CLDC-1.1
+MicroEdition-Profile: MIDP-2.0

@@ -576,6 +576,27 @@ grep -qx 'PM-MEDIA headless failure honest' "${work}/media-headless.txt" &&
 	! grep -q '^PM-MEDIA FAIL ' "${work}/media-headless.txt" ||
 	fail "headless media error state differs (${work}/media-headless.txt)"
 
+# A game-owned DataSource is connected lazily, started before the first read
+# and stopped/disconnected when the Player closes. The headless audio provider
+# still rejects preparation, so only the source lifecycle is checked here.
+build_jar mmapi "${here}/mmapi.mf"
+"${qemu_arm}" -L "${sysroot}" "${headless}" \
+	--timeout-ms 30000 "${work}/mmapi.jar" >"${work}/mmapi.txt"
+grep -qx 'PM-MMAPI-DS constants' "${work}/mmapi.txt" &&
+	grep -qx 'PM-MMAPI-DS loose connect=0 start=1 stop=1 disconnect=1 bytes=1644' \
+		"${work}/mmapi.txt" &&
+	grep -qx 'PM-MMAPI-DS strict connect=1 start=0 stop=0 disconnect=1' \
+		"${work}/mmapi.txt" &&
+	grep -qx 'PM-MMAPI-DS empty exception=MediaException' \
+		"${work}/mmapi.txt" &&
+	grep -qx 'PM-MMAPI-DS null=IllegalArgumentException' \
+		"${work}/mmapi.txt" &&
+	grep -qx 'PM-MMAPI-DS cancel start=1 stop=1 disconnect=1' \
+		"${work}/mmapi.txt" &&
+	grep -qx 'PM-MMAPI-DS done' "${work}/mmapi.txt" &&
+	! grep -q '^PM-MMAPI-DS FAIL ' "${work}/mmapi.txt" ||
+	fail "MMAPI DataSource lifecycle differs (${work}/mmapi.txt)"
+
 # MIDlets probing Bluetooth can catch the initialization failure and continue.
 build_jar bluetooth "${here}/bluetooth.mf"
 "${qemu_arm}" -L "${sysroot}" "${headless}" \

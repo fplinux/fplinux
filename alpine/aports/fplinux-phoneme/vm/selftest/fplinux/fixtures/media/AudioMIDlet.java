@@ -4,7 +4,10 @@ package fplinux.fixtures.media;
 import com.nokia.mid.sound.Sound;
 import com.nokia.mid.sound.SoundListener;
 import java.io.ByteArrayInputStream;
+import java.io.OutputStream;
 import java.util.Vector;
+import javax.microedition.io.Connector;
+import javax.microedition.io.file.FileConnection;
 import javax.microedition.lcdui.Display;
 import javax.microedition.lcdui.Form;
 import javax.microedition.media.Manager;
@@ -198,13 +201,52 @@ public final class AudioMIDlet extends MIDlet implements Runnable {
         System.out.println("PM-MEDIA default MIME and MP3 in WAV");
     }
 
+    private static void fileLocator() throws Exception {
+        String url = "file:///c:/media-locator-test.wav";
+        FileConnection file = (FileConnection)Connector.open(url);
+        try {
+            if (file.exists()) {
+                throw new RuntimeException("Media fixture file already exists");
+            }
+            file.create();
+            try {
+                OutputStream output = file.openOutputStream();
+                try {
+                    output.write(wave());
+                } finally {
+                    output.close();
+                }
+                Player player = Manager.createPlayer(url);
+                Events events = new Events();
+                try {
+                    player.realize();
+                    require("audio/x-wav".equals(player.getContentType()), "file WAV type");
+                    player.addPlayerListener(events);
+                    player.start();
+                    events.await(2);
+                    require(PlayerListener.STARTED.equals(events.names.elementAt(0)) &&
+                            PlayerListener.END_OF_MEDIA.equals(events.names.elementAt(1)),
+                            "file WAV playback");
+                } finally {
+                    player.close();
+                }
+            } finally {
+                file.delete();
+            }
+        } finally {
+            file.close();
+        }
+        System.out.println("PM-MEDIA file locator playback");
+    }
+
     public void run() {
         Player pcm = null;
         Player tone = null;
         try {
+            fileLocator();
             require("false".equals(System.getProperty("supports.audio.capture")),
                     "Capture capability");
-            require(Manager.getSupportedContentTypes("http").length == 0,
+            require(Manager.getSupportedContentTypes("socket").length == 0,
                     "Unsupported protocol");
             for (int i = 0; i < midi.length; i++) {
                 midi[i] = Manager.createPlayer(new ByteArrayInputStream(MIDI), "audio/midi");

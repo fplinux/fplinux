@@ -37,6 +37,7 @@ public final class PlatformPlayer implements Player {
     private static int nextClientId = -1;
 
     private InputStream input;
+    private final boolean ownedSource;
     private boolean realizing;
     private int preparationEpoch;
     private int pendingHandle;
@@ -59,10 +60,16 @@ public final class PlatformPlayer implements Player {
 
     public PlatformPlayer(InputStream stream, String contentType)
             throws MediaException {
+        this(stream, contentType, false);
+    }
+
+    public PlatformPlayer(InputStream stream, String contentType, boolean ownedSource)
+            throws MediaException {
         synchronized (players) {
             clientId = nextClientId--;
         }
         input = stream;
+        this.ownedSource = ownedSource;
         type = normalize(contentType);
         format = format(type);
         if (stream == null && format != SEQUENCE) {
@@ -308,7 +315,7 @@ public final class PlatformPlayer implements Player {
                 return;
             }
             if (input == null) {
-                if (format == SEQUENCE) {
+                if (format == SEQUENCE && !ownedSource) {
                     state = REALIZED;
                     return;
                 }
@@ -320,6 +327,7 @@ public final class PlatformPlayer implements Player {
         }
         ByteArrayOutputStream source = new ByteArrayOutputStream();
         byte[] block = new byte[4096];
+        boolean sourceClosed = false;
         try {
             int count;
             while ((count = sourceInput.read(block)) != -1) {
@@ -339,10 +347,19 @@ public final class PlatformPlayer implements Player {
                     source.write(block, 0, count);
                 }
             }
+            if (ownedSource) {
+                sourceClosed = true;
+                try {
+                    sourceInput.close();
+                } catch (IOException ignored) {
+                }
+            }
             install(source.toByteArray(), format, 0, 0, epoch);
-            try {
-                sourceInput.close();
-            } catch (IOException ignored) {
+            if (!ownedSource) {
+                try {
+                    sourceInput.close();
+                } catch (IOException ignored) {
+                }
             }
             synchronized (this) {
                 if (state == CLOSED || epoch != preparationEpoch) {
@@ -358,6 +375,19 @@ public final class PlatformPlayer implements Player {
         } catch (IOException failure) {
             throw new MediaException("Cannot read audio resource: " + failure);
         } finally {
+            if (ownedSource) {
+                if (!sourceClosed) {
+                    try {
+                        sourceInput.close();
+                    } catch (IOException ignored) {
+                    }
+                }
+                synchronized (this) {
+                    if (input == sourceInput) {
+                        input = null;
+                    }
+                }
+            }
             synchronized (this) {
                 if (epoch == preparationEpoch) {
                     realizing = false;

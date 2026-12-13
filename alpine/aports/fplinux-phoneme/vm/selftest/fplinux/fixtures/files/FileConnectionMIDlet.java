@@ -9,6 +9,9 @@ import javax.microedition.io.Connector;
 import javax.microedition.io.file.FileConnection;
 import javax.microedition.io.file.FileSystemRegistry;
 import javax.microedition.io.file.IllegalModeException;
+import javax.microedition.media.Manager;
+import javax.microedition.media.MediaException;
+import javax.microedition.media.Player;
 import javax.microedition.midlet.MIDlet;
 
 public final class FileConnectionMIDlet extends MIDlet {
@@ -36,7 +39,7 @@ public final class FileConnectionMIDlet extends MIDlet {
         }
     }
 
-    private static void checkRoots() throws IOException {
+    private static void checkRoots() throws IOException, MediaException {
         Enumeration roots = FileSystemRegistry.listRoots();
         require(roots.hasMoreElements() && "c:/".equals(roots.nextElement()), "local root");
         checkFiles("c:/");
@@ -53,7 +56,7 @@ public final class FileConnectionMIDlet extends MIDlet {
         }
     }
 
-    private static void checkFiles(String drive) throws IOException {
+    private static void checkFiles(String drive) throws IOException, MediaException {
         String root = "file:///" + drive;
         String folderUrl = root + "levels/";
         String fileUrl = folderUrl + "%D0%9F%D1%80%D0%BE%D0%B1%D0%B0%20level.txt";
@@ -71,6 +74,17 @@ public final class FileConnectionMIDlet extends MIDlet {
         OutputStream output = file.openOutputStream();
         output.write(new byte[] { 1, 2, 3, 4 });
         output.close();
+        if ("c:/".equals(drive)) {
+            Player player = Manager.createPlayer("FILE:" + fileUrl.substring(5));
+            require(player.getState() == Player.UNREALIZED, "file player initial state");
+            player.close();
+            require(player.getState() == Player.CLOSED, "file player close");
+            try {
+                Manager.createPlayer(root + "missing-audio.wav");
+                throw new RuntimeException("missing audio file accepted");
+            } catch (IOException expected) {
+            }
+        }
         output = file.openOutputStream(2);
         output.write(new byte[] { 9, 8 });
         output.close();

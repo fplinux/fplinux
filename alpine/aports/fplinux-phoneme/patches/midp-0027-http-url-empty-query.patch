@@ -1,0 +1,18 @@
+An explicit empty query component must remain distinct from an absent query.
+Both HttpUrl constructors share this parser.
+
+--- a/midp/src/protocol/gcf/reference/classes/com/sun/midp/io/HttpUrl.java
++++ b/midp/src/protocol/gcf/reference/classes/com/sun/midp/io/HttpUrl.java
+@@ -198,10 +198,8 @@
+             // do not include the "?"
+             start++;
+ 
+-            // do not parse an empty query
+-            if (start < endOfQuery) {
+-                query = url.substring(start, endOfQuery);
+-            }
++            // An empty query component is explicit and distinct from null.
++            query = url.substring(start, endOfQuery);
+         }
+ 
+         if (startOfAuthority == afterScheme) {

@@ -1,0 +1,93 @@
+--- a/midp/src/protocol/http/reference/classes/com/sun/midp/io/j2me/http/Protocol.java
++++ b/midp/src/protocol/http/reference/classes/com/sun/midp/io/j2me/http/Protocol.java
+@@ -524,7 +524,14 @@
+          * The InputStream close behavior will be different if close is called
+          * from another thread when reading.
+          */
+-        synchronized (streamInput) {
++        DataInputStream readInput = streamInput;
++        if (readInput == null) {
++            throw new IOException("Input stream is closed");
++        }
++        synchronized (readInput) {
++            if (streamInput != readInput) {
++                throw new IOException("Input stream is closed");
++            }
+             readInProgress = true;
+         }
+ 
+@@ -581,7 +588,7 @@
+             rc = readFromBuffer(b, off, len);
+             return rc;
+         } finally {
+-            synchronized (streamInput) {
++            synchronized (readInput) {
+                 readInProgress = false;
+             }
+         }
+@@ -653,10 +660,14 @@
+             return bytesleft;
+         }
+ 
++        DataInputStream availableInput = streamInput;
++        if (availableInput == null) {
++            throw new IOException("Input stream is closed");
++        }
+         if (chunkedIn && totalbytesread == chunksize) {
+             /*
+              * Check if a new chunk size header is available.
+              */
+-            return readChunkSizeNonBlocking();
++            return readChunkSizeNonBlocking(availableInput);
+         }
+ 
+@@ -666,7 +677,7 @@
+          * Otherwise rely on the lower level stream available
+          * count for the nonchunked input stream.
+          */
+-        bytesAvailable =  streamInput.available();
++        bytesAvailable =  availableInput.available();
+         if (chunksize <= bytesAvailable) {
+             return chunksize;
+         }
+@@ -684,13 +695,13 @@
+      *
+      * @return available data that can be read
+      */
+-    int readChunkSizeNonBlocking() throws IOException {
++    int readChunkSizeNonBlocking(DataInputStream availableInput) throws IOException {
+         /*
+          * Check the underlying stream to see how many bytes are
+          * available. Do not read beyond the available characters,
+          * because that would block.
+          */
+-        int len = streamInput.available();
++        int len = availableInput.available();
+ 
+         /* Reset the last character from the current readLine buffer. */
+         int sblen = stringbuffer.length();
+@@ -705,7 +716,7 @@
+          * chunk size header is in the readLine buffer.
+          */
+         for (; len > 0; len--) {
+-            char c = (char) streamInput.read();
++            char c = (char) availableInput.read();
+ 
+             if (lastchar == '\r' && c == '\n') {
+                 // remove the '\r' from the buffer
+@@ -2491,8 +2502,13 @@
+                 }
+             } finally {
+                 if (streamInput != null) {
+-                    streamInput.close();
+-                    streamInput = null;
++                    DataInputStream closingInput = streamInput;
++                    closingInput.close();
++                    synchronized (closingInput) {
++                        if (!readInProgress) {
++                            streamInput = null;
++                        }
++                    }
+                 }
+             }
+         }

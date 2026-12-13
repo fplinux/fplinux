@@ -39,6 +39,42 @@ class HttpPeer(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         """Serve the fixed test payload."""
+        if self.path in ("/stalled-media", "/stalled-chunked-media"):
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/x-wav")
+            if self.path == "/stalled-media":
+                self.send_header("Content-Length", "4")
+            else:
+                self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            if self.path == "/stalled-chunked-media":
+                self.wfile.write(b"1\r\nX\r\n")
+            self.wfile.flush()
+            threading.Event().wait(10)
+            return
+        if self.path == "/unsupported-media":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/large-media":
+            self._respond(b"\0" * (2 * 1024 * 1024 + 1))
+            return
+        if self.path.startswith("/mime/"):
+            content_type = {
+                "/mime/wav": "audio/x-wav",
+                "/mime/octet": "application/octet-stream; charset=binary",
+                "/mime/lookalike": "application/octet-stream-other",
+                "/mime/tone": "audio/x-tone-seq",
+            }.get(self.path)
+            if content_type is not None:
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", "4")
+                self.end_headers()
+                self.wfile.write(b"RIFF")
+                return
         if self.path != "/payload":
             self.send_error(404)
             return

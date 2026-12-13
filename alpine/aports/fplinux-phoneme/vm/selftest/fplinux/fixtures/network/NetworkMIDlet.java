@@ -20,6 +20,9 @@ import javax.microedition.io.SocketConnection;
 import javax.microedition.io.UDPDatagramConnection;
 import javax.microedition.midlet.MIDlet;
 import javax.microedition.pki.CertificateException;
+import javax.microedition.media.Manager;
+import javax.microedition.media.MediaException;
+import javax.microedition.media.Player;
 
 public final class NetworkMIDlet extends MIDlet implements Runnable {
     private static final String PAYLOAD_DIGEST =
@@ -50,6 +53,7 @@ public final class NetworkMIDlet extends MIDlet implements Runnable {
             udpEcho();
             udpListen();
             http("https", "Test-HTTPS", HttpConnection.GET);
+            mediaLocators();
             tlsEcho();
             rejectCertificate("localhost", CertificateException.SITENAME_MISMATCH);
             System.out.println("PM-NETWORK pass");
@@ -63,6 +67,136 @@ public final class NetworkMIDlet extends MIDlet implements Runnable {
 
     private String endpoint(String scheme, String property) {
         return scheme + "://" + getAppProperty("Test-Host") + ":" + getAppProperty(property);
+    }
+
+    private void mediaLocators() throws Exception {
+        String[] schemes = { "http", "https" };
+        String[] properties = { "Test-HTTP", "Test-HTTPS" };
+        for (int i = 0; i < schemes.length; i++) {
+            String base = endpoint(schemes[i], properties[i]);
+            String upperBase = schemes[i].toUpperCase() + base.substring(schemes[i].length());
+            Player upper = Manager.createPlayer(upperBase + "/mime/wav");
+            upper.close();
+            Player generic = Manager.createPlayer(base + "/mime/octet");
+            generic.close();
+            try {
+                Manager.createPlayer(base + "/mime/lookalike");
+                throw new IOException("Lookalike MIME accepted");
+            } catch (MediaException expected) {
+            }
+            Player player = Manager.createPlayer(base + "/payload");
+            check(player.getState() == Player.UNREALIZED, "locator initial state");
+            player.close();
+            check(player.getState() == Player.CLOSED, "locator close");
+            try {
+                Manager.createPlayer(base + "/missing");
+                throw new IOException("Missing media accepted");
+            } catch (IOException expected) {
+                check(!"Missing media accepted".equals(expected.getMessage()), "missing status");
+            }
+            try {
+                Manager.createPlayer(base + "/unsupported-media");
+                throw new IOException("Unsupported media accepted");
+            } catch (MediaException expected) {
+            }
+            player = Manager.createPlayer(base + "/large-media");
+            try {
+                player.realize();
+                throw new IOException("Oversized media accepted");
+            } catch (MediaException expected) {
+                check(expected.getMessage().indexOf("too large") >= 0, "media source limit");
+            } finally {
+                player.close();
+            }
+            player = Manager.createPlayer(base + "/mime/tone");
+            try {
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    try {
+                        player.realize();
+                        throw new IOException("Invalid tone locator realized on attempt " + attempt);
+                    } catch (MediaException expected) {
+                        check(player.getState() == Player.UNREALIZED, "failed tone state");
+                        if (attempt == 1) {
+                            check("Audio source is closed".equals(expected.getMessage()),
+                                  "tone retry error");
+                        }
+                    }
+                }
+            } finally {
+                player.close();
+            }
+            cancelMediaRead(base, "/stalled-media", false);
+            cancelMediaRead(base, "/stalled-media", true);
+            cancelMediaRead(base, "/stalled-chunked-media", false);
+            cancelMediaRead(base, "/stalled-chunked-media", true);
+        }
+        check(contains(Manager.getSupportedContentTypes("file"), "audio/wav"), "file discovery");
+        check(!contains(Manager.getSupportedContentTypes("file"), "audio/x-tone-seq"), "file tone discovery");
+        String[] protocols = Manager.getSupportedProtocols("audio/wav");
+        check(contains(protocols, "file") && contains(protocols, "http") &&
+              contains(protocols, "https") && protocols.length == 3, "WAV discovery");
+        check(Manager.getSupportedProtocols("audio/unknown").length == 0, "unknown discovery");
+        System.out.println("PM-NETWORK media locators");
+    }
+
+    private static void cancelMediaRead(String base, String path, boolean close) throws Exception {
+        final Player player = Manager.createPlayer(base + path);
+        final Object lock = new Object();
+        final boolean[] ready = { false };
+        final boolean[] finished = { false };
+        final Throwable[] result = { null };
+        Thread reader = new Thread(new Runnable() {
+            public void run() {
+                synchronized (lock) {
+                    ready[0] = true;
+                    lock.notifyAll();
+                }
+                try {
+                    player.realize();
+                } catch (Throwable failure) {
+                    result[0] = failure;
+                } finally {
+                    synchronized (lock) {
+                        finished[0] = true;
+                        lock.notifyAll();
+                    }
+                }
+            }
+        });
+        reader.start();
+        synchronized (lock) {
+            while (!ready[0]) {
+                lock.wait();
+            }
+        }
+        Thread.sleep(200);
+        check(reader.isAlive(), "media reader did not block");
+        if (close) {
+            player.close();
+        } else {
+            player.deallocate();
+        }
+        synchronized (lock) {
+            long deadline = System.currentTimeMillis() + 5000;
+            long remaining;
+            while (!finished[0] && (remaining = deadline - System.currentTimeMillis()) > 0) {
+                lock.wait(remaining);
+            }
+            check(finished[0], "media cancellation did not unblock reader");
+        }
+        check(result[0] instanceof MediaException, "media cancellation error " + result[0]);
+        check(player.getState() == (close ? Player.CLOSED : Player.UNREALIZED),
+              "media cancellation state");
+        player.close();
+    }
+
+    private static boolean contains(String[] values, String expected) {
+        for (int i = 0; i < values.length; i++) {
+            if (expected.equals(values[i])) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void check(boolean condition, String message) throws IOException {
