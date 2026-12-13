@@ -90,6 +90,8 @@ global:
 	fplinux_ui_close;
 	fplinux_ui_close_reply;
 	fplinux_ui_current;
+	fplinux_ui_remove;
+	fplinux_ui_screen_after_commit;
 	fplinux_ui_decimal_separator;
 	fplinux_ui_form_add_item_command;
 	fplinux_ui_form_add_item_command_version;

@@ -268,6 +268,11 @@ struct fplinux_ui_screen;
 FPLINUX_UI_INTERNAL void
 fplinux_ui_screen_delete(struct fplinux_ui_screen *screen);
 
+/* Drop a pending commit callback when its screen goes away. */
+FPLINUX_UI_INTERNAL void
+fplinux_ui_screen_commit_forget(struct fplinux_ui *ui,
+				const struct fplinux_ui_screen *screen);
+
 /* End this specific wait without calling its callbacks. */
 FPLINUX_UI_INTERNAL void
 fplinux_ui_wait_abandon(struct fplinux_ui *ui,

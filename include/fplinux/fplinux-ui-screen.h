@@ -225,6 +225,31 @@ bool fplinux_ui_pop_to(struct fplinux_ui *ui, struct fplinux_ui_screen *target);
 /* The application's top screen, excluding runtime Form/Open with choices. */
 struct fplinux_ui_screen *fplinux_ui_current(const struct fplinux_ui *ui);
 /*
+ * Removes one stacked screen and deletes it, preserving every screen above
+ * and below it. Unlike fplinux_ui_pop_to(), it never deletes an unrelated
+ * screen above the target and does not close a foreign menu or transient.
+ * False with EINVAL for NULL, ENOENT when the screen is not stacked in this
+ * application, EBUSY for the active transient or an active navigation.
+ */
+bool fplinux_ui_remove(struct fplinux_ui *ui, struct fplinux_ui_screen *screen);
+/*
+ * Requests one callback after this screen's next committed frame and the
+ * following Wayland sync. The screen must be current when that frame is
+ * submitted; a foreign screen above it delays the request. A later request
+ * for the same UI replaces the earlier one; NULL cancels the matching
+ * request. Deleting the screen or closing the UI cancels it. context is
+ * borrowed until the callback or cancellation. False with EINVAL for NULL,
+ * ENOENT when the screen is not stacked, EBUSY while another screen already
+ * owns the pending request.
+ */
+typedef void (*fplinux_ui_screen_commit_cb)(struct fplinux_ui *ui,
+					    struct fplinux_ui_screen *screen,
+					    void *context);
+bool fplinux_ui_screen_after_commit(struct fplinux_ui *ui,
+				    struct fplinux_ui_screen *screen,
+				    fplinux_ui_screen_commit_cb callback,
+				    void *context);
+/*
  * Returns to the immediate parent, restoring its current Options after a
  * navigate from that menu. Removed commands are not restored. Leaves the
  * application from its first screen.

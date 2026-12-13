@@ -1582,10 +1582,23 @@ static void destroy_screen(struct fplinux_ui_screen *screen)
 	free(screen);
 }
 
+/*
+ * Screen-only harnesses link this object without fplinux-ui.c. The runtime
+ * provides the strong hook; this fallback keeps those harnesses linkable.
+ */
+__attribute__((weak)) void
+fplinux_ui_screen_commit_forget(struct fplinux_ui *ui,
+				const struct fplinux_ui_screen *screen)
+{
+	(void)ui;
+	(void)screen;
+}
+
 void fplinux_ui_screen_delete(struct fplinux_ui_screen *screen)
 {
 	struct fplinux_ui_screens *layer = screen->layer;
 
+	fplinux_ui_screen_commit_forget(screen->ui, screen);
 	if (layer->options_source.owner == screen)
 		layer->options_source.owner = NULL;
 	for (struct fplinux_ui_screen **link = &layer->all; *link;) {
@@ -1818,6 +1831,37 @@ bool fplinux_ui_pop_to(struct fplinux_ui *ui, struct fplinux_ui_screen *screen)
 		top->stacked = false;
 		fplinux_ui_screen_delete(top);
 	}
+	finish_navigation(layer);
+	return true;
+}
+
+bool fplinux_ui_remove(struct fplinux_ui *ui, struct fplinux_ui_screen *screen)
+{
+	struct fplinux_ui_screens *layer = navigation_layer(ui);
+	struct fplinux_ui_screen **link;
+
+	if (!layer)
+		return false;
+	if (!screen) {
+		errno = EINVAL;
+		return false;
+	}
+	if (layer->transient == screen) {
+		errno = EBUSY;
+		return false;
+	}
+	for (link = &layer->top; *link && *link != screen;
+	     link = &(*link)->below)
+		;
+	if (!*link) {
+		errno = ENOENT;
+		return false;
+	}
+	/* Keep foreign menus and transients; only this screen leaves. */
+	*link = screen->below;
+	screen->below = NULL;
+	screen->stacked = false;
+	fplinux_ui_screen_delete(screen);
 	finish_navigation(layer);
 	return true;
 }

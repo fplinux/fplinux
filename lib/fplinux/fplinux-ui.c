@@ -129,11 +129,21 @@ struct input_seat {
 	bool repeat_enabled;
 };
 
+struct fplinux_ui_screen;
+
+struct screen_commit_watch {
+	struct fplinux_ui_screen *screen;
+	fplinux_ui_screen_commit_cb callback;
+	void *context;
+};
+
 struct frame_ack {
 	struct fplinux_ui *ui;
 	enum fplinux_ui_session_message_type type;
 	uint32_t serial;
 	struct wl_callback *sync;
+	/* Non-NULL for a screen commit, which has no session message. */
+	struct fplinux_ui_screen *screen;
 };
 
 enum frame_ack_slot {
@@ -142,6 +152,7 @@ enum frame_ack_slot {
 	FRAME_ACK_APPEARANCE,
 	FRAME_ACK_CLOSE,
 	FRAME_ACK_DOCUMENT,
+	FRAME_ACK_SCREEN,
 	FRAME_ACK_COUNT,
 };
 
@@ -281,6 +292,8 @@ struct fplinux_ui {
 	bool frame_submitted;
 	/* Independent transitions may acknowledge the same complete committed view. */
 	struct frame_ack frame_acks[FRAME_ACK_COUNT];
+	/* The one screen waiting for its committed frame and Wayland sync. */
+	struct screen_commit_watch screen_commit;
 	/* Keep the submitted view until the manager completes an EXIT. */
 	bool exit_pending;
 	bool visible;
@@ -742,6 +755,64 @@ static void queue_frame_ack(struct fplinux_ui *ui,
 	lv_obj_invalidate(lv_display_get_screen_active(ui->display));
 }
 
+static void cancel_screen_commit(struct fplinux_ui *ui)
+{
+	struct frame_ack *ack = &ui->frame_acks[FRAME_ACK_SCREEN];
+
+	if (ack->sync)
+		wl_callback_destroy(ack->sync);
+	*ack = (struct frame_ack){ .ui = ui };
+	ui->screen_commit = (struct screen_commit_watch){ 0 };
+}
+
+bool fplinux_ui_screen_after_commit(struct fplinux_ui *ui,
+				    struct fplinux_ui_screen *screen,
+				    fplinux_ui_screen_commit_cb callback,
+				    void *context)
+{
+	struct frame_ack *ack;
+
+	if (!ui || !screen) {
+		errno = EINVAL;
+		return false;
+	}
+	if (!callback) {
+		if (ui->screen_commit.screen == screen)
+			cancel_screen_commit(ui);
+		return true;
+	}
+	if (ui->screen_commit.screen && ui->screen_commit.screen != screen) {
+		errno = EBUSY;
+		return false;
+	}
+	if (fplinux_ui_screens_active(ui->screens) != screen) {
+		errno = ENOENT;
+		return false;
+	}
+	cancel_screen_commit(ui);
+	ui->screen_commit = (struct screen_commit_watch){
+		.screen = screen,
+		.callback = callback,
+		.context = context,
+	};
+	ack = &ui->frame_acks[FRAME_ACK_SCREEN];
+	*ack = (struct frame_ack){
+		.ui = ui,
+		.serial = 1,
+		.screen = screen,
+	};
+	/* The next pass renders and commits this screen before the sync. */
+	lv_obj_invalidate(lv_display_get_screen_active(ui->display));
+	return true;
+}
+
+void fplinux_ui_screen_commit_forget(struct fplinux_ui *ui,
+				     const struct fplinux_ui_screen *screen)
+{
+	if (ui && ui->screen_commit.screen == screen)
+		cancel_screen_commit(ui);
+}
+
 static bool needs_frame_ack(const struct fplinux_ui *ui)
 {
 	for (unsigned int i = 0; i < FRAME_ACK_COUNT; ++i)
@@ -1089,6 +1160,7 @@ static void frame_ack_done(void *data, struct wl_callback *callback,
 {
 	struct frame_ack *pending = data;
 	struct fplinux_ui *ui = pending->ui;
+	struct fplinux_ui_screen *screen = pending->screen;
 	struct fplinux_ui_session_message ack = {
 		.type = pending->type,
 		.serial = pending->serial,
@@ -1099,6 +1171,16 @@ static void frame_ack_done(void *data, struct wl_callback *callback,
 	wl_callback_destroy(callback);
 	pending->sync = NULL;
 	pending->serial = 0;
+	pending->screen = NULL;
+	if (screen) {
+		struct screen_commit_watch watch = ui->screen_commit;
+
+		if (!ui->quit && watch.callback && watch.screen == screen) {
+			ui->screen_commit = (struct screen_commit_watch){ 0 };
+			watch.callback(ui, screen, watch.context);
+		}
+		return;
+	}
 	if (ui->quit)
 		return;
 	if (!fplinux_ui_session_send(ui->session_fd, &ack))
@@ -1236,6 +1318,10 @@ static bool submit_frame(struct fplinux_ui *ui)
 		struct frame_ack *ack = &ui->frame_acks[i];
 
 		if (!ack->serial || ack->sync)
+			continue;
+		/* BCC waits for its own visible screen, not a foreign one. */
+		if (ack->screen &&
+		    fplinux_ui_screens_active(ui->screens) != ack->screen)
 			continue;
 		/* sync is ordered after this commit on the same Wayland connection. */
 		ack->sync = wl_display_sync(ui->wayland);
@@ -2404,6 +2490,7 @@ void fplinux_ui_close(struct fplinux_ui *ui)
 	fplinux_ui_frames_set_visible(ui, false);
 	fplinux_audio_client_close(ui->audio_client);
 	ui->audio_client = NULL;
+	cancel_screen_commit(ui);
 	for (unsigned int i = 0; i < FRAME_ACK_COUNT; ++i)
 		if (ui->frame_acks[i].sync)
 			wl_callback_destroy(ui->frame_acks[i].sync);
