@@ -123,6 +123,10 @@ BLUEZ_ADAPTER_SOURCES = (
     "lib/fplinux-shared/fplinux-bluez-adapter.c",
     "include/fplinux/fplinux-bluez-adapter.h",
 )
+BLUEZ_FAKE_SOURCES = (
+    "tests/host_tool/gui/support/bluez-fake.c",
+    "tests/host_tool/gui/support/bluez-fake.h",
+)
 BLUETOOTH_START_SOURCES = (
     "lib/fplinux-shared/fplinux-bluetooth-start.c",
     "include/fplinux/fplinux-bluetooth-start.h",
@@ -307,6 +311,8 @@ SHARED_APORT_SOURCES = {
     "fplinux-phoneme": (
         *CLI_SOURCES,
         *UTF8_SOURCES,
+        *BLUEZ_ADAPTER_SOURCES,
+        *BLUEZ_FAKE_SOURCES,
         "lib/fplinux-shared/fplinux-tls-fd.h",
     ),
     "fplinux-present": (
@@ -552,6 +558,7 @@ LOCAL_BUILD_DEPENDENCIES: dict[str, tuple[str | AvailableAport, ...]] = {
         "fplinux-mbedtls-static-dev",
         "fplinux-runtime-media-dev",
         "fplinux-text-shaping-dev",
+        "fplinux-bluez-dev",
     ),
     "fplinux-readline": ("fplinux-ncurses-dev",),
     "fplinux-present": ("fplinux-libdrm-dev",),

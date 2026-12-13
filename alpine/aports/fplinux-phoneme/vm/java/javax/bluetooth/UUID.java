@@ -69,9 +69,33 @@ public class UUID {
         return -1;
     }
 
+    /**
+     * Canonical wire form for an SDP UUID: 2 bytes for a 16-bit base UUID,
+     * 4 bytes for a 32-bit base UUID, otherwise the 16-byte value.
+     */
+    byte[] toWireBytes() {
+        long value = high >>> 32;
+        if (high == ((value << 32) | BASE_HIGH) && low == BASE_LOW) {
+            if (value <= 0xFFFFL) {
+                return new byte[] {
+                    (byte) (value >>> 8), (byte) value
+                };
+            }
+            return new byte[] {
+                (byte) (value >>> 24), (byte) (value >>> 16),
+                (byte) (value >>> 8), (byte) value
+            };
+        }
+        byte[] bytes = new byte[16];
+        for (int i = 0; i < 8; i++) {
+            bytes[i] = (byte) (high >>> ((7 - i) * 8));
+            bytes[i + 8] = (byte) (low >>> ((7 - i) * 8));
+        }
+        return bytes;
+    }
+
     /** Uppercase hexadecimal representation of the full UUID without leading zeros. */
-    public String toString() {
-        StringBuffer text = new StringBuffer(32);
+    public String toString() {        StringBuffer text = new StringBuffer(32);
         for (int i = 31; i >= 0; i--) {
             long word = i >= 16 ? high : low;
             int digit = (int) (word >>> ((i & 15) * 4)) & 15;

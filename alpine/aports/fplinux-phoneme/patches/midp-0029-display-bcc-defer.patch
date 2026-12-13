@@ -1,0 +1,311 @@
+--- a/midp/src/highlevelui/lcdui/reference/classes/javax/microedition/lcdui/Display.jpp
++++ b/midp/src/highlevelui/lcdui/reference/classes/javax/microedition/lcdui/Display.jpp
+@@ -582,6 +582,7 @@
+      * pendingCurrent will generally differ from current.
+      */
+     private DisplayableLF pendingCurrent;
++    private final BccReplay bccReplay = new BccReplay();
+ 
+     // #ifdef ENABLE_CHAMELEON
+     /** Chameleon rendering window */
+@@ -1868,7 +1869,9 @@
+      */
+     void requestScreenChange(Displayable nextDisplayable) {
+         pendingCurrent = nextDisplayable.displayableLF;
+-        displayEventProducer.sendScreenChangeEvent(consumer, nextDisplayable);
++        long revision = bccReplay.requested();
++        displayEventProducer.sendScreenChangeEvent(consumer, nextDisplayable,
++                                                  revision);
+     }
+ 
+     /**
+@@ -1969,11 +1972,77 @@
+      *
+      * @param da The <code>Displayable</code> object whose LF to make current
+      */
++    private void replayBccScreenChange() {
++        DisplayableLF next;
++        boolean pendingQueued;
++        long revision;
++        synchronized (LCDUILock) {
++            if (!hasForeground || wantsForeground == WANTS_BACKGROUND) {
++                return;
++            }
++            pendingQueued = bccReplay.waitingForEvent();
++            next = bccReplay.isDeferred() ? pendingCurrent : null;
++            if (next == current) {
++                next = null;
++            }
++        }
++        /* Alert removal is independent of a queued screen change. */
++        AlertLFImpl.bccReplayPendingRemovals();
++        if (pendingQueued) {
++            return;
++        }
++        if (next == null) {
++            synchronized (LCDUILock) {
++                bccReplay.replayed(pendingCurrent != current ||
++                                   bccReplay.waitingForEvent());
++            }
++            return;
++        }
++        synchronized (LCDUILock) {
++            if (!hasForeground || wantsForeground == WANTS_BACKGROUND) {
++                return;
++            }
++            if (bccReplay.waitingForEvent()) {
++                return;
++            }
++            if (pendingCurrent != next) {
++                next = pendingCurrent;
++                if (next == current) {
++                    next = null;
++                }
++            }
++            revision = bccReplay.revision();
++        }
++        if (next != null) {
++            callScreenChange(next.lGetDisplayable(), revision, true);
++        }
++        synchronized (LCDUILock) {
++            /* A nested BCC dialog or a newer setCurrent keeps replay armed. */
++            bccReplay.replayed(pendingCurrent != current ||
++                               bccReplay.waitingForEvent());
++        }
++    }
++
+     void callScreenChange(Displayable da) {
++        callScreenChange(da, 0, false);
++    }
++
++    private void callScreenChange(Displayable da, long revision,
++                                  boolean replaying) {
++        DisplayableLF newCurrent = da.displayableLF;
++        LFNative.displayTransition0(true);
++        try {
++        if (LFNative.bccModal0()) {
++            synchronized (LCDUILock) {
++                bccReplay.defer();
++            }
++            /* Keep pendingCurrent as the latest request. Do not touch
++             * current/transitionCurrent, base/alert peers or native peers. */
++            return;
++        }
+ 
+         // Assert (da != null)
+         // since the screen change event will not be posted if da == null
+-        DisplayableLF newCurrent = da.displayableLF;
+ 
+         // A copy of current LF object
+         DisplayableLF oldCurrent;
+@@ -1981,6 +2050,9 @@
+ 
+         synchronized (LCDUILock) {
+ 
++            if (replaying && !bccReplay.canReplay(revision)) {
++                return;
++            }
+             if (current == newCurrent) {
+                 return;
+             }
+@@ -2090,6 +2162,9 @@
+         // #ifdef ENABLE_I3_TEST
+         liveTracer.trace(LTR_SCREENCHANGE_DONE);
+         // #endif ENABLE_I3_TEST
++        } finally {
++            LFNative.displayTransition0(false);
++        }
+     }
+ 
+     /**
+@@ -3576,6 +3651,10 @@
+          */
+         public void handlePeerStateChangeEvent(int modelVersion, int subType,
+                                                 int itemPeerId, int hint) {
++            if (modelVersion == -1 && subType == -1) {
++                Display.this.replayBccScreenChange();
++                return;
++            }
+             DisplayableLF currentCopy = Display.this.current;
+ 
+             if (currentCopy instanceof FormLF) {
+@@ -3611,8 +3690,24 @@
+          * @param screen The Displayable to make current in the Display
+          */
+         public void handleScreenChangeEvent(
+-                Displayable screen) {
++                Displayable screen, long revision) {
++                synchronized (LCDUILock) {
++                    /*
++                     * A BCC deferral can leave an older queued event. It is
++                     * stale because requestScreenChange already moved
++                     * pendingCurrent to the newer screen.
++                     */
++                    if (!Display.this.bccReplay.delivered(revision)) {
++                        return;
++                    }
++                }
+                 Display.this.callScreenChange(screen);
++                synchronized (LCDUILock) {
++                    if (Display.this.pendingCurrent == Display.this.current &&
++                            !Display.this.bccReplay.waitingForEvent()) {
++                        Display.this.bccReplay.replayed(false);
++                    }
++                }
+         }
+ 
+         /**
+@@ -3968,6 +4063,8 @@
+             } // synchronized
+ 
+ 
++            replayBccScreenChange();
++
+             // SYNC NOTE: The implementation of dsPaint() could call
+             // out to MIDlet's paint() function. So we have to call it
+             // outside LCDUILock. dsPaint will use LCDUILock to lock
+--- a/midp/src/highlevelui/lcdui/lib.gmk
++++ b/midp/src/highlevelui/lcdui/lib.gmk
+@@ -76,6 +76,7 @@
+ #
+ SUBSYSTEM_LCDUI_JAVA_FILES += \
+     $(GENERATED_DIR)/classes/javax/microedition/lcdui/Display.java \
++    $(LCDUI_CLASSES_DIR)/classes/javax/microedition/lcdui/BccReplay.java \
+     $(GENERATED_DIR)/classes/javax/microedition/lcdui/GraphicsAccessImpl.java \
+     $(GENERATED_DIR)/classes/com/sun/midp/lcdui/GraphicsAccess.java \
+     $(LCDUI_CLASSES_DIR)/classes/com/sun/midp/lcdui/GameMap.java \
+--- a/midp/src/highlevelui/lcdui/reference/classes/com/sun/midp/lcdui/LCDUIEvent.java
++++ b/midp/src/highlevelui/lcdui/reference/classes/com/sun/midp/lcdui/LCDUIEvent.java
+@@ -51,6 +51,7 @@
+     Item changedItem = null;
+     /** Next screen. */
+     Displayable nextScreen = null;
++    long screenRevision;
+     /** Target display of the event. */
+     DisplayEventConsumer display;
+     /** True if the display has be put in the foreground. */
+@@ -138,10 +139,11 @@
+      */
+     static LCDUIEvent createScreenChangeEvent(
+         DisplayEventConsumer parent,
+-        Displayable d) {
++        Displayable d, long revision) {
+         LCDUIEvent e = new LCDUIEvent(EventTypes.SCREEN_CHANGE_EVENT);
+         e.display = parent;
+         e.nextScreen = d;
++        e.screenRevision = revision;
+         return e;
+     }
+ 
+--- a/midp/src/highlevelui/lcdui/reference/classes/com/sun/midp/lcdui/LCDUIEventListener.java
++++ b/midp/src/highlevelui/lcdui/reference/classes/com/sun/midp/lcdui/LCDUIEventListener.java
+@@ -121,7 +121,8 @@
+              * from event field.
+              * Assumed that target consumer is not null.
+              */
+-            lcduiEvent.display.handleScreenChangeEvent(lcduiEvent.nextScreen);
++            lcduiEvent.display.handleScreenChangeEvent(lcduiEvent.nextScreen,
++                                                       lcduiEvent.screenRevision);
+             return;
+ 
+         case EventTypes.SCREEN_REPAINT_EVENT:
+@@ -215,11 +216,14 @@
+         newEvent = (LCDUIEvent)genericEvent1;
+         waitingEvent = (LCDUIEvent)genericEvent2;
+ 
+-        if (newEvent.nextScreen != waitingEvent.nextScreen) {
++        if (newEvent.nextScreen != waitingEvent.nextScreen ||
++                newEvent.display != waitingEvent.display) {
+              // The events are different, queue this event
+              return true;
+         }
+ 
++        // The retained event represents the latest request for this screen.
++        waitingEvent.screenRevision = newEvent.screenRevision;
+         // The events are the same event , do not queue this event
+         return false;
+     }
+--- a/midp/src/highlevelui/lcdui/reference/classes/com/sun/midp/lcdui/DisplayEventProducer.java
++++ b/midp/src/highlevelui/lcdui/reference/classes/com/sun/midp/lcdui/DisplayEventProducer.java
+@@ -122,8 +122,8 @@
+      * @param d The Displayable to change to
+      */
+     public void sendScreenChangeEvent(
+-            DisplayEventConsumer parent, Displayable d) {
+-        eventQueue.post(LCDUIEvent.createScreenChangeEvent(parent, d));
++            DisplayEventConsumer parent, Displayable d, long revision) {
++        eventQueue.post(LCDUIEvent.createScreenChangeEvent(parent, d, revision));
+     }
+ 
+     /**
+--- a/midp/src/highlevelui/lcdui/reference/classes/com/sun/midp/lcdui/DisplayEventConsumer.java
++++ b/midp/src/highlevelui/lcdui/reference/classes/com/sun/midp/lcdui/DisplayEventConsumer.java
+@@ -137,7 +137,7 @@
+      *
+      * @param screen The Displayable to make current in the Display
+      */
+-    public void handleScreenChangeEvent(Displayable screen);
++    public void handleScreenChangeEvent(Displayable screen, long revision);
+ 
+     /**
+      * Called by event delivery to process a Form invalidation.
+--- /dev/null
++++ b/midp/src/highlevelui/lcdui/reference/classes/javax/microedition/lcdui/BccReplay.java
+@@ -0,0 +1,57 @@
++/*
++ * BCC screen replay state. The Display owns screen references; this class
++ * retains only delivery state under Display.LCDUILock.
++ */
++package javax.microedition.lcdui;
++
++final class BccReplay {
++    private boolean deferred;
++    private boolean staleGuard;
++    private boolean pendingDelivered;
++    private long pendingRevision;
++
++    long requested() {
++        pendingDelivered = false;
++        return ++pendingRevision;
++    }
++
++    boolean delivered(long revision) {
++        boolean isPending = revision == pendingRevision;
++        if (staleGuard && !isPending) {
++            return false;
++        }
++        if (isPending) {
++            pendingDelivered = true;
++            staleGuard = false;
++        }
++        return true;
++    }
++
++    void defer() {
++        deferred = true;
++        staleGuard = true;
++    }
++
++    boolean isDeferred() {
++        return deferred;
++    }
++
++    boolean waitingForEvent() {
++        return deferred && !pendingDelivered;
++    }
++
++    long revision() {
++        return pendingRevision;
++    }
++
++    boolean canReplay(long revision) {
++        return deferred && pendingDelivered && revision == pendingRevision;
++    }
++
++    void replayed(boolean stillPending) {
++        deferred = stillPending;
++        if (!deferred) {
++            staleGuard = false;
++        }
++    }
++}

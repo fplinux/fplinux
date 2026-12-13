@@ -24,7 +24,10 @@
 #include <sni.h>
 
 #include "fplinux-pm-midp.h"
+#include "fplinux-pm-bluetooth.h"
 #include "fplinux-pm-network.h"
+#include "../port/bluetooth-bcc/fplinux-pm-bcc.h"
+#include "../port/bluetooth-bcc/fplinux-pm-bcc-vm.h"
 #include "../port/files/fplinux-pm-files.h"
 #include "../port/media/fplinux-pm-media.h"
 
@@ -33,6 +36,7 @@
 /* Runner's request thread waits on this AMS_SIGNAL descriptor ("PM"). */
 #define REQUEST_DESCRIPTOR 0x504d
 #define NETWORK_POLL_MS 20
+#define BLUETOOTH_POLL_MS 20
 
 /* Requests for Runner.waitRequest0(), values shared with Runner.java. */
 enum runner_request {
@@ -89,6 +93,9 @@ static void finish(int exit_code)
 	vm_state = FPLINUX_PM_VM_EXITED;
 	fplinux_pm_media_cleanup();
 	fplinux_pm_network_cleanup();
+	fplinux_pm_bluetooth_cleanup();
+	fplinux_pm_bcc_cancel_all();
+	fplinux_pm_bcc_reset();
 	fplinux_pm_files_cleanup();
 	fplinux_pm_midp_cleanup();
 	release_start_strings();
@@ -197,6 +204,8 @@ int fplinux_pm_vm_slice(void)
 	threads = SNI_GetBlockedThreads(&count);
 	fplinux_pm_network_check_events(threads, count);
 	fplinux_pm_media_check_events(threads, count);
+	fplinux_pm_bluetooth_check_events(threads, count);
+	fplinux_pm_bcc_check_events(threads, count);
 	jlong delay_ms = JVM_TimeSlice();
 	if (delay_ms <= -2) {
 		int exit_code = JVM_CleanUp();
@@ -204,11 +213,18 @@ int fplinux_pm_vm_slice(void)
 		return FPLINUX_PM_VM_SLICE_EXITED;
 	}
 	/* Slave mode does not call CheckEvents; keep the GUI timer polling only
-	 * while native network operations wait, without sleeping in a native. */
+	 * while native network or Bluetooth operations wait, without sleeping
+	 * in a native. */
 	threads = SNI_GetBlockedThreads(&count);
 	if (fplinux_pm_network_has_waiters(threads, count) &&
 	    (delay_ms < 0 || delay_ms > NETWORK_POLL_MS))
 		delay_ms = NETWORK_POLL_MS;
+	if (fplinux_pm_bluetooth_has_waiters(threads, count) &&
+	    (delay_ms < 0 || delay_ms > BLUETOOTH_POLL_MS))
+		delay_ms = BLUETOOTH_POLL_MS;
+	if (fplinux_pm_bluetooth_needs_poll() &&
+	    (delay_ms < 0 || delay_ms > BLUETOOTH_POLL_MS))
+		delay_ms = BLUETOOTH_POLL_MS;
 	if (delay_ms > INT_MAX)
 		return INT_MAX;
 	return (int)delay_ms;
@@ -229,6 +245,8 @@ void fplinux_pm_vm_request_destroy(void)
 	destroy_pending = true;
 	fplinux_pm_network_cancel();
 	fplinux_pm_media_cancel();
+	fplinux_pm_bluetooth_cancel();
+	fplinux_pm_bcc_cancel_all();
 	deliver_requests();
 }
 
@@ -278,6 +296,9 @@ void JVMSPI_CheckEvents(JVMSPI_BlockedThreadInfo *blocked_threads,
 	(void)timeout;
 	fplinux_pm_network_check_events(blocked_threads, blocked_threads_count);
 	fplinux_pm_media_check_events(blocked_threads, blocked_threads_count);
+	fplinux_pm_bluetooth_check_events(blocked_threads,
+					  blocked_threads_count);
+	fplinux_pm_bcc_check_events(blocked_threads, blocked_threads_count);
 }
 
 static enum runner_request take_request(void)

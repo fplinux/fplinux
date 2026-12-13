@@ -5,6 +5,7 @@
 #include "fplinux-pm-network.h"
 #include "network-internal.h"
 #include "resolver-wire.h"
+#include "port/bluetooth-transport/fplinux-pm-l2cap-close.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -21,6 +22,7 @@
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <commonKNIMacros.h>
@@ -34,6 +36,10 @@ enum network_resource {
 	NETWORK_LISTENER,
 	NETWORK_UDP,
 	NETWORK_UDP_LOOKUP,
+	NETWORK_RFCOMM,
+	NETWORK_RFCOMM_LISTENER,
+	NETWORK_L2CAP,
+	NETWORK_L2CAP_LISTENER,
 };
 
 static const int resource_limits[] = {
@@ -41,6 +47,10 @@ static const int resource_limits[] = {
 	[NETWORK_LISTENER] = TCP_SER_GLOBAL_LIMIT,
 	[NETWORK_UDP] = UDP_GLOBAL_LIMIT,
 	[NETWORK_UDP_LOOKUP] = UDP_GLOBAL_LIMIT,
+	[NETWORK_RFCOMM] = TCP_CLI_GLOBAL_LIMIT,
+	[NETWORK_RFCOMM_LISTENER] = TCP_SER_GLOBAL_LIMIT,
+	[NETWORK_L2CAP] = TCP_CLI_GLOBAL_LIMIT,
+	[NETWORK_L2CAP_LISTENER] = TCP_SER_GLOBAL_LIMIT,
 };
 
 union resolver_pending {
@@ -63,6 +73,15 @@ static bool network_canceled;
 /* A suspended native call can never refer to a later socket. */
 static int next_id = 1;
 
+static uint64_t monotonic_ms(void)
+{
+	struct timespec now;
+
+	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+		return 0;
+	return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+}
+
 static struct network_handle *find_handle(int id)
 {
 	for (struct network_handle *item = handles; item; item = item->next) {
@@ -84,6 +103,39 @@ int fplinux_pm_endpoint_fd(int id)
 	struct fplinux_pm_endpoint *endpoint = fplinux_pm_endpoint_get(id);
 
 	return endpoint ? endpoint->fd : -1;
+}
+
+int fplinux_pm_network_peer_encrypted(const char *local, const char *peer)
+{
+	bool seen = false;
+
+	for (struct network_handle *item = handles; item; item = item->next) {
+		struct fplinux_pm_endpoint *endpoint = &item->endpoint;
+		char observed_local[13];
+		char observed_peer[13];
+
+		if (!endpoint->live_ops || endpoint->fd < 0)
+			continue;
+		if (!endpoint->live_ops->identity ||
+		    endpoint->live_ops->identity(endpoint->live_context,
+						 observed_local,
+						 observed_peer) != 0) {
+			seen = true;
+			continue;
+		}
+		if (strcmp(local, observed_local) ||
+		    strcmp(peer, observed_peer))
+			continue;
+		seen = true;
+		if (fplinux_pm_live_security_encrypted(endpoint->id) == 1 &&
+		    endpoint->live_ops->identity(endpoint->live_context,
+						 observed_local,
+						 observed_peer) == 0 &&
+		    !strcmp(local, observed_local) &&
+		    !strcmp(peer, observed_peer))
+			return 1;
+	}
+	return seen ? 0 : -1;
 }
 
 static struct network_handle *new_handle(int fd, enum network_resource resource)
@@ -137,19 +189,27 @@ static void release(struct network_handle *item, bool notify_tls)
 	*link = item->next;
 	fplinux_pm_tls_free(item->endpoint.tls, notify_tls);
 	if (item->endpoint.fd >= 0) {
-		struct linger immediate = { 0 };
+		if (item->endpoint.deferred_close) {
+			fplinux_pm_l2cap_close_defer(item->endpoint.fd);
+		} else {
+			struct linger immediate = { 0 };
 
-		/* A positive SO_LINGER may block close even on a nonblocking fd. */
-		setsockopt(item->endpoint.fd, SOL_SOCKET, SO_LINGER, &immediate,
-			   sizeof(immediate));
-		close(item->endpoint.fd);
+			/* A positive SO_LINGER may block close even on a
+			 * nonblocking fd. */
+			setsockopt(item->endpoint.fd, SOL_SOCKET, SO_LINGER,
+				   &immediate, sizeof(immediate));
+			close(item->endpoint.fd);
+		}
+		item->endpoint.fd = -1;
 	}
+	if (item->endpoint.release_transport)
+		item->endpoint.release_transport(item->endpoint.transport);
 	stop_resolver(item);
 	free(item->pending);
 	free(item);
 }
 
-static void close_endpoint(int id)
+void fplinux_pm_network_close_endpoint(int id)
 {
 	struct network_handle *item = find_handle(id);
 	struct network_handle *pending = handles;
@@ -164,6 +224,75 @@ static void close_endpoint(int id)
 		pending = next;
 	}
 	release(item, true);
+}
+
+int fplinux_pm_network_adopt_rfcomm(int fd, void *transport,
+				    void (*release_transport)(void *))
+{
+	struct network_handle *item = new_handle(fd, NETWORK_RFCOMM);
+
+	if (!item)
+		return 0;
+	item->endpoint.transport = transport;
+	item->endpoint.release_transport = release_transport;
+	return item->endpoint.id;
+}
+
+int fplinux_pm_network_adopt_rfcomm_listener(int fd, uint32_t security)
+{
+	struct network_handle *item = new_handle(fd, NETWORK_RFCOMM_LISTENER);
+
+	if (!item)
+		return 0;
+	item->endpoint.rfcomm_listener = true;
+	item->endpoint.rfcomm_security = security;
+	return item->endpoint.id;
+}
+
+int fplinux_pm_network_adopt_rfcomm_accepted(int fd)
+{
+	struct network_handle *item = new_handle(fd, NETWORK_RFCOMM);
+
+	if (!item)
+		return 0;
+	return item->endpoint.id;
+}
+
+static int adopt_l2cap(int fd, enum network_resource resource, bool deferred,
+		       void *transport, void (*release_transport)(void *))
+{
+	struct network_handle *item = new_handle(fd, resource);
+
+	if (!item)
+		return 0;
+	item->endpoint.transport = transport;
+	item->endpoint.release_transport = release_transport;
+	item->endpoint.deferred_close = deferred;
+	return item->endpoint.id;
+}
+
+int fplinux_pm_network_adopt_l2cap(int fd, void *transport,
+				   void (*release_transport)(void *))
+{
+	return adopt_l2cap(fd, NETWORK_L2CAP, true, transport,
+			   release_transport);
+}
+
+int fplinux_pm_network_adopt_l2cap_listener(int fd, void *transport,
+					    void (*release_transport)(void *))
+{
+	/* A listener has no connected ERTM ACK wait. Close it immediately so
+	 * close()/InterruptedIOException is not queued behind a long
+	 * connected-descriptor close. */
+	return adopt_l2cap(fd, NETWORK_L2CAP_LISTENER, false, transport,
+			   release_transport);
+}
+
+int fplinux_pm_network_adopt_l2cap_accepted(int fd, void *transport,
+					    void (*release_transport)(void *))
+{
+	return adopt_l2cap(fd, NETWORK_L2CAP, true, transport,
+			   release_transport);
 }
 
 void fplinux_pm_endpoint_error(const char *operation, int error)
@@ -334,6 +463,16 @@ static bool finish_resolve(struct network_handle *item)
 	return true;
 }
 
+bool fplinux_pm_endpoint_prepare_wait(void)
+{
+	MidpReentryData *info = SNI_GetReentryData(NULL);
+
+	if (!info)
+		info = (MidpReentryData *)SNI_AllocateReentryData(
+			sizeof(*info));
+	return info != NULL;
+}
+
 bool fplinux_pm_endpoint_wait(int id, midpSignalType signal, short events)
 {
 	if (midp_thread_wait(signal, id, (void *)(uintptr_t)events) == 0)
@@ -357,6 +496,7 @@ static MidpReentryData *network_wait(JVMSPI_BlockedThreadInfo *thread)
 		return NULL;
 	if (info->waitingFor == NETWORK_READ_SIGNAL ||
 	    info->waitingFor == NETWORK_WRITE_SIGNAL ||
+	    info->waitingFor == NETWORK_EXCEPTION_SIGNAL ||
 	    info->waitingFor == HOST_NAME_LOOKUP_SIGNAL)
 		return info;
 	return NULL;
@@ -387,11 +527,41 @@ bool fplinux_pm_network_check_events(JVMSPI_BlockedThreadInfo *threads,
 			continue;
 		item = find_handle(info->descriptor);
 		endpoint = item ? &item->endpoint : NULL;
-		if (!endpoint ||
-		    (info->waitingFor == NETWORK_READ_SIGNAL &&
-		     endpoint->input_closed) ||
-		    (info->waitingFor == NETWORK_WRITE_SIGNAL &&
-		     endpoint->output_closed)) {
+		if (!endpoint) {
+			info->status = ECANCELED;
+		} else if (info->waitingFor == NETWORK_EXCEPTION_SIGNAL) {
+			if (!endpoint->link_deadline_ms) {
+				info->status = ECANCELED;
+			} else if (monotonic_ms() >=
+				   endpoint->link_deadline_ms) {
+				info->status = ETIMEDOUT;
+			} else if (endpoint->link_ready &&
+				   endpoint->link_ready(
+					   endpoint->link_context)) {
+				info->status = 0;
+			} else {
+				/* Detect a closed/erroring socket even when a
+				 * full transmit buffer keeps POLLOUT away. */
+				descriptor = (struct pollfd){
+					.fd = endpoint->fd,
+					.events = 0,
+				};
+				if (descriptor.fd < 0 && item->owner)
+					descriptor.fd = fplinux_pm_endpoint_fd(
+						item->owner);
+				if (poll(&descriptor, 1, 0) <= 0 ||
+				    !(descriptor.revents &
+				      (POLLERR | POLLHUP | POLLNVAL)))
+					continue;
+				info->status = EPIPE;
+			}
+		} else if (endpoint->timeout_ms &&
+			   monotonic_ms() >= endpoint->timeout_ms) {
+			info->status = ETIMEDOUT;
+		} else if ((info->waitingFor == NETWORK_READ_SIGNAL &&
+			    endpoint->input_closed) ||
+			   (info->waitingFor == NETWORK_WRITE_SIGNAL &&
+			    endpoint->output_closed)) {
 			info->status = ECANCELED;
 		} else {
 			descriptor = (struct pollfd){
@@ -857,7 +1027,7 @@ Java_com_sun_midp_io_j2me_socket_NativeNetwork_closeStream(void)
 KNIEXPORT KNI_RETURNTYPE_VOID
 Java_com_sun_midp_io_j2me_socket_NativeNetwork_close(void)
 {
-	close_endpoint(KNI_GetParameterAsInt(1));
+	fplinux_pm_network_close_endpoint(KNI_GetParameterAsInt(1));
 	KNI_ReturnVoid();
 }
 

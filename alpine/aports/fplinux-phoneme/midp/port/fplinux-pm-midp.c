@@ -38,6 +38,13 @@ void midp_resetEvents(void);
 #define LOCALE_PROP "microedition.locale"
 #define TIMEZONE_PROP "com.sun.cldc.util.j2me.TimeZoneImpl.timezone"
 #define HOSTNAME_PROP "microedition.hostname"
+#define CONNECTED_INQUIRY_PROP "bluetooth.connected.inquiry"
+#define CONNECTED_INQUIRY_SCAN_PROP "bluetooth.connected.inquiry.scan"
+#define CONNECTED_PAGE_PROP "bluetooth.connected.page"
+#define CONNECTED_PAGE_SCAN_PROP "bluetooth.connected.page.scan"
+#define CONNECTED_DEVICES_MAX_PROP "bluetooth.connected.devices.max"
+/* Supported simultaneous distinct BR/EDR peers, not a measured ceiling. */
+#define CONNECTED_DEVICES_MAX_VALUE "3"
 
 /* Path that can never be created, used when the caller gives no storage. */
 #define NO_STORAGE_DIR "/dev/null/fplinux-phoneme-no-storage"
@@ -91,6 +98,34 @@ static const char *locale_from_env(char *buf, size_t size)
 }
 
 /*
+ * Targets whose measured firmware supports the connected inquiry and page
+ * properties. The platform compatible is not matched, so the properties stay
+ * target-specific.
+ */
+static bool is_connected_operation_target(void)
+{
+	FILE *file = fopen("/proc/device-tree/compatible", "re");
+	char *entry = NULL;
+	size_t capacity = 0;
+	ssize_t length;
+	bool found = false;
+
+	if (!file)
+		return false;
+	while ((length = getdelim(&entry, &capacity, '\0', file)) >= 0) {
+		if (length > 0 && entry[length - 1] == '\0' &&
+		    (!strcmp(entry, "nokia,ta-1618") ||
+		     !strcmp(entry, "bq,2830l"))) {
+			found = true;
+			break;
+		}
+	}
+	free(entry);
+	fclose(file);
+	return found;
+}
+
+/*
  * Copy the MIDP system-scope properties into the VM, so System.getProperty()
  * sees them (the CLDC jvmspi keeps its own list). Keys may appear twice in
  * the generated table (project overrides); getSystemProperty() returns the
@@ -129,6 +164,14 @@ static void export_system_properties(void)
 	v = getLocalHostName();
 	if (v != NULL)
 		JVMSPI_SetSystemProperty(HOSTNAME_PROP, v);
+	if (is_connected_operation_target()) {
+		JVMSPI_SetSystemProperty(CONNECTED_INQUIRY_PROP, "true");
+		JVMSPI_SetSystemProperty(CONNECTED_INQUIRY_SCAN_PROP, "true");
+		JVMSPI_SetSystemProperty(CONNECTED_PAGE_PROP, "true");
+		JVMSPI_SetSystemProperty(CONNECTED_PAGE_SCAN_PROP, "true");
+		JVMSPI_SetSystemProperty(CONNECTED_DEVICES_MAX_PROP,
+					 CONNECTED_DEVICES_MAX_VALUE);
+	}
 }
 
 bool fplinux_pm_midp_init(const char *storage_dir)

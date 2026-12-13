@@ -18,6 +18,8 @@
 #include "../canvas/fplinux-pm-canvas.h"
 #include "../files/fplinux-pm-files.h"
 #include "../../vm/fplinux-pm-vm.h"
+#include "../../midp/port/fplinux-pm-bluetooth-notice.h"
+#include "../bluetooth-bcc/fplinux-pm-bcc-ui.h"
 
 #include <errno.h>
 #include <fplinux/fplinux-ui-screen.h>
@@ -396,6 +398,17 @@ static void show_alert(struct pm_app *app, const char *title, const char *text)
 		fplinux_ui_push(app->ui, alert);
 }
 
+/* §3.3.6 notice for a radio-requiring request while Bluetooth is off. */
+static void bluetooth_radio_off(void *context)
+{
+	struct pm_app *app = context;
+
+	if (app->ui && app->midlet)
+		show_alert(
+			app, _("Bluetooth"),
+			_("Turn Bluetooth on in Settings to search for devices."));
+}
+
 static void leave_command(struct fplinux_ui *ui,
 			  struct fplinux_ui_screen *screen, int command_id,
 			  void *context)
@@ -571,6 +584,8 @@ static void vm_finished(struct pm_app *app, bool started)
 	char text[MESSAGE_BYTES];
 	int code = fplinux_pm_vm_exit_code();
 
+	fplinux_pm_bcc_ui_set_visible(false);
+	fplinux_pm_bluetooth_set_notice(NULL, NULL);
 	set_busy(app, NULL);
 	close_picker(app);
 	close_settings(app);
@@ -805,6 +820,7 @@ static void start_vm(struct pm_app *app)
 
 	fprintf(stderr, "fplinux-phoneme: starting %s from %s\n",
 		config.midlet_class, config.jar_path);
+	fplinux_pm_bluetooth_set_notice(bluetooth_radio_off, app);
 	started = fplinux_pm_vm_start(&config);
 	apply(app, fplinux_pm_lifecycle_started(&app->lifecycle, started),
 	      true);
@@ -2287,15 +2303,15 @@ static void show_home(struct pm_app *app)
 
 static void sync_visibility(struct pm_app *app)
 {
+	bool bcc_visible =
+		app->guest_active && fplinux_ui_is_visible(app->ui) &&
+		fplinux_ui_lifecycle(app->ui) == FPLINUX_UI_FOREGROUND;
 	struct fplinux_pm_visibility visibility =
-		fplinux_pm_lifecycle_visibility(
-			&app->lifecycle,
-			app->guest_active && fplinux_ui_is_visible(app->ui) &&
-				fplinux_ui_lifecycle(app->ui) ==
-					FPLINUX_UI_FOREGROUND,
-			fplinux_ui_now_ms());
+		fplinux_pm_lifecycle_visibility(&app->lifecycle, bcc_visible,
+						fplinux_ui_now_ms());
 
 	fplinux_pm_device_visibility(app->lifecycle.visible);
+	fplinux_pm_bcc_ui_set_visible(bcc_visible && app->lifecycle.visible);
 	if (visibility.notify_vm) {
 		fplinux_pm_vm_set_visible(app->lifecycle.visible);
 		if (app->lifecycle.visible && !app->storage_request)
@@ -2391,6 +2407,8 @@ int main(int argc, char **argv)
 		perror("fplinux-phoneme: open UI");
 		return EXIT_FAILURE;
 	}
+	fplinux_pm_bcc_ui_open(app.ui);
+	fplinux_pm_bcc_ui_set_wake(vm_wakeup, &app);
 	fplinux_pm_lifecycle_init(&app.lifecycle, false);
 	fplinux_ui_set_document_handler(app.ui, open_document, &app);
 	fplinux_ui_set_storage_handler(app.ui, storage_result, &app);
@@ -2413,6 +2431,7 @@ cleanup:
 	app.tick = NULL;
 	close_picker(&app);
 	close_settings(&app);
+	fplinux_pm_bcc_ui_close();
 	fplinux_ui_close(app.ui);
 	app.ui = NULL;
 	free(app.storage);

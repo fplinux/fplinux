@@ -18,6 +18,9 @@
 #include <sys/vfs.h>
 
 #include "fplinux-pm-app.h"
+#include "fplinux-pm-bcc.h"
+#include "fplinux-pm-bcc-ui.h"
+#include "fplinux-pm-bluetooth-notice.h"
 #include "fplinux-pm-vm.h"
 
 struct fplinux_ui {
@@ -92,6 +95,44 @@ static const struct fplinux_ui_metrics metrics = {
 	.screen_width = 128,
 	.screen_height = 160,
 };
+
+/* The app harness has no BCC dialog or VM authorization requests. */
+void fplinux_pm_bluetooth_set_notice(fplinux_pm_bluetooth_notice_fn notice,
+				     void *context)
+{
+	(void)notice;
+	(void)context;
+}
+
+void fplinux_pm_bcc_ui_open(struct fplinux_ui *ui)
+{
+	(void)ui;
+}
+
+void fplinux_pm_bcc_ui_close(void)
+{
+}
+
+void fplinux_pm_bcc_ui_set_wake(void (*wake)(void *), void *context)
+{
+	(void)wake;
+	(void)context;
+}
+
+void fplinux_pm_bcc_ui_set_visible(bool visible)
+{
+	(void)visible;
+}
+
+bool fplinux_pm_bcc_ui_modal(void)
+{
+	return false;
+}
+
+bool fplinux_pm_bcc_present_next(void)
+{
+	return false;
+}
 
 const struct fplinux_ui_metrics *fplinux_ui_metrics(const struct fplinux_ui *ui)
 {
@@ -351,6 +392,26 @@ bool fplinux_ui_pop(struct fplinux_ui *ui)
 		return false;
 	free(stack[--depth]);
 	return true;
+}
+
+bool fplinux_ui_remove(struct fplinux_ui *ui, struct fplinux_ui_screen *screen)
+{
+	(void)ui;
+	if (!screen) {
+		errno = EINVAL;
+		return false;
+	}
+	for (size_t i = 0; i < depth; ++i) {
+		if (stack[i] != screen)
+			continue;
+		free(screen);
+		memmove(&stack[i], &stack[i + 1],
+			(depth - i - 1) * sizeof(stack[0]));
+		--depth;
+		return true;
+	}
+	errno = ENOENT;
+	return false;
 }
 
 bool fplinux_ui_pop_to(struct fplinux_ui *ui, struct fplinux_ui_screen *target)

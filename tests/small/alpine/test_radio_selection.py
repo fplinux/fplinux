@@ -15,6 +15,7 @@ from tests import ROOT
 
 BLUETOOTH = {"fplinux-bluetooth", "fplinux-bluez", "fplinux-bluez-glib"}
 BLUETOOTH_AUDIO = {"fplinux-bluealsa", "fplinux-bluez-libs", "fplinux-sbc"}
+AUDIO = {"fplinux-bluealsa", "fplinux-sbc"}
 WIFI = {"fplinux-hostapd", "fplinux-iw", "fplinux-wifi", "fplinux-wpa-supplicant"}
 
 
@@ -82,9 +83,13 @@ def test_board_delivery_matches_radio_support(
     assert installed & WIFI == (WIFI if wifi else set())
     assert ("fplinux-fm" in installed) is fm
     assert (BLUETOOTH | {"fplinux-fm"}).isdisjoint(catalogue)
-    assert installed & BLUETOOTH_AUDIO == (BLUETOOTH_AUDIO if card_audio else set())
-    assert catalogue & BLUETOOTH_AUDIO == (
-        BLUETOOTH_AUDIO if bluetooth and not card_audio else set()
+    assert ("fplinux-phoneme" in installed) is (profile == "microsd-uboot")
+    assert "fplinux-phoneme" in catalogue
+    assert installed & AUDIO == (AUDIO if card_audio else set())
+    assert ("fplinux-bluez-libs" in installed) is (card_audio or profile == "microsd-uboot")
+    assert catalogue & AUDIO == (AUDIO if bluetooth and not card_audio else set())
+    assert ("fplinux-bluez-libs" in catalogue) is (
+        not card_audio and (bluetooth or "fplinux-phoneme" in catalogue)
     )
 
 

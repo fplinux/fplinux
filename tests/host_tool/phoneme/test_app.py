@@ -42,6 +42,8 @@ def phoneme_app(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
                 f"-I{ROOT / 'include'}",
                 f"-I{ROOT / 'include/fplinux'}",
                 f"-I{PORT / 'port/app'}",
+                f"-I{PORT / 'port/bluetooth-bcc'}",
+                f"-I{PORT / 'midp/port'}",
                 f"-I{PORT / 'vm'}",
                 str(HERE / "app-boundary.c"),
                 str(PORT / "port/app/fplinux-pm-app.c"),

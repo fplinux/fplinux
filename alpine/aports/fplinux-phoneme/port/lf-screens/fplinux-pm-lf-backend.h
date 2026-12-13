@@ -25,6 +25,7 @@ struct lf_backend {
 			struct fplinux_ui_screen *screen);
 	bool (*push)(struct fplinux_ui *ui, struct fplinux_ui_screen *screen);
 	bool (*pop)(struct fplinux_ui *ui);
+	bool (*remove)(struct fplinux_ui *ui, struct fplinux_ui_screen *screen);
 	struct fplinux_ui_screen *(*current)(const struct fplinux_ui *ui);
 	void (*set_listener)(struct fplinux_ui_screen *screen,
 			     fplinux_ui_command_cb command,

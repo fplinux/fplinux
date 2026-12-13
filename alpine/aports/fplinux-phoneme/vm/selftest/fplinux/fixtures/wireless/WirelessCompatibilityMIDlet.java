@@ -143,18 +143,186 @@ public class WirelessCompatibilityMIDlet extends MIDlet {
         }
     }
 
+    private static void requireBtgoepRadioFailure(String url) {
+        try {
+            Connector.open(url).close();
+            throw new IllegalStateException("btgoep opened without radio: " + url);
+        } catch (ConnectionNotFoundException unexpected) {
+            throw new IllegalStateException("btgoep handler is missing: " + url);
+        } catch (BluetoothStateException expected) {
+        } catch (BluetoothConnectionException expected) {
+            /* The RFCOMM-backed GOEP handler currently reports a Bluetooth
+             * connection failure for an absent radio; either Bluetooth
+             * failure proves the handler exists and did not silently open. */
+        } catch (IOException unexpected) {
+            throw new IllegalStateException(unexpected.toString());
+        }
+    }
+
+    private static void requireBtl2capState(String url) {
+        try {
+            Connector.open(url).close();
+            throw new IllegalStateException("btl2cap opened without radio: " + url);
+        } catch (BluetoothStateException expected) {
+        } catch (IOException unexpected) {
+            throw new IllegalStateException(unexpected.toString());
+        }
+    }
+
+    private static void requireInvalidBtl2cap(String url) {
+        try {
+            Connector.open(url).close();
+            throw new IllegalStateException("btl2cap accepted invalid URL: " + url);
+        } catch (IllegalArgumentException expected) {
+        } catch (IOException unexpected) {
+            throw new IllegalStateException(unexpected.toString());
+        }
+    }
+
+    private static void requireBtl2capStatus(String url, int status) {
+        try {
+            Connector.open(url).close();
+            throw new IllegalStateException("btl2cap accepted invalid options: " + url);
+        } catch (BluetoothConnectionException expected) {
+            if (expected.getStatus() != status) {
+                throw new IllegalStateException("btl2cap status " +
+                        expected.getStatus() + " expected " + status +
+                        ": " + url);
+            }
+        } catch (IOException unexpected) {
+            throw new IllegalStateException(unexpected.toString());
+        }
+    }
+
+    private static void requireInvalidBtspp(String url) {
+        try {
+            Connector.open(url).close();
+            throw new IllegalStateException("btspp accepted invalid URL: " + url);
+        } catch (IllegalArgumentException expected) {
+        } catch (IOException unexpected) {
+            throw new IllegalStateException(unexpected.toString());
+        }
+    }
+
+    private static void requireBtsppStatus(String url, int status) {
+        try {
+            Connector.open(url).close();
+            throw new IllegalStateException("btspp opened without radio: " + url);
+        } catch (BluetoothConnectionException expected) {
+            if (expected.getStatus() != status) {
+                throw new IllegalStateException("btspp status " +
+                        expected.getStatus() + " expected " + status +
+                        ": " + url);
+            }
+        } catch (IOException unexpected) {
+            throw new IllegalStateException(unexpected.toString());
+        }
+    }
+
     private static void checkBluetoothAvailability() {
-        require(!LocalDevice.isPowerOn() && LocalDevice.getProperty("bluetooth.api.version") == null,
-                "Bluetooth is unavailable to MIDlets");
+        require(!LocalDevice.isPowerOn(), "Bluetooth is powered off when absent");
+        require("1.1.1".equals(LocalDevice.getProperty("bluetooth.api.version"))
+                && "1.1.1".equals(
+                        System.getProperty("bluetooth.api.version")),
+                "Bluetooth API version property");
+        require("1.1.1".equals(System.getProperty("obex.api.version")),
+                "OBEX API version property");
+        require("false".equals(
+                LocalDevice.getProperty("bluetooth.master.switch"))
+                && "false".equals(
+                        System.getProperty("bluetooth.master.switch")),
+                "Bluetooth master switch property");
+        require("65535".equals(
+                LocalDevice.getProperty("bluetooth.l2cap.receiveMTU.max"))
+                && "65535".equals(
+                        System.getProperty("bluetooth.l2cap.receiveMTU.max")),
+                "Bluetooth L2CAP receive MTU property");
+        require("1".equals(LocalDevice.getProperty("bluetooth.sd.trans.max"))
+                && "1".equals(
+                        System.getProperty("bluetooth.sd.trans.max")),
+                "Bluetooth SDP transaction property");
+        require("59".equals(
+                LocalDevice.getProperty("bluetooth.sd.attr.retrievable.max"))
+                && "59".equals(
+                        System.getProperty(
+                                "bluetooth.sd.attr.retrievable.max")),
+                "Bluetooth SDP attribute property");
+        require(LocalDevice.getProperty("bluetooth.unknown") == null,
+                "unknown Bluetooth property");
+        try {
+            LocalDevice.getProperty(null);
+            throw new IllegalStateException("null Bluetooth property accepted");
+        } catch (NullPointerException expected) {
+        }
+        System.out.println("PM-WIRELESS Bluetooth properties available");
         try {
             LocalDevice.getLocalDevice();
             throw new IllegalStateException("local Bluetooth device became available");
         } catch (BluetoothStateException expected) {
         }
-        requireNoConnection("btspp://0023AFAA2233:1");
-        requireNoConnection("btl2cap://0023AFAA2233:1001");
-        requireNoConnection("btgoep://0023AFAA2233:1");
-        System.out.println("PM-WIRELESS Bluetooth transports unavailable");
+        requireBtsppStatus(
+                "btspp://localhost:0000110100001000800000805f9b34fb;name=x",
+                BluetoothConnectionException.FAILED_NOINFO);
+        requireInvalidBtspp("btspp://0023AFAA223:1");
+        requireInvalidBtspp("btspp://0023AFAA223Z:1");
+        requireInvalidBtspp("btspp://0023AFAA2233:0");
+        requireInvalidBtspp("btspp://0023AFAA2233:31");
+        requireInvalidBtspp("btspp://0023AFAA2233:3;name=x");
+        requireInvalidBtspp("btspp://0023AFAA2233:3;bogus=true");
+        requireInvalidBtspp("btspp://0023AFAA2233:3;encrypt=true;encrypt=false");
+        requireInvalidBtspp("btspp://0023AFAA2233:3;authenticate=maybe");
+        requireInvalidBtspp(
+                "btspp://0023AFAA2233:00000000000000000000000000000001");
+        requireBtsppStatus("btspp://0023AFAA2233:1",
+                BluetoothConnectionException.FAILED_NOINFO);
+        requireBtsppStatus("btspp://0023AFAA2233:01",
+                BluetoothConnectionException.FAILED_NOINFO);
+        requireBtsppStatus(
+                "btspp://0023AFAA2233:1;authenticate=true;encrypt=true;master=false",
+                BluetoothConnectionException.FAILED_NOINFO);
+        requireBtsppStatus("btspp://0023AFAA2233:1;master=true",
+                BluetoothConnectionException.UNACCEPTABLE_PARAMS);
+        requireBtsppStatus("btspp://0023AFAA2233:1;authorize=true",
+                BluetoothConnectionException.UNACCEPTABLE_PARAMS);
+        requireBtsppStatus(
+                "btspp://0023AFAA2233:1;authenticate=false;encrypt=true",
+                BluetoothConnectionException.UNACCEPTABLE_PARAMS);
+        requireBtsppStatus("btspp://localhost:1101;name=server",
+                BluetoothConnectionException.FAILED_NOINFO);
+        requireBtsppStatus(
+                "btspp://localhost:8A2F5C1D7E3B4A96B8C0D2E4F6071829;"
+                + "name=server",
+                BluetoothConnectionException.FAILED_NOINFO);
+        requireBtsppStatus(
+                "btspp://localhost:110112;name=server;authorize=true",
+                BluetoothConnectionException.FAILED_NOINFO);
+        requireBtsppStatus(
+                "btspp://localhost:123456789;name=server;authorize=true",
+                BluetoothConnectionException.FAILED_NOINFO);
+        requireBtsppStatus(
+                "btspp://localhost:123456789ABCDEF0123456789ABCDEF;"
+                + "name=server;authorize=true",
+                BluetoothConnectionException.FAILED_NOINFO);
+        requireBtsppStatus("btspp://localhost:1101;name=server;authorize=true",
+                BluetoothConnectionException.FAILED_NOINFO);
+        requireBtsppStatus("btspp://localhost:1101;name=server;master=true",
+                BluetoothConnectionException.UNACCEPTABLE_PARAMS);
+        requireInvalidBtspp("btspp://localhost:1101;name=bad!");
+        requireInvalidBtspp("btspp://localhost:1101;name=a;name=b");
+        requireInvalidBtspp("btspp://localhost:1101;name=a;unknown=x");
+        requireBtl2capState("btl2cap://0023AFAA2233:1001");
+        requireBtl2capState("btl2cap://0023AFAA2233:1001;TransmitMTU=0");
+        requireBtl2capState("btl2cap://localhost:ABCD;name=server");
+        requireInvalidBtl2cap("btl2cap://0023AFAA2233:1002");
+        requireInvalidBtl2cap("btl2cap://0023AFAA2233:100");
+        requireBtl2capStatus("btl2cap://0023AFAA2233:1001;ReceiveMTU=0",
+                BluetoothConnectionException.UNACCEPTABLE_PARAMS);
+        requireBtl2capStatus("btl2cap://0023AFAA2233:1001;ReceiveMTU=47",
+                BluetoothConnectionException.UNACCEPTABLE_PARAMS);
+        requireBtl2capStatus("btl2cap://0023AFAA2233:1001;master=true",
+                BluetoothConnectionException.UNACCEPTABLE_PARAMS);
+        requireBtgoepRadioFailure("btgoep://0023AFAA2233:1");
+        System.out.println("PM-WIRELESS Bluetooth transports need radio");
     }
 
     private static void checkMessagingAvailability() {

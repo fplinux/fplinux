@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "fplinux-pm-app.h"
 #include "fplinux-pm-vm.h"
+#include "fplinux-pm-bluetooth-notice.h"
+#include "fplinux-pm-lf-bcc.h"
 #include <fplinux/fplinux-ui-screen.h>
 #include <fplinux/fplinux-volumes.h>
 
@@ -8,6 +10,23 @@
 
 static enum fplinux_pm_vm_state state;
 static bool loaded;
+
+/* The controlled VM has no Bluetooth runtime or LCDUI transitions. */
+void fplinux_pm_bluetooth_set_notice(fplinux_pm_bluetooth_notice_fn notice,
+				     void *context)
+{
+	(void)notice;
+	(void)context;
+}
+
+void fplinux_pm_lf_bcc_modal_ended(void)
+{
+}
+
+bool fplinux_pm_lf_display_transition(void)
+{
+	return false;
+}
 
 /* Only Java execution is controlled; the shell and its UI runtime stay real. */
 bool fplinux_pm_vm_start(const struct fplinux_pm_vm_config *config)

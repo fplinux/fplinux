@@ -25,6 +25,9 @@
 #include <midpEvents.h>
 
 #include "../app/fplinux-pm-app.h"
+#include "../bluetooth-bcc/fplinux-pm-bcc-ui.h"
+#include "../bluetooth-bcc/fplinux-pm-bcc.h"
+#include "fplinux-pm-lf-bcc.h"
 #include "fplinux-pm-vm.h"
 
 /* More than the base, an alert and a peer in transition. */
@@ -42,10 +45,19 @@ struct lf_peer {
 
 static struct lf_peer peers[PEERS_MAX];
 
+/* Nested callScreenChange transitions defer BCC presentation until done. */
+static int display_transition_depth;
+
+bool fplinux_pm_lf_display_transition(void)
+{
+	return display_transition_depth > 0;
+}
+
 static const struct lf_backend runtime_backend = {
 	.replace = fplinux_ui_replace,
 	.push = fplinux_ui_push,
 	.pop = fplinux_ui_pop,
+	.remove = fplinux_ui_remove,
 	.current = fplinux_ui_current,
 	.set_listener = fplinux_ui_screen_set_listener,
 	.set_data = fplinux_ui_screen_set_data,
@@ -205,6 +217,20 @@ static bool vm_takes_events(void)
 	return fplinux_pm_vm_get_state() == FPLINUX_PM_VM_RUNNING;
 }
 
+void fplinux_pm_lf_bcc_modal_ended(void)
+{
+	MidpEvent event;
+
+	if (!vm_takes_events())
+		return;
+	MIDP_EVENT_INITIALIZE(event);
+	event.type = MIDP_PEER_CHANGED_EVENT;
+	event.intParam1 = -1;
+	event.intParam2 = -1;
+	event.DISPLAY = FPLINUX_PM_LF_DISPLAY_ID;
+	StoreMIDPEventInVmThread(event, 0);
+}
+
 void fplinux_pm_lf_post_peer_changed(int serial, int sub_type, int index,
 				     int hint)
 {
@@ -339,7 +365,8 @@ Java_javax_microedition_lcdui_LFNative_replace0(void)
 	struct fplinux_ui_screen *screen = screen_parameter(1);
 	struct fplinux_ui_screen *old = lf ? lf->current(lf->ui) : NULL;
 
-	if (!lf || !screen || !lf->replace(lf->ui, screen))
+	if (fplinux_pm_bcc_ui_modal() || !lf || !screen ||
+	    !lf->replace(lf->ui, screen))
 		KNI_ReturnBoolean(false);
 	forget_screen(old);
 	/* A Canvas becomes usable only when it publishes its first frame. */
@@ -355,7 +382,8 @@ Java_javax_microedition_lcdui_LFNative_push0(void)
 	const struct lf_backend *lf = lf_backend();
 	struct fplinux_ui_screen *screen = screen_parameter(1);
 
-	if (!lf || !screen || !lf->push(lf->ui, screen))
+	if (fplinux_pm_bcc_ui_modal() || !lf || !screen ||
+	    !lf->push(lf->ui, screen))
 		KNI_ReturnBoolean(false);
 	if (fplinux_pm_app_ui() && !fplinux_ui_canvas_object(screen))
 		fplinux_pm_app_loaded();
@@ -369,9 +397,43 @@ Java_javax_microedition_lcdui_LFNative_pop0(void)
 	const struct lf_backend *lf = lf_backend();
 	struct fplinux_ui_screen *top = lf ? lf->current(lf->ui) : NULL;
 
-	if (!top || !lf->pop(lf->ui))
+	if (fplinux_pm_bcc_ui_modal() || !top || !lf->pop(lf->ui))
 		KNI_ReturnBoolean(false);
 	forget_screen(top);
+	KNI_ReturnBoolean(true);
+}
+
+/* static native boolean bccModal0(); */
+KNIEXPORT KNI_RETURNTYPE_BOOLEAN
+Java_javax_microedition_lcdui_LFNative_bccModal0(void)
+{
+	KNI_ReturnBoolean(fplinux_pm_bcc_ui_modal());
+}
+
+/* static native void displayTransition0(boolean active); */
+KNIEXPORT KNI_RETURNTYPE_VOID
+Java_javax_microedition_lcdui_LFNative_displayTransition0(void)
+{
+	bool active = KNI_GetParameterAsBoolean(1);
+
+	if (active) {
+		++display_transition_depth;
+	} else if (display_transition_depth > 0 &&
+		   --display_transition_depth == 0) {
+		fplinux_pm_bcc_present_next();
+	}
+}
+
+/* static native boolean remove0(int screen); */
+KNIEXPORT KNI_RETURNTYPE_BOOLEAN
+Java_javax_microedition_lcdui_LFNative_remove0(void)
+{
+	const struct lf_backend *lf = lf_backend();
+	struct fplinux_ui_screen *screen = screen_parameter(1);
+
+	if (!lf || !screen || !lf->remove(lf->ui, screen))
+		KNI_ReturnBoolean(false);
+	forget_screen(screen);
 	KNI_ReturnBoolean(true);
 }
 

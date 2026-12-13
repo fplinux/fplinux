@@ -1,0 +1,16 @@
+# SPDX-FileCopyrightText: 2026 FPLinux contributors
+# SPDX-License-Identifier: GPL-2.0-only
+title = "FPLinux confirmed gitleaks false positives"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "The MIDP L2CAP receive-MTU property name is a public system property, not a secret."
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = [
+  '''^alpine/aports/fplinux-phoneme/midp/config/fplinux-properties\.xml$''',
+]
+regexTarget = "secret"
+regexes = ['''^bluetooth\.l2cap\.receiveMTU\.max$''']

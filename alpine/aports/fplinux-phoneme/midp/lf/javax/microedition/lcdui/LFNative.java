@@ -78,6 +78,12 @@ final class LFNative {
     static native boolean push0(int screen);
     static native boolean pop0();
     static native int current0();
+    /** True while the system BCC dialog owns the top of the native stack. */
+    static native boolean bccModal0();
+    /** Defers system BCC presentation until a screen transition ends. */
+    static native void displayTransition0(boolean active);
+    /** Removes one stacked peer, preserving screens above and below it. */
+    static native boolean remove0(int screen);
     /** Sets the screen's listener and data; false when it cannot. */
     static native boolean attach0(int screen, int serial, boolean alert);
     /** False once the runtime deleted the screen behind Java's back. */

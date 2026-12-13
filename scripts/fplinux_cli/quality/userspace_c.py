@@ -154,6 +154,7 @@ def userspace_c_include_flags(source: str) -> list[str]:
     if (
         path.parts[:3] == (*APORT_ROOT, "fplinux-bluetooth")
         or source in registration.BLUEZ_ADAPTER_SOURCES
+        or source in registration.BLUEZ_FAKE_SOURCES
         or source in registration.BLUETOOTH_OPP_SOURCES
         or source
         in {

@@ -38,6 +38,30 @@
             Value="1.1"
             Scope="system"
             Comment="Mobile 3D Graphics API version; the package is present."/>
+  <property Key="bluetooth.api.version"
+            Value="1.1.1"
+            Scope="system"
+            Comment="Bluetooth API version of the javax.bluetooth package."/>
+  <property Key="bluetooth.sd.trans.max"
+            Value="1"
+            Scope="system"
+            Comment="Simultaneous remote SDP search transactions."/>
+  <property Key="bluetooth.sd.attr.retrievable.max"
+            Value="59"
+            Scope="system"
+            Comment="New attribute IDs per remote SDP request; five defaults are added."/>
+  <property Key="bluetooth.master.switch"
+            Value="false"
+            Scope="system"
+            Comment="master=true is rejected by btspp and btl2cap; no role switch is requested."/>
+  <property Key="bluetooth.l2cap.receiveMTU.max"
+            Value="65535"
+            Scope="system"
+            Comment="Largest 16-bit ReceiveMTU accepted by the Java URL parser and the L2CAP socket option."/>
+  <property Key="obex.api.version"
+            Value="1.1.1"
+            Scope="system"
+            Comment="OBEX API version of the javax.obex package."/>
   <property Key="file.separator" Value="/" Scope="system"/>
   <property Key="supports.mixing" Value="true" Scope="system"/>
   <property Key="supports.audio.capture" Value="false" Scope="system"/>

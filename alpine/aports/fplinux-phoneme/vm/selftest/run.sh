@@ -604,6 +604,605 @@ build_jar bluetooth "${here}/bluetooth.mf"
 grep -qx 'PM-BLUETOOTH local device unavailable' "${work}/bluetooth.txt" ||
 	fail "Bluetooth availability check differs (${work}/bluetooth.txt)"
 
+# JSR-82 callback ordering, cancellation and inquiry reuse run on the host
+# JDK with a fake native bridge; the ARM KNI path is exercised separately.
+echo "phoneME self-test: host Bluetooth logic"
+bluetooth_logic="${work}/bluetooth-logic"
+mkdir -p "${bluetooth_logic}/classes"
+find "${here}/../java/javax/bluetooth" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/sdp" \
+	"${here}/bluetooth-logic" \
+	-name '*.java' | LC_ALL=C sort >"${bluetooth_logic}/sources.txt"
+find "${here}/../java/org/fplinux/phoneme/bluetooth/SdpRecordEncoder.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/LinkSecurity.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/Bcc.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BccAuthority.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BccEndpoint.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BccService.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BccState.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BluetoothLink.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BluetoothConnections.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BluetoothSecurity.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BluetoothPeer.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BluetoothAddress.java" \
+	"${here}/../java/com/sun/midp/io/j2me/btspp/BtsppServiceRecord.java" \
+	-name '*.java' | LC_ALL=C sort >>"${bluetooth_logic}/sources.txt"
+if ! "${jdk}/bin/javac" -encoding UTF-8 -d "${bluetooth_logic}/classes" \
+	@"${bluetooth_logic}/sources.txt" >"${bluetooth_logic}/javac.txt" 2>&1; then
+	cat "${bluetooth_logic}/javac.txt" >&2
+	fail "Bluetooth callback logic does not compile"
+fi
+if ! "${jdk}/bin/java" -cp "${bluetooth_logic}/classes" \
+	fplinux.fixtures.bluetooth.logic.BluetoothLogicTest \
+	>"${bluetooth_logic}/out.txt" 2>&1; then
+	cat "${bluetooth_logic}/out.txt" >&2
+	fail "Bluetooth callback logic failed"
+fi
+grep -qx 'PM-BLUETOOTH-LOGIC callbacks once, cancellation, reuse' \
+	"${bluetooth_logic}/out.txt" || {
+	cat "${bluetooth_logic}/out.txt" >&2
+	fail "Bluetooth callback logic differs"
+}
+if ! "${jdk}/bin/java" -cp "${bluetooth_logic}/classes" \
+	fplinux.fixtures.bluetooth.logic.SdpLogicTest \
+	>"${bluetooth_logic}/sdp-out.txt" 2>&1; then
+	cat "${bluetooth_logic}/sdp-out.txt" >&2
+	fail "Bluetooth SDP logic failed"
+fi
+grep -qx 'PM-BLUETOOTH-SDP-LOGIC arguments, order, cancel, reuse' \
+	"${bluetooth_logic}/sdp-out.txt" || {
+	cat "${bluetooth_logic}/sdp-out.txt" >&2
+	fail "Bluetooth SDP logic differs"
+}
+if ! "${jdk}/bin/java" -cp "${bluetooth_logic}/classes" \
+	org.fplinux.phoneme.bluetooth.sdp.remote.RemoteRecordLogicTest \
+	>"${bluetooth_logic}/sdp-context-out.txt" 2>&1; then
+	cat "${bluetooth_logic}/sdp-context-out.txt" >&2
+	fail "Bluetooth SDP language context failed"
+fi
+grep -qx 'PM-BLUETOOTH-SDP-CONTEXT single-owner inherit' \
+	"${bluetooth_logic}/sdp-context-out.txt" || {
+	cat "${bluetooth_logic}/sdp-context-out.txt" >&2
+	fail "Bluetooth SDP language context differs"
+}
+if ! "${jdk}/bin/java" -cp "${bluetooth_logic}/classes" \
+	fplinux.fixtures.bluetooth.logic.SdpTextLogicTest \
+	>"${bluetooth_logic}/sdp-text-out.txt" 2>&1; then
+	cat "${bluetooth_logic}/sdp-text-out.txt" >&2
+	fail "Bluetooth SDP text logic failed"
+fi
+grep -qx 'PM-BLUETOOTH-SDP-TEXT compact search=yes populate=yes' \
+	"${bluetooth_logic}/sdp-text-out.txt" || {
+	cat "${bluetooth_logic}/sdp-text-out.txt" >&2
+	fail "Bluetooth SDP text logic differs"
+}
+if ! "${jdk}/bin/java" -cp "${bluetooth_logic}/classes" \
+	com.sun.midp.io.j2me.btspp.TypedLocalSdpTest \
+	>"${bluetooth_logic}/typed-sdp-out.txt" 2>&1; then
+	cat "${bluetooth_logic}/typed-sdp-out.txt" >&2
+	fail "typed local SDP logic failed"
+fi
+grep -q '^PM-BT-TYPED-SDP pass=' "${bluetooth_logic}/typed-sdp-out.txt" || {
+	cat "${bluetooth_logic}/typed-sdp-out.txt" >&2
+	fail "typed local SDP logic differs"
+}
+if ! "${jdk}/bin/java" -cp "${bluetooth_logic}/classes" \
+	com.sun.midp.io.j2me.btspp.TypedSdpDeltaTest \
+	>"${bluetooth_logic}/typed-sdp-delta-out.txt" 2>&1; then
+	cat "${bluetooth_logic}/typed-sdp-delta-out.txt" >&2
+	fail "typed local SDP delta logic failed"
+fi
+grep -q '^PM-BT-TYPED-SDP-DELTA pass=' \
+	"${bluetooth_logic}/typed-sdp-delta-out.txt" || {
+	cat "${bluetooth_logic}/typed-sdp-delta-out.txt" >&2
+	fail "typed local SDP delta logic differs"
+}
+if ! "${jdk}/bin/java" -cp "${bluetooth_logic}/classes" \
+	javax.bluetooth.RemoteDeviceColdAddressTest \
+	>"${bluetooth_logic}/cold-address-out.txt" 2>&1; then
+	cat "${bluetooth_logic}/cold-address-out.txt" >&2
+	fail "RemoteDevice cold local-address logic failed"
+fi
+grep -q '^PM-BT-MR3-COLD-ADDRESS pass=' \
+	"${bluetooth_logic}/cold-address-out.txt" || {
+	cat "${bluetooth_logic}/cold-address-out.txt" >&2
+	fail "RemoteDevice cold local-address logic differs"
+}
+if ! "${jdk}/bin/java" -cp "${bluetooth_logic}/classes" \
+	javax.bluetooth.RemoteDeviceAddressErrorTest \
+	>"${bluetooth_logic}/address-error-out.txt" 2>&1; then
+	cat "${bluetooth_logic}/address-error-out.txt" >&2
+	fail "RemoteDevice address0 error propagation failed"
+fi
+grep -q '^PM-BT-MR3-ADDRESS-OOM pass=' \
+	"${bluetooth_logic}/address-error-out.txt" || {
+	cat "${bluetooth_logic}/address-error-out.txt" >&2
+	fail "RemoteDevice address0 error propagation differs"
+}
+if ! "${jdk}/bin/java" -cp "${bluetooth_logic}/classes" \
+	javax.bluetooth.RemoteDeviceAddressAbsentTest \
+	>"${bluetooth_logic}/address-absent-out.txt" 2>&1; then
+	cat "${bluetooth_logic}/address-absent-out.txt" >&2
+	fail "RemoteDevice confirmed-absence logic failed"
+fi
+grep -q '^PM-BT-ADDRESS-ABSENT pass=' \
+	"${bluetooth_logic}/address-absent-out.txt" || {
+	cat "${bluetooth_logic}/address-absent-out.txt" >&2
+	fail "RemoteDevice confirmed-absence logic differs"
+}
+if ! "${jdk}/bin/java" -cp "${bluetooth_logic}/classes" \
+	javax.bluetooth.RemoteDeviceAddressRetryTest \
+	>"${bluetooth_logic}/address-retry-out.txt" 2>&1; then
+	cat "${bluetooth_logic}/address-retry-out.txt" >&2
+	fail "RemoteDevice transient-address logic failed"
+fi
+grep -q '^PM-BT-ADDRESS-RETRY pass=' \
+	"${bluetooth_logic}/address-retry-out.txt" || {
+	cat "${bluetooth_logic}/address-retry-out.txt" >&2
+	fail "RemoteDevice transient-address logic differs"
+}
+if ! "${jdk}/bin/java" -cp "${bluetooth_logic}/classes" \
+	javax.bluetooth.RemoteDeviceLocalTest \
+	>"${bluetooth_logic}/local-address-out.txt" 2>&1; then
+	cat "${bluetooth_logic}/local-address-out.txt" >&2
+	fail "RemoteDevice local-address rejection failed"
+fi
+grep -q '^PM-BT-MR3-LOCAL-ADDRESS pass=' \
+	"${bluetooth_logic}/local-address-out.txt" || {
+	cat "${bluetooth_logic}/local-address-out.txt" >&2
+	fail "RemoteDevice local-address rejection differs"
+}
+if ! "${jdk}/bin/java" -cp "${bluetooth_logic}/classes" \
+	javax.bluetooth.LocalDeviceUpdateTest \
+	>"${bluetooth_logic}/update-close-out.txt" 2>&1; then
+	cat "${bluetooth_logic}/update-close-out.txt" >&2
+	fail "LocalDevice update-after-close logic failed"
+fi
+grep -q '^PM-BT-MR3-UPDATE-CLOSE pass=' \
+	"${bluetooth_logic}/update-close-out.txt" || {
+	cat "${bluetooth_logic}/update-close-out.txt" >&2
+	fail "LocalDevice update-after-close logic differs"
+}
+if ! "${jdk}/bin/java" -cp "${bluetooth_logic}/classes" \
+	javax.bluetooth.RemoteDeviceExactTest \
+	>"${bluetooth_logic}/exact-link-out.txt" 2>&1; then
+	cat "${bluetooth_logic}/exact-link-out.txt" >&2
+	fail "RemoteDevice exact link-state logic failed"
+fi
+grep -q '^REMOTE-DEVICE-EXACT-TESTS pass=.* fail=0' \
+	"${bluetooth_logic}/exact-link-out.txt" || {
+	cat "${bluetooth_logic}/exact-link-out.txt" >&2
+	fail "RemoteDevice exact link-state logic differs"
+}
+
+# The Java L2CAP listener does not choose a PSM. It publishes exactly the
+# kernel-assigned value from the same adapter-bound native listener.  The
+# product Protocol comes from the real MIDP classes.zip with its inlined
+# product constants; the NativeL2cap replacement is a runtime-only fake.
+echo "phoneME self-test: host L2CAP PSM logic"
+l2cap_logic="${work}/l2cap-logic"
+mkdir -p "${l2cap_logic}/support" "${l2cap_logic}/test-support" \
+	"${l2cap_logic}/fake" "${l2cap_logic}/test"
+find "${here}/../java/javax/bluetooth" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth" \
+	-name '*.java' | LC_ALL=C sort >"${l2cap_logic}/support-sources.txt"
+if ! "${jdk}/bin/javac" -source 1.3 -target 1.3 -g:none -nowarn \
+	-encoding UTF-8 -bootclasspath "${classes}" \
+	-d "${l2cap_logic}/support" @"${l2cap_logic}/support-sources.txt" \
+	>"${l2cap_logic}/support-javac.txt" 2>&1; then
+	cat "${l2cap_logic}/support-javac.txt" >&2
+	fail "L2CAP support classes do not compile"
+fi
+if ! "${jdk}/bin/javac" -source 1.3 -target 1.3 -g:none -nowarn \
+	-encoding UTF-8 -bootclasspath "${classes}" \
+	-classpath "${l2cap_logic}/support" \
+	-d "${l2cap_logic}/test-support" \
+	"${here}/l2cap-logic/javax/bluetooth/LocalDevice.java" \
+	"${here}/l2cap-logic/org/fplinux/phoneme/bluetooth/SdpRecords.java" \
+	>"${l2cap_logic}/test-support-javac.txt" 2>&1; then
+	cat "${l2cap_logic}/test-support-javac.txt" >&2
+	fail "L2CAP test support classes do not compile"
+fi
+if ! "${jdk}/bin/javac" -source 1.3 -target 1.3 -g:none -nowarn \
+	-encoding UTF-8 -bootclasspath "${classes}" \
+	-d "${l2cap_logic}/fake" \
+	"${here}/l2cap-logic/com/sun/midp/io/j2me/btl2cap/NativeL2cap.java" \
+	>"${l2cap_logic}/fake-javac.txt" 2>&1; then
+	cat "${l2cap_logic}/fake-javac.txt" >&2
+	fail "L2CAP native fake does not compile"
+fi
+if ! "${jdk}/bin/javac" -source 1.3 -target 1.3 -g:none -nowarn \
+	-encoding UTF-8 \
+	-bootclasspath "${l2cap_logic}/fake:${l2cap_logic}/test-support:${l2cap_logic}/support:${classes}" \
+	-classpath "${l2cap_logic}/fake:${l2cap_logic}/test-support:${l2cap_logic}/support:${classes}" \
+	-d "${l2cap_logic}/test" \
+	"${here}/l2cap-logic/com/sun/midp/io/j2me/btl2cap/L2capPsmFollowTest.java" \
+	"${here}/l2cap-logic/com/sun/midp/io/j2me/btl2cap/L2capRefusalTest.java" \
+	>"${l2cap_logic}/test-javac.txt" 2>&1; then
+	cat "${l2cap_logic}/test-javac.txt" >&2
+	fail "L2CAP PSM follow test does not compile"
+fi
+if ! "${jdk}/bin/java" \
+	-cp "${l2cap_logic}/test:${l2cap_logic}/fake:${l2cap_logic}/test-support:${l2cap_logic}/support:${classes}" \
+	com.sun.midp.io.j2me.btl2cap.L2capPsmFollowTest \
+	>"${l2cap_logic}/psm-follow.txt" 2>&1; then
+	cat "${l2cap_logic}/psm-follow.txt" >&2
+	fail "L2CAP PSM follow logic failed"
+fi
+grep -q '^L2CAP-PSM-FOLLOW-TESTS pass=27 fail=0' \
+	"${l2cap_logic}/psm-follow.txt" || {
+	cat "${l2cap_logic}/psm-follow.txt" >&2
+	fail "L2CAP PSM follow logic differs"
+}
+if ! "${jdk}/bin/java" \
+	-cp "${l2cap_logic}/test:${l2cap_logic}/fake:${l2cap_logic}/test-support:${l2cap_logic}/support:${classes}" \
+	com.sun.midp.io.j2me.btl2cap.L2capRefusalTest \
+	>"${l2cap_logic}/refusal.txt" 2>&1; then
+	cat "${l2cap_logic}/refusal.txt" >&2
+	fail "L2CAP refusal logic failed"
+fi
+grep -q '^L2CAP-REFUSAL-TESTS pass=16 fail=0' \
+	"${l2cap_logic}/refusal.txt" || {
+	cat "${l2cap_logic}/refusal.txt" >&2
+	fail "L2CAP refusal logic differs"
+}
+
+# The fake native endpoint models channel ownership; the real Protocol owns
+# logical connection and stream lifetime. This does not exercise the kernel.
+echo "phoneME self-test: host RFCOMM accepted connection lifetime"
+rfcomm_logic="${work}/rfcomm-logic"
+mkdir -p "${rfcomm_logic}/classes"
+if ! "${jdk}/bin/javac" -source 1.3 -target 1.3 -g:none -nowarn \
+	-encoding UTF-8 -bootclasspath "${classes}" \
+	-d "${rfcomm_logic}/classes" \
+	"${here}/../java/com/sun/midp/io/j2me/btspp/Protocol.java" \
+	"${here}/../java/com/sun/midp/io/j2me/btspp/BtsppNotifier.java" \
+	"${here}/../java/com/sun/midp/io/j2me/btspp/RfcommUrl.java" \
+	"${here}/../java/javax/bluetooth/BluetoothConnectionException.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BluetoothAddress.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BluetoothPeer.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BluetoothLink.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BluetoothSecurity.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BluetoothConnections.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/Bcc.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BccAuthority.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BccEndpoint.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BccService.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/BccState.java" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth/LinkSecurity.java" \
+	"${here}/rfcomm-logic/com/sun/midp/io/j2me/btspp/NativeRfcomm.java" \
+	"${here}/rfcomm-logic/com/sun/midp/io/j2me/btspp/HandoffNotifier.java" \
+	"${here}/rfcomm-logic/com/sun/midp/io/j2me/btspp/AcceptedHoldTest.java" \
+	>"${rfcomm_logic}/javac.txt" 2>&1; then
+	cat "${rfcomm_logic}/javac.txt" >&2
+	fail "RFCOMM lifetime test does not compile"
+fi
+if ! "${jdk}/bin/java" -cp "${rfcomm_logic}/classes:${classes}" \
+	com.sun.midp.io.j2me.btspp.AcceptedHoldTest \
+	>"${rfcomm_logic}/accepted-hold.txt" 2>&1; then
+	cat "${rfcomm_logic}/accepted-hold.txt" >&2
+	fail "RFCOMM accepted connection lifetime failed"
+fi
+grep -q '^PM-BT-ACCEPTED-HOLD pass=.* fail=0' \
+	"${rfcomm_logic}/accepted-hold.txt" || {
+	cat "${rfcomm_logic}/accepted-hold.txt" >&2
+	fail "RFCOMM accepted connection lifetime differs"
+}
+
+# Model the native peer lookup while the real Protocol retains a stream.
+mkdir -p "${rfcomm_logic}/retained"
+if ! "${jdk}/bin/javac" -source 1.3 -target 1.3 -g:none -nowarn \
+	-encoding UTF-8 -bootclasspath "${rfcomm_logic}/classes:${classes}" \
+	-d "${rfcomm_logic}/retained" \
+	"${here}/obex-logic/javax/bluetooth/LocalAddressSeed.java" \
+	"${here}/obex-logic/org/fplinux/phoneme/bluetooth/LinkSecurity.java" \
+	"${here}/rfcomm-logic/com/sun/midp/io/j2me/btspp/RetainedStreamRegression.java" \
+	>"${rfcomm_logic}/retained-javac.txt" 2>&1; then
+	cat "${rfcomm_logic}/retained-javac.txt" >&2
+	fail "RFCOMM retained-stream test does not compile"
+fi
+if ! "${jdk}/bin/java" \
+	-cp "${rfcomm_logic}/retained:${rfcomm_logic}/classes:${classes}" \
+	com.sun.midp.io.j2me.btspp.RetainedStreamRegression \
+	>"${rfcomm_logic}/retained.txt" 2>&1; then
+	cat "${rfcomm_logic}/retained.txt" >&2
+	fail "RFCOMM retained-stream security differs"
+fi
+grep -qx 'RETAINED-STREAM-PENDING pass' "${rfcomm_logic}/retained.txt" ||
+	fail "RFCOMM retained-stream result differs"
+
+# OBEX authentication state belongs to one CONNECT/DISCONNECT cycle on a
+# single transport. These host-JDK tests use the real session code and an
+# in-memory transport; they do not exercise BlueZ, RFCOMM or the radio.
+echo "phoneME self-test: host OBEX logic"
+obex_logic="${work}/obex-logic"
+mkdir -p "${obex_logic}/classes"
+find "${here}/../java/javax/obex" \
+	"${here}/../java/javax/bluetooth" \
+	"${here}/../java/org/fplinux/phoneme/obex" \
+	"${here}/../java/org/fplinux/phoneme/bluetooth" \
+	"${here}/obex-logic" \
+	-name '*.java' ! -name 'GoepServiceRecord.java' \
+	! -path "${here}/../java/org/fplinux/phoneme/bluetooth/LinkSecurity.java" | LC_ALL=C sort \
+	>"${obex_logic}/sources.txt"
+if ! "${jdk}/bin/javac" -source 1.3 -target 1.3 -g:none -nowarn \
+	-encoding UTF-8 -bootclasspath "${classes}" \
+	-d "${obex_logic}/classes" @"${obex_logic}/sources.txt" \
+	>"${obex_logic}/javac.txt" 2>&1; then
+	cat "${obex_logic}/javac.txt" >&2
+	fail "OBEX logic does not compile"
+fi
+for test in AuthResetTest SetPathResponseSizeTest ClientReadOnlyTest \
+	RepeatResetTest ReplayResetTest \
+	ObexLinkRegistryTest TargetConnectionIdTest SendHeadersAuthFailureTest \
+	HeaderLifetimeTest PutSendHeadersEofTest GetContinuationEofTest \
+	GetAbortHandoffTest OperationHeadersTest \
+	OperationStreamsTest ServerGetFlushTest \
+	OperationStreamCloseInterruptTest; do
+	if ! "${jdk}/bin/java" -cp "${obex_logic}/classes:${classes}" \
+		"org.fplinux.phoneme.obex.${test}" \
+		>"${obex_logic}/${test}.txt" 2>&1; then
+		cat "${obex_logic}/${test}.txt" >&2
+		fail "OBEX ${test} failed"
+	fi
+done
+grep -q '^OBEX-AUTH-RESET pass=.* fail=0' \
+	"${obex_logic}/AuthResetTest.txt" || {
+	cat "${obex_logic}/AuthResetTest.txt" >&2
+	fail "OBEX CONNECT/DISCONNECT auth reset differs"
+}
+grep -q '^OBEX-SETPATH-SIZE pass=.* fail=0' \
+	"${obex_logic}/SetPathResponseSizeTest.txt" || {
+	cat "${obex_logic}/SetPathResponseSizeTest.txt" >&2
+	fail "OBEX SETPATH response size behavior differs"
+}
+grep -q '^OBEX-CLIENT-READONLY pass=.* fail=0' \
+	"${obex_logic}/ClientReadOnlyTest.txt" || {
+	cat "${obex_logic}/ClientReadOnlyTest.txt" >&2
+	fail "OBEX client read-only reset differs"
+}
+grep -q '^OBEX-REPEAT-RESET pass=.* fail=0' \
+	"${obex_logic}/RepeatResetTest.txt" || {
+	cat "${obex_logic}/RepeatResetTest.txt" >&2
+	fail "OBEX repeat permission reset differs"
+}
+grep -q '^OBEX-AUTH-REPLAY pass=.* fail=0' \
+	"${obex_logic}/ReplayResetTest.txt" || {
+	cat "${obex_logic}/ReplayResetTest.txt" >&2
+	fail "OBEX replayed auth response reset differs"
+}
+grep -q '^OBEX-LINK-REGISTRY-TESTS pass=.* fail=0' \
+	"${obex_logic}/ObexLinkRegistryTest.txt" || {
+	cat "${obex_logic}/ObexLinkRegistryTest.txt" >&2
+	fail "OBEX wrapper registration ownership differs"
+}
+for pair in 'OBEX-TARGET-CID:TargetConnectionIdTest' \
+	'OBEX-SENDHEADERS-AUTH:SendHeadersAuthFailureTest' \
+	'OBEX-HEADER-LIFETIME:HeaderLifetimeTest' \
+	'OBEX-PUT-EOF-HANDOFF:PutSendHeadersEofTest' \
+	'OBEX-GET-EOF-HANDOFF:GetContinuationEofTest' \
+	'OBEX-GET-ABORT-HANDOFF:GetAbortHandoffTest' \
+	'OBEX-OPERATION-HEADERS:OperationHeadersTest' \
+	'OBEX-OPERATION-STREAMS:OperationStreamsTest' \
+	'OBEX-GET-FLUSH:ServerGetFlushTest' \
+	'OBEX-GET-CLOSE-INTERRUPT:OperationStreamCloseInterruptTest'; do
+	marker=${pair%%:*}
+	test=${pair#*:}
+	grep -q "^${marker} pass=.* fail=0" "${obex_logic}/${test}.txt" || {
+		cat "${obex_logic}/${test}.txt" >&2
+		fail "OBEX ${test} result differs"
+	}
+done
+
+# The real SPP, L2CAP and GOEP notifiers share the per-accept record and
+# connectable contract. Only the device seams are replaced: the existing
+# NativeRfcomm/NativeL2cap/SdpRecords/LocalDevice host fakes and the OBEX
+# in-memory link fake. The product notifier, service-record and OBEX session
+# classes are compiled from the product tree.
+echo "phoneME self-test: host notifier repeat accept"
+notifier_logic="${work}/notifier-logic"
+mkdir -p "${notifier_logic}/classes" "${notifier_logic}/preverified"
+{
+	find "${here}/../java/javax/bluetooth" -name '*.java' \
+		! -name 'LocalDevice.java'
+	find "${here}/../java/javax/obex" -name '*.java'
+	find "${here}/../java/org/fplinux/phoneme/bluetooth" -name '*.java' \
+		! -name 'SdpRecords.java' ! -name 'LinkSecurity.java'
+	find "${here}/../java/org/fplinux/phoneme/obex" -name '*.java'
+	find "${here}/../java/com/sun/midp/io/j2me/btgoep" -name '*.java'
+	find "${here}/../java/com/sun/midp/io/j2me/btspp" -name '*.java' \
+		! -name 'NativeRfcomm.java'
+	find "${here}/../java/com/sun/midp/io/j2me/btl2cap" -name '*.java' \
+		! -name 'NativeL2cap.java'
+	echo "${here}/l2cap-logic/javax/bluetooth/LocalDevice.java"
+	echo "${here}/l2cap-logic/org/fplinux/phoneme/bluetooth/SdpRecords.java"
+	echo "${here}/obex-logic/org/fplinux/phoneme/bluetooth/LinkSecurity.java"
+	echo "${here}/rfcomm-logic/com/sun/midp/io/j2me/btspp/NativeRfcomm.java"
+	echo "${here}/l2cap-logic/com/sun/midp/io/j2me/btl2cap/NativeL2cap.java"
+	echo "${here}/notifier-logic/com/sun/midp/io/j2me/btspp/NotifierReacceptTest.java"
+	echo "${here}/notifier-logic/com/sun/midp/io/j2me/btl2cap/NotifierReacceptTest.java"
+} | LC_ALL=C sort >"${notifier_logic}/sources.txt"
+if ! "${jdk}/bin/javac" -source 1.3 -target 1.3 -g:none -nowarn \
+	-encoding UTF-8 -bootclasspath "${classes}" \
+	-d "${notifier_logic}/classes" @"${notifier_logic}/sources.txt" \
+	>"${notifier_logic}/javac.txt" 2>&1; then
+	cat "${notifier_logic}/javac.txt" >&2
+	fail "notifier repeat accept classes do not compile"
+fi
+if ! "${preverify}" -classpath "${classes}" \
+	-d "${notifier_logic}/preverified" "${notifier_logic}/classes" \
+	>"${notifier_logic}/preverify.txt" 2>&1; then
+	cat "${notifier_logic}/preverify.txt" >&2
+	fail "notifier repeat accept classes do not preverify"
+fi
+if ! "${jdk}/bin/java" \
+	-cp "${notifier_logic}/preverified:${classes}" \
+	com.sun.midp.io.j2me.btspp.NotifierReacceptTest \
+	>"${notifier_logic}/btspp.txt" 2>&1; then
+	cat "${notifier_logic}/btspp.txt" >&2
+	fail "SPP/GOEP repeated accept failed"
+fi
+grep -q '^PM-BT-NOTIFIER-REACCEPT pass=.* fail=0' \
+	"${notifier_logic}/btspp.txt" || {
+	cat "${notifier_logic}/btspp.txt" >&2
+	fail "SPP/GOEP repeated accept differs"
+}
+if ! "${jdk}/bin/java" \
+	-cp "${notifier_logic}/preverified:${classes}" \
+	com.sun.midp.io.j2me.btl2cap.NotifierReacceptTest \
+	>"${notifier_logic}/l2cap.txt" 2>&1; then
+	cat "${notifier_logic}/l2cap.txt" >&2
+	fail "L2CAP repeated accept failed"
+fi
+grep -q '^PM-BT-L2CAP-REACCEPT pass=.* fail=0' \
+	"${notifier_logic}/l2cap.txt" || {
+	cat "${notifier_logic}/l2cap.txt" >&2
+	fail "L2CAP repeated accept differs"
+}
+
+# The discovery bridge against a real private D-Bus with the test-owned
+# org.bluez peer. This exercises the ARM KNI code, the shared adapter and
+# the Java event thread without a controller.
+echo "phoneME self-test: Bluetooth D-Bus cases"
+bluetooth_root=$(cd "${here}/../.." && pwd)
+bluetooth_fake="${work}/bluez-fake"
+host_pkg_config=$(command -v pkg-config) ||
+	fail "pkg-config is required for the Bluetooth D-Bus self-test"
+host_dbus_cflags=$(env -u PKG_CONFIG_SYSROOT_DIR -u PKG_CONFIG_LIBDIR \
+	-u PKG_CONFIG_PATH "${host_pkg_config}" --cflags dbus-1) ||
+	fail "host dbus-1 C flags are unavailable"
+host_dbus_libs=$(env -u PKG_CONFIG_SYSROOT_DIR -u PKG_CONFIG_LIBDIR \
+	-u PKG_CONFIG_PATH "${host_pkg_config}" --libs dbus-1) ||
+	fail "host dbus-1 libraries are unavailable"
+/usr/bin/gcc -std=c11 -Wall -Wextra -Werror -I"${bluetooth_root}" \
+	${host_dbus_cflags} -o "${bluetooth_fake}" \
+	"${here}/bluez-fake-main.c" "${bluetooth_root}/bluez-fake.c" \
+	${host_dbus_libs} ||
+	fail "could not build the Bluetooth D-Bus self-test peer"
+dbus_daemon=$(command -v dbus-daemon) ||
+	fail "dbus-daemon is required for the Bluetooth D-Bus self-test"
+
+run_bluetooth_case() {
+	case_name=$1
+	midlet=$2
+	shift 2
+	case_dir="${work}/bluetooth-${case_name}"
+	mkdir -p "${case_dir}"
+	# A Unix socket path is limited; the long package work path is too long.
+	bus_dir=$(mktemp -d /tmp/fplinux-bus.XXXXXX) ||
+		fail "could not create a private D-Bus directory"
+	cat >"${bus_dir}/bus.conf" <<EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:dir=${bus_dir}</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow user="*"/>
+    <allow own="*"/>
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow receive_sender="*"/>
+  </policy>
+</busconfig>
+EOF
+	"${dbus_daemon}" --config-file="${bus_dir}/bus.conf" --nofork \
+		--print-address=1 >"${bus_dir}/address" 2>"${bus_dir}/bus.err" &
+	bus_pid=$!
+	attempt=0
+	while [ ! -s "${bus_dir}/address" ] && [ "${attempt}" -lt 50 ]; do
+		sleep 0.1
+		attempt=$((attempt + 1))
+	done
+	address=$(head -n 1 "${bus_dir}/address")
+	if [ -z "${address}" ]; then
+		cat "${bus_dir}/bus.err" >&2
+		kill "${bus_pid}" 2>/dev/null || true
+		rm -rf "${bus_dir:?}"
+		fail "private D-Bus did not start for ${case_name}"
+	fi
+	DBUS_SYSTEM_BUS_ADDRESS="${address}" "${bluetooth_fake}" "${case_name}" \
+		"${case_dir}/ready" >"${case_dir}/fake.txt" 2>&1 &
+	fake_pid=$!
+	attempt=0
+	while [ ! -s "${case_dir}/ready" ] && [ "${attempt}" -lt 50 ]; do
+		sleep 0.1
+		attempt=$((attempt + 1))
+	done
+	sleep 0.1
+	DBUS_SYSTEM_BUS_ADDRESS="${address}" "${qemu_arm}" -L "${sysroot}" \
+		"${headless}" --timeout-ms 20000 "${work}/bluetooth.jar" \
+		"${midlet}" >"${case_dir}/out.txt" 2>&1 &
+	client_pid=$!
+	(
+		sleep 30
+		kill -9 "${client_pid}" 2>/dev/null
+	) &
+	watchdog_pid=$!
+	status=0
+	wait "${client_pid}" || status=$?
+	kill "${watchdog_pid}" 2>/dev/null || true
+	wait "${watchdog_pid}" 2>/dev/null || true
+	kill -9 "${fake_pid}" "${bus_pid}" 2>/dev/null || true
+	wait "${fake_pid}" 2>/dev/null || true
+	wait "${bus_pid}" 2>/dev/null || true
+	rm -rf "${bus_dir:?}"
+	if [ "${status}" -ne 0 ]; then
+		cat "${case_dir}/out.txt" >&2
+		cat "${case_dir}/fake.txt" >&2
+		fail "Bluetooth ${case_name} MIDlet failed"
+	fi
+	for expected in "$@"; do
+		if ! grep -qx "${expected}" "${case_dir}/out.txt"; then
+			cat "${case_dir}/out.txt" >&2
+			cat "${case_dir}/fake.txt" >&2
+			fail "Bluetooth ${case_name} output lacks: ${expected}"
+		fi
+	done
+}
+
+run_bluetooth_case discovery \
+	fplinux.fixtures.bluetooth.BluetoothDiscoveryMIDlet \
+	'PM-BLUETOOTH discovery AABBCCDDEEFF' \
+	'PM-BLUETOOTH cached AABBCCDDEEFF' \
+	'PM-BLUETOOTH completed 0'
+run_bluetooth_case cancel fplinux.fixtures.bluetooth.BluetoothCancelMIDlet \
+	'PM-BLUETOOTH cancelled once'
+run_bluetooth_case repeat fplinux.fixtures.bluetooth.BluetoothRepeatMIDlet \
+	'PM-BLUETOOTH repeat 0' 'PM-BLUETOOTH repeat 1'
+run_bluetooth_case off fplinux.fixtures.bluetooth.BluetoothPowerOffMIDlet \
+	'PM-BLUETOOTH powered off'
+run_bluetooth_case cold fplinux.fixtures.bluetooth.BluetoothColdPowerMIDlet \
+	'PM-BLUETOOTH cold on'
+run_bluetooth_case cold-off fplinux.fixtures.bluetooth.BluetoothColdOffMIDlet \
+	'PM-BLUETOOTH cold off'
+run_bluetooth_case cold-name fplinux.fixtures.bluetooth.BluetoothColdNameMIDlet \
+	'PM-BLUETOOTH cold name=Nearby phone preempted=yes'
+run_bluetooth_case cold-race fplinux.fixtures.bluetooth.BluetoothWaitRaceMIDlet \
+	'PM-BT-WAIT-RACE pass'
+run_bluetooth_case cold-rfcomm-off \
+	fplinux.fixtures.bluetooth.BluetoothColdRfcommMIDlet \
+	'PM-BLUETOOTH cold rfcomm=FAILED_NOINFO delayed=yes preempted=yes'
+run_bluetooth_case cold-address \
+	fplinux.fixtures.bluetooth.BluetoothColdLocalAddressMIDlet \
+	'PM-BLUETOOTH cold local address rejected preempted=yes radio=off'
+run_bluetooth_case burst64 fplinux.fixtures.bluetooth.BluetoothBurst64MIDlet \
+	'PM-BLUETOOTH burst64 devices=64 completed=0'
+run_bluetooth_case burst64hold \
+	fplinux.fixtures.bluetooth.BluetoothBurst64HoldMIDlet \
+	'PM-BLUETOOTH burst64hold devices=65 unique=65 prefix=yes completed=0'
+run_bluetooth_case backlog fplinux.fixtures.bluetooth.BluetoothBacklogMIDlet \
+	'PM-BLUETOOTH backlog preserved=yes error=7 devices=65 prefix=yes'
+run_bluetooth_case drain65 fplinux.fixtures.bluetooth.BluetoothDrain65MIDlet \
+	'PM-BLUETOOTH drain65 devices=65 unique=65 completed=0'
+run_bluetooth_case slowcancel \
+	fplinux.fixtures.bluetooth.BluetoothSlowCancelMIDlet \
+	'PM-BLUETOOTH slowcancel cancelled=no devices=3 completed=0'
+run_bluetooth_case denied \
+	fplinux.fixtures.bluetooth.BluetoothStartDeniedMIDlet \
+	'PM-BLUETOOTH denied clean'
+
 # Resources of the application JAR by name, interpreted and compiled: the
 # directory entries of a JAR open as empty streams, other names must match
 # exactly. The same classes run from a JAR with explicit directory entries
@@ -634,9 +1233,13 @@ for jar in jardir jardir-flat; do
 done
 
 for api in wireless jsr; do
+	echo "phoneME self-test: ${api} compatibility"
 	build_jar "${api}" "${here}/${api}.mf"
-	"${qemu_arm}" -L "${sysroot}" "${headless}" \
-		--timeout-ms 30000 "${work}/${api}.jar" >"${work}/${api}-log.txt" 2>&1
+	if ! "${qemu_arm}" -L "${sysroot}" "${headless}" \
+		--timeout-ms 60000 "${work}/${api}.jar" >"${work}/${api}-log.txt" 2>&1; then
+		cat "${work}/${api}-log.txt" >&2
+		fail "${api} compatibility fixture failed"
+	fi
 	grep '^PM-' "${work}/${api}-log.txt" >"${work}/${api}.txt" || true
 	if ! cmp -s "${here}/${api}.expected" "${work}/${api}.txt"; then
 		cat "${work}/${api}-log.txt" >&2
@@ -745,4 +1348,4 @@ grep -Eq '^PM-CLOCK spin late-max=[0-5] backwards=0$' "${work}/clock-spin.txt" |
 	fail "the single-threaded clock wait loop missed a deadline or went backwards"
 }
 
-echo "phoneME self-test: PASS (vectors, hello, local JAD, RMS, files, canvas, Form, List/Alert LF, headless media, Bluetooth availability, JAR directory entries, Java deadlines, System.gc() and clock waits)"
+echo "phoneME self-test: PASS (vectors, hello, local JAD, RMS, files, canvas, Form, List/Alert LF, headless media, Bluetooth availability, callback logic, discovery, cancellation, repeated inquiry, cold name/RFCOMM-off, wait-race, 64 burst, held 64 burst before COMPLETED, backlog error, drained 65 dedupe, slow-callback cancel, powered-off state, JAR directory entries, Java deadlines, System.gc() and clock waits)"

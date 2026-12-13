@@ -17,6 +17,7 @@ package javax.microedition.lcdui;
 
 import java.util.Timer;
 import java.util.TimerTask;
+import java.util.Vector;
 
 import com.sun.midp.i18n.Resource;
 import com.sun.midp.i18n.ResourceConstants;
@@ -28,9 +29,11 @@ class AlertLFImpl extends DisplayableLFImpl implements AlertLF {
     private static final Command DISMISS_COMMAND =
         new Command(Resource.getString(ResourceConstants.DONE), Command.CANCEL, 0);
     private static Timer timeoutTimer;
+    private static Vector bccPendingRemovals = new Vector();
 
     private Alert alert;
     private TimerTask timerTask;
+    private boolean bccTargetedRemoval;
 
     AlertLFImpl(Alert a) {
         super(a);
@@ -209,21 +212,46 @@ class AlertLFImpl extends DisplayableLFImpl implements AlertLF {
     /** Takes the alert off the stack unless a command already did. */
     final boolean lRemoveAlertPeer() {
         if (nativeId == 0) {
+            bccTargetedRemoval = false;
             if (alertPeer == this) {
                 alertPeer = null;
             }
             return true;
         }
+        if (LFNative.bccModal0()) {
+            if (!bccPendingRemovals.contains(this)) {
+                bccPendingRemovals.addElement(this);
+            }
+            bccTargetedRemoval = true;
+            return true;
+        }
         if (LFNative.alive0(nativeId, peerSerial)) {
-            if (!popAbove(nativeId) || !LFNative.pop0()) {
+            if (bccTargetedRemoval) {
+                if (!LFNative.remove0(nativeId)) {
+                    return false;
+                }
+            } else if (!popAbove(nativeId) || !LFNative.pop0()) {
                 return false;
             }
         }
+        bccTargetedRemoval = false;
         lForgetPeer();
         if (alertPeer == this) {
             alertPeer = null;
         }
         return true;
+    }
+
+    static void bccReplayPendingRemovals() {
+        Vector pending = bccPendingRemovals;
+        bccPendingRemovals = new Vector();
+        for (int i = 0; i < pending.size(); i++) {
+            ((AlertLFImpl) pending.elementAt(i)).lRemoveAlertPeer();
+        }
+    }
+
+    static void bccClearPendingRemovals() {
+        bccPendingRemovals.removeAllElements();
     }
 
     /* ---- Displayable life cycle ---------------------------------------- */

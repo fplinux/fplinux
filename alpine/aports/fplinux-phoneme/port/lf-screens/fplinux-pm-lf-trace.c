@@ -230,6 +230,31 @@ static bool pop(struct fplinux_ui *ui)
 	return true;
 }
 
+static bool remove_screen(struct fplinux_ui *ui,
+			  struct fplinux_ui_screen *screen)
+{
+	struct fake_screen *s = fake(screen);
+	struct fake_screen **link;
+
+	(void)ui;
+	if (!s || !s->stacked) {
+		errno = s ? EBUSY : EINVAL;
+		return false;
+	}
+	for (link = &top; *link && *link != s; link = &(*link)->below)
+		;
+	if (!*link) {
+		errno = ENOENT;
+		return false;
+	}
+	*link = s->below;
+	s->below = NULL;
+	s->stacked = false;
+	say("remove #%d", s->number);
+	delete_screen(s);
+	return true;
+}
+
 static struct fplinux_ui_screen *current(const struct fplinux_ui *ui)
 {
 	(void)ui;
@@ -566,6 +591,7 @@ static const struct lf_backend trace_backend = {
 	.replace = replace,
 	.push = push,
 	.pop = pop,
+	.remove = remove_screen,
 	.current = current,
 	.set_listener = set_listener,
 	.set_data = set_data,

@@ -7,10 +7,10 @@ pkgdesc="phoneME Feature CLDC-HI VM and MIDP 2.0 for MIDlets"
 url="https://github.com/magicus/phoneME"
 arch="armv7"
 license="GPL-2.0-only AND MIT AND 0BSD"
-depends="ca-certificates-bundle fplinux-ui fplinux-runtime-media libtinycbor"
+depends="ca-certificates-bundle fplinux-ui fplinux-runtime-media libtinycbor dbus-libs fplinux-bluez-libs"
 makedepends_build="clang23 lld23 llvm23 binutils gcc linux-headers make patch pkgconf python3 gettext
-	glib-dev glib-static pcre2-static py3-pip py3-setuptools py3-wheel samurai zlib-static"
-makedepends_host="musl-dev musl-libintl linux-headers gcc zlib-dev tinycbor-dev fplinux-mbedtls-static-dev fplinux-ui-dev fplinux-runtime-media-dev fplinux-text-shaping-dev"
+	glib-dev glib-static pcre2-static py3-pip py3-setuptools py3-wheel samurai zlib-static dbus"
+makedepends_host="musl-dev musl-libintl linux-headers gcc zlib-dev tinycbor-dev fplinux-mbedtls-static-dev fplinux-ui-dev fplinux-runtime-media-dev fplinux-text-shaping-dev dbus-dev fplinux-bluez-dev"
 options="!check"
 
 # CLDC generators require ILP32; JDK 8 produces their input class files.
@@ -22,6 +22,10 @@ _mascot_commit=@version:phoneme_mascotme@
 source="
 	fplinux-cli.c
 	fplinux-cli.h
+	fplinux-bluez-adapter.c
+	fplinux-bluez-adapter.h
+	bluez-fake.c
+	bluez-fake.h
 	fplinux-utf8.c
 	fplinux-utf8.h
 	fplinux-tls-fd.h
@@ -164,6 +168,13 @@ _build_midp_java() {
 			'HiddenPackage = com.sun.j2me.security' \
 			'HiddenPackage = com.sun.midp.security' \
 			'HiddenPackage = com.sun.midp.io.j2me.socket' \
+			'HiddenPackage = com.sun.midp.io.j2me.btspp' \
+			'HiddenPackage = com.sun.midp.io.j2me.btl2cap' \
+			'HiddenPackage = com.sun.midp.io.j2me.btgoep' \
+			'HiddenPackage = org.fplinux.phoneme.bluetooth' \
+			'HiddenPackage = org.fplinux.phoneme.bluetooth.sdp' \
+			'HiddenPackage = org.fplinux.phoneme.bluetooth.sdp.remote' \
+			'HiddenPackage = org.fplinux.phoneme.obex' \
 			'HiddenPackage = com.sun.midp.io.j2me.http' \
 			'HiddenPackage = com.sun.midp.io.j2me.https' \
 			'HiddenPackage = com.sun.midp.io.j2me.ssl' \
@@ -196,7 +207,7 @@ _link_phoneme() {
 	local tls="$CBUILDROOT/usr/lib/fplinux-mbedtls-static"
 	"$CC" "$@" "$tls/libmbedtls.a" "$tls/libmbedx509.a" \
 		"$tls/libmbedcrypto.a" "$tls/libeverest.a" "$tls/libp256m.a" \
-		-pthread -lz -lm -ltinycbor
+		-pthread -lz -lm -ltinycbor $(pkg-config --libs dbus-1 bluez)
 }
 
 _build_vm() {
@@ -215,12 +226,14 @@ _build_vm() {
 		--generated "$srcdir/midp-build/c" \
 		--sysroot "$CBUILDROOT" \
 		--include "$startdir/vm" \
+		--include "$startdir" \
 		--include "$srcdir" \
 		--include "$cldc/dist/include" \
 		--extra-source "$startdir/vm/fplinux-pm-vm.c" \
 		--extra-source "$startdir/vm/fplinux-pm-jar.c" \
+		--extra-source "$startdir/fplinux-bluez-adapter.c" \
 		$native_dirs \
-		$(pkg-config --cflags fplinux-ui fplinux-runtime-media fplinux-mbedtls | sed 's/[^ ][^ ]*/--cflag=&/g') \
+		$(pkg-config --cflags fplinux-ui fplinux-runtime-media fplinux-mbedtls dbus-1 bluez | sed 's/[^ ][^ ]*/--cflag=&/g') \
 		--jobs "${JOBS:-1}" \
 		--out "$srcdir/vm-objects"
 	# Main_linux.o of the CLDC build is the standalone launcher; ours is
@@ -302,6 +315,11 @@ build() {
 	done
 
 	local cldc="$srcdir/cldc-build/linux_arm_vfp"
+	CC="$_armtools/bin/gcc" LDFLAGS="$LDFLAGS" RUNNER="$srcdir/qemu/qemu-arm" \
+	QEMU_LD_PREFIX="$CBUILDROOT" \
+		sh "$startdir/vm/selftest/live-pump/run.sh" "$startdir" \
+		"$builddir" "$srcdir/midp-build/c" "$cldc/dist/include" "$startdir" \
+		"$srcdir/live-pump-test"
 	FPLINUX_PM_JDK="$_jdk" \
 	FPLINUX_PM_PREVERIFY="$builddir/preverifier/build/linux/preverify" \
 	FPLINUX_PM_QEMU_ARM="$srcdir/qemu/qemu-arm" \
@@ -336,6 +354,10 @@ package() {
 sha512sums="
 60be1ccccf0215ea13bc64fd442a0498e7db203234ce74f92cec502295e8ac703a089438848b9a1850102836855537f561e9bd8313751574a069eb0ec6dcf31a  fplinux-cli.c
 9677a324ea1cbcca154f472c83eb0660badfa11c2b444116f27080bd839dee2ab9ea6ef3b0c495f6074207559b813c843f284786f8b1e3c89023121b5aacb453  fplinux-cli.h
+62ffc51a5eaff78a9337f74e820b93ec96c581194ac1e51cba80d0a18dab62f8e43298f13b3d502a4da5ac15a32f025e0b09974b1dd0aa4cc9ef46da593193d4  fplinux-bluez-adapter.c
+c95c3748c8de88579e0f45106832a2e97aafe3194ba8e9ab251c663b8f3a76106cf176b10bae2615bde5acfe6b32ec7bf2797fd688e3891e7d968d91dc3e19af  fplinux-bluez-adapter.h
+8922390c5987d0956b8b601301d624f3dc234caa02f1714b3ea386e1e43a94179ab46c8507948600dcdc37e062517073bdc3d65048bfbb05659553327c02a5db  bluez-fake.c
+1beb625433bcc47c84b73ac2483ecddc05cbd711b0dc2e661620dde42cf47f02aa64dc4586325408ac4fd49d334e96cd33cc3e26175206c99464a41a8b781785  bluez-fake.h
 0ded6f822b59d68de21ce64d03e892f27e2f190366ff39f154b88a73b0c7c3627c2787ddf37817ad85cc8206a20243b3f3c13b039d3d06955392a6b5a70e1bcd  fplinux-utf8.c
 8143f656608c63e42016da2003174d6fb2ac043daaad07e63e006bf3dc76544e76e820ae52a9c50f5559d58757c44aeded2b1cd4b01b4665938a7e88b4bc1d43  fplinux-utf8.h
 ec2025879a7bf02e4d99cef66bf92352484833a9c1e631983f97f95b79c300dd0d3f3e239edc0e033fa9f78b683df0fe2899eaf01100102173955b9554da3864  fplinux-tls-fd.h
