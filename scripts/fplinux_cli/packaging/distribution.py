@@ -289,7 +289,7 @@ def package_release(
             target_archive_file(name, relative)[0]
             for relative in releases.load_release(name)["documents"]
         )
-        bundle, manifest = build(name, jobs, include_device_data=False, release_context=release)
+        bundle, manifest = build(name, jobs, release_context=release)
         card_config = None
         card_files = None
         card_build = None
@@ -299,7 +299,6 @@ def package_release(
                 name,
                 jobs,
                 profile=MICROSD_BOOT_PROFILE,
-                include_device_data=False,
                 release_context=release,
             )
             card_files = read_card_files(card_build[0].path, card_build[1], release)

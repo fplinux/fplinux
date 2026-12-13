@@ -13,7 +13,6 @@ from fplinux_cli.build import process as process_build
 from fplinux_cli.build.environment import build_environment
 from fplinux_cli.build.inputs import require_file
 from fplinux_cli.common import fail
-from fplinux_cli.device_data import inputs as firmware_inputs
 
 from .rootfs_files import _brightness_config_bytes
 
@@ -129,11 +128,10 @@ def _require_alpine_world(root: Path, packages: Sequence[str]) -> Path:
     return path
 
 
-def _verify_alpine_rootfs(  # noqa: PLR0913 -- rootfs verification inputs have distinct owners.
+def _verify_alpine_rootfs(
     root: Path,
     packages: tuple[str, ...],
     *,
-    firmware: Sequence[firmware_inputs.FirmwareInput] = (),
     runtime_packages: Sequence[str] = (),
     display_brightness: dict[str, Any] | None = None,
     service: bool = False,
@@ -299,7 +297,6 @@ def _verify_alpine_rootfs(  # noqa: PLR0913 -- rootfs verification inputs have d
     ):
         if (root / obsolete).exists() or (root / obsolete).is_symlink():
             fail(f"legacy USB ACM shell is present: /{obsolete}")
-    firmware_inputs.verify_installed_firmware_inputs(root, firmware)
     brightness_path = root / "etc/fplinux/brightness.cbor"
     if display_brightness is None:
         if brightness_path.exists() or brightness_path.is_symlink():

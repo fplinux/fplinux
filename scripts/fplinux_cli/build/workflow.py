@@ -31,7 +31,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from fplinux_cli.artifacts.release_identity import ReleaseContext
-    from fplinux_cli.device_data.inputs import FirmwareInput
     from fplinux_cli.workspace.capture import WorkspaceSnapshot
 
 
@@ -358,12 +357,9 @@ def build(  # noqa: PLR0913 -- CLI options and caller-owned reporting remain exp
     memory_mib: int = DEFAULT_BUILD_MEMORY_MIB,
     profile: str | None = None,
     build_type: str = "release",
-    include_device_data: bool = True,
     release_context: ReleaseContext | None = None,
     verbose: bool = False,
     reporter: RunReporter | None = None,
-    phone_data: Path | None = None,
-    prepared_firmware: dict[str, tuple[FirmwareInput, ...]] | None = None,
 ) -> tuple[CurrentBundle, dict[str, Any]]:
     """Build or reuse a bundle, leaving a supplied reporter to its caller."""
     own_reporter = reporter is None
@@ -386,11 +382,8 @@ def build(  # noqa: PLR0913 -- CLI options and caller-owned reporting remain exp
                 target,
                 profile,
                 build_type=build_type,
-                include_device_data=include_device_data,
                 release_context=release_context,
-                phone_data=phone_data,
                 selected_data_root=cache,
-                prepared_firmware=prepared_firmware,
             )
             environment_lock = definition.load_environment_lock()
             environment_recipe = definition.environment_recipe_digest(environment_lock)

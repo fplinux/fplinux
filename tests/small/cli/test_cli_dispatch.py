@@ -466,7 +466,6 @@ class CliCacheLockTests:
     @pytest.mark.parametrize(
         ("arguments", "callback_name"),
         [
-            (["build", "target"], "fplinux_cli.build.workflow.build"),
             (["run", "target"], "fplinux_cli.runtime.runner.run_target"),
             (["console", "target"], "fplinux_cli.cli.runtime.console_target"),
             (["verify", "target"], "fplinux_cli.cli.runtime.verify_booted"),
@@ -480,7 +479,7 @@ class CliCacheLockTests:
                 "fplinux_cli.cli.device_data.prepare_device_data",
             ),
         ],
-        ids=["build", "run", "console", "verify", "identify", "backup", "prepare"],
+        ids=["run", "console", "verify", "identify", "backup", "prepare"],
     )
     def test_explicit_phone_directory_reaches_every_store_consumer(
         self, dispatch_root: Path, arguments: list[str], callback_name: str
@@ -597,18 +596,11 @@ class CliCacheLockTests:
         else:
             assert events == ["command"]
 
-    @pytest.mark.parametrize(
-        ("options", "include_device_data"),
-        [([], True), (["--without-device-data"], False)],
-        ids=["ordinary-build", "without-device-data"],
-    )
-    def test_build_forwards_the_explicit_device_data_selection(
-        self, dispatch_root: Path, options: list[str], *, include_device_data: bool
-    ) -> None:
-        """The public build option reaches snapshot policy while the normal cache lock is held."""
+    def test_build_holds_the_normal_cache_lock(self, dispatch_root: Path) -> None:
+        """A build uses the normal cache lock and forwards its target and jobs."""
         events, build = run_dispatch(
             dispatch_root,
-            ["build", "target", "--jobs", "1", *options],
+            ["build", "target", "--jobs", "1"],
             "fplinux_cli.build.workflow.build",
         )
 
@@ -618,7 +610,6 @@ class CliCacheLockTests:
             "unlock",
         ]
         assert build.call_args.args == ("target", 1)
-        assert build.call_args.kwargs["include_device_data"] is include_device_data
 
     @pytest.mark.parametrize(
         ("arguments", "callback_name", "exclusive", "target", "profile"),

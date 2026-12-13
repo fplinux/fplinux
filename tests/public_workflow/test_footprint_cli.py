@@ -160,6 +160,11 @@ class FootprintCliTests:
         else:
             assert (report["layers"]["ram_root"]) is None
             assert (report["layers"]["embedded_initramfs"]) is None
+            assert set(report["layers"]["boot_artifact_bytes"]) == {
+                "card/boot.xz",
+                "card/fit.itb",
+                "image/ramboot.bin",
+            }
         assert (report["rootfs"]["packages"]["shared"]["regular_payload_bytes"]) == (7)
         assert (report["rootfs"]["files"]["/bin/one-link"]["accounted_bytes"]) == (0)
         text = footprint_cli.run_cli(*arguments)

@@ -272,7 +272,6 @@ def test_bundle_comparison_reports_stale_source_and_unavailable_environment(
             "bundle",
             "nokia-ta1618",
             "--current-source",
-            "--without-device-data",
         ],
         name="compare saved bundle with current source",
         cwd=ROOT,
@@ -290,10 +289,7 @@ def test_bundle_comparison_reports_stale_source_and_unavailable_environment(
 
     card_bundle = inspector.make_bundle("2" * 64, "microsd-uboot", target="nokia-ta1618")
     publish_current_bundle(cache / "out", "nokia-ta1618", card_bundle, "microsd-uboot")
-    phone = tmp_path / "selected-phone"
-    phone.mkdir()
-    (phone / "phone").write_text("not a prepared directory")
-    selected = run_process(
+    card = run_process(
         [
             str(ROOT / "fplinux"),
             "inspect",
@@ -302,47 +298,16 @@ def test_bundle_comparison_reports_stale_source_and_unavailable_environment(
             "--profile",
             "microsd-uboot",
             "--current-source",
-            "--phone-data",
-            str(phone),
         ],
-        name="compare using selected phone data",
-        cwd=ROOT,
-        env=os.environ
-        | {"FPLINUX_DATA_DIR": str(cache), "XDG_DATA_HOME": str(tmp_path / "other")},
-        timeout=30,
-    )
-    without_data = run_process(
-        [
-            str(ROOT / "fplinux"),
-            "inspect",
-            "bundle",
-            "nokia-ta1618",
-            "--profile",
-            "microsd-uboot",
-            "--current-source",
-            "--without-device-data",
-        ],
-        name="compare card bundle without phone data",
+        name="compare card bundle with current source",
         cwd=ROOT,
         env=os.environ | {"FPLINUX_DATA_DIR": str(cache)},
         timeout=30,
     )
-    assert selected.returncode == without_data.returncode == 0, selected.stderr
-    assert selected.stdout == without_data.stdout
-    assert "profile: microsd-uboot\n" in selected.stdout
-    assert "workspace: stale\n" in selected.stdout
-    assert "bundle freshness: stale\n" in selected.stdout
-    assert (phone / "phone").read_text() == "not a prepared directory"
-
-    rejected = run_process(
-        [str(ROOT / "fplinux"), "inspect", "bundle", "nokia-ta1618", "--phone-data", str(phone)],
-        name="reject unused phone data selector",
-        cwd=ROOT,
-        env=os.environ | {"FPLINUX_DATA_DIR": str(cache)},
-        timeout=30,
-    )
-    assert rejected.returncode == 1
-    assert "require --current-source" in rejected.stderr
+    assert card.returncode == 0, card.stderr
+    assert "profile: microsd-uboot\n" in card.stdout
+    assert "workspace: stale\n" in card.stdout
+    assert "bundle freshness: stale\n" in card.stdout
 
 
 class InspectCliTests:

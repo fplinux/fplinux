@@ -13,7 +13,6 @@ import fplinux_cli.build.__main__ as build
 import pytest
 from fplinux_cli.build import inputs as inputs_build
 from fplinux_cli.build import process as process_build
-from fplinux_cli.device_data import inputs as firmware_inputs
 from fplinux_cli.manifests.display import load_display
 from fplinux_cli.manifests.platforms import load_platform
 from fplinux_cli.manifests.targets import load_target
@@ -57,8 +56,6 @@ def test_build_projects_selected_panel_without_board_header(
     monkeypatch.setattr(build, "bundle_packages", lambda *_args: ())
     monkeypatch.setattr(build, "bundle_runtime_packages", lambda *_args: ())
     monkeypatch.setattr(build, "load_alpine_lock", dict)
-    monkeypatch.setattr(firmware_inputs, "capture_snapshot_device_data", lambda *_args: {})
-    monkeypatch.setattr(firmware_inputs, "rootfs_receives_firmware", lambda **_kwargs: False)
     monkeypatch.setattr(build, "resolve_release", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(build, "bundle_slot", lambda *_args, **_kwargs: tmp_path)
     monkeypatch.setattr(build, "create_device_data_initramfs", lambda *_args: b"")

@@ -137,7 +137,8 @@ class FootprintFixture:
             payloads[f"{artifact_directory}/System.map"] = b"00002000 T kernel_entry\n"
             payloads[f"{artifact_directory}/vmlinux"] = b"no embedded boot archive"
         if external:
-            payloads["card.img.gz"] = gzip.compress(b"card-image", mtime=0)
+            payloads["card/boot.xz"] = b"card boot prefix\n"
+            payloads["card/fit.itb"] = b"card FIT\n"
         records = {}
         for name, data in payloads.items():
             path = self.directory / name
@@ -165,7 +166,9 @@ class FootprintFixture:
                     "initramfs": None if external else f"{artifact_directory}/initramfs.cpio",
                     "initramfs_delivery": delivery,
                 },
-                "boot_artifacts": {"required": ["card.img.gz"] if external else []},
+                "boot_artifacts": {
+                    "required": ["card/boot.xz", "card/fit.itb"] if external else []
+                },
             }
         ).encode()
         return CurrentBundle(

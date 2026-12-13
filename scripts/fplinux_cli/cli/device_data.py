@@ -134,7 +134,7 @@ def prepare_device_data(
     runtime_preparation = from_originals is None
     if runtime_preparation:
         with reporter.stage("build", show_tail=False):
-            build(target, jobs, reporter=reporter, phone_data=phone_data)
+            build(target, jobs, reporter=reporter)
         with reporter.stage("prepare", show_tail=False):
             prepare_target(
                 target,
@@ -177,7 +177,8 @@ def _show_prepared_data(target: str, destination: Path, *, phone_data: Path | No
     selector = "" if phone_data is None else f" --phone-data {shlex.quote(str(phone_data))}"
     print(f"  ./fplinux run {target}{selector}")
     print(
-        "For a microSD system card, rebuild that card with its selected profile before booting it."
+        "To use this data on a microSD system card, update it to a strictly newer "
+        "release or install it again; the installer applies the current prepared data."
     )
 
 

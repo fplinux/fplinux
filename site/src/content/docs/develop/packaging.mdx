@@ -27,7 +27,7 @@ Runtime ZIP names are `FPLinux-linux-x64-<release_id>.zip` and `FPLinux-windows-
 
 By default the files go under `out/releases/<release_id>/<all|TARGET>/<both|linux|windows>/` in the [working data directory](/fplinux/start/build/#working-data-directory). Keep each selection's runtime and matching source ZIP together. `--output-directory PATH` selects the exact directory. Use a new directory or one that already contains the identical distribution.
 
-Each runnable ZIP includes the RAM system, selected phones' loaders and optional APKs, host Python and OpenSSH, a launcher, `README.txt`, licenses and checksums. For phones with a system-card profile, it also includes the components for installing and starting FPLinux from microSD. The launcher applies the phone's own data during installation. For manual card writing, `./fplinux build` with the card profile produces the complete `FPLINUX.img.xz` image. Follow [microSD system card](/fplinux/guides/microsd-system-card/) for both procedures.
+Each runnable ZIP includes the RAM system, selected phones' loaders and optional APKs, host Python and OpenSSH, a launcher, `README.txt`, licenses and checksums. For phones with a system-card profile, it also includes the components for installing and starting FPLinux from microSD. The launcher applies the phone's own data during installation. Follow [microSD system card](/fplinux/guides/microsd-system-card/) for the installation and startup procedures.
 
 ## Complete releases
 
@@ -58,7 +58,7 @@ Follow [Prepare an exact commit before pushing](/fplinux/guides/dependencies/#pr
 ```
 
 - `source` shows the current public source snapshot and release identity without building.
-- `bundle` lists the selected build's identity, files, sizes and SHA-256 hashes and checks them against its build manifest. `--path` prints only the absolute path of the selected generation for the given profile and build type. This mode checks the current pointer and manifest identity. Add `--current-source` to a full inspection to compare source, target workspace, environment receipt and signing identity separately. The receipt comparison does not probe installed environment content. Use `--without-device-data` or `--phone-data PATH` when the build used that selection. A stale bundle remains inspectable without the comparison.
+- `bundle` lists the selected build's identity, files, sizes and SHA-256 hashes and checks them against its build manifest. `--path` prints only the absolute path of the selected generation for the given profile and build type. This mode checks the current pointer and manifest identity. Add `--current-source` to a full inspection to compare source, target workspace, environment receipt and signing identity separately. The receipt comparison does not probe installed environment content. A stale bundle remains inspectable without the comparison.
 - `archive` checks a runtime or corresponding-sources ZIP against its complete `SHA256SUMS` and manifest records. Source inspection also checks the source identity and selected build material. This establishes internal consistency, not authenticity or phone operation.
 - `distribution` checks a packaged directory against its selected models and hosts, including its runtime and source association and any attached dependency inputs.
 - `apk` shows a package's metadata and file list. It does not install the package, run its scripts or verify its signature.

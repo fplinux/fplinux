@@ -96,7 +96,6 @@ def _profile_storage(value: object, name: str) -> dict[str, Any]:
     storage = exact_table(
         value,
         {
-            "filename",
             "disk_signature",
             "boot_partition",
             "boot_offset",
@@ -171,7 +170,6 @@ def _profile_storage(value: object, name: str) -> dict[str, Any]:
         fail(f"{name} inode_size must be 128, 256 or 512")
     partuuid = f"{disk_signature:08x}-{root_partition:02x}"
     return {
-        "filename": basename_value(storage.get("filename"), f"{name} filename"),
         "disk_signature": disk_signature,
         "boot_partition": boot_partition,
         "boot_offset": boot_offset,

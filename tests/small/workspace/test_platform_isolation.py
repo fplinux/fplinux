@@ -35,16 +35,12 @@ def test_platform_removal_preserves_other_build_inputs(
 ) -> None:
     """Both profiles retain discovery and the same causal snapshot without foreign boards."""
     profiles = (None, "microsd-uboot")
-    ram = build_inputs.target_workspace_snapshot(target, include_device_data=False)
+    ram = build_inputs.target_workspace_snapshot(target)
     release = ram.release_context
     assert release is not None
-    card = build_inputs.target_workspace_snapshot(
-        target, "microsd-uboot", include_device_data=False, release_context=release
-    )
+    card = build_inputs.target_workspace_snapshot(target, "microsd-uboot", release_context=release)
     foreign_snapshots = tuple(
-        build_inputs.target_workspace_snapshot(
-            foreign_target, profile, include_device_data=False, release_context=release
-        )
+        build_inputs.target_workspace_snapshot(foreign_target, profile, release_context=release)
         for profile in profiles
     )
     files: dict[str, WorkspaceFile] = {
@@ -86,9 +82,7 @@ def test_platform_removal_preserves_other_build_inputs(
                 assert foreign_targets.isdisjoint(discover_targets())
             configurations = tuple(load_target(target, profile) for profile in profiles)
             snapshots = tuple(
-                build_inputs.target_workspace_snapshot(
-                    target, profile, include_device_data=False, release_context=release
-                )
+                build_inputs.target_workspace_snapshot(target, profile, release_context=release)
                 for profile in profiles
             )
             results.append((configurations, tuple(snapshot.recipe for snapshot in snapshots)))

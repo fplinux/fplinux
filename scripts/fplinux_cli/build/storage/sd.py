@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
-"""Assemble one deterministic microSD image from prebuilt artifacts."""
+"""Assemble the microSD boot prefix from prebuilt artifacts."""
 
 from __future__ import annotations
 
@@ -29,8 +29,6 @@ _COPY_CHUNK_BYTES = 1024 * 1024
 _SECTOR_BYTES = 512
 _SYSTEM_FAT_OFFSET = 32 * 1024**2
 _SLOT_A_RECORD_OFFSET = 1 * 1024**2
-_SLOT_A_FIT_OFFSET = 4 * 1024**2
-_SLOT_FIT_LIMIT = 12 * 1024**2
 
 
 class SdImageError(RuntimeError):
@@ -50,15 +48,6 @@ def _require_input(path: Path, name: str) -> None:
         raise SdImageError(f"{name} is missing or invalid: {path}")
     if path.stat().st_size == 0:
         raise SdImageError(f"{name} is empty: {path}")
-
-
-def compressed_image_name(storage: Mapping[str, object]) -> str:
-    """Return the public compressed-image name from the profile storage contract."""
-    filename = storage.get("filename")
-    if not isinstance(filename, str) or Path(filename).name != filename:
-        message = "microSD image filename is invalid"
-        raise SdImageError(message)
-    return f"{filename}.xz"
 
 
 def _require_integer(value: object, name: str) -> int:
@@ -83,41 +72,6 @@ def _run(command: list[str], *, stdout: BinaryIO | None = None) -> None:
     if result.returncode:
         detail = result.stderr.strip() if isinstance(result.stderr, str) else ""
         raise SdImageError(detail or f"{command[0]} exited with {result.returncode}")
-
-
-def build(
-    rootfs: Path,
-    destination: Path,
-    *,
-    storage: Mapping[str, object],
-    fit: Path,
-    cold_boot: ColdSdBootstrap | None = None,
-) -> Path:
-    """Publish one ``FPLINUX.img.xz`` from ext4 and the selected boot payloads."""
-    compressed_name = compressed_image_name(storage)
-    if destination.name != compressed_name:
-        raise SdImageError(f"microSD image must be named {compressed_name}")
-    if destination.is_symlink() or (destination.exists() and not destination.is_file()):
-        raise SdImageError(f"microSD output is invalid: {destination}")
-    if storage["boot_offset"] != _SYSTEM_FAT_OFFSET:
-        message = "microSD image requires the system card layout"
-        raise SdImageError(message)
-
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(
-        dir=destination.parent, prefix=".fplinux-sd-image."
-    ) as temporary_name:
-        temporary = Path(temporary_name)
-        raw, _ = _assemble(temporary, rootfs, storage=storage, cold_boot=cold_boot)
-        _install_factory_fit(raw, fit)
-        staging = temporary / compressed_name
-        with staging.open("wb") as stream:
-            _run(["xz", "--threads=1", "--check=crc64", "--stdout", str(raw)], stdout=stream)
-        if staging.stat().st_size == 0:
-            message = f"xz did not produce {compressed_name}"
-            raise SdImageError(message)
-        staging.replace(destination)
-    return destination
 
 
 def write_boot_prefix(
@@ -245,7 +199,7 @@ def _assemble(
     storage: Mapping[str, object],
     cold_boot: ColdSdBootstrap | None,
 ) -> tuple[Path, int]:
-    image_name = str(storage["filename"])
+    image_name = profile_layout.CARD_IMAGE_NAME
     rootfs_name = str(storage["root_filename"])
     rootfs_bytes = _require_integer(storage["root_size"], "root size")
     _require_input(rootfs, rootfs_name)
@@ -320,24 +274,3 @@ def _install_card_reader(image: Path, cold_boot: ColdSdBootstrap) -> None:
         partition_table = stream.read(72)
         stream.seek(0)
         stream.write(reader[:440] + partition_table + reader[512:])
-
-
-def _install_factory_fit(image: Path, fit: Path) -> None:
-    """Place the initial generation and its FIT in the space preceding FAT32."""
-    _require_input(fit, "system card FIT")
-    if fit.stat().st_size > _SLOT_FIT_LIMIT:
-        message = "system card FIT exceeds its boot slot"
-        raise SdImageError(message)
-    payload = fit.read_bytes()
-    header = (
-        f"FPLBOOT1 0000000001 {len(payload):08d} {hashlib.sha256(payload).hexdigest()}\n".encode(
-            "ascii"
-        )
-    )
-    checksum = hashlib.sha256(header).hexdigest().encode("ascii")
-    record = (header + checksum + b"\n").ljust(_SECTOR_BYTES, b"\0")
-    with image.open("r+b") as stream:
-        stream.seek(_SLOT_A_FIT_OFFSET)
-        stream.write(payload)
-        stream.seek(_SLOT_A_RECORD_OFFSET)
-        stream.write(record)

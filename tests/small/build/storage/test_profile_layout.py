@@ -133,7 +133,6 @@ class ProfileLayoutRenderTests:
             "wait_seconds": 10,
         }
         storage = {
-            "filename": "FPLINUX.img",
             "disk_signature": 0x46504C58,
             "boot_offset": 0x00100000,
             "boot_size": 0x02000000,
@@ -162,14 +161,14 @@ class ProfileLayoutRenderTests:
         assert ("rootfstype=") not in (ram_bootargs)
 
         sections = self._genimage_sections(profile_layout.genimage_config(storage))
-        disk = sections["image FPLINUX.img/hdimage"]
+        disk = sections["image card.img/hdimage"]
         assert (disk["partition-table-type"]) == ('"mbr"')
         assert (disk["disk-signature"]) == ("0x46504c58")
         # The card layout is boot partition 1, root partition 2; MBR entries follow file order.
         boot, root_partition = (
             options
             for name, options in sections.items()
-            if name.startswith("image FPLINUX.img/partition ")
+            if name.startswith("image card.img/partition ")
         )
         assert ({name: boot[name] for name in ("partition-type", "offset", "size")}) == (
             {"partition-type": "0x0c", "offset": "1048576", "size": "33554432"}

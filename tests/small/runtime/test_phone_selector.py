@@ -105,7 +105,5 @@ def test_verify_selects_the_same_phone_for_build_inputs_and_authenticated_reconn
         "phone",
         None,
         build_type="release",
-        include_device_data=True,
-        phone_data=selected,
         selected_data_root=command_bundle.cache,
     )

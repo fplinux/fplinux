@@ -61,9 +61,8 @@ class StagedWorkspaceTests:
         rendered = json.loads(result.stdout)
         assert staged.is_relative_to(cache)
         assert not inherited.exists()
-        assert rendered["image"] == "FPLINUX.img.xz"
         configuration = rendered["configuration"]
-        assert "image FPLINUX.img {" in configuration
+        assert "image card.img {" in configuration
         for partition, expected in (
             ("boot", {'image = "FPLINUX.vfat"', "offset = 33554432", "size = 2147483648"}),
             ("root", {'image = "FPLROOT.ext4"', "offset = 2181038080", "size = 67108864"}),

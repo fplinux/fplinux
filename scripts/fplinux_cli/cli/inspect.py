@@ -44,19 +44,15 @@ def inspect_source() -> None:
     _print_release(current_release_context().fields())
 
 
-def inspect_bundle(  # noqa: PLR0913 -- build context and phone data selection stay explicit.
+def inspect_bundle(
     target: str,
     *,
     profile: str | None = None,
     build_type: str = "release",
     path_only: bool = False,
     current_source: bool = False,
-    include_device_data: bool = True,
-    phone_data: Path | None = None,
 ) -> None:
     """Resolve the current generation and optionally verify its payload files."""
-    if not current_source and (not include_device_data or phone_data is not None):
-        fail("--phone-data and --without-device-data require --current-source")
     bundle, manifest = resolve_target_bundle(target, profile, build_type=build_type)
     if path_only:
         print(bundle.path)
@@ -85,19 +81,15 @@ def inspect_bundle(  # noqa: PLR0913 -- build context and phone data selection s
             target,
             profile=profile,
             build_type=build_type,
-            include_device_data=include_device_data,
-            phone_data=phone_data,
         )
 
 
-def _compare_current_bundle(  # noqa: PLR0913 -- build context and phone selection remain explicit.
+def _compare_current_bundle(
     manifest: dict[str, object],
     target: str,
     *,
     profile: str | None,
     build_type: str,
-    include_device_data: bool,
-    phone_data: Path | None,
 ) -> None:
     from fplinux_cli.alpine.signing import signing_key_identity  # noqa: PLC0415
     from fplinux_cli.build.reuse import build_identity, manifest_matches_identity  # noqa: PLC0415
@@ -115,9 +107,7 @@ def _compare_current_bundle(  # noqa: PLR0913 -- build context and phone selecti
         target,
         profile,
         build_type=build_type,
-        include_device_data=include_device_data,
         release_context=release,
-        phone_data=phone_data,
         selected_data_root=cache,
     )
     lock = load_environment_lock()

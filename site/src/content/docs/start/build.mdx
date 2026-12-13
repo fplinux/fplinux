@@ -77,9 +77,7 @@ Builds use up to eight CPUs and run at a lower scheduling priority, so the deskt
 
 Each build has an 8 GiB memory limit. Add `--memory-mib N` to set a positive limit in MiB, for example `--memory-mib 4096` for 4 GiB on a host with less available RAM. Build processes use nice level 10, preserving an already lower scheduling priority.
 
-Where supported, Bluetooth, FM radio, the speaker and tuned audio levels need data from your own phone. UMS9117 RAM builds keep this data separate from the kernel and root filesystem: `run` reuses compatible saved data or prepares it as needed without rebuilding. A live NAND backup requires a second launch. For a microSD system card or Qin's optional original-file import, prepare the data before building the image; see [Device data](/fplinux/guides/device-data/).
-
-Add `--without-device-data` to build without prepared personal data while keeping it in your personal store. A later build without this option includes the selected prepared data again. The [package command](/fplinux/develop/packaging/#create-a-distribution) always uses builds without prepared personal data.
+Where supported, Bluetooth, FM radio, the speaker and tuned audio levels need data from your own phone. UMS9117 RAM builds keep this data separate from the kernel and root filesystem: `run` reuses compatible saved data or prepares it as needed without rebuilding. A live NAND backup requires a second launch. The microSD installer applies prepared data when it writes the card; Qin's optional original-file import is prepared from local files. See [Device data](/fplinux/guides/device-data/).
 
 The [Xiaomi Qin 1s+](/fplinux/phones/xiaomi-qin-1s-plus/) build also compiles its RAM-loading stages and includes them in the bundle. Use `xiaomi-qin-1s-plus` with the same `build`, `run`, `console` and `verify` commands. Startup uses the bundled loader and reads the required sound settings from eMMC on first use.
 

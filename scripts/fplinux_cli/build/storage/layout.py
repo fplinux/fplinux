@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 # The ARM zImage decompressor needs its BSS, stack and 64 KiB heap after the file.
 ZIMAGE_WORKSPACE_BYTES = 0x00100000
 BOOT_IMAGE_NAME = "FPLINUX.vfat"
+CARD_IMAGE_NAME = "card.img"
 
 
 def boot_layout_header(layout: Mapping[str, int]) -> bytes:
@@ -156,7 +157,7 @@ def genimage_config(storage: Mapping[str, Any]) -> bytes:
     return substitute_template(
         template,
         {
-            "IMAGE": storage["filename"],
+            "IMAGE": CARD_IMAGE_NAME,
             "DISK_SIGNATURE": f"{storage['disk_signature']:08x}",
             "BOOT_IMAGE": BOOT_IMAGE_NAME,
             "BOOT_OFFSET": str(storage["boot_offset"]),

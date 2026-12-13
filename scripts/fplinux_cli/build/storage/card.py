@@ -32,17 +32,14 @@ from fplinux_cli.build import process as process_build
 from fplinux_cli.build.environment import SOURCE_DATE_EPOCH
 from fplinux_cli.build.inputs import require_file
 from fplinux_cli.common import fail, sha256_file
-from fplinux_cli.device_data.inputs import rootfs_firmware_inputs, verify_installed_firmware_inputs
 from fplinux_cli.manifests.values import sha256_value
-from fplinux_cli.runtime.card_media import prepare_manual_card_media, verify_manual_card_media
 
-from . import ext4, sd, stage
+from . import ext4, sd
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Mapping
 
     from fplinux_cli.build.bootstrap.result import ColdSdBootstrap
-    from fplinux_cli.device_data.inputs import FirmwareInput
 
 
 _DATA_DIRECTORIES = "alpine/card-data-directories"
@@ -129,59 +126,27 @@ def _stage_card_root(archive: Path, partition: Path, directories: Path) -> None:
     shared_ssh.chmod(0o700)
 
 
-def build_partition(  # noqa: PLR0913 -- keep the fit and normalized root as separate inputs.
-    target: str,
+def build_partition(
     spec: dict[str, Any],
     rootfs: Path,
     rootfs_recipe: str,
     output: Path,
-    *,
-    fit: Path | None,
-    personal_manifest: Path | None = None,
-    firmware: Mapping[str, Sequence[FirmwareInput]] | None = None,
-    feature_mask: int | None = None,
 ) -> Path:
-    """Build an ext4 partition for a factory card or the installer kit."""
-    if fit is not None:
-        if personal_manifest is None or firmware is None or feature_mask is None:
-            fail("factory system card needs its verified phone data manifest")
-        try:
-            verify_manual_card_media(fit, personal_manifest, firmware, feature_mask=feature_mask)
-        except CardKitError as error:
-            fail(str(error))
-    elif personal_manifest is not None or firmware is not None or feature_mask is not None:
-        fail("release card template cannot contain factory phone data")
+    """Build the release ext4 template installed into an inactive card slot."""
     directories = common.ROOT / _DATA_DIRECTORIES
     selected = {
         **spec,
         "card_layout": {
             "implementation": sha256_file(Path(__file__)),
             "data_directories": sha256_file(directories),
-            "factory": (
-                {
-                    "target": target,
-                    "fit": sha256_file(fit),
-                    "personal_manifest": sha256_file(personal_manifest),
-                }
-                if fit is not None and personal_manifest is not None
-                else None
-            ),
         },
     }
-    expected_files: tuple[str, ...] = (str(_SLOT_ROOT / "etc/os-release"),)
-    if fit is not None:
-        expected_files += (
-            "system/target",
-            "system/a/FPLINUX.ITB",
-            "system/a/base-world",
-            "system/a/personal.manifest",
-        )
     plan = ext4.create_plan(
         selected,
         rootfs_recipe,
         trusted_receipt_identity(rootfs.parent, rootfs_recipe),
         sha256_value(os.environ.get("FPLINUX_ENVIRONMENT_ARTIFACT_RECIPE"), "environment recipe"),
-        expected_files=expected_files,
+        expected_files=(str(_SLOT_ROOT / "etc/os-release"),),
     )
     if ext4.cache_hit(output, plan):
         return output / str(spec["filename"])
@@ -190,63 +155,8 @@ def build_partition(  # noqa: PLR0913 -- keep the fit and normalized root as sep
         partition = Path(name) / "partition"
         partition.mkdir(mode=0o755)
         _stage_card_root(rootfs, partition, directories)
-        if fit is not None and firmware is not None and personal_manifest is not None:
-            verify_installed_firmware_inputs(
-                partition / _SLOT_ROOT, rootfs_firmware_inputs(firmware)
-            )
-            system = partition / "system"
-            shutil.copyfile(fit, system / "a/FPLINUX.ITB")
-            (system / "a/FPLINUX.ITB").chmod(0o644)
-            shutil.copyfile(personal_manifest, system / "a/personal.manifest")
-            (system / "a/personal.manifest").chmod(0o600)
-            world = system / "a/base-world"
-            shutil.copyfile(partition / _SLOT_ROOT / "etc/fplinux/base-world", world)
-            world.chmod(0o644)
-            record = system / "target"
-            record.write_text(f"{target}\n", encoding="ascii")
-            record.chmod(0o600)
         _normalize_rootfs(partition)
         return ext4.build(partition, output, plan)
-
-
-def build_manual_sd_image(  # noqa: PLR0913 -- the selected build inputs remain explicit.
-    target: str,
-    target_config: dict[str, Any],
-    work: Path,
-    rootfs: Path,
-    rootfs_recipe: str,
-    *,
-    fit: Path,
-    firmware: Mapping[str, Sequence[FirmwareInput]],
-    feature_mask: int,
-    cold_boot: ColdSdBootstrap | None,
-) -> Path:
-    """Assemble the factory card with one personalized FIT in both boot locations."""
-    with tempfile.TemporaryDirectory(dir=work, prefix=".manual-card.") as temporary:
-        try:
-            card_fit, manifest = prepare_manual_card_media(
-                fit, Path(temporary), firmware, feature_mask=feature_mask
-            )
-            partition = build_partition(
-                target,
-                target_config["image"],
-                rootfs,
-                rootfs_recipe,
-                work / "rootfs-image",
-                fit=card_fit,
-                personal_manifest=manifest,
-                firmware=firmware,
-                feature_mask=feature_mask,
-            )
-            return stage.build_profile_sd_image(
-                target_config,
-                work,
-                partition,
-                cold_boot=cold_boot,
-                fit=card_fit,
-            )
-        except CardKitError as error:
-            fail(str(error))
 
 
 def build(  # noqa: PLR0913 -- each selected source and artifact stay explicit.

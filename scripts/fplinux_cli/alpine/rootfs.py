@@ -17,7 +17,6 @@ from fplinux_cli.artifacts.release import current_release_context
 from fplinux_cli.build import process as process_build
 from fplinux_cli.build.inputs import CACHE, require_file
 from fplinux_cli.common import ROOT, alpine_tar_filter, fail
-from fplinux_cli.device_data import inputs as firmware_inputs
 from fplinux_cli.manifests.source_catalog import acquire_source
 
 from . import lock as alpine_lock
@@ -52,7 +51,7 @@ from .selection import aport_build_order, local_runtime_closure, selected_base_p
 from .signing import _ensure_apk_signing_key
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Mapping
     from typing import Literal
 
 _ROOTFS_BUILD_LOCK = ".build.lock"
@@ -227,7 +226,6 @@ def build_rootfs(  # noqa: PLR0913 -- the selected rootfs inputs stay explicit.
     bundle_packages: tuple[str, ...] = (),
     *,
     applications: tuple[str, ...] = (),
-    firmware: Sequence[firmware_inputs.FirmwareInput] = (),
     display_brightness: dict[str, Any] | None = None,
     display_brightness_recipe: str | None = None,
     root_kind: Literal["initramfs", "external"] = "initramfs",
@@ -256,7 +254,6 @@ def build_rootfs(  # noqa: PLR0913 -- the selected rootfs inputs stay explicit.
         packages,
         release=release,
         applications=applications,
-        firmware_inputs=firmware,
         display_brightness=display_brightness,
         display_brightness_recipe=display_brightness_recipe,
         root_kind=root_kind,
@@ -434,7 +431,6 @@ def build_rootfs(  # noqa: PLR0913 -- the selected rootfs inputs stay explicit.
                     )
                 )
 
-            firmware_inputs.install_firmware_inputs(root, firmware)
             _install_default_soundfont(root, root_kind=root_kind)
             _install_display_brightness(root, display_brightness)
             _stamp_release(root, release, card_profile=card_profile)
@@ -444,7 +440,6 @@ def build_rootfs(  # noqa: PLR0913 -- the selected rootfs inputs stay explicit.
             _verify_alpine_rootfs(
                 root,
                 installed_packages,
-                firmware=firmware,
                 runtime_packages=alpine_lock.runtime_package_names(lock, runtime_names),
                 display_brightness=display_brightness,
                 service=service,

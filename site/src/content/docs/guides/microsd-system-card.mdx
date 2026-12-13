@@ -103,23 +103,9 @@ Use `Run.cmd` on Windows or `./fplinux` from a source checkout. `--card` selects
 
 These commands also accept a card started with `run TARGET --profile microsd-uboot` from the same launcher installation. That startup uses the launcher's transient authenticated USB session. The commands check the mounted CID and the card enrollment over that connection. After autonomous startup, they use the card's saved SSH credentials directly.
 
-If you wrote a generic `FPLINUX.img.xz` manually, use the USB-assisted start for a shell. The generic image has no saved SSH enrollment for autonomous startup.
+## Card layout
 
-## Build the card image
-
-To write a card image manually, prepare the phone data from the checkout you will build in, as described in [Device data](/fplinux/guides/device-data/). Run `device-data prepare` in that checkout, then build the system-card profile explicitly. A RAM launch does not update firmware or the boot image on an existing card.
-
-Use your phone's exact target ID in place of `nokia-ta1618`:
-
-```sh title="Linux source checkout"
-./fplinux build nokia-ta1618 --profile microsd-uboot
-```
-
-The build directory printed after `output:` contains `FPLINUX.img.xz`, a compressed image of a whole card. The build never writes to a card. To find the directory later, run `./fplinux inspect bundle` with the same target, profile and build type and read its `bundle:` line.
-
-## Prepare the card
-
-`FPLINUX.img.xz` is a complete disk image with its own partition table, not a file to copy onto an existing filesystem. Writing it replaces the card's partition table and everything on the card.
+The installer writes one complete layout through the phone and replaces the card's partition table and contents.
 
 | Partition | Initial size | Filesystem | Label | Contents |
 | --- | --- | --- | --- | --- |
@@ -128,13 +114,7 @@ The build directory printed after `output:` contains `FPLINUX.img.xz`, a compres
 
 The FIT boot images and A/B slot records live in reserved space ahead of partition 1. On the first boot, Linux extends partition 2 and its filesystem to the end of the card. Later boots leave a full-size partition unchanged.
 
-:::caution[Write the right card, then check it]
-
-For manual installation, decompress `FPLINUX.img.xz` and write the whole image to the card device itself, not to one of its partitions. Select the intended removable card explicitly. Before the first boot, read the complete image back from the card and compare it with the original.
-
-:::
-
-Never write the image from a system that runs from the same card. To rewrite a system card inside the phone, boot the default RAM system first, stop everything that uses the card and unmount all of its filesystems. Read the image back and compare it before the next microSD boot.
+Do not partition, format or copy an image to the card with another tool. Install, update and recover the card through the phone so its data, FIT and slot records stay consistent.
 
 ## Boot from a checkout
 
@@ -142,13 +122,15 @@ Never write the image from a system that runs from the same card. To rewrite a s
 
 1. With the phone powered off, insert the prepared card.
 
-2. Start the loader with the profile you built and your exact target ID. Connect the phone when prompted, as in [Run FPLinux](/fplinux/start/run/):
+2. If this checkout has no build for the card, run `./fplinux build TARGET --profile microsd-uboot` with your exact target ID. This produces the card's installation and startup components; it does not write to the card.
+
+3. Start the loader with that profile and your exact target ID. Connect the phone when prompted, as in [Run FPLinux](/fplinux/start/run/):
 
    ```sh title="Linux source checkout"
    ./fplinux run nokia-ta1618 --profile microsd-uboot
    ```
 
-3. Leave the card in the phone for the whole session.
+4. Leave the card in the phone for the whole session.
 
 </Steps>
 

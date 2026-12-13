@@ -23,7 +23,6 @@ from fplinux_cli.cache.prune.operations import (
     discard_obsolete_apks,
     discard_obsolete_rootfs,
 )
-from fplinux_cli.device_data import inputs as firmware_inputs
 from fplinux_cli.environment.definition import (
     environment_artifact_recipe_digest,
     environment_recipe_digest,
@@ -244,7 +243,6 @@ def test_prune_classifies_board_source_changes_for_each_profile(
         "_current_targets",
         lambda: iter(("nokia-ta1618", config, platform) for config in configs),
     )
-    monkeypatch.setattr(firmware_inputs, "capture_external_device_data", lambda *_: {})
     monkeypatch.setattr(prune_alpine, "selected_base_packages", lambda *_: ())
     monkeypatch.setattr(prune_alpine, "selected_applications", lambda *_: ())
     monkeypatch.setattr(prune_alpine, "shared_ram_packages", lambda *_: None)

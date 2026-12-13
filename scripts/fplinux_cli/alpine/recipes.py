@@ -27,7 +27,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from fplinux_cli.artifacts.release_identity import ReleaseContext
-    from fplinux_cli.device_data.inputs import FirmwareInput
 
 
 def _canonical_digest(value: object) -> str:
@@ -77,7 +76,6 @@ def alpine_rootfs_recipe(  # noqa: PLR0913 -- each selected rootfs input is caus
     *,
     release: ReleaseContext,
     applications: Sequence[str] = (),
-    firmware_inputs: Sequence[FirmwareInput] = (),
     display_brightness: dict[str, Any] | None = None,
     display_brightness_recipe: str | None = None,
     root_kind: str = "initramfs",
@@ -91,8 +89,8 @@ def alpine_rootfs_recipe(  # noqa: PLR0913 -- each selected rootfs input is caus
         fail("An external Alpine root requires the microsd-uboot profile")
     if root_kind == "initramfs" and card_profile is not None:
         fail("An Alpine initramfs cannot declare a system-card profile")
-    if service and (root_kind != "initramfs" or applications or firmware_inputs):
-        fail("A service root must be an initramfs without applications or phone firmware")
+    if service and (root_kind != "initramfs" or applications):
+        fail("A service root must be an initramfs without applications")
     _sha256(environment_recipe, "environment recipe")
     _sha256(signing_key_sha256, "package signing public key")
     if display_brightness_recipe is not None:
@@ -119,7 +117,6 @@ def alpine_rootfs_recipe(  # noqa: PLR0913 -- each selected rootfs input is caus
         },
         "originals": {name: aport_declaration(root, name)["originals"] for name in build_packages},
         "shared_aport_sources": shared_aport_source_records(build_packages, root),
-        "firmware": [firmware.recipe_record() for firmware in firmware_inputs],
         "display_brightness": (
             display_brightness_recipe
             if display_brightness_recipe is not None

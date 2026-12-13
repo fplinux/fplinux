@@ -280,16 +280,6 @@ def create_parser(
         action="store_true",
         help="compare the bundle with current build inputs",
     )
-    bundle_data = bundle_parser.add_mutually_exclusive_group()
-    bundle_data.add_argument(
-        "--phone-data", type=Path, metavar="PATH", help="compare with this phone data"
-    )
-    bundle_data.add_argument(
-        "--without-device-data",
-        dest="include_device_data",
-        action="store_false",
-        help="compare with a build that excludes prepared phone data",
-    )
     footprint_parser = inspections.add_parser(
         "footprint", help="measure the current bundle's size and package composition"
     )
@@ -443,19 +433,12 @@ def create_parser(
         "build", help="build a target in the managed output directory"
     )
     _add_build_type_option(build_parser)
-    _add_phone_data_option(build_parser)
     build_parser.add_argument("target", choices=targets)
     build_parser.add_argument(
         "--profile",
         type=_profile_name,
         metavar="NAME",
         help="build this profile (default: default)",
-    )
-    build_parser.add_argument(
-        "--without-device-data",
-        dest="include_device_data",
-        action="store_false",
-        help="exclude locally prepared device data from the build",
     )
     build_parser.add_argument(
         "--jobs",

@@ -32,7 +32,6 @@ kind = "sha256"
 filename = "FPLINUX.ITB"
 
 [storage]
-filename = "FPLINUX.img"
 disk_signature = 0x46504c58
 boot_partition = 1
 boot_offset = 0x02000000

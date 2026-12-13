@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 import os
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from fplinux_cli import common
 from fplinux_cli.alpine.lock import bundle_runtime_packages, load_alpine_lock
@@ -44,7 +44,6 @@ from fplinux_cli.build.kernel.prepare import prepare_linux
 from fplinux_cli.build.runtime import runtime_host_tools, runtime_needs_nand_ecc
 from fplinux_cli.build.storage import stage as storage_build
 from fplinux_cli.common import fail
-from fplinux_cli.device_data import inputs as firmware_inputs
 from fplinux_cli.device_data.cpio import create_device_data_initramfs
 from fplinux_cli.environment.definition import environment_artifact_recipe_digest
 from fplinux_cli.manifests.identity import BUILD_TYPES
@@ -57,27 +56,12 @@ from fplinux_cli.reporting.run import RunReporter, run_entrypoint
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from fplinux_cli.device_data.inputs import FirmwareInput
-
 
 def kernel_output_path(cache: Path, platform: str, build_type: str, linux_base: str) -> Path:
     """Scope one Kbuild output to its platform, build type and upstream archive."""
     if not common.is_sha256(linux_base):
         fail("Linux base source must be a lowercase SHA-256 digest")
     return cache / "linux" / "builds" / platform / build_type / linux_base / "kernel"
-
-
-def manual_card_feature_mask(
-    target_config: dict[str, Any], dtb: Path, firmware: dict[str, tuple[FirmwareInput, ...]]
-) -> int:
-    """Use the runtime availability policy with this card's declared groups and fitted radio."""
-    from fplinux_cli.runtime.phone_data import feature_mask  # noqa: PLC0415 -- card profiles only.
-
-    groups = target_config["device_data"]["groups"]
-    marlin2_features = publish_build.marlin2_features(dtb) if "wcn-firmware" in groups else None
-    return feature_mask(
-        {"device_data": {"groups": groups, "marlin2_features": marlin2_features}}, firmware
-    )
 
 
 def main() -> None:
@@ -111,22 +95,9 @@ def main() -> None:
                 load_alpine_lock(), rootfs_packages, selected_bundle_packages
             ),
         )
-        device_data = firmware_inputs.capture_snapshot_device_data(
-            args.target,
-            target_config["device_data"]["groups"],
-            common.ROOT,
-        )
-        card_packages = None
-        if (common.ROOT / ".fplinux-release-card").is_file():
-            card_packages = shared_card_packages(platform, target_config)
-            if card_packages is None or device_data:
-                fail("release card build requires a supported profile without device data")
+        card_packages = shared_card_packages(platform, target_config)
         external_root = target_config["linux"]["root"]["kind"] == "external"
         card_profile = target_config["profile"] if external_root else None
-        rootfs_delivery = firmware_inputs.rootfs_receives_firmware(
-            root_kind=target_config["linux"]["root"]["kind"],
-        )
-        firmware = firmware_inputs.rootfs_firmware_inputs(device_data) if rootfs_delivery else ()
         sources = common.load_toml(common.ROOT / "sources.lock.toml")
         boot_recipe = BootRecipe(sources, args.target, target_config, platform)
         linux_base = sha256_value(
@@ -148,8 +119,7 @@ def main() -> None:
         device_data_initramfs = None
         if not external_root:
             device_data_initramfs = work / "device-data.cpio"
-            capsule_groups = {} if rootfs_delivery else device_data
-            device_data_initramfs.write_bytes(create_device_data_initramfs(capsule_groups))
+            device_data_initramfs.write_bytes(create_device_data_initramfs({}))
             device_data_initramfs.chmod(0o600)
         inputs_build.CACHE.mkdir(parents=True, exist_ok=True)
 
@@ -187,7 +157,6 @@ def main() -> None:
                 rootfs_packages,
                 selected_bundle_packages,
                 applications=applications,
-                firmware=firmware,
                 display_brightness=display_brightness,
                 display_brightness_recipe=brightness_recipe,
                 root_kind="external",
@@ -199,7 +168,6 @@ def main() -> None:
                 rootfs_packages,
                 selected_bundle_packages,
                 applications=applications,
-                firmware=firmware,
                 display_brightness=display_brightness,
                 display_brightness_recipe=brightness_recipe,
                 ram_base_packages=shared_ram_packages(platform, target_config),
@@ -226,9 +194,7 @@ def main() -> None:
                 card_profile=card_profile,
             )
         if external_root:
-            early_payload = create_device_data_initramfs(
-                {"audio-profile": device_data.get("audio-profile", ())}
-            )
+            early_payload = create_device_data_initramfs({})
             fit_ramdisk = work / "fit-initramfs.cpio"
             write_card_initramfs(
                 rootfs,
@@ -355,30 +321,9 @@ def main() -> None:
                 kbuild_receipt=service_kbuild,
                 dtb=service_bootstrap.dtb or service_dtb,
             )
-    sd_image_artifact = None
-    if target_config["image"]["kind"] != "none":
-        with process_build.report_stage(reporter, "sd-image"):
-            from fplinux_cli.build.storage import card as card_build  # noqa: PLC0415
-
-            if fit_artifact is None:
-                fail("system card image requires a verified FIT")
-            feature_mask = manual_card_feature_mask(target_config, dtb, device_data)
-            sd_image_artifact = card_build.build_manual_sd_image(
-                args.target,
-                target_config,
-                work,
-                rootfs,
-                rootfs_recipe,
-                fit=fit_artifact,
-                firmware=device_data,
-                feature_mask=feature_mask,
-                cold_boot=bootstrap.cold_sd,
-            )
-    boot_files, boot_artifacts = storage_build.profile_boot_artifact_set(
-        target_config,
-        sd_image_artifact,
-    )
+    boot_files: dict[str, Path] = {}
     boot_files.update(apk_catalogue)
+    boot_artifacts = storage_build.default_boot_artifacts()
     if card_rootfs is not None:
         from fplinux_cli.build.storage import card as card_build  # noqa: PLC0415
 
@@ -386,29 +331,27 @@ def main() -> None:
             if card_recipe is None or card_board_rootfs is None:
                 fail("release card requires the shared and board system roots")
             card_ext4 = card_build.build_partition(
-                args.target,
                 target_config["image"],
                 card_rootfs,
                 card_recipe,
                 card_rootfs.parent / EXT4_IMAGE_DIRECTORY,
-                fit=None,
             )
-            boot_files.update(
-                card_build.build(
-                    args.target,
-                    target_config,
-                    work / "card",
-                    board_rootfs=card_board_rootfs,
-                    shared_rootfs=card_rootfs,
-                    shared_ext4=card_ext4,
-                    fit=fit_artifact,
-                    ramdisk=fit_ramdisk,
-                    cold_boot=bootstrap.cold_sd,
-                    bundle_apks=bundle_apk_outputs,
-                    apk_catalogue=apk_catalogue,
-                    applications=applications,
-                )
+            card_files = card_build.build(
+                args.target,
+                target_config,
+                work / "card",
+                board_rootfs=card_board_rootfs,
+                shared_rootfs=card_rootfs,
+                shared_ext4=card_ext4,
+                fit=fit_artifact,
+                ramdisk=fit_ramdisk,
+                cold_boot=bootstrap.cold_sd,
+                bundle_apks=bundle_apk_outputs,
+                apk_catalogue=apk_catalogue,
+                applications=applications,
             )
+            boot_files.update(card_files)
+            boot_artifacts = storage_build.profile_boot_artifacts(target_config, card_files)
     with process_build.report_stage(reporter, "assets"):
         asset_lock_path = work / "assets.lock.toml"
         asset_outputs = boot.build_assets(

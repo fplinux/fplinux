@@ -22,11 +22,14 @@ CARD_APK_KEY = "apks/fplinux-build.rsa.pub"
 CARD_APK_STATE = "apk-state.tar"
 CARD_APK_PREFLIGHT = (CARD_APK_STATE, CARD_APK_INDEX, CARD_APK_KEY)
 CARD_DEFAULT_APPS = "default-apps"
+CARD_BOOT_PREFIX = "card/boot.xz"
+CARD_BOOT_FIT = "card/fit.itb"
+CARD_BOOT_MEMBERS = (CARD_BOOT_PREFIX, CARD_BOOT_FIT)
 CARD_MEMBERS = (
-    "card/boot.xz",
+    CARD_BOOT_PREFIX,
     "card/root.ext4.xz",
     "card/board.tar",
-    "card/fit.itb",
+    CARD_BOOT_FIT,
     "card/layout.json",
     f"card/{CARD_DEFAULT_APPS}",
     *(f"card/{name}" for name in CARD_APK_PREFLIGHT),

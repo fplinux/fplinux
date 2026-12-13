@@ -113,7 +113,7 @@ Check the output and automatic-routing entries in your [phone checklist](/fplinu
 
 - **The volume is low.** UMS9117 headphone and speaker outputs start at `1` after every boot. Qin uses a single Master control. Follow the controls for your platform in [Volume](/fplinux/use/audio/#volume).
 - **Headphones are plugged in.** Where automatic routing is supported, any plug in the socket moves playback away from the speaker.
-- **The speaker controls are missing.** Check the phone's [device data](/fplinux/guides/device-data/) and audio support. UMS9117 RAM launches require all declared data; after explicitly replacing it, start a fresh RAM session. A system card must be rebuilt and written with the new data.
+- **The speaker controls are missing.** Check the phone's [device data](/fplinux/guides/device-data/) and audio support. UMS9117 RAM launches require all declared data; after explicitly replacing it, start a fresh RAM session. A system card must be updated to a strictly newer release or installed again with the new data.
 - **FM radio is on.** A file cannot play while FM radio plays, and the other way round.
 - **Speaker-based vibration:** headphone sound is muted while the phone vibrates and for about a second afterwards.
 
@@ -125,7 +125,7 @@ Stop using FM and cold-boot the phone. Until then the phone cannot sleep. See [I
 
 ### Bluetooth does not work or does not pair
 
-- **The image has no Bluetooth.** Bluetooth needs firmware from the same phone's [device data](/fplinux/guides/device-data/). UMS9117 RAM runs prepare required data automatically. Qin's optional original-file import and microSD system cards need an explicit rebuild. Check the phone's support status before expecting Bluetooth to work.
+- **The image has no Bluetooth.** Bluetooth needs firmware from the same phone's [device data](/fplinux/guides/device-data/). UMS9117 RAM runs prepare required data automatically. Qin's optional original-file import must be prepared explicitly, and a microSD system card applies prepared data when it is updated to a strictly newer release or installed again. Check the phone's support status before expecting Bluetooth to work.
 - **Bluetooth is off.** It starts powered off; turn it on with `bluetoothctl power on`.
 - **The other device remembers an old pairing.** After every new RAM load the phone has forgotten its pairings. Run `remove PHONE-MAC` on the other device, then pair again. A microSD system card keeps pairing records between boots.
 
@@ -151,7 +151,7 @@ See [microSD card](/fplinux/use/microsd/).
 
 - Check your [phone page](/fplinux/phones/) for system-card support and use the exact model.
 - For a card installed from a ZIP, use the same release and choose [Start from microSD](/fplinux/guides/microsd-system-card/#boot-from-the-card).
-- For a card written from `FPLINUX.img.xz`, check that you [wrote and verified the whole image](/fplinux/guides/microsd-system-card/#prepare-the-card). Start the loader from the checkout with the same profile and build type.
+- For a card installed from a checkout, start the loader with the same profile and build type used for the installation.
 - Leave the card in the phone for the whole session.
 
 See [microSD system card](/fplinux/guides/microsd-system-card/).

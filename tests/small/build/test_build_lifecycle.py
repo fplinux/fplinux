@@ -255,16 +255,13 @@ class BuildLifecycleTests:
             exact, _manifest = build_commands.build(
                 "phone",
                 1,
-                include_device_data=False,
                 release_context=command_bundle.release_context,
             )
             assert exact == command_bundle.bundle
 
             capture.return_value = selected
             with pytest.raises(RuntimeError, match="build required"):
-                build_commands.build(
-                    "phone", 1, include_device_data=False, release_context=new_release
-                )
+                build_commands.build("phone", 1, release_context=new_release)
 
             capture.return_value = replace(selected, recipe="d" * 64)
             with pytest.raises(RuntimeError, match="build required"):

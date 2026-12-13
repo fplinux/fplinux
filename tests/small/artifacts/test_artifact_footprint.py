@@ -154,7 +154,11 @@ class ArtifactFootprintTests:
         report = inspect_footprint(FootprintFixture(tmp_path).bundle(external=True))
         assert (report["layers"]["embedded_initramfs"]) is None
         assert (report["rootfs"]["source"]) == ("external-root-composition")
-        assert ("card.img.gz") in (report["layers"]["boot_artifact_bytes"])
+        assert report["layers"]["boot_artifact_bytes"] == {
+            "card/boot.xz": len(b"card boot prefix\n"),
+            "card/fit.itb": len(b"card FIT\n"),
+            "image/ramboot.bin": len(b"boot-image"),
+        }
         assert ("debug/rootfs.cpio") in (report["layers"]["host_debug_file_bytes"])
 
     @staticmethod

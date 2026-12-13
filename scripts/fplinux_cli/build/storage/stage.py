@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from fplinux_cli import common
+from fplinux_cli.artifacts.card_kit import CARD_BOOT_MEMBERS
 from fplinux_cli.build import inputs as inputs_build
 from fplinux_cli.build import process as process_build
 from fplinux_cli.build.device_tree import DeviceTreeError
@@ -25,7 +26,7 @@ from fplinux_cli.manifests.values import sha256_value
 from . import layout as profile_layout
 
 if TYPE_CHECKING:
-    from fplinux_cli.build.bootstrap.result import ColdSdBootstrap
+    from collections.abc import Mapping
 
     from .uboot import UbootBuild
 
@@ -196,64 +197,24 @@ def _fit_tools(kind: str, uboot: UbootBuild | None) -> tuple[Path, Path, dict[st
     )
 
 
-def build_profile_sd_image(
-    target_config: dict[str, Any],
-    work: Path,
-    ext4: Path,
-    *,
-    cold_boot: ColdSdBootstrap | None,
-    fit: Path,
-) -> Path:
-    """Assemble the selected whole-card image from verified profile artifacts."""
-    image_config = target_config["image"]
-    if image_config["kind"] != "ext4-root":
-        fail("whole-card image requires an ext4 root artifact")
-    storage = target_config["storage"]
-    if not isinstance(storage, dict):
-        fail("whole-card image requires a storage layout")
-    from . import sd as sd_image  # noqa: PLC0415 -- profile-only source.
-
-    destination = work / "sd-image" / sd_image.compressed_image_name(storage)
-    try:
-        return inputs_build.require_file(
-            sd_image.build(
-                ext4,
-                destination,
-                storage=storage,
-                cold_boot=cold_boot,
-                fit=fit,
-            )
-        )
-    except (OSError, subprocess.SubprocessError, sd_image.SdImageError) as error:
-        fail(str(error))
-
-
-def profile_boot_artifact_set(
-    target_config: dict[str, Any],
-    disk_image: Path | None,
-) -> tuple[dict[str, Path], dict[str, Any]]:
-    """Collect the profile payload consumed by package and run."""
-    files: dict[str, Path] = {}
-    image_config = target_config["image"]
-    if image_config["kind"] == "ext4-root":
-        if disk_image is None:
-            fail("whole-card image artifact is missing")
-        image_bundle_path = disk_image.name
-        files[image_bundle_path] = disk_image
-        required = [image_bundle_path]
-    else:
-        required = []
-
-    metadata = {
-        "required": required,
-        "runnable": target_config["runtime"]["runnable"],
-    }
-    return files, metadata
-
-
 def default_boot_artifacts() -> dict[str, Any]:
     """Return the ordinary RAM pipeline contract for callers without extra artifacts."""
     return {
         "required": [],
         "runnable": True,
+    }
+
+
+def profile_boot_artifacts(
+    target_config: dict[str, Any], boot_files: Mapping[str, Path]
+) -> dict[str, Any]:
+    """Return the selected profile's actual boot artifacts and runnability."""
+    if target_config["image"]["kind"] != "ext4-root":
+        return default_boot_artifacts()
+    missing = [name for name in CARD_BOOT_MEMBERS if name not in boot_files]
+    if missing:
+        fail(f"system card boot artifact is missing: {missing[0]}")
+    return {
+        "required": list(CARD_BOOT_MEMBERS),
+        "runnable": target_config["runtime"]["runnable"],
     }

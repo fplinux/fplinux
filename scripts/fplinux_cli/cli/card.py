@@ -62,7 +62,6 @@ def run_target_card(
             target,
             jobs,
             build_type=build_type,
-            include_device_data=False,
             release_context=release,
         )
         if request.action != "inspect":
@@ -71,7 +70,6 @@ def run_target_card(
                 jobs,
                 profile=MICROSD_BOOT_PROFILE,
                 build_type=build_type,
-                include_device_data=False,
                 release_context=release,
             )
         bundle, _ = resolve_target_bundle(target, build_type=build_type)

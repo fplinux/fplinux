@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 def test_peer_linux_panel_changes_invalidate_selected_snapshot(tmp_path: Path) -> None:
     """Only the peer's linked Linux profile affects the selected build receipt."""
-    captured = build_inputs.target_workspace_snapshot("nokia-ta1618", include_device_data=False)
+    captured = build_inputs.target_workspace_snapshot("nokia-ta1618")
     with workspace_root(tmp_path):
         checkout = staging.stage_workspace_snapshot(captured)
     with workspace_root(checkout), mock.patch.object(common, "ROOT", checkout):
@@ -31,9 +31,7 @@ def test_peer_linux_panel_changes_invalidate_selected_snapshot(tmp_path: Path) -
 
         def snapshot() -> WorkspaceSnapshot:
             return build_inputs.target_workspace_snapshot(
-                "nokia-ta1618",
-                include_device_data=False,
-                release_context=captured.release_context,
+                "nokia-ta1618", release_context=captured.release_context
             )
 
         baseline = snapshot().recipe
@@ -78,24 +76,20 @@ def test_peer_linux_panel_changes_invalidate_selected_snapshot(tmp_path: Path) -
 
 def test_other_platform_does_not_stage_ums9117_panel_profiles(tmp_path: Path) -> None:
     """Qin's MIPI build needs no UMS9117 display source or panel profiles."""
-    captured = build_inputs.target_workspace_snapshot(
-        "xiaomi-qin-1s-plus", include_device_data=False
-    )
+    captured = build_inputs.target_workspace_snapshot("xiaomi-qin-1s-plus")
     with workspace_root(tmp_path):
         checkout = staging.stage_workspace_snapshot(captured)
     with workspace_root(checkout), mock.patch.object(common, "ROOT", checkout):
         assert not (checkout / "platforms/ums9117").exists()
         staged = build_inputs.target_workspace_snapshot(
-            "xiaomi-qin-1s-plus",
-            include_device_data=False,
-            release_context=captured.release_context,
+            "xiaomi-qin-1s-plus", release_context=captured.release_context
         ).recipe
         assert staged == captured.recipe
 
 
 def test_shared_projection_uses_captured_renderer_after_checkout_changes(tmp_path: Path) -> None:
     """Peer projection executes captured renderer bytes, not a later checkout edit."""
-    captured = build_inputs.target_workspace_snapshot("nokia-ta1618", include_device_data=False)
+    captured = build_inputs.target_workspace_snapshot("nokia-ta1618")
     with workspace_root(tmp_path):
         checkout = staging.stage_workspace_snapshot(captured)
     with workspace_root(checkout), mock.patch.object(common, "ROOT", checkout):
@@ -119,7 +113,7 @@ def test_shared_projection_uses_captured_renderer_after_checkout_changes(tmp_pat
             build_inputs, "read_source_file", side_effect=mutate_after_peer_read
         ):
             snapshot = build_inputs.target_workspace_snapshot(
-                "nokia-ta1618", include_device_data=False, release_context=captured.release_context
+                "nokia-ta1618", release_context=captured.release_context
             )
         assert mutated
         assert snapshot.recipe == captured.recipe
@@ -142,9 +136,9 @@ def test_platform_renderer_changes_only_its_selected_build_recipe(
     tmp_path: Path, target: str, *, expected_change: bool
 ) -> None:
     """Track the selected renderer without making a peer's implementation causal."""
-    captured = build_inputs.target_workspace_snapshot(target, include_device_data=False)
+    captured = build_inputs.target_workspace_snapshot(target)
     peer = build_inputs.target_workspace_snapshot(
-        "nokia-ta1618", include_device_data=False, release_context=captured.release_context
+        "nokia-ta1618", release_context=captured.release_context
     )
     combined = {
         source.path: source
@@ -161,7 +155,7 @@ def test_platform_renderer_changes_only_its_selected_build_recipe(
 
         def snapshot() -> WorkspaceSnapshot:
             return build_inputs.target_workspace_snapshot(
-                target, include_device_data=False, release_context=captured.release_context
+                target, release_context=captured.release_context
             )
 
         baseline = snapshot().recipe
@@ -172,7 +166,7 @@ def test_platform_renderer_changes_only_its_selected_build_recipe(
 def test_release_only_platform_module_does_not_invalidate_a_target_build(tmp_path: Path) -> None:
     """Release-only source-notice generation is not a Qin build dependency."""
     target = "xiaomi-qin-1s-plus"
-    captured = build_inputs.target_workspace_snapshot(target, include_device_data=False)
+    captured = build_inputs.target_workspace_snapshot(target)
     relative = "platforms/sc9820e/build/source_notices.py"
     assert relative not in {source.path for source in captured.materialized_files}
     notice = read_source_file(relative, ROOT / relative)
@@ -184,10 +178,10 @@ def test_release_only_platform_module_does_not_invalidate_a_target_build(tmp_pat
     with workspace_root(checkout), mock.patch.object(common, "ROOT", checkout):
         path = checkout / relative
         baseline = build_inputs.target_workspace_snapshot(
-            target, include_device_data=False, release_context=captured.release_context
+            target, release_context=captured.release_context
         )
         path.write_bytes(path.read_bytes() + b"\n# Updated release notices.\n")
         changed = build_inputs.target_workspace_snapshot(
-            target, include_device_data=False, release_context=captured.release_context
+            target, release_context=captured.release_context
         )
         assert changed.recipe == baseline.recipe == captured.recipe

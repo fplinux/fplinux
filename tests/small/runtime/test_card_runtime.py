@@ -309,7 +309,6 @@ def test_checkout_card_inspect_builds_and_resolves_only_the_ram_profile(
         assert profile is None, "card inspect requested a system-card build"
         assert (target, jobs) == (TARGET, 2)
         assert options["build_type"] == "debug"
-        assert options["include_device_data"] is False
         assert options.get("release_context") is None
         calls.append("build")
 

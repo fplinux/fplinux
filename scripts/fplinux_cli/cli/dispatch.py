@@ -110,7 +110,6 @@ def command_action(
                 build_type=args.build_type,
                 path_only=args.path,
                 current_source=args.current_source,
-                include_device_data=args.include_device_data,
             )
         elif args.inspect_kind == "archive":
             from fplinux_cli.cli.inspect import (  # noqa: PLC0415 -- selected backend.
@@ -318,7 +317,6 @@ def command_action(
             memory_mib=args.memory_mib,
             profile=args.profile,
             build_type=args.build_type,
-            include_device_data=args.include_device_data,
             verbose=args.verbose,
         )
     elif args.command == "checksum":

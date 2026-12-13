@@ -229,7 +229,6 @@ _PROFILE_ORDER = {
     "rootfs": ("packages", "applications"),
     "fit": ("kind", "filename"),
     "storage": (
-        "filename",
         "disk_signature",
         "boot_partition",
         "boot_offset",

@@ -42,14 +42,13 @@ def _checkout_connection(target: str | None) -> tuple[Any, dict[str, Any]]:
     return live.select_connection(candidates)
 
 
-def _require_current_source(  # noqa: PLR0913 -- build binding and current selectors are distinct.
+def _require_current_source(
     bundle: CurrentBundle,
     manifest: dict[str, Any],
     target: str,
     *,
     profile: str | None,
     build_type: str,
-    phone_data: Path | None,
 ) -> None:
     """Compare one captured expectation with its current causal inputs."""
     latest, _ = runtime_bundle_session.resolve_target_bundle(
@@ -60,18 +59,15 @@ def _require_current_source(  # noqa: PLR0913 -- build binding and current selec
     cache = data_root(common.ROOT)
     environment_recipe = definition.environment_recipe_digest()
     environment_state = environment_states.load_environment_state(cache, environment_recipe)
-    for include_device_data in (True, False):
-        snapshot = workspaces.target_workspace_snapshot(
-            target,
-            profile,
-            build_type=build_type,
-            include_device_data=include_device_data,
-            phone_data=phone_data,
-            selected_data_root=cache,
-        )
-        identity = cli_bundles.build_identity(snapshot, environment_state, cache)
-        if cli_bundles.manifest_matches_identity(manifest, identity):
-            return
+    snapshot = workspaces.target_workspace_snapshot(
+        target,
+        profile,
+        build_type=build_type,
+        selected_data_root=cache,
+    )
+    identity = cli_bundles.build_identity(snapshot, environment_state, cache)
+    if cli_bundles.manifest_matches_identity(manifest, identity):
+        return
     fail(
         "build output is stale; rebuild it: "
         + runtime_bundle_session.profile_command("build", target, profile, build_type=build_type)
@@ -179,7 +175,6 @@ def _console(  # noqa: PLR0913 -- selection, policy and existing remote actions 
                 target,
                 profile=profile,
                 build_type=build_type,
-                phone_data=phone_data,
             )
 
         revalidate = check_source

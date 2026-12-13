@@ -7,9 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import tarfile
-import tempfile
-from io import BytesIO, StringIO
-from pathlib import Path
+from io import BytesIO
 from typing import TYPE_CHECKING
 
 from fplinux_cli.artifacts.card_kit import (
@@ -21,12 +19,12 @@ from fplinux_cli.artifacts.card_kit import (
 from fplinux_cli.common import sha256_bytes
 from fplinux_cli.device_data.cpio import create_device_data_initramfs
 from fplinux_cli.device_data.inputs import firmware_storage, rootfs_firmware_inputs
-from fplinux_cli.fdt import FdtError, parse_fdt
 
 from .events import Progress
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from pathlib import Path
     from typing import IO, TextIO
 
     from fplinux_cli.artifacts.card_kit import CardLayout
@@ -209,85 +207,3 @@ def prepare_card_update_media(
         destination, firmware, fit.read_bytes(), feature_mask, archive
     )
     return archive, checksums, fit, manifest
-
-
-def prepare_manual_card_media(
-    fit: Path,
-    destination: Path,
-    firmware: Mapping[str, Sequence[FirmwareInput]],
-    *,
-    feature_mask: int,
-) -> tuple[Path, Path]:
-    """Bind an already personalized audio FIT and the factory image to the same phone data."""
-    template = fit.read_bytes()
-    try:
-        ranges = parse_fdt(template, allow_structure_padding=True).property_ranges
-        ramdisk = template[ranges["/images/ramdisk"]["data"]]
-        ramdisk_hash = template[ranges["/images/ramdisk/hash"]["value"]]
-        algorithm = template[ranges["/images/ramdisk/hash"]["algo"]]
-    except (FdtError, KeyError) as error:
-        raise CardKitError("The manual card FIT has an invalid ramdisk") from error
-    if (
-        algorithm != b"sha256\0"
-        or len(ramdisk) < FIT_AUDIO_CPIO_BYTES
-        or sha256_bytes(ramdisk) != ramdisk_hash.hex()
-    ):
-        raise CardKitError("The manual card FIT ramdisk failed verification")
-    audio = create_device_data_initramfs({"audio-profile": firmware.get("audio-profile", ())})
-    if len(audio) > FIT_AUDIO_CPIO_BYTES or ramdisk[-FIT_AUDIO_CPIO_BYTES:] != audio.ljust(
-        FIT_AUDIO_CPIO_BYTES, b"\0"
-    ):
-        raise CardKitError("The manual card FIT audio differs from the selected phone data")
-    output = destination / "manual-fit.itb"
-    output.write_bytes(personalize_fit_features(template, feature_mask))
-    archive = destination / "manual-personal.tar"
-    _write_personal_archive(archive, StringIO(), firmware, prefix="")
-    manifest = _write_personal_manifest(
-        destination, firmware, output.read_bytes(), feature_mask, archive
-    )
-    return output, manifest
-
-
-def verify_manual_card_media(
-    fit: Path,
-    manifest: Path,
-    firmware: Mapping[str, Sequence[FirmwareInput]],
-    *,
-    feature_mask: int,
-) -> None:
-    """Require a factory FIT and manifest to describe the same selected phone data."""
-    payload = fit.read_bytes()
-    try:
-        outer = parse_fdt(payload, allow_structure_padding=True).property_ranges
-        dtb = payload[outer["/images/fdt"]["data"]]
-        inner = parse_fdt(dtb, allow_structure_padding=True).property_ranges
-        cell = dtb[inner["/fplinux-session"]["fplinux,features"]]
-        purpose = dtb[inner["/fplinux-session"]["fplinux,boot-purpose"]]
-        digest = payload[outer["/images/fdt/hash"]["value"]]
-        dtb_algorithm = payload[outer["/images/fdt/hash"]["algo"]]
-        ramdisk = payload[outer["/images/ramdisk"]["data"]]
-        ramdisk_digest = payload[outer["/images/ramdisk/hash"]["value"]]
-        ramdisk_algorithm = payload[outer["/images/ramdisk/hash"]["algo"]]
-    except (FdtError, KeyError) as error:
-        raise CardKitError("The factory card FIT is invalid") from error
-    if type(feature_mask) is not int or not 0 <= feature_mask <= 0xF:
-        raise CardKitError("Invalid card feature mask")
-    audio = create_device_data_initramfs({"audio-profile": firmware.get("audio-profile", ())})
-    if (
-        cell != feature_mask.to_bytes(4, "big")
-        or purpose != bytes(4)
-        or dtb_algorithm != b"sha256\0"
-        or ramdisk_algorithm != b"sha256\0"
-        or hashlib.sha256(dtb).digest() != digest
-        or hashlib.sha256(ramdisk).digest() != ramdisk_digest
-        or len(audio) > FIT_AUDIO_CPIO_BYTES
-        or ramdisk[-FIT_AUDIO_CPIO_BYTES:] != audio.ljust(FIT_AUDIO_CPIO_BYTES, b"\0")
-    ):
-        raise CardKitError("The factory card FIT differs from the selected phone data")
-    with tempfile.TemporaryDirectory(prefix="fplinux-card-manifest-") as temporary:
-        directory = Path(temporary)
-        archive = directory / "personal.tar"
-        _write_personal_archive(archive, StringIO(), firmware, prefix="")
-        expected = _write_personal_manifest(directory, firmware, payload, feature_mask, archive)
-        if manifest.read_bytes() != expected.read_bytes():
-            raise CardKitError("The factory card manifest differs from the selected phone data")

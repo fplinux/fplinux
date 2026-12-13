@@ -86,41 +86,6 @@ def test_strict_commands_check_current_source_before_action(
     assert actions == (["verified" if operation == "verify" else "id"] if fresh else [])
 
 
-def test_clean_snapshot_can_match_when_device_data_snapshot_differs(
-    command_bundle: CommandBundleContext,
-) -> None:
-    """A clean build remains current when the ordinary snapshot includes phone data."""
-    session_root = checkout_runtime_root(command_bundle.cache, command_bundle.root, "phone")
-    save_connection(session_root / "session")
-    admitted = ValidatedBundle(
-        command_bundle.bundle_path, {"target": "phone"}, "a" * 64, "9" * 64, None
-    )
-    actions: list[str] = []
-
-    def execute(_connection: object, _data: Path, _logs: Path, **options: object) -> int:
-        revalidate = options["revalidate"]
-        assert callable(revalidate)
-        revalidate()
-        actions.append("verified")
-        return 0
-
-    with (
-        mock.patch.object(common, "ROOT", command_bundle.root),
-        mock.patch.object(ssh_transport, "usb_present", return_value=True),
-        mock.patch.object(runtime, "admit_bundle", return_value=admitted),
-        mock.patch.object(live_runtime, "console_connection", side_effect=execute),
-        mock.patch.object(
-            build_inputs,
-            "target_workspace_snapshot",
-            side_effect=[WorkspaceSnapshot((), "d" * 64), command_bundle.snapshot],
-        ),
-        mock.patch.object(definition, "environment_recipe_digest", return_value="e" * 64),
-    ):
-        runtime.verify_booted("phone")
-
-    assert actions == ["verified"]
-
-
 @pytest.mark.parametrize("shutdown", [False, True], ids=["verify", "shutdown"])
 def test_system_card_actions_use_the_expected_build_and_propagate_failure(
     command_bundle: CommandBundleContext, *, shutdown: bool

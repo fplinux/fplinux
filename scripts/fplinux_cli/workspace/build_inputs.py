@@ -30,7 +30,6 @@ from fplinux_cli.build.runtime import (
 from fplinux_cli.build.sources import source_lock_entry
 from fplinux_cli.common import ROOT, canonical_json_bytes, fail, sha256_bytes
 from fplinux_cli.data_paths import data_root
-from fplinux_cli.device_data import inputs as firmware_inputs
 from fplinux_cli.environment.definition import ENVIRONMENT_RECIPE_INPUTS
 from fplinux_cli.manifests.kernel import kernel_config_paths
 from fplinux_cli.manifests.linux import (
@@ -406,88 +405,15 @@ def _captured_source_declarations(  # noqa: PLR0913 -- boot and host selections 
     return sources, declarations
 
 
-def capture_current_external_device_data(  # noqa: PLR0913 -- current source and store selections.
-    target: str,
-    target_config: dict[str, Any],
-    *,
-    build_type: str,
-    cache: Path,
-    phone_data: Path | None = None,
-    release_context: ReleaseContext | None = None,
-) -> dict[str, tuple[firmware_inputs.FirmwareInput, ...]] | None:
-    """Select personal inputs only through a current, admitted RAM reader bundle.
-
-    None means the reader identity could not be established; callers that discard
-    cached builds must conservatively retain them in that case.
-    """
-    from fplinux_cli.artifacts.bundles import (  # noqa: PLC0415
-        BundleStateError,
-        resolve_current_bundle,
-        validate_bundle_files,
-    )
-    from fplinux_cli.build.phone_data import preparation_recipe  # noqa: PLC0415
-    from fplinux_cli.build.reuse import build_identity, manifest_matches_identity  # noqa: PLC0415
-    from fplinux_cli.device_data.store import phone_store_directory  # noqa: PLC0415
-    from fplinux_cli.environment.definition import environment_recipe_digest  # noqa: PLC0415
-    from fplinux_cli.environment.state import load_environment_state  # noqa: PLC0415
-    from fplinux_cli.runtime.bundle import admit_bundle  # noqa: PLC0415
-    from fplinux_cli.runtime.bundle_session import bundle_manifest  # noqa: PLC0415
-    from fplinux_cli.runtime.phone_data import (  # noqa: PLC0415
-        _phone_data_tools,
-        device_data_spec,
-    )
-
-    groups = target_config["device_data"]["groups"]
-    if not groups:
-        return {}
-    store = phone_store_directory(target, root=phone_data)
-    phone = store / "phone"
-    if not phone.exists() and not phone.is_symlink():
-        return {}
-    try:
-        snapshot = target_workspace_snapshot(
-            target,
-            build_type=build_type,
-            include_device_data=False,
-            release_context=release_context,
-            selected_data_root=cache,
-        )
-        state = load_environment_state(cache, environment_recipe_digest())
-        identity = build_identity(snapshot, state, cache)
-        bundle = resolve_current_bundle(cache / "out", target, build_type=build_type)
-        manifest = bundle_manifest(bundle)
-        if not manifest_matches_identity(manifest, identity):
-            return None
-        validate_bundle_files(bundle.path, manifest.get("files"))
-        admitted = admit_bundle(bundle.path)
-        spec = device_data_spec(admitted.root, admitted.runtime)
-        if (
-            spec is None
-            or spec.target != target
-            or spec.groups != groups
-            or spec.preparation_recipe
-            != preparation_recipe(target, target_config, source_root=ROOT)
-        ):
-            return None
-        return firmware_inputs.capture_external_device_data(
-            target, groups, root=phone_data, spec=spec, tools=_phone_data_tools(admitted)
-        )
-    except BundleStateError, OSError, UnicodeError, ValueError, KeyError, TypeError, SystemExit:
-        return None
-
-
-def target_workspace_snapshot(  # noqa: PLR0913 -- target, build context and personal inputs are distinct.
+def target_workspace_snapshot(
     target: str,
     profile: str | None = None,
     *,
     build_type: str = "release",
-    include_device_data: bool = True,
     release_context: ReleaseContext | None = None,
-    phone_data: Path | None = None,
     selected_data_root: Path | None = None,
-    prepared_firmware: dict[str, tuple[firmware_inputs.FirmwareInput, ...]] | None = None,
 ) -> WorkspaceSnapshot:
-    """Capture selected sources and, by default, locally prepared device data."""
+    """Capture the selected target sources and their shared Linux inputs."""
     cache = data_root(ROOT) if selected_data_root is None else selected_data_root
     if release_context is None:
         release_context = current_release_context(ROOT, selected_data_root=cache)
@@ -531,45 +457,7 @@ def target_workspace_snapshot(  # noqa: PLR0913 -- target, build context and per
             causal_files[relative] = captured
         else:
             auxiliary_files.append(captured)
-    build_uses_device_data = firmware_inputs.rootfs_receives_firmware(
-        root_kind=target_config["linux"]["root"]["kind"],
-    )
-    captured_groups = {}
-    if include_device_data and build_uses_device_data:
-        captured_groups = (
-            capture_current_external_device_data(
-                target,
-                target_config,
-                build_type=build_type,
-                cache=cache,
-                phone_data=phone_data,
-                release_context=release_context,
-            )
-            or {}
-            if prepared_firmware is None
-            else prepared_firmware
-        )
-    firmware_files = tuple(
-        WorkspaceFile(
-            firmware_inputs.snapshot_device_data_path(
-                target,
-                group_name,
-                firmware.destination,
-            ),
-            firmware.contents,
-            0o600,
-        )
-        for group_name, group in captured_groups.items()
-        for firmware in group
-    )
-    card_inputs: tuple[WorkspaceFile, ...] = ()
-    if not include_device_data and target_config.get("profile") == "microsd-uboot":
-        card_inputs = (WorkspaceFile(".fplinux-release-card", b"1\n", 0o644),)
-    snapshot_files = tuple(
-        sorted((*causal_files.values(), *firmware_files, *card_inputs), key=lambda item: item.path)
-    )
-    if len({source.path for source in snapshot_files}) != len(snapshot_files):
-        fail("firmware input collides with a build workspace source path")
+    snapshot_files = tuple(sorted(causal_files.values(), key=lambda item: item.path))
     platform = load_platform(target_config["platform"])
     rootfs_packages = selected_packages(platform, target_config, root=ROOT)
     selected_bundle_packages = bundle_packages(platform, target_config, rootfs_packages, root=ROOT)

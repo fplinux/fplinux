@@ -69,7 +69,7 @@ class ArchiveInputs:
     bundle: Path
     manifest: dict[str, Any]
     snapshot: PublicSourceSnapshot
-    build_calls: list[tuple[str, int, bool, ReleaseContext]]
+    build_calls: list[tuple[str, int, ReleaseContext]]
     linux_files: dict[str, Path]
     windows_scripts: dict[str, bytes]
 
@@ -84,7 +84,7 @@ class ArchiveInputs:
         distribution.package_release(
             target=self.target, host=host, jobs=1, output_directory=self.output
         )
-        assert self.build_calls[start:] == [(self.target, 1, False, self.snapshot.release)]
+        assert self.build_calls[start:] == [(self.target, 1, self.snapshot.release)]
         return self.output / f"FPLinux-{host}-x64-1234567890ab.zip"
 
 
@@ -300,7 +300,7 @@ def build_archive_inputs(
         "1234567890ab", "1.0.0", "1234567890ab" + "0" * 28, public_source_digest(project)
     )
     snapshot = PublicSourceSnapshot(project, context)
-    build_calls: list[tuple[str, int, bool, ReleaseContext]] = []
+    build_calls: list[tuple[str, int, ReleaseContext]] = []
     runtime.update(context.fields())
     write_archive_file(bundle, "runtime-manifest.json", canonical_json_bytes(runtime))
     manifest: dict[str, Any] = {
@@ -400,9 +400,9 @@ def build_archive_inputs(
         return snapshot
 
     def built_bundle(
-        name: str, jobs: int, *, include_device_data: bool, release_context: ReleaseContext
+        name: str, jobs: int, *, release_context: ReleaseContext
     ) -> tuple[CurrentBundle, dict[str, Any]]:
-        build_calls.append((name, jobs, include_device_data, release_context))
+        build_calls.append((name, jobs, release_context))
         admitted = CurrentBundle(
             bundle, generation, hashlib.sha256(manifest_bytes).hexdigest(), manifest_bytes
         )
