@@ -79,11 +79,46 @@
 &audio {
 	firmware-name = "fplinux/itel-neo-r60-plus-audio-profile.bin";
 	hp-det-gpios = <&sc2720_eic 12 GPIO_ACTIVE_HIGH>;
-	pinctrl-0 = <&audio_mux_pins &audio_pad_pins>;
+	pinctrl-0 = <&audio_mux_pins &audio_pad_pins &itel_fm_mux_pins
+		     &itel_fm_pad_pins>;
 	pinctrl-names = "audio";
 	fplinux,card-longname = "itel Neo R60+ audio";
+	fplinux,external-fm;
 
 	status = "okay";
+};
+
+/ {
+	soc {
+		itel_fm_mux: pinctrl@402a01b4 {
+			compatible = "pinctrl-single";
+			reg = <0x402a01b4 0x10>;
+			#pinctrl-cells = <1>;
+			pinctrl-single,function-mask = <0x30>;
+			pinctrl-single,register-width = <32>;
+
+			itel_fm_mux_pins: fm-pins {
+				pinctrl-single,pins = <
+					0x00 0 0x04 0 0x08 0 0x0c 0
+				>;
+			};
+		};
+
+		itel_fm_pad: pinctrl@402a05b4 {
+			compatible = "pinctrl-single";
+			reg = <0x402a05b4 0x10>;
+			#pinctrl-cells = <1>;
+			pinctrl-single,function-mask = <0xffffffff>;
+			pinctrl-single,register-width = <32>;
+
+			itel_fm_pad_pins: fm-pins {
+				pinctrl-single,pins = <
+					0x00 0x00002006 0x04 0x00002001
+					0x08 0x00002006 0x0c 0x00002006
+				>;
+			};
+		};
+	};
 };
 
 &audio_mux {

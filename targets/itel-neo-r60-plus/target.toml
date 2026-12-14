@@ -16,6 +16,7 @@ boot_font = "7x14"
 
 [rootfs]
 packages = [
+  "fplinux-fm",
   "fplinux-font-terminus-8x16",
   "fplinux-hostapd",
   "fplinux-iw",
@@ -50,6 +51,12 @@ path = "/radio"
 compatible = "fplinux,ums9117-marlin2-radio"
 property = "fplinux,bluetooth-start"
 config = "CONFIG_MARLIN2_BLUETOOTH"
+
+[[linux.dt_config_checks]]
+path = "/radio"
+compatible = "fplinux,ums9117-marlin2-radio"
+property = "fplinux,fm"
+config = "CONFIG_MARLIN2_FM"
 
 [[linux.dt_config_checks]]
 path = "/radio/mmc@20400000"

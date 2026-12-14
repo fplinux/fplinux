@@ -730,6 +730,37 @@ def test_bq_compiled_audio_supplies_external_speaker_waveform(tmp_path: Path) ->
         pytest.param("itel-neo-r60-plus", id="itel"),
     ],
 )
+def test_compiled_external_fm_route_selects_iis1_pins(tmp_path: Path, target: str) -> None:
+    """The external receiver route includes both IIS1 pin groups in the audio state."""
+    dtb = _compile_target_dtb(tmp_path, target)
+    audio_path = "/soc/audio@40000000"
+    mux_path = "/soc/pinctrl@402a01b4/fm-pins"
+    pad_path = "/soc/pinctrl@402a05b4/fm-pins"
+    nodes = exact_path_properties(dtb, (audio_path, mux_path, pad_path))
+    audio = nodes[audio_path]
+    assert audio["fplinux,external-fm"] == b""
+    state = {
+        audio["pinctrl-0"][offset : offset + 4] for offset in range(0, len(audio["pinctrl-0"]), 4)
+    }
+    assert nodes[mux_path]["phandle"] in state
+    assert nodes[pad_path]["phandle"] in state
+    assert nodes[mux_path]["pinctrl-single,pins"] == b"".join(
+        offset.to_bytes(4, "big") + value.to_bytes(4, "big")
+        for offset, value in ((0, 0), (4, 0), (8, 0), (12, 0))
+    )
+    assert nodes[pad_path]["pinctrl-single,pins"] == b"".join(
+        offset.to_bytes(4, "big") + value.to_bytes(4, "big")
+        for offset, value in ((0, 0x2006), (4, 0x2001), (8, 0x2006), (12, 0x2006))
+    )
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        pytest.param("bq-2830l-tank-connect-max", id="bq"),
+        pytest.param("itel-neo-r60-plus", id="itel"),
+    ],
+)
 def test_compiled_marlin2_sdio_uses_four_bit_high_speed(tmp_path: Path, target: str) -> None:
     """Each board connects its four-bit SDIO host to the selected clock provider."""
     dtb = _compile_target_dtb(tmp_path, target)

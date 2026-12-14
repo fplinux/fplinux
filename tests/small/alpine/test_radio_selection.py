@@ -45,7 +45,12 @@ class RadioSupport:
         (
             "itel-neo-r60-plus",
             "default",
-            RadioSupport(bluetooth=True, fm=False, wifi=True, card_audio=False),
+            RadioSupport(bluetooth=True, fm=True, wifi=True, card_audio=False),
+        ),
+        (
+            "itel-neo-r60-plus",
+            "microsd-uboot",
+            RadioSupport(bluetooth=True, fm=True, wifi=True, card_audio=True),
         ),
         (
             "bq-2830l-tank-connect-max",

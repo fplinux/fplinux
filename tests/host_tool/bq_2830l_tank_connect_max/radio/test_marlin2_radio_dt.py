@@ -91,7 +91,7 @@ def test_compiled_radio_preserves_board_settings_and_selects_firmware(
     assert radio["fplinux,bluetooth-start"] == b""
     for flag in ("fplinux,wifipa-first", "fplinux,reset-after-enable", "fplinux,require-get-info"):
         assert radio.get(flag) == (b"" if target_name == "itel-neo-r60-plus" else None)
-    assert radio.get("fplinux,fm") == (b"" if target_name == "bq-2830l-tank-connect-max" else None)
+    assert radio["fplinux,fm"] == b""
 
     host = properties[host_path]
     assert host["bus-width"] == (4).to_bytes(4, "big")

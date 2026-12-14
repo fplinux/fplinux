@@ -127,8 +127,8 @@
   "fm-radio": {
     "stock": "available",
     "hardware": "present",
-    "status": "unsupported",
-    "note": "FM is unavailable with the external radio configuration."
+    "status": "untested",
+    "note": "FM Radio is included in the RAM and system-card builds through this phone's external radio data. Station reception and playback on this phone have not been verified."
   },
   "modem-and-mobile-service": {
     "stock": "unknown",

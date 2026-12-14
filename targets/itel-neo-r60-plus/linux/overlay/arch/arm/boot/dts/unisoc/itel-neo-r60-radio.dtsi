@@ -15,6 +15,7 @@
 		wifipa-supply = <&itel_radio_wifipa>;
 		fplinux,bluetooth-start;
 		fplinux,boot-timeout-ms = <120000>;
+		fplinux,fm;
 		fplinux,radio-pad-0464 = <0x2001>;
 		fplinux,radio-pins = <&radio_pins>;
 		fplinux,require-get-info;
