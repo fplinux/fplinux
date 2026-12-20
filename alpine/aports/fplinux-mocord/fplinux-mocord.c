@@ -1461,14 +1461,37 @@ static uint32_t h_alloc(uint32_t ent, uint32_t id, uint32_t type, uint32_t size)
 	return p;
 }
 
+/* Zero/fill with aligned stores only: musl's memset uses unaligned
+ * halfword stores, which fault on the /dev/mem (device) mappings. */
+static void *safe_memset(void *dst, int c, size_t n)
+{
+	volatile uint8_t *b = dst;
+	uint8_t v = (uint8_t)c;
+	uint32_t vv = 0x01010101u * v;
+
+	while (n && ((uintptr_t)b & 3u)) {
+		*b++ = v;
+		n--;
+	}
+	while (n >= 4) {
+		*(volatile uint32_t *)b = vv;
+		b += 4;
+		n -= 4;
+	}
+	while (n--)
+		*b++ = v;
+	return dst;
+}
+
 /* osa_mem_set 0x8151fe14: stock zeroes its 25 MB of pools at start-up. Fresh
  * anonymous pages are zero already, so whole pages are dropped instead of
  * written (the phone has about 6 MB free). */
 static uint32_t h_mem_set(uint32_t dst, uint32_t val, uint32_t size)
 {
 	if (!dst) {
-		printf("!! stock: osa_mem_set for NULL pointer (%#x bytes)\n",
-		       size);
+		printf("!! stock: osa_mem_set for NULL pointer (%#x bytes, val %#x)\n",
+		       size, val);
+		hook_backtrace();
 		if (in_call)
 			siglongjmp(abort_call, 1);
 		exit(4);
@@ -1478,11 +1501,11 @@ static uint32_t h_mem_set(uint32_t dst, uint32_t val, uint32_t size)
 		uint32_t lo = (dst + PG - 1) & ~(PG - 1),
 			 hi = (dst + size) & ~(PG - 1);
 
-		memset((void *)(uintptr_t)dst, 0, lo - dst);
+		safe_memset((void *)(uintptr_t)dst, 0, lo - dst);
 		madvise((void *)(uintptr_t)lo, hi - lo, MADV_DONTNEED);
-		memset((void *)(uintptr_t)hi, 0, dst + size - hi);
+		safe_memset((void *)(uintptr_t)hi, 0, dst + size - hi);
 	} else {
-		memset((void *)(uintptr_t)dst, (int)val, size);
+		safe_memset((void *)(uintptr_t)dst, (int)val, size);
 	}
 	return dst;
 }
@@ -5004,8 +5027,10 @@ static void setup(const char *fake)
 	map_fixed(0x80800000u, CODE_VA - 0x80800000u, PROT_READ | PROT_WRITE,
 		  MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	/* INOI CP descriptor records 3..5: these physical SRAM windows are
-	 * zero-filled by the stock CP bootstrap, which mocord skips. */
-	memset((void *)0x80000000u, 0, 0x20000);
+	 * zero-filled by the stock CP bootstrap, which mocord skips. The first
+	 * one is a /dev/mem mapping (device memory): musl's memset uses
+	 * unaligned stores, which fault there, so use aligned stores. */
+	safe_memset((void *)0x80000000u, 0, 0x20000);
 	memset((void *)0x80874000u, 0, 0x6000);
 	memset((void *)0x8088A000u, 0, 0x30000);
 
@@ -5020,48 +5045,32 @@ static void setup(const char *fake)
 		  PROT_READ | PROT_WRITE | PROT_EXEC,
 		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 	load_file("rw.bin", RW_VA, 0x61194);
-	/* INOI CP descriptor record 8 (zero 0x82fe0000/0x20000) lies inside
-	 * the anonymous pool range above; make it explicitly zero. */
-	memset((void *)0x82FE0000u, 0, 0x20000);
-	/* INOI AP image: file offset 0 is runtime 0x88000200 (the CP's AP
-	 * base), so pad the file-backed mapping by one 0x200-byte prefix.
-	 * A private file mapping keeps the 18 MB image out of the phone's
-	 * commit limit. */
+	/* INOI AP image: user.bin is prepared with a 0x200-byte zero prefix
+	 * so its payload (runtime base 0x88000200) maps directly at
+	 * 0x88000000. A private file mapping keeps the image from being
+	 * copied into anonymous RAM on top of the ramfs squashfs. */
 	snprintf(path, sizeof(path), "%s/user.bin", dir);
 	fd = open(path, O_RDONLY);
 	if (fd >= 0 && !fstat(fd, &st)) {
-		int mfd = memfd_create("fplinux-mocord-user", 0);
-		size_t pad = 0x200;
-		char page[PG];
-		off_t off = 0;
+		size_t map_len = ((size_t)st.st_size + PG - 1) & ~(PG - 1);
 
-		memset(page, 0, sizeof(page));
-		user_len = (uint32_t)st.st_size;
-		size_t map_len = ((size_t)st.st_size + pad + PG - 1) &
-				 ~(PG - 1);
-		if (mfd < 0 || ftruncate(mfd, (off_t)map_len) ||
-		    pwrite(mfd, page, pad, 0) != (ssize_t)pad)
-			die("%s: memfd: %s", path, strerror(errno));
-		while (off < st.st_size) {
-			ssize_t n = pread(fd, page, sizeof(page), off);
-
-			if (n <= 0 || pwrite(mfd, page, (size_t)n,
-					     (off_t)(pad + off)) != n)
-				die("%s: copy failed", path);
-			off += n;
-		}
-		close(fd);
+		if (st.st_size < 0x200)
+			die("%s: missing 0x200-byte AP prefix", path);
+		user_len = (uint32_t)(st.st_size - 0x200);
 		map_fixed(0x88000000u, map_len, PROT_READ | PROT_EXEC,
-			  MAP_PRIVATE, mfd, 0);
-		close(mfd);
+			  MAP_PRIVATE, fd, 0);
+		close(fd);
 		printf("user image mapped at 0x88000200 (%#llx bytes)\n",
-		       (long long)st.st_size);
+		       (long long)user_len);
 	}
 	/* stock's memory pools (INFRA, STACK, OSA: 0x8276d000 up), used once its
 	 * own memory managers are initialised (docs/modem.md); pages come on first use */
 	map_fixed(DATA_HI, 0x83FE0000u - DATA_HI,
 		  PROT_READ | PROT_WRITE | PROT_EXEC,
 		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	/* INOI CP descriptor record 8 (zero 0x82fe0000/0x20000) lies inside
+	 * this anonymous pool range; make it explicitly zero. */
+	memset((void *)0x82FE0000u, 0, 0x20000);
 	map_fixed(POOL_VA, POOL_SIZE, PROT_READ | PROT_WRITE,
 		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
 

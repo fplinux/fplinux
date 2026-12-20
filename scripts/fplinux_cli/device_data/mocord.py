@@ -35,6 +35,7 @@ DESC_BASE = 0x815359D4
 DESC_END = 0x81535A74
 CP_SIZE = 0xB88090
 AP_SIZE = 0x85FFC0
+AP_PREFIX_SIZE = 0x200
 NV_SIZE = 0x100000
 IRAM_SIZE = 0x2000
 
@@ -330,7 +331,10 @@ def prepare_mocord(
             names["code"]: payload,
             names["rw"]: rw,
             names["iram"]: iram,
-            names["user"]: user,
+            # Stock AP code runs from runtime 0x88000200 while the CP maps
+            # 0x88000000; the 0x200-byte zero prefix lets mocord map the file
+            # directly at 0x88000000 with mmap(2).
+            names["user"]: bytes(AP_PREFIX_SIZE) + user,
             names["nv"]: nv,
             names["hooks"]: hooks.encode("ascii"),
         },

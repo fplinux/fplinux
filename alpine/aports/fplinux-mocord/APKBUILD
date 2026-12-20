@@ -23,8 +23,10 @@ builddir="$srcdir"
 build() {
 	# The stock hooks build ARM code in .text with absolute symbol addresses,
 	# and stock longjmps off the hook stack, so no PIE and no fortify source.
+	# Link high: setup maps the on-chip RAM over 0x2000..0x20000, which would
+	# otherwise overwrite a 0x10000-based ELF's rodata (sibling uses 0x90000000).
 	export CFLAGS="$CFLAGS -Oz -flto=thin -fno-pie -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"
-	export LDFLAGS="$LDFLAGS -no-pie -flto=thin -Wl,--thinlto-jobs=2 -Wl,--icf=safe"
+	export LDFLAGS="$LDFLAGS -no-pie -flto=thin -Wl,--thinlto-jobs=2 -Wl,--icf=safe -Wl,--image-base=0x90000000"
 	export AR=/usr/lib/llvm22/bin/llvm-ar
 	export RANLIB=/usr/lib/llvm22/bin/llvm-ranlib
 	"$CC" $CPPFLAGS $CFLAGS -std=c11 -Wall -Wextra -Werror -I"$srcdir" \
@@ -43,9 +45,9 @@ package() {
 		"$pkgdir/etc/runlevels/default/fplinux-mocord"
 }
 sha512sums="
-4afa0d5b8bb24ef32dc8c408d2a1b05bae6934a7f2025cd60faf34492ce35cb4f0c3c72ff95391bed618b9803eccc75f39cceb6b586055f1ae0d803e9c135ee9  fplinux-mocord.c
+93e70a97e8f3d37586e9a08c9e8cf666be6044fd4ef14013ef8148e63d62fb00f28920a5f5a9220a55449cdd2f03af8e6aff6b95fe67fd8a18d67ecf4919a501  fplinux-mocord.c
 d8e433e511d25792a7ac76f8fd8ad242f7a98b3bbdac7f85605df1511f83fc65bd90b46ab49843b08a0906dbeca594cc8980a2a7ac16ea69a01e4b05eca361bc  mocord_at.h
 0e38204d029c2680402e5ddb2ded4176180595033d2af2280cb2862b03d4b447c1ce3ae56e84aa85f168e7da8ce61e1e5268a222bde4209dc2d7d1226d8d7aa7  mocord_trace.h
-24207e31e08edac4c251113c375897d77b2c5d2f0d34aa26fd2a528ead06372e6044f221946f388ab0bd508874795e730e6e74d093ed8547c3b69e6ef783fb95  fplinux-mocord-launcher.sh
-1ff332f94ece99f15538d1ca2e262f78520f3643d605d967448d98e1e5ea633b8757acb346750fae43ab26172babccb3447992e1edd1c0b82d1423d3d75ab8d2  fplinux-mocord.initd
+3304a32a28342aa4e6abd3f660217c765f35cd86c11d932f182fe0db81ecf2453a9a42b93e6629d00a128f25e6706b112e19d85074e22a763f2f61bbfb6c17a8  fplinux-mocord-launcher.sh
+c5415f79e2b0237ad944e6829138b35af28c0cb3cf433f3b818bc3d1cfb34e63706a63aafaad0330e7b3dd5dfc43277403739adc3ebdc7f2a479c86d690199e6  fplinux-mocord.initd
 "

@@ -80,7 +80,7 @@ firmware = [
   { source = "inoi244-mocord-code.bin", destination = "fplinux-mocord/code.bin", size = 12091536 },
   { source = "inoi244-mocord-rw.bin", destination = "fplinux-mocord/rw.bin", size = 397716 },
   { source = "inoi244-mocord-iram.bin", destination = "fplinux-mocord/iram.bin", size = 8192 },
-  { source = "inoi244-mocord-user.bin", destination = "fplinux-mocord/user.bin", size = 8781760 },
+  { source = "inoi244-mocord-user.bin", destination = "fplinux-mocord/user.bin", size = 8782272 },
   { source = "inoi244-mocord-nv.bin", destination = "fplinux-mocord/nv.bin", size = 1048576 },
   { source = "inoi244-mocord-hooks.txt", destination = "fplinux-mocord/hooks.txt", size = 603 },
 ]
