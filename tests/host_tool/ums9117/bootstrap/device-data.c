@@ -5,7 +5,7 @@
 
 #include "boot-session.h"
 
-#define ARENA_BYTES 4096U
+#define ARENA_BYTES 65536U
 #define TREE_BYTES 1024U
 #define GUARD_BYTES 64U
 #define ARENA_END_PHYS 0x83e00000U

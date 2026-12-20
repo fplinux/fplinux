@@ -23,6 +23,10 @@ from tests.small.device_data.audio_expected import (
 )
 from tests.small.device_data.audio_fixtures import inoi_audio_records
 from tests.small.device_data.cm4_fixtures import cm4_firmware
+from tests.small.device_data.mocord_fixtures import (
+    mocord_ap_partition,
+    mocord_cp_partition,
+)
 from tests.small.device_data.nv_fixtures import fixed_records, nv1, radio_records, running_nv
 from tests.small.device_data.partition_fixtures import vbm_table
 
@@ -132,25 +136,39 @@ class PartitionPreparationTests:
             calibration = lte_calibration_records()
             downloaded_records |= calibration
             protected_records |= calibration
-        payloads = (
-            original,
-            nv1(tuple(sorted(downloaded_records.items()))),
-            nv1(tuple(sorted(protected_records.items()))),
-            running_nv(),
-        )
         blocks_per_partition = 8 if include_lte_calibration else 1
         partition_size = blocks_per_partition * 131072
-        main = b"".join(payload.ljust(partition_size, b"\xff") for payload in payloads)
+        entries = [
+            (0x10000018, 0x100, original),
+            (0x10000001, 0x100, nv1(tuple(sorted(downloaded_records.items())))),
+            (0x1000000F, 0x100, nv1(tuple(sorted(protected_records.items())))),
+            (0x10000003, 0x001, running_nv()),
+        ]
+        if include_lte_calibration:
+            entries.extend(
+                (
+                    (0x00000003, 0x100, mocord_cp_partition()),
+                    (0x00000004, 0x100, mocord_ap_partition()),
+                    (0x10000006, 0x100, b"GSM DSP\x00"),
+                    (0x10000005, 0x100, b"LTE DSP\x00"),
+                )
+            )
+        chunks = []
+        partitions = {}
+        offset = 0
+        for identifier, _attributes, payload in entries:
+            size = max(
+                partition_size,
+                (len(payload) + 131071) // 131072 * 131072,
+            )
+            partitions[identifier] = (offset, size)
+            chunks.append(payload.ljust(size, b"\xff"))
+            offset += size
+        main = b"".join(chunks)
         raw = b"".join(
             main[offset : offset + 2048] + b"\xff" * oob_bytes
             for offset in range(0, len(main), 2048)
         )
-        partitions = {
-            0x10000018: (0, partition_size),
-            0x10000001: (partition_size, partition_size),
-            0x1000000F: (2 * partition_size, partition_size),
-            0x10000003: (3 * partition_size, partition_size),
-        }
         return device_data.PhysicalNand(raw, 2048 + oob_bytes), partitions
 
     @staticmethod
@@ -186,31 +204,18 @@ class PartitionPreparationTests:
     ) -> None:
         """Target partition discovery retains the selected profile identity and topology."""
         include_lte_calibration = target == "inoi-244-modern-4g"
-        nand, _partitions = self._inputs(
+        nand, partitions = self._inputs(
             oob_bytes=oob_bytes, include_lte_calibration=include_lte_calibration
         )
-        blocks_per_partition = 8 if include_lte_calibration else 1
         table = vbm_table(
-            (
-                (0x10000018, 0x100, 0, blocks_per_partition - 1),
+            tuple(
                 (
-                    0x10000001,
-                    0x100,
-                    blocks_per_partition,
-                    2 * blocks_per_partition - 1,
-                ),
-                (
-                    0x1000000F,
-                    0x100,
-                    2 * blocks_per_partition,
-                    3 * blocks_per_partition - 1,
-                ),
-                (
-                    0x10000003,
-                    1,
-                    3 * blocks_per_partition,
-                    4 * blocks_per_partition - 1,
-                ),
+                    identifier,
+                    0x001 if identifier == 0x10000003 else 0x100,
+                    offset // 131072,
+                    (offset + size) // 131072 - 1,
+                )
+                for identifier, (offset, size) in partitions.items()
             )
         ).ljust(131072, b"\xff")
         table_raw = b"".join(

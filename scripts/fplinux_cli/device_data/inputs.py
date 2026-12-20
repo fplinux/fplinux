@@ -54,6 +54,7 @@ def rootfs_firmware_inputs(
         *device_data.get("lte-calibration", ()),
         *device_data.get("wcn-firmware", ()),
         *device_data.get("modem-dsp", ()),
+        *device_data.get("mocord", ()),
     )
 
 
@@ -240,6 +241,12 @@ def firmware_storage(firmware: FirmwareInput) -> tuple[str, bytes]:
         "ums9117/lte_dsp.bin",
         "fplinux/inoi244-lte-calibration-downloaded.bin",
         "fplinux/inoi244-lte-calibration-protect.bin",
+        "fplinux-mocord/code.bin",
+        "fplinux-mocord/rw.bin",
+        "fplinux-mocord/iram.bin",
+        "fplinux-mocord/user.bin",
+        "fplinux-mocord/nv.bin",
+        "fplinux-mocord/hooks.txt",
     }:
         return firmware.destination, firmware.contents
     compressed = lzma.compress(

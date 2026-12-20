@@ -10,3 +10,12 @@ config UMS9117_MODEM
 	  foundation only: it does not release DSP resets, configure clocks,
 	  or implement a protocol stack. The DSP regions must be excluded
 	  from System RAM in the device tree before enabling this option.
+
+config UMS9117_IRQFWD
+	bool "UMS9117 modem interrupt forwarding to /dev/mocirq"
+	depends on ARCH_UMS9117 && OF
+	help
+	  Claim the listed modem GIC lines in Linux and deliver them to a
+	  single userspace process through /dev/mocirq. Used by the mocord
+	  stock-MOCOR host so stock interrupt handlers run on real hardware
+	  interrupts.

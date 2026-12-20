@@ -1,0 +1,51 @@
+# Maintainer: FPLinux contributors <fplinux@example.invalid>
+pkgname=fplinux-mocord
+pkgver=1
+pkgrel=0
+pkgdesc="Run the phone's stock MOCOR modem images as a Linux process"
+url="https://github.com/fplinux/fplinux"
+arch="armv7"
+license="GPL-2.0-only"
+depends="fplinux-base"
+makedepends_build="clang22 lld22 llvm22"
+makedepends_host="musl-dev linux-headers"
+subpackages="$pkgname-openrc"
+options="!check"
+source="
+	fplinux-mocord.c
+	mocord_at.h
+	mocord_trace.h
+	fplinux-mocord-launcher.sh
+	fplinux-mocord.initd
+"
+builddir="$srcdir"
+
+build() {
+	# The stock hooks build ARM code in .text with absolute symbol addresses,
+	# and stock longjmps off the hook stack, so no PIE and no fortify source.
+	export CFLAGS="$CFLAGS -Oz -flto=thin -fno-pie -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"
+	export LDFLAGS="$LDFLAGS -no-pie -flto=thin -Wl,--thinlto-jobs=2 -Wl,--icf=safe"
+	export AR=/usr/lib/llvm22/bin/llvm-ar
+	export RANLIB=/usr/lib/llvm22/bin/llvm-ranlib
+	"$CC" $CPPFLAGS $CFLAGS -std=c11 -Wall -Wextra -Werror -I"$srcdir" \
+		"$srcdir/fplinux-mocord.c" \
+		$LDFLAGS -Wl,--gc-sections -o fplinux-mocord
+}
+
+package() {
+	install -Dm755 "$builddir/fplinux-mocord" "$pkgdir/usr/bin/fplinux-mocord"
+	install -Dm755 "$srcdir/fplinux-mocord-launcher.sh" \
+		"$pkgdir/usr/libexec/fplinux/fplinux-mocord"
+	install -Dm755 "$srcdir/fplinux-mocord.initd" \
+		"$pkgdir/etc/init.d/fplinux-mocord"
+	mkdir -p "$pkgdir/etc/runlevels/default"
+	ln -s /etc/init.d/fplinux-mocord \
+		"$pkgdir/etc/runlevels/default/fplinux-mocord"
+}
+sha512sums="
+4afa0d5b8bb24ef32dc8c408d2a1b05bae6934a7f2025cd60faf34492ce35cb4f0c3c72ff95391bed618b9803eccc75f39cceb6b586055f1ae0d803e9c135ee9  fplinux-mocord.c
+d8e433e511d25792a7ac76f8fd8ad242f7a98b3bbdac7f85605df1511f83fc65bd90b46ab49843b08a0906dbeca594cc8980a2a7ac16ea69a01e4b05eca361bc  mocord_at.h
+0e38204d029c2680402e5ddb2ded4176180595033d2af2280cb2862b03d4b447c1ce3ae56e84aa85f168e7da8ce61e1e5268a222bde4209dc2d7d1226d8d7aa7  mocord_trace.h
+24207e31e08edac4c251113c375897d77b2c5d2f0d34aa26fd2a528ead06372e6044f221946f388ab0bd508874795e730e6e74d093ed8547c3b69e6ef783fb95  fplinux-mocord-launcher.sh
+1ff332f94ece99f15538d1ca2e262f78520f3643d605d967448d98e1e5ea633b8757acb346750fae43ab26172babccb3447992e1edd1c0b82d1423d3d75ab8d2  fplinux-mocord.initd
+"

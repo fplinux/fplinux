@@ -121,3 +121,32 @@
 &keypad {
 	label = "INOI 244 Modern 4G keypad";
 };
+
+/*
+ * mocord host (/dev/mocirq): take GIC lines 68/69 (mailbox), 113/115
+ * (WCDMA), 10/13 (SIM controllers) from Linux and give them to the single
+ * userspace stock-MOCOR process. The sprd-mailbox and Bluetooth nodes would
+ * otherwise own 68/69 (see evidence/mocirq-port-2026-12-20.md); both are
+ * disabled for this target. The passive modem loader stays probing for the
+ * /sys/class/fplinux_modem/modem status class.
+ */
+&mailbox {
+	status = "disabled";
+};
+
+&bluetooth {
+	status = "disabled";
+};
+
+/ {
+	mocirq {
+		compatible = "itel,ums9117-irqfwd";
+		itel,lines = <68 69 113 115 10 13>;
+		interrupts = <GIC_SPI 68 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 115 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 10 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 13 IRQ_TYPE_LEVEL_HIGH>;
+	};
+};

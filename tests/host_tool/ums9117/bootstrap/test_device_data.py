@@ -53,6 +53,9 @@ def device_data_peer(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return executable
 
 
+ARENA_BYTES = 0x10000
+
+
 def _firmware(contents: bytes) -> FirmwareInput:
     return FirmwareInput(
         source="profile.bin",
@@ -103,7 +106,7 @@ def test_missing_capsule_clears_initrd_properties_and_preserves_memory(
     status, tree, arena = _transfer(device_data_peer, tmp_path, None)
 
     assert status == "0 0"
-    assert arena == b"n" * 4096
+    assert arena == b"n" * ARENA_BYTES
     assert exact_path_properties(tree, "/chosen")["/chosen"] == {
         "bootargs": b"init=/init\0",
         "linux,initrd-start": b"\0" * 4,
@@ -160,7 +163,7 @@ def test_capsule_is_copied_below_dtb_and_published_as_linux_initrd(
     status, tree, arena = _transfer(device_data_peer, tmp_path, capsule)
 
     assert status == f"0 {len(capsule)}"
-    assert arena == b"n" * (4096 - len(capsule)) + capsule
+    assert arena == b"n" * (ARENA_BYTES - len(capsule)) + capsule
     properties = exact_path_properties(tree, "/chosen")["/chosen"]
     assert properties["bootargs"] == b"init=/init\0"
     assert properties["linux,initrd-start"] == (0x83E00000 - len(capsule)).to_bytes(4, "big")
@@ -170,12 +173,12 @@ def test_capsule_is_copied_below_dtb_and_published_as_linux_initrd(
 def test_capsule_that_exceeds_arena_leaves_tree_and_memory_untouched(
     tmp_path: Path, device_data_peer: Path
 ) -> None:
-    contents = random.Random(1).randbytes(4096)  # noqa: S311 -- fixed non-secret test input.
+    contents = random.Random(1).randbytes(2 * ARENA_BYTES)  # noqa: S311 -- fixed non-secret test input.
     capsule = create_device_data_initramfs({"audio-profile": (_firmware(contents),)})
-    assert len(capsule) > 4096
+    assert len(capsule) > ARENA_BYTES
 
     status, tree, arena = _transfer(device_data_peer, tmp_path, capsule)
 
     assert status == "1 0"
     assert tree == _tree()
-    assert arena == b"n" * 4096
+    assert arena == b"n" * ARENA_BYTES

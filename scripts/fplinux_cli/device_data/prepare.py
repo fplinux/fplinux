@@ -495,6 +495,17 @@ def _materialize_and_publish(  # noqa: PLR0913 -- admitted source, output and ho
                 f"preserved device-data group {name}",
             )
         admitted = materialize_device_data(staging, groups, selected)
+        from .cpio import build_device_data_squashfs, firmware_files  # noqa: PLC0415
+
+        present = capture_phone_data(spec.groups, staging, require_all=False)
+        image_files = firmware_files(present)
+        if image_files:
+            replace_file_atomically(
+                staging / "device-data.squashfs",
+                build_device_data_squashfs(image_files),
+                0o600,
+            )
+        from .cache import preparation_identity  # noqa: PLC0415 -- receipt publication boundary.
 
         _write_receipt(
             staging,

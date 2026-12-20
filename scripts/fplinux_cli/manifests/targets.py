@@ -82,6 +82,7 @@ def load_target(
             *({"fm_radio"} if "fm_radio" in raw else set()),
             *({"lte_calibration"} if "lte_calibration" in raw else set()),
             *({"modem_dsp"} if "modem_dsp" in raw else set()),
+            *({"mocord"} if "mocord" in raw else set()),
             *({"wcn_firmware"} if "wcn_firmware" in raw else set()),
             *({"loader"} if "loader" in raw else set()),
             *({"nand"} if "nand" in raw else set()),
@@ -278,6 +279,12 @@ def load_target(
         device_data_groups["modem-dsp"] = firmware_array(
             modem["firmware"],
             "target modem DSP firmware",
+        )
+    if "mocord" in config:
+        mocord = exact_table(config.pop("mocord"), {"firmware"}, "target mocord host")
+        device_data_groups["mocord"] = firmware_array(
+            mocord["firmware"],
+            "target mocord host firmware",
         )
     if "wcn_firmware" in config:
         device_data_groups["wcn-firmware"] = wcn_firmware_declaration(config.pop("wcn_firmware"))

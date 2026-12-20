@@ -61,7 +61,12 @@ while read -r _ramroot_device ramroot_path _ramroot_type ramroot_options _ramroo
 done </proc/mounts
 
 [ -x /newroot/sbin/init ] || ramroot_fail "system init is missing"
-if [ -d /lib/firmware ]; then
+if [ -f /firmware.squashfs ]; then
+	/bin/busybox mkdir -p /newroot/lib/firmware ||
+		ramroot_fail "cannot create firmware mount point"
+	/bin/busybox mount -t squashfs -o ro,loop /firmware.squashfs /newroot/lib/firmware ||
+		ramroot_fail "cannot mount firmware image"
+elif [ -d /lib/firmware ]; then
 	/bin/busybox mkdir -p /newroot/lib/firmware ||
 		ramroot_fail "cannot create firmware directory"
 	/bin/busybox cp -a /lib/firmware/. /newroot/lib/firmware/ ||
