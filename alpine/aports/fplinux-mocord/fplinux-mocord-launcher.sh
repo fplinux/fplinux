@@ -3,6 +3,11 @@
 # Start the stock MOCOR modem images as a Linux process.
 set -eu
 
+# Diagnostic delay: let the USB network and management SSH come up before
+# starting the stock modem image, so a startup hang does not cut the only
+# console. Remove after the startup hang is diagnosed.
+sleep 120
+
 dir=/lib/firmware/fplinux-mocord
 modem=/sys/class/fplinux_modem/modem
 
