@@ -91,6 +91,14 @@ HOOKS = (
     (0x80A9EB88, "irq_enable"),
     (0x80A9EBEC, "irq_disable"),
     (0x80B46168, "adi_read"),
+    (0x80A9EAC2, "adi_read_raw"),
+    (0x80B46092, "adi_write"),
+    # Stock's ADI controller init re-enables hardware channels and clobbers
+    # the controller setup Linux owns; skip it (reads/writes are emulated).
+    (0x80B4612E, "zero"),
+    # BVD NAND read: skip the NANDC DMA into stock RAM addresses that alias
+    # Linux physical RAM in mocord (run-33 ld-musl page-cache corruption).
+    (0x80ACD44E, "nand_read"),
     (0x812F218E, "mux_write"),
 )
 
@@ -126,11 +134,14 @@ MOCORD_HOOK_NAMES = frozenset({
     "tx_timer_set",
     "tick_read",
     "adi_read",
+    "adi_read_raw",
+    "adi_write",
     "alloc",
     "sci_alloc",
     "free",
     "os_fatal",
     "nv_init",
+    "nand_read",
 })
 
 

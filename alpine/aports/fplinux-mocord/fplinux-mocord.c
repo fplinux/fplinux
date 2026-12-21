@@ -3172,6 +3172,62 @@ static void rtp_report(unsigned last_events)
  * seen in CHGMNG_SRV once charging ran). This one retries instead, as
  * Linux's ums9117-adi.h does; the answer is never another register's. */
 static unsigned long adi_retries;
+static uint32_t h_adi_read(uint32_t addr);
+
+/* Stock's raw ANA read 0x80A9EAC2 writes the address to 0x28 and polls 0x2C
+ * without the OSA lock or the hooked wrapper 0x80B46168. CHGMNG calls it
+ * every couple of seconds to read the charger status. Interleaved with a
+ * Linux ADI read it can leave RD_CMD busy, which makes Linux's user unlock
+ * mark the ADI controller faulted; every later PMIC read then fails and a
+ * pending PMIC IRQ storms forever. Route it through the same fake read. */
+static unsigned long adi_raw_n;
+
+static uint32_t h_adi_read_raw(uint32_t addr)
+{
+	if (fake_n && adi_raw_n++ < 16)
+		printf("  adi: raw read %#x (Linux owns the PMIC) -> 0\n",
+		       addr);
+	return h_adi_read(addr);
+}
+
+/* Stock's ANA write 0x80B46092 waits for space in the ADI FIFO and stores the
+ * value straight to the target PMIC/ANA register, behind Linux's back. Under
+ * MOCORD_FAKE the Linux drivers own the PMIC, so drop the write (stock's
+ * reads already see zero); otherwise mirror the FIFO wait and store. */
+static unsigned long adi_write_n;
+
+static uint32_t h_adi_write(uint32_t addr, uint32_t val)
+{
+	if (fake_n) {
+		if (adi_write_n++ < 32)
+			printf("  adi: write %#x = %#x dropped (Linux owns the PMIC)\n",
+			       addr, val);
+		return 0;
+	}
+	for (int spin = 0; spin < 1000; spin++) {
+		if (!(prd(0x40600030u, 4) & (1u << 11))) {
+			pwr(addr, val, 4);
+			return 0;
+		}
+	}
+	return 0xFFFFFFFDu; /* -3, like stock's FIFO-full return */
+}
+
+/* Stock's BVD NAND read 0x80ACD44E programs the NANDC controller to DMA into
+ * stock RAM addresses (e.g. 0x81935880). In mocord those are virtual
+ * addresses in private anonymous memory, so the bus-master DMA writes real
+ * Linux physical RAM instead (run 33: 1024 bytes of 0xff into ld-musl's
+ * page cache at physical 0x81935880). Skip the controller/DMA and report
+ * success: its caller 0x80ACDC32 pre-fills the buffers with 0xff and copies
+ * them out, so stock gets the same blank data the DMA left behind. */
+static unsigned nand_read_n;
+
+static uint32_t h_nand_read(void)
+{
+	if (nand_read_n++ < 8)
+		printf("  nand: BVD read DMA skipped (stock RAM aliases Linux RAM)\n");
+	return 0;
+}
 
 static uint32_t h_adi_read(uint32_t addr)
 {
@@ -3182,8 +3238,18 @@ static uint32_t h_adi_read(uint32_t addr)
 	 * normal-boot flag still clear, stock CP takes the power-off path
 	 * (0x80AE1A86 -> sub_80A9E66A). Report 0x1B (power-key boot), the
 	 * value the normal power-on sequence leaves there. */
-	if (fake_hw)
-		return addr == 0x40608E24u ? 0x1B0u : 0;
+	if (fake_n) {
+		/* PMIC efuse controller status at 0x40608314: stock's
+		 * efuse reader polls bit 2 (0x04) and bit 4 (0x10) via
+		 * 0x80d156fc and otherwise waits out its 5-minute deadline
+		 * for every efuse block. Report both ready so it reads the
+		 * data register (0) and moves on. */
+		if (addr == 0x40608E24u)
+			return 0x1B0u;
+		if (addr == 0x40608314u)
+			return 0x14u;
+		return 0;
+	}
 	for (int tries = 0; tries < 50; tries++) {
 		uint32_t a = 0x80000000u;
 
@@ -3436,8 +3502,24 @@ static void atc_entry(uint32_t arg)
 
 	(void)arg;
 	/* CP init starts at 1000 ms and takes a while; the ATC task needs the
-	 * MUX and OSA tables it builds. */
+	 * MUX and OSA tables it builds.  Now that CP init gets past the LCD
+	 * draw it runs the PS stack init itself and calls this AP-side
+	 * atc_main (it allocated P_ATC_THREAD_ADDR at 0x81735e00 and created
+	 * T_P_ATC before 4 s, run 36).  A second call trips stock's own
+	 * "atc_main.c:0x67" assert, so only fall back to calling it if PS
+	 * init has not. */
 	((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(4000);
+	if (*(volatile uint32_t *)0x81735E00u) {
+		virq_off = 1;
+		printf("  atc: stock init already ran atc_main (atc thread %#x, ctx %#x)\n",
+		       *(volatile uint32_t *)0x81735E00u,
+		       *(volatile uint32_t *)0x8173B984u);
+		fflush(stdout);
+		virq_off = 0;
+		deliver_pending();
+		for (;;)
+			((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(60000);
+	}
 	virq_off = 1;
 	printf("> atc: atc_main %#x (atc ctx %#x)\n", ATC_MAIN,
 	       *(volatile uint32_t *)0x8173B984u);
@@ -4762,6 +4844,9 @@ static const struct {
 	{ "tx_timer_set", h_tx_timer_set, 0 },
 	{ "tick_read", h_tick_read, 0 },
 	{ "adi_read", h_adi_read, 0 },
+	{ "adi_read_raw", h_adi_read_raw, 0 },
+	{ "adi_write", h_adi_write, 0 },
+	{ "nand_read", h_nand_read, 0 },
 	{ "alloc", h_alloc, 0 },
 	{ "sci_alloc", h_sci_alloc, 0 },
 	{ "free", h_zero, 0 },
@@ -5554,10 +5639,11 @@ static void sample_start(void)
 }
 
 /* MOCORD_WATCHDOG=<seconds>: a forked child logs where the main process is
- * (state, blocked syscall, wchan) once a second to /tmp/mocord-wd.log and
- * SIGKILLs it when the time is up.  The child is a separate process, so it
- * still runs when the main thread is stuck in the kernel; if the child also
- * stops logging, the whole guest lost its timer. */
+ * (state, blocked syscall, wchan) once a second to MOCORD_WD_LOG (default
+ * /tmp/mocord-wd.log) and SIGKILLs it when the time is up.  The child is a
+ * separate process, so it still runs when the main thread is stuck in the
+ * kernel; if the child also stops logging, the whole guest lost its timer.
+ * MOCORD_WD_KEEP=1 logs forever instead of killing the main process. */
 static void wd_one_line(pid_t pp, unsigned sec, int fd)
 {
 	char path[64], b[700];
@@ -5607,7 +5693,10 @@ static void wd_one_line(pid_t pp, unsigned sec, int fd)
 static void watchdog_start(void)
 {
 	const char *e = getenv("MOCORD_WATCHDOG");
+	const char *keepenv = getenv("MOCORD_WD_KEEP");
+	const char *logpath = getenv("MOCORD_WD_LOG");
 	unsigned secs;
+	int keep;
 	pid_t p;
 
 	if (!e || !*e || !strcmp(e, "0"))
@@ -5615,21 +5704,24 @@ static void watchdog_start(void)
 	secs = (unsigned)atoi(e);
 	if (!secs)
 		return;
+	keep = keepenv && *keepenv && strcmp(keepenv, "0");
 	p = fork();
 	if (p < 0) {
 		printf("  watchdog: fork: %s\n", strerror(errno));
 		return;
 	}
 	if (p > 0) {
-		printf("  watchdog: %u s (child %d)\n", secs, (int)p);
+		printf("  watchdog: %u s%s (child %d)\n", secs,
+		       keep ? " keep" : "", (int)p);
 		return;
 	}
 	{
 		pid_t pp = getppid();
-		int fd = open("/tmp/mocord-wd.log",
-			      O_WRONLY | O_CREAT | O_APPEND, 0644);
+		int fd = open(logpath && *logpath ? logpath :
+			   "/tmp/mocord-wd.log",
+			   O_WRONLY | O_CREAT | O_APPEND, 0644);
 
-		for (unsigned s = 1; s <= secs; s++) {
+		for (unsigned s = 1; keep || s <= secs; s++) {
 			sleep(1);
 			if (getppid() != pp)
 				_exit(0);
@@ -5637,7 +5729,8 @@ static void watchdog_start(void)
 			if (s % 5 == 0)
 				wd_one_line(pp, s, 1);
 		}
-		kill(pp, SIGKILL);
+		if (!keep)
+			kill(pp, SIGKILL);
 		_exit(0);
 	}
 }
@@ -5721,17 +5814,55 @@ static void setup(const char *fake)
 	       mem_available_kb());
 	/* Stock's boot-mode classifier sub_80AE16AC returns 3 (charge-only)
 	 * whenever the PMIC reports a charger, which powers the RF/PS stack
-	 * down. The USB cable is always attached while Linux runs, so mirror
-	 * the stock NAND patch here: force the charger branch's movs r0,#3
-	 * (0x2003) to movs r0,#0 (normal boot). */
+	 * down. The USB cable is always attached while Linux runs. Mode 0 is
+	 * not usable: FUN_80ae17b4 sends it to func_0x80a9e66a (shutdown/halt)
+	 * when func_0x80a35c1a() is 0 (observed run 25). Mode 4 is the stock
+	 * full-boot path proven to register and report real AT measurements,
+	 * and falls through the classifier's mode switch unconditionally. */
 	if (*(volatile uint16_t *)0x80AE16FAu == 0x2003u) {
-		*(volatile uint16_t *)0x80AE16FAu = 0x2000u;
+		*(volatile uint16_t *)0x80AE16FAu = 0x2004u;
 		__builtin___clear_cache((char *)0x80AE16FAu,
 					(char *)(0x80AE16FAu + 2));
-		printf("setup: patched boot-mode classifier at 0x80ae16fa\n");
+		printf("setup: patched boot-mode classifier at 0x80ae16fa -> mode 4\n");
 	} else {
 		printf("!! setup: unexpected %#x at 0x80ae16fa\n",
 		       *(volatile uint16_t *)0x80AE16FAu);
+	}
+	/* The classifier above only stores its mode in the PS block at
+	 * [0x8173202c+8] (0x80a9c51c).  CP init 0x80ae1b56 at 0x80ae1b70 calls
+	 * 0x80a9c37a itself and branches to the charge-only path (0x80ae1b92)
+	 * when the raw result is 3 or 5, or the 0x80ae1bba path for 1.  On run 34
+	 * the raw result at boot was 3/5, so the normal PS init 0x80a9c3ba never
+	 * ran: PS state [0x8173202c+12] stayed 0 and 0x8173568c stayed NULL.
+	 * Force the CP init result to 4 so it takes the 0x80a9c3ba full-boot path
+	 * regardless of the charger/USB state. */
+	if (*(volatile uint16_t *)0x80AE1B74u == 0xB280u) {
+		*(volatile uint16_t *)0x80AE1B74u = 0x2004u; /* uxth -> movs r0,#4 */
+		__builtin___clear_cache((char *)0x80AE1B74u,
+					(char *)(0x80AE1B74u + 2));
+		printf("setup: patched CP init mode result at 0x80ae1b74 -> 4\n");
+	} else {
+		printf("!! setup: unexpected %#x at 0x80ae1b74\n",
+		       *(volatile uint16_t *)0x80AE1B74u);
+	}
+	/* Before PS init, stock CP init FUN_80ae17b4 draws the boot logo through
+	 * the stock LCD layer: 0x80aa1556 -> 0x80aa106a -> 0x80b46398 ->
+	 * 0x80b42236 -> 0x80ab1de2, which then waits forever (TX_WAIT_FOREVER)
+	 * for bit 0 of the "lcd abstract layer event" ([0x817320cc+8], event
+	 * group 0x82de5094, flags stayed 0).  FPLinux's Linux display driver
+	 * owns the panel, so the stock LCD completion interrupt is never
+	 * delivered to the CP and CP init never reaches 0x80a9c37a/0x80a9c3ba
+	 * (PS state [0x8173202c+12] stayed 0, run 35).  The logo is not needed
+	 * for the modem, so drop that one call and let the rest of
+	 * FUN_80ae17b4 (and then PS init) run. */
+	if (*(volatile uint32_t *)0x80AA158Cu == 0xFD6DF7FFu) {
+		*(volatile uint32_t *)0x80AA158Cu = 0xBF00BF00u; /* bl -> nop;nop */
+		__builtin___clear_cache((char *)0x80AA158Cu,
+					(char *)(0x80AA158Cu + 4));
+		printf("setup: skipped stock boot-logo draw at 0x80aa158c\n");
+	} else {
+		printf("!! setup: unexpected %#x at 0x80aa158c\n",
+		       *(volatile uint32_t *)0x80AA158Cu);
 	}
 	map_fixed(DATA_LO, DATA_HI - DATA_LO,
 		  PROT_READ | PROT_WRITE | PROT_EXEC,

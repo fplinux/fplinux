@@ -49,22 +49,48 @@ fi
 # shmem plus the still-mounted squashfs does not fit in the 47 MB guest.
 staged=0
 data=/mnt/card/fplinux-mocord-data
+logs=/mnt/card/fplinux-logs
 dsp=/lib/firmware/ums9117
 mkdir -p /mnt/card
+# freefw unmounts /lib/firmware once the images are loaded, so a respawned
+# launcher finds no source to copy from.  Reuse what the first run staged
+# instead of deleting it (the old code rm -rf'ed the only copy).
+if [ -d "$dir" ]; then
+	src=$dir
+else
+	src=
+fi
 if (grep -q ' /mnt/card ' /proc/mounts ||
 	mount -t vfat -o rw /dev/mmcblk0p1 /mnt/card 2>/dev/null) &&
-	rm -rf "$data" &&
-	mkdir -p "$data" &&
-	cp -a "$dir" "$data/" &&
-	mkdir -p "$data/ums9117" &&
-	cp "$dsp/inoi244-cm4.bin" "$dsp/gsm_dsp.bin" "$dsp/lte_dsp.bin" \
-		"$data/ums9117/"; then
+	mkdir -p "$logs"; then
+	if [ -n "$src" ]; then
+		rm -rf "$data"
+		mkdir -p "$data"
+		cp -a "$src" "$data/" &&
+		mkdir -p "$data/ums9117" &&
+		cp "$dsp/inoi244-cm4.bin" "$dsp/gsm_dsp.bin" \
+			"$dsp/lte_dsp.bin" "$data/ums9117/" &&
+		staged=1
+	elif [ -f "$data/fplinux-mocord/code.bin" ]; then
+		echo "fplinux-mocord: reusing staged images in $data" >&2
+		staged=1
+	fi
+fi
+if [ "$staged" = 1 ]; then
 	dir=$data/fplinux-mocord
 	dsp=$data/ums9117
-	staged=1
 else
 	echo "fplinux-mocord: SD staging failed, using $dir" >&2
 fi
+
+# Kernel freeze diagnostics: report an uninterruptible-sleep task after 20 s
+# with its stack, and a CPU that stops scheduling after 10 s (softlockup
+# detector, watchdog_thresh=5 in bootargs). Both print to the ttyGS0 console,
+# which reaches the host even when guest userspace or the SD card is stuck.
+echo 10 > /proc/sys/kernel/hung_task_check_interval_secs 2>/dev/null || :
+echo 20 > /proc/sys/kernel/hung_task_timeout_secs 2>/dev/null || :
+echo 1 > /proc/sys/kernel/hung_task_all_cpu_backtrace 2>/dev/null || :
+echo 1 > /proc/sys/kernel/softlockup_all_cpu_backtrace 2>/dev/null || :
 
 export MOCORD_LOCK=0
 export MOCORD_RT=0
@@ -76,20 +102,29 @@ export MOCORD_SAMPLE=2000
 # that carry this console (see install_usb_fake in fplinux-mocord.c).
 export MOCORD_FAKE="${MOCORD_FAKE:-0x20200000-0x20202000,0x40430000-0x40433000,0x40608c1c-0x40608cd8,0x40608ce0-0x40609000,0x40310000-0x40311000}"
 
-# Bring-up diagnostics: keep the startup log on the SD card when the images
-# are staged there, so it survives a guest freeze and can be read offline;
-# otherwise keep it in tmpfs.  Mirror it to the gadget serial line (read by
-# gist/usb_gser_log.py on the host) with a byte offset so a host detach does
-# not lose the stream, and snapshot the published attributes to the card.
-if [ "$staged" = 1 ]; then
-	log=$data/mocord.log
-	state=$data/state.log
-else
-	log=/tmp/mocord.log
-	state=/tmp/state.log
-fi
-: > "$log"
+# Freeze diagnostic (run-29): stream the stock CP's output straight to the
+# gadget serial line (read by gist/usb_gser_log.py on the host) and keep the
+# small state files in tmpfs.  No log writes touch the SD card and the stock
+# output is not sent through printk, so a guest that stops streaming while the
+# kernel is alive tells us the stall is inside the hosted CP / its own
+# scheduler rather than the SD writeback or console paths.  The SD card is
+# still used to stage the modem images, as before.
+log=/dev/ttyGS0
+state=/tmp/state.log
+kmsg=/tmp/kmsg.log
+diag=/tmp/diag.log
+wdlog=/tmp/mocord-wd.log
 : > "$state"
+: > "$kmsg"
+: > "$diag"
+: > "$wdlog"
+
+# Freeze diagnostics: log where the main process is, plus /proc/stat,
+# /proc/interrupts and process states every second, both on the card and as a
+# compact line in the mirrored log so the host sees it until the guest stops.
+export MOCORD_WATCHDOG=1
+export MOCORD_WD_KEEP=1
+export MOCORD_WD_LOG="$wdlog"
 
 mirror() {
 	off=0
@@ -106,24 +141,62 @@ mirror() {
 		sleep 1
 	done
 }
-mirror &
+if [ -f "$log" ]; then
+	mirror &
+fi
+
+diag() {
+	{
+		printf '=== diag up=%s T=%s\n' \
+			"$(cut -d' ' -f1 /proc/uptime 2>/dev/null || :)" \
+			"$(date +%s 2>/dev/null || :)"
+		grep -E '^(cpu |cpu0 |intr |ctxt |processes|procs_running|procs_blocked|softirq )' \
+			/proc/stat 2>/dev/null || :
+		echo '-- interrupts'
+		cat /proc/interrupts 2>/dev/null || :
+		echo '-- softirqs'
+		cat /proc/softirqs 2>/dev/null || :
+		echo '-- loadavg'
+		cat /proc/loadavg 2>/dev/null || :
+		echo '-- ps'
+		ps -o pid,ppid,stat,time,comm 2>/dev/null || :
+		echo '-- mocord-wd'
+		tail -n 2 "$wdlog" 2>/dev/null || :
+	} >> "$diag"
+	up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || :)
+	cpu=$(grep '^cpu ' /proc/stat 2>/dev/null || :)
+	intr=$(awk '/^intr /{print $2}' /proc/stat 2>/dev/null || :)
+	ctxt=$(awk '/^ctxt /{print $2}' /proc/stat 2>/dev/null || :)
+	run=$(awk '/^procs_running /{print $2}' /proc/stat 2>/dev/null || :)
+	blk=$(awk '/^procs_blocked /{print $2}' /proc/stat 2>/dev/null || :)
+	irq=$(awk '/^[[:space:]]*[0-9]+:/{printf "%s=%s ", $1, $2}' \
+		/proc/interrupts 2>/dev/null || :)
+	printf -- '--- diag up=%s %s intr=%s ctxt=%s run=%s blk=%s irq=%s\n' \
+		"$up" "$cpu" "$intr" "$ctxt" "$run" "$blk" "$irq" >> "$log"
+}
 
 snapshot() {
+	n=0
 	while :; do
+		n=$((n + 1))
 		{
 			echo "--- uptime $(cut -d' ' -f1 /proc/uptime)"
+			grep -E '^(MemTotal|MemFree|MemAvailable|SwapTotal|SwapFree|Cached):' /proc/meminfo 2>/dev/null || :
 			for a in signal_level operator_name; do
 				printf '%s=' "$a"
 				cat "$modem/$a" 2>/dev/null || echo '?'
 			done
 			/sbin/ifconfig usb0 2>/dev/null || :
 		} >> "$state"
-		printf -- '--- heartbeat uptime=%s mem=%s procs=%s\n' \
+		printf -- '--- heartbeat uptime=%s mem=%s free=%s swapfree=%s procs=%s\n' \
 			"$(cut -d' ' -f1 /proc/uptime 2>/dev/null)" \
 			"$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null)" \
+			"$(awk '/^MemFree:/{print $2}' /proc/meminfo 2>/dev/null)" \
+			"$(awk '/^SwapFree:/{print $2}' /proc/meminfo 2>/dev/null)" \
 			"$(ls /proc | grep -c '^[0-9]' 2>/dev/null)" >> "$log"
-		sync
-		sleep 5
+		diag
+		dmesg 2>/dev/null | tail -n 40 >> "$kmsg" || :
+		sleep 2
 	done
 }
 snapshot &
@@ -159,4 +232,4 @@ set -- "$@" \
 	later:1000:0x80ae1b56 \
 	serve:4750 \
 	txrun:0
-exec "$@" 2>&1 | tee -a "$log"
+exec "$@" 2>&1 | tee -a "$log" >/dev/null
