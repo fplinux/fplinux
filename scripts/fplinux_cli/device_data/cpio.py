@@ -73,6 +73,10 @@ def build_device_data_squashfs(files: Mapping[str, bytes]) -> bytes:
             "-all-root",
             "-comp",
             "xz",
+            # 1 MB blocks keep the packed capsule at ~14.18 MB. 256K blocks
+            # (needed only for GFP_NOIO page-fault reads) grow it to 14.46 MB,
+            # which no longer fits the ~30 MB boot RAM left for the roots
+            # tmpfs after the initrd reservation on this 54 MB memory node.
             "-b",
             "1M",
             "-Xdict-size",

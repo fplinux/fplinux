@@ -68,12 +68,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <linux/if.h>
 #include <linux/if_tun.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <termios.h>
 #include <sys/ioctl.h>
 #include <sys/syscall.h>
@@ -119,6 +121,43 @@ static void *map_fixed(uint32_t va, uint32_t len, int prot, int flags, int fd,
 	if (p == MAP_FAILED)
 		die("mmap %#x+%#x: %s", va, len, strerror(errno));
 	return p;
+}
+
+static long meminfo_kb(const char *key)
+{
+	char buf[2048], *p;
+	ssize_t n;
+	size_t off = 0;
+	int fd = open("/proc/meminfo", O_RDONLY);
+	long kb = -1;
+
+	if (fd < 0)
+		return -1;
+	while (off + 1 < sizeof(buf)) {
+		n = read(fd, buf + off, sizeof(buf) - 1 - off);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (n == 0)
+			break;
+		off += (size_t)n;
+	}
+	close(fd);
+	buf[off] = 0;
+	if ((p = strstr(buf, key))) {
+		p += strlen(key);
+		while (*p == ' ' || *p == '\t')
+			p++;
+		kb = strtol(p, NULL, 10);
+	}
+	return kb;
+}
+
+static long mem_available_kb(void)
+{
+	return meminfo_kb("MemAvailable:");
 }
 
 static void load_file(const char *name, uint32_t va, uint32_t max)
@@ -453,6 +492,58 @@ static void iot_parse(const char *e)
 	}
 }
 
+/*
+ * MOCORD_FAKE=1 | LO-HI[,LO-HI...]: device ranges owned by the Linux USB
+ * gadget. Stock's modem init re-initialises the MUSB controller, PHY and
+ * AP-AHB OTG gates, which kills the only console link. Accesses in these
+ * ranges read as 0 and writes are dropped; the stock init functions that
+ * write the shared AON/AP-AHB registers are hooked to no-ops in setup().
+ * "1" = the MUSB and USB PHY G8 blocks. "0" disables both hooks and ranges.
+ */
+static struct {
+	uint32_t lo, hi;
+} fake_rng[16];
+static int fake_n;
+static unsigned long fake_count;
+
+static int fake_match(uint32_t pa)
+{
+	for (int k = 0; k < fake_n; k++)
+		if (pa >= fake_rng[k].lo && pa < fake_rng[k].hi)
+			return 1;
+	return 0;
+}
+
+/* A page containing any faked sub-range must never be mapped: once mapped,
+ * direct accesses to the faked addresses would reach the real device. */
+static int fake_page_overlap(uint32_t page)
+{
+	for (int k = 0; k < fake_n; k++)
+		if (page < fake_rng[k].hi && page + PG > fake_rng[k].lo)
+			return 1;
+	return 0;
+}
+
+static void fake_parse(const char *e)
+{
+	if (!strcmp(e, "1"))
+		e = "0x20200000-0x20202000,0x40430000-0x40433000";
+	while (*e && fake_n < 16) {
+		char *end;
+
+		fake_rng[fake_n].lo = strtoul(e, &end, 16);
+		if (*end != '-')
+			break;
+		fake_rng[fake_n].hi = strtoul(end + 1, &end, 16);
+		printf("  fake: %#x..%#x reads 0, writes dropped\n",
+		       fake_rng[fake_n].lo, fake_rng[fake_n].hi);
+		fake_n++;
+		e = *end == ',' ? end + 1 : end;
+		if (*end != ',')
+			break;
+	}
+}
+
 static void iot_dump(const char *why)
 {
 	struct sigbuf b = { .fd = 1 };
@@ -543,6 +634,27 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt,
 			struct sigbuf b = { .fd = 1 };
 
 			sb_puts(&b, "  stray ");
+			sb_puts(&b, load ? "read" : "write");
+			sb_puts(&b, " at ");
+			sb_hex(&b, a, 0, 1);
+			sb_puts(&b, " (pc ");
+			sb_hex(&b, mc->arm_pc & ~1ul, 0, 1);
+			sb_puts(&b, "): ");
+			sb_puts(&b, load ? "0\n" : "dropped\n");
+			sb_flush(&b);
+		}
+		if (load)
+			*reg(mc, rt) = 0;
+		return;
+	}
+	if (fake_n && fake_match(a)) {
+		/* a device the Linux USB gadget owns (MOCORD_FAKE): reads give
+		 * 0, writes are dropped, so stock's modem init cannot reset the
+		 * controller out from under the console link */
+		if (fake_count++ < 8) {
+			struct sigbuf b = { .fd = 1 };
+
+			sb_puts(&b, "  fake ");
 			sb_puts(&b, load ? "read" : "write");
 			sb_puts(&b, " at ");
 			sb_hex(&b, a, 0, 1);
@@ -873,20 +985,40 @@ static void raw_dump_threads(void)
 	sb_flush(&b);
 }
 
+static volatile sig_atomic_t in_segv, segv_read_armed;
+static sigjmp_buf segv_read_jb;
+
 static void on_segv(int sig, siginfo_t *si, void *ctx)
 {
 	mcontext_t *mc = &((ucontext_t *)ctx)->uc_mcontext;
 	uint32_t fa = (uint32_t)(uintptr_t)si->si_addr;
 	struct sigbuf b = { .fd = 2 };
 
+	if (in_segv) {
+		if (segv_read_armed) {
+			/* the instruction fetch of the faulting pc itself
+			 * faulted; finish the outer report with "????" */
+			segv_read_armed = 0;
+			in_segv = 0;
+			siglongjmp(segv_read_jb, 1);
+		}
+		static const char msg[] =
+			"!! nested fault inside signal handler\n";
+
+		(void)!write(2, msg, sizeof(msg) - 1);
+		_exit(9);
+	}
+	in_segv = 1;
 	(void)sig;
 	if (cipher_probing) {
 		cipher_probing = 0;
+		in_segv = 0;
 		siglongjmp(cipher_jb, 1);
 	}
 	if (fa < 0x2000 &&
 	    (mc->arm_pc & ~1ul) == fa) { /* a jump into on-chip RAM code */
 		mc->arm_pc = IRAM_ALIAS + fa;
+		in_segv = 0;
 		return;
 	}
 	if (fa < 0x2000 || fa >= 0xC0000000u ||
@@ -897,22 +1029,68 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 
 			emu_us += rtp_now() - t0;
 			emu_n++;
-			if (!r)
+			if (!r) {
+				in_segv = 0;
 				return;
-		} else if (!emulate_ls(mc, fa))
+			}
+		} else if (!emulate_ls(mc, fa)) {
+			in_segv = 0;
 			return;
+		}
 	} else if (iot_n && iot_match(fa)) {
-		if (!emulate_ls(mc, fa))
+		if (!emulate_ls(mc, fa)) {
+			in_segv = 0;
 			return;
+		}
+	} else if (fake_n && fake_match(fa)) {
+		/* MOCORD_FAKE range: the page was never mapped to /dev/mem, so
+		 * this only happens before the first access is emulated */
+		if (!emulate_ls(mc, fa)) {
+			in_segv = 0;
+			return;
+		}
 	} else if (tracing && fa >= 0x20000000u && fa < 0x80000000u) {
-		if (!emulate_ls(mc, fa))
+		if (!emulate_ls(mc, fa)) {
+			in_segv = 0;
 			return;
+		}
+	} else if (fake_n && fake_page_overlap(fa & ~(PG - 1))) {
+		if (!emulate_ls(mc, fa)) {
+			in_segv = 0;
+			return;
+		}
 	} else if (fa >= 0x20000000u && fa < 0x80000000u) {
-		if (n_io_pages < 512)
-			io_pages[n_io_pages++] = fa & ~(PG - 1);
-		if (mmap((void *)(fa & ~(PG - 1)), PG, PROT_READ | PROT_WRITE,
+		uint32_t page = fa & ~(PG - 1);
+		int mapped = 0;
+
+		for (unsigned k = 0; k < n_io_pages; k++)
+			if (io_pages[k] == page) {
+				mapped = 1;
+				break;
+			}
+		if (sig == SIGBUS && mapped) {
+			/* The /dev/mem page exists but the bus aborts on
+			 * access (not a peripheral the AP answers for). A
+			 * remap plus return would execute the same faulting
+			 * instruction forever; report and fail instead. */
+			sb_puts(&b, "!! SIGBUS at mapped I/O page ");
+			sb_hex(&b, page, 0, 1);
+			sb_puts(&b, ", pc ");
+			sb_hex(&b, mc->arm_pc, 0, 1);
+			sb_puts(&b, ", lr ");
+			sb_hex(&b, mc->arm_lr, 0, 1);
+			sb_putc(&b, '\n');
+			sb_flush(&b);
+			in_segv = 0;
+			if (in_call)
+				siglongjmp(abort_call, 1);
+			_exit(2);
+		}
+		if (!mapped && n_io_pages < 512)
+			io_pages[n_io_pages++] = page;
+		if (mmap((void *)page, PG, PROT_READ | PROT_WRITE,
 			 MAP_SHARED | MAP_FIXED, memfd,
-			 (off_t)(fa & ~(PG - 1))) != MAP_FAILED) {
+			 (off_t)page) != MAP_FAILED) {
 			mapped_pages++;
 			if (rtp) { /* which device pages stock touches, and when (docs/lte.md) */
 				struct sigbuf ob = { .fd = 1 };
@@ -928,8 +1106,23 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 				sb_putc(&ob, '\n');
 				sb_flush(&ob);
 			}
+			in_segv = 0;
 			return;
 		}
+	}
+	if (sig == SIGBUS) {
+		long av = mem_available_kb(), sw = meminfo_kb("SwapFree:");
+
+		sb_puts(&b, "!! SIGBUS at ");
+		sb_hex(&b, fa, 0, 1);
+		sb_puts(&b, " (si_code ");
+		sb_dec(&b, (unsigned)si->si_code);
+		sb_puts(&b, "), MemAvailable ");
+		sb_dec(&b, (unsigned)(av < 0 ? 0 : av));
+		sb_puts(&b, " kB, swapfree ");
+		sb_dec(&b, (unsigned)(sw < 0 ? 0 : sw));
+		sb_puts(&b, " kB\n");
+		sb_flush(&b);
 	}
 	sb_puts(&b, "!! signal ");
 	sb_dec(&b, si->si_signo);
@@ -938,10 +1131,24 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 	sb_puts(&b, ", pc ");
 	sb_hex(&b, mc->arm_pc, 0, 1);
 	sb_puts(&b, " (");
+	sb_flush(&b); /* keep this heading if the pc page cannot be read */
 	if (pc_readable((uint32_t)mc->arm_pc)) {
-		sb_hex(&b, *(uint16_t *)mc->arm_pc, 4, 0);
-		sb_putc(&b, ' ');
-		sb_hex(&b, *(uint16_t *)(mc->arm_pc + 2), 4, 0);
+		segv_read_armed = 1;
+		if (sigsetjmp(segv_read_jb, 1) == 0) {
+			uint16_t i1 = *(volatile uint16_t *)mc->arm_pc;
+			uint16_t i2 =
+				*(volatile uint16_t *)(mc->arm_pc + 2);
+
+			segv_read_armed = 0;
+			in_segv = 1;
+			sb_hex(&b, i1, 4, 0);
+			sb_putc(&b, ' ');
+			sb_hex(&b, i2, 4, 0);
+		} else { /* nested fault recovered above */
+			segv_read_armed = 0;
+			in_segv = 1;
+			sb_puts(&b, "???? ????");
+		}
 	} else {
 		sb_puts(&b, "???? ????");
 	}
@@ -988,14 +1195,17 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 		sb_putc(&b, '\n');
 	}
 	sb_flush(&b);
-	if (in_call)
+	if (in_call) {
+		in_segv = 0;
 		siglongjmp(abort_call, 1);
+	}
 	if (live_guard && *(volatile uint32_t *)0x81731F90u == 0 &&
 	    (!live_guard_thread ||
 	     *(volatile uint32_t *)0x81731F74u == live_guard_thread)) {
 		live_guard = 0;
 		live_guard_sig = si->si_signo;
 		live_guard_fa = fa;
+		in_segv = 0;
 		siglongjmp(live_jb, 1);
 	}
 	if (*(volatile uint32_t *)0x81731F7Cu)
@@ -1100,8 +1310,10 @@ static int is_text(uint32_t p)
 
 static const char *str(uint32_t p)
 {
-	/* text, data, bss, the pools (thread stacks live there), the user image */
+	/* text, data, bss, the pool (thread stacks and OSA objects live
+	 * there), the user image */
 	return is_text(p) || (p >= DATA_LO && p < 0x84000000u) ||
+			       (p >= 0x84100000u && p < 0x84900000u) ||
 			       (p >= 0x88000200u && p < 0x888601C0u) ?
 		       (const char *)p :
 		       "?";
@@ -1419,6 +1631,9 @@ static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 	printf("!! stock assert: %s / %s / %#x / %#x\n", str(a), str(b), c, d);
 	if (d)
 		printf("   detail: %s\n", str(d));
+	printf("   osa tasks %u/%u\n",
+	       *(volatile uint16_t *)0x81790B7Eu,
+	       *(volatile uint16_t *)(0x818E6008u + 4));
 	hook_backtrace();
 	if (iot_n) {
 		printf("  iotrap: %lu accesses, %u of 1 ms or more, slowest %u us at %#x (pc %#x)\n",
@@ -1433,8 +1648,10 @@ static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 		       *(volatile uint32_t *)0x81731F90u);
 	if (!in_call && *(volatile uint32_t *)0x81731F7Cu)
 		tx_dump_threads();
-	if (in_call)
-		siglongjmp(abort_call, 1);
+	/* A longjmp out of a stock call leaves the modem/guest wedged and
+	 * unreachable; exit so SSH stays usable and the log can be read. */
+	printf("   exiting mocord\n");
+	fflush(stdout);
 	exit(4);
 }
 
@@ -1481,6 +1698,80 @@ static void *safe_memset(void *dst, int c, size_t n)
 	while (n--)
 		*b++ = v;
 	return dst;
+}
+
+/* Copy with byte stores only, for the /dev/mem (device) mappings where
+ * wider unaligned stores fault. */
+static void safe_copy_bytes(void *dst, const void *src, size_t n)
+{
+	volatile uint8_t *d = dst;
+	const uint8_t *s = src;
+
+	while (n--)
+		*d++ = *s++;
+}
+
+/* cm.c 0x80cdb1d6: append a message to the CM diagnostic ring at
+ * 0x81911844 (head at +0, tail at +4, 0xf000-byte data at +8).  Stock
+ * computes used = head - tail (mod 0xf000, with head == tail meaning
+ * "full"), clamps the copy to the free space, then reports the clamped
+ * count.  When the ring is full it waits on the cm_mta_event event group
+ * (0x81737aa0), which only exists after the T_CM task (the last step of CP
+ * init), so an early burst would abort on an invalid event group.
+ *
+ * This port never runs T_CM, so the ring never drains.  We therefore copy
+ * what fits (bounded by the free space) but always report the *requested*
+ * length as consumed: the logging caller retries until its whole buffer is
+ * accepted, and returning a short count made it spin forever on the 64000
+ * byte CM burst (run 20).  The caller's done word lives on a stock thread
+ * stack in the OSA pool (0x84100000..), not below 0x84000000, so the old
+ * range check never wrote it. */
+static unsigned cm_drops;
+static uint32_t h_cm_diag(uint32_t src, uint32_t len, uint32_t done,
+			  uint32_t d)
+{
+	volatile uint32_t *r = (volatile uint32_t *)(uintptr_t)0x81911844u;
+
+	(void)d;
+	uint32_t head = r[0], tail = r[1];
+	uint32_t used = head > tail ? head - tail : head + 0xf000u - tail;
+	uint32_t space = used >= 0xf000u ? 0u : 0xf000u - used;
+	uint32_t n = len > space ? space : len;
+	uint8_t *data = (uint8_t *)(uintptr_t)(0x81911844u + 8u);
+	static int first;
+
+	if (!first) {
+		first = 1;
+		printf("  cm: first diag call src=%#x len=%u done=%#x head=%#x tail=%#x space=%u\n",
+		       src, len, done, head, tail, space);
+	}
+	if (n) {
+		if (head + n <= 0xf000u) {
+			safe_copy_bytes(data + head, (void *)(uintptr_t)src, n);
+		} else {
+			uint32_t first = 0xf000u - head;
+
+			safe_copy_bytes(data + head, (void *)(uintptr_t)src,
+					first);
+			safe_copy_bytes(data, (void *)(uintptr_t)(src + first),
+					n - first);
+		}
+		head += n;
+		if (head > 0xf000u)
+			head -= 0xf000u;
+		r[0] = head;
+	}
+	if (n < len) {
+		cm_drops++;
+		if (cm_drops <= 3 || !(cm_drops % 100000))
+			printf("  cm: diagnostic ring full, dropped %u of %u bytes (%u drops)\n",
+			       len - n, len, cm_drops);
+	}
+	if (done >= DATA_LO && done < 0x84000000u)
+		*(uint32_t *)(uintptr_t)done = len;
+	else if (done >= POOL_VA && done < POOL_VA + POOL_SIZE)
+		*(uint32_t *)(uintptr_t)done = len;
+	return len;
 }
 
 /* osa_mem_set 0x8151fe14: stock zeroes its 25 MB of pools at start-up. Fresh
@@ -1811,6 +2102,7 @@ static uint32_t h_irq_disable(uint32_t irq);
 
 #define SIG_SWITCH SIGUSR1
 #define SIG_IRQ SIGUSR2 /* deliver what irq_pending holds */
+#define SIG_SAMPLE SIGVTALRM /* MOCORD_SAMPLE: CPU-time PC sampler */
 #define SIG_TICK (SIGRTMIN + 2)
 #define IRQ_TICK 1u
 
@@ -2883,8 +3175,15 @@ static unsigned long adi_retries;
 
 static uint32_t h_adi_read(uint32_t addr)
 {
+	/* MOCORD_FAKE answers every ADI read with zero so stock never sees
+	 * real PMIC/ANA state the Linux drivers own. The CP boot-mode check
+	 * (sub_80AE16AC) still needs the PMU power-on-reason field at ANA
+	 * 0x40608E24 bits [8:4]; zero means "unknown reason" and, with the
+	 * normal-boot flag still clear, stock CP takes the power-off path
+	 * (0x80AE1A86 -> sub_80A9E66A). Report 0x1B (power-key boot), the
+	 * value the normal power-on sequence leaves there. */
 	if (fake_hw)
-		return 0;
+		return addr == 0x40608E24u ? 0x1B0u : 0;
 	for (int tries = 0; tries < 50; tries++) {
 		uint32_t a = 0x80000000u;
 
@@ -2933,6 +3232,7 @@ static void tx_init(void)
 
 static void later_start(void);
 static void producer_start(void);
+static void sample_start(void);
 
 #if 0 /* sibling LTE response-ring polling omitted in the INOI port */
 /*
@@ -2989,6 +3289,7 @@ static void tx_run(unsigned ms)
 	sigaddset(&async, SIG_HW);
 	later_start();
 	producer_start();
+	sample_start();
 	/* Real-time priority: the GSM DSP wants its frame instruction every
 	 * 4.6 ms; as a normal task mocord was preempted by telnetd, shells, zram
 	 * reclaim or a big read past that deadline (dsp assert 0x1c20,
@@ -3106,19 +3407,131 @@ static void later_entry(uint32_t arg)
 		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(60000);
 }
 
+/* Stock's CP init 0x80ae1b56 starts by calling OSA init 0x810aafa6, which
+ * creates the OSA task table and the first OSA thread (0x6e).  A thread made
+ * with raw TX_THREAD_CREATE has no OSA header before its TCB, so stock's
+ * SCI_GetCurrentThreadId returns the "no OSA thread" sentinel and
+ * SCI_GetThreadInfo(current) asserts (threadx_os.c:0xaea) as soon as a
+ * service (e.g. IMG_DEC) asks for the caller's thread info.
+ *
+ * Run OSA init on the raw bootstrap thread, patch out the now-duplicate call
+ * in 0x80ae1b56, then create the real "mocord calls" thread through stock
+ * SCI_CreateThread 0x810ab928 so it has a proper OSA object/queue/id. */
+#define OSA_INIT 0x810AAFA7u
+#define SCI_CREATE_THREAD 0x810AB929u
+#define CP_INIT_OSA_CALL 0x80AE1B5Eu
+
+/* Stock's AP-side ATC task is created by the user image function at Ghidra
+ * 0x8800f104 (atc_main.c); its runtime address is 0x200 higher.  The task
+ * (T_P_ATC, entry 0x887bc4a5) is what registers the MUX AT callback and
+ * initialises the ATC context at 0x8173b968, including the signal queue
+ * pointer [0x8173b968+0x1c] that prod_at_ready() waits for.  Nothing else in
+ * the CP init creates it, so run atc_main from a stock thread after CP init
+ * has had time to build the MUX/task tables. */
+#define ATC_MAIN 0x8800F305u
+
+static void atc_entry(uint32_t arg)
+{
+	uint32_t r;
+
+	(void)arg;
+	/* CP init starts at 1000 ms and takes a while; the ATC task needs the
+	 * MUX and OSA tables it builds. */
+	((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(4000);
+	virq_off = 1;
+	printf("> atc: atc_main %#x (atc ctx %#x)\n", ATC_MAIN,
+	       *(volatile uint32_t *)0x8173B984u);
+	fflush(stdout);
+	virq_off = 0;
+	deliver_pending();
+	r = ((uint32_t (*)(void))ATC_MAIN)();
+	virq_off = 1;
+	printf("  atc: atc_main returned %#x, atc ctx %#x\n", r,
+	       *(volatile uint32_t *)0x8173B984u);
+	fflush(stdout);
+	virq_off = 0;
+	deliver_pending();
+	for (;;)
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(60000);
+}
+
+static void bootstrap_entry(uint32_t arg)
+{
+	typedef uint32_t (*sci_create_fn)(const char *, const char *,
+					  void (*)(uint32_t), uint32_t,
+					  uint32_t, uint32_t, uint32_t,
+					  uint32_t, uint32_t, uint32_t);
+	const char *e = getenv("MOCORD_LATER_PRIO");
+	uint32_t prio = e && *e ? (uint32_t)atoi(e) : 1;
+	uint32_t r;
+
+	(void)arg;
+	printf("  bootstrap: stock OSA init\n");
+	fflush(stdout);
+	r = ((uint32_t (*)(void))OSA_INIT)();
+	printf("  bootstrap: OSA init returned %#x, tasks %u/%u\n", r,
+	       *(volatile uint16_t *)0x81790B7Eu,
+	       *(volatile uint16_t *)(0x818E6008u + 4));
+	printf("  bootstrap: osa block pools");
+	for (unsigned i = 0; i < 9; i++)
+		printf(" %#x",
+		       *(volatile uint32_t *)(uintptr_t)(0x81730234u + i * 4u));
+	printf("\n  bootstrap: osa byte heaps %#x %#x %#x, atc %#x\n",
+	       *(volatile uint32_t *)0x81730228u,
+	       *(volatile uint32_t *)0x8173022Cu,
+	       *(volatile uint32_t *)0x81730230u,
+	       *(volatile uint32_t *)0x8173B984u);
+	fflush(stdout);
+	if (*(volatile uint32_t *)(uintptr_t)CP_INIT_OSA_CALL == 0xF222F1C9u) {
+		*(volatile uint16_t *)(uintptr_t)CP_INIT_OSA_CALL = 0xBF00;
+		*(volatile uint16_t *)(uintptr_t)(CP_INIT_OSA_CALL + 2) =
+			0xBF00;
+		__builtin___clear_cache((char *)(uintptr_t)CP_INIT_OSA_CALL,
+					(char *)(uintptr_t)(CP_INIT_OSA_CALL + 4));
+		printf("  bootstrap: patched duplicate OSA init call at %#x\n",
+		       CP_INIT_OSA_CALL);
+	} else {
+		printf("!! bootstrap: unexpected %#x at %#x\n",
+		       *(volatile uint32_t *)(uintptr_t)CP_INIT_OSA_CALL,
+		       CP_INIT_OSA_CALL);
+	}
+	fflush(stdout);
+	r = ((sci_create_fn)SCI_CREATE_THREAD)(
+		"mocord calls", "mocord calls q", later_entry, 0, 0, 0x20000,
+		0x14, prio, 1, 1);
+	printf("  bootstrap: SCI_CreateThread returned %#x (prio %u)\n", r,
+	       prio);
+	fflush(stdout);
+	/* Separate thread: CP init never returns, so a later: call after it
+	 * would never run. */
+	r = ((sci_create_fn)SCI_CREATE_THREAD)(
+		"mocord atc", "mocord atc q", atc_entry, 0, 0, 0x4000, 0x14,
+		prio, 1, 1);
+	printf("  bootstrap: ATC thread returned %#x\n", r);
+	fflush(stdout);
+	for (;;)
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(60000);
+}
+
 static void later_start(void)
 {
 	typedef uint32_t (*create_fn)(void *, const char *, void (*)(uint32_t),
 				      uint32_t, void *, uint32_t, uint32_t,
 				      uint32_t, uint32_t, uint32_t);
-	static uint8_t cb[0x200], stack[0x8000];
+	static uint8_t cb[0x200], stack[0x20000];
 	static int made;
+	const char *e = getenv("MOCORD_LATER_PRIO");
+	/* Stock's init is the highest-priority task while it runs.  At the
+	 * sibling default 220 the newly created modem tasks preempt it and
+	 * hit uninitialised OSA semaphores (Invalid sem-id). */
+	uint32_t prio = e && *e ? (uint32_t)atoi(e) : 1;
 
 	if (made || !n_later)
 		return;
 	made = 1;
-	((create_fn)TX_THREAD_CREATE)(cb, "mocord calls", later_entry, 0, stack,
-				      sizeof(stack), 220, 220, 0, 1);
+	printf("  bootstrap thread priority %u\n", prio);
+	((create_fn)TX_THREAD_CREATE)(cb, "mocord calls", bootstrap_entry, 0,
+				      stack, sizeof(stack), prio, prio, 0, 1);
 }
 
 /* ---- sysfs producer thread (MOCORD_SYSFS=1) ---- */
@@ -3181,6 +3594,12 @@ static void producer_entry(uint32_t arg)
 				((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(10);
 			continue;
 		}
+		printf("  producer: ATC ready (ctx %#x)\n",
+		       *(volatile uint32_t *)0x8173B984u);
+		fflush(stdout);
+		break;
+	}
+	for (;;) {
 		int csq_ok = prod_send(PC_CSQ, "AT+CSQ");
 		int creg_ok = prod_send(PC_CREG, "AT+CREG?");
 		int reg = creg_ok && prod_creg_valid &&
@@ -4295,6 +4714,7 @@ static const struct {
 	{ "irq_enable", h_irq_enable, 0 },
 	{ "irq_disable", h_irq_disable, 0 },
 	{ "zero", h_zero, 0 },
+	{ "cm_diag", h_cm_diag, 0 },
 	{ "trace", h_trace, 0 },
 	{ "printf", h_printf, 0 },
 	{ "sprintf", h_sprintf, 0 },
@@ -4935,6 +5355,106 @@ static void secb_copy_back(void)
 }
 #endif /* secbounce/adxwait/adxdrop */
 
+/* INOI CP reads a free-running 32.768 kHz counter at [0x40040000+4]. The
+ * accessor sub_80A084B6 (0x80a084b6, 45 callers: timestamps and timeouts)
+ * returns it, and the busy-wait sub_80A0855E (0x80a0855e) spins on the same
+ * word (`30 * delta < us`; DAT_80c24d44 = 1000000 confirms microseconds).
+ * The AP does not map 0x40040000: every read is an external abort, and
+ * on_segv's /dev/mem mapping re-faulted forever (the 0x40040004 storm that
+ * wedged USB-NCM). Replace both with the Linux monotonic clock. */
+static uint64_t hw_timer_us(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+
+static uint32_t h_hw_counter(void)
+{
+	return (uint32_t)((hw_timer_us() << 15) / 1000000u);
+}
+
+static uint32_t h_hw_delay(uint32_t us)
+{
+	uint64_t end;
+
+	/* sub_80A0855E clamps anything below 0x20 to 0x20 and leaves the
+	 * (clamped) argument in r0 on return. Match both. */
+	if (us < 0x20)
+		us = 0x20;
+	end = hw_timer_us() + us;
+	for (;;) {
+		struct timespec req;
+		uint64_t now = hw_timer_us();
+
+		if (now >= end)
+			break;
+		req.tv_sec = (time_t)((end - now) / 1000000u);
+		req.tv_nsec = (long)(((end - now) % 1000000u) * 1000u);
+		nanosleep(&req, NULL);
+	}
+	return us;
+}
+
+/* 0x80a084b6 is only 6 bytes (ldr r0,literal; ldr r0,[r0,#4]; bx lr), too
+ * small for the usual 8-byte hook veneer. Branch to a veneer in the unused
+ * tail page of the code.bin mapping (file ends at 0x8158e090). */
+#define HW_COUNTER_STUB 0x8158E200u
+static void install_hw_timer(void)
+{
+	uint32_t at = 0x80A084B6u;
+	uint32_t off = HW_COUNTER_STUB - (at + 4);
+	uint32_t s = (off >> 24) & 1u, i1 = (off >> 23) & 1u,
+		 i2 = (off >> 22) & 1u;
+	uint32_t imm10 = (off >> 12) & 0x3FFu, imm11 = (off >> 1) & 0x7FFu;
+	uint32_t j1 = !(i1 ^ s), j2 = !(i2 ^ s);
+	uint16_t *p = (uint16_t *)(uintptr_t)at;
+	uint16_t *stub = (uint16_t *)(uintptr_t)HW_COUNTER_STUB;
+	uint32_t target = (uint32_t)(uintptr_t)h_hw_counter;
+
+	/* b.w HW_COUNTER_STUB; nop (replaces the 6-byte function) */
+	p[0] = (uint16_t)(0xF000u | (s << 10) | imm10);
+	p[1] = (uint16_t)(0x8000u | (j1 << 13) | 0x1000u | (j2 << 11) |
+			  imm11);
+	p[2] = 0xBF00u;
+	__builtin___clear_cache((char *)p, (char *)p + 6);
+	/* ldr.w pc, [pc, #0]; .word target */
+	stub[0] = 0xF8DFu;
+	stub[1] = 0xF000u;
+	memcpy(stub + 2, &target, 4);
+	__builtin___clear_cache((char *)stub, (char *)stub + 8);
+	/* 0x80a0855e is large enough for the standard raw hook */
+	hook(0x80A0855Eu, (void *)h_hw_delay);
+}
+
+/*
+ * The Linux musb/ums9117 gadget driver owns the MUSB controller and the USB
+ * PHY. Stock's modem init re-initialises both (soft reset, AP-AHB OTG reset,
+ * AON USB power-down, PHY isolation), which kills the NCM link that is the
+ * only console. With MOCORD_FAKE the device ranges below read 0 / drop
+ * writes, and these stock entry points that touch registers shared with
+ * other blocks (AP-AHB gates, AON power) are replaced with no-ops. Their
+ * callers ignore the return value (0x80ab9004 tail-calls 0x80ab8fdc).
+ *
+ * 0x80ab3194 is stock's USB device enumeration wait: it polls the MUSB
+ * setup registers for up to 15 s after 0x80ac470c has (partly) brought the
+ * controller up. Under Linux those reads must never see the real gadget
+ * state, and the loop would otherwise sit there while Linux owns the port.
+ * Its only caller (0x80ae183c) ignores the return value.
+ */
+static void install_usb_fake(void)
+{
+	if (!fake_n)
+		return;
+	hook(0x80AB3194u, (void *)h_zero); /* USB device enumeration wait */
+	hook(0x80AB8FCCu, (void *)h_zero); /* MUSB soft reset/config */
+	hook(0x80AB8FF6u, (void *)h_zero); /* AP-AHB OTG gate/reset */
+	hook(0x80AB8FDCu, (void *)h_zero); /* AON USB power + PHY top */
+	hook(0x80AB9004u, (void *)h_zero); /* full AP-AHB/PHY USB init */
+	printf("  usb fake: 5 stock USB init hooks disabled\n");
+}
+
 static void load_hooks(void)
 {
 	char path[512], name[64];
@@ -4972,6 +5492,135 @@ static void load_hooks(void)
 
 /* ---- set-up ---- */
 
+/* MOCORD_SAMPLE: on CPU-time expiry, print the stock PC.  A stall in the
+ * hosted CP shows as a repeated small PC range instead of silence.  The
+ * handler runs on the signal stack, so it cannot overflow a stock 1.5 KB
+ * thread stack. */
+static void on_sample(int sig, siginfo_t *si, void *uc)
+{
+	ucontext_t *u = uc;
+	char b[80];
+	int n;
+
+	(void)sig;
+	(void)si;
+	n = snprintf(b, sizeof(b), "sample pc=%08lx lr=%08lx\n",
+		     (unsigned long)u->uc_mcontext.arm_pc,
+		     (unsigned long)u->uc_mcontext.arm_lr);
+	if (n > 0)
+		write(1, b, (size_t)n);
+}
+
+static void sample_start(void)
+{
+	const char *e = getenv("MOCORD_SAMPLE");
+	struct itimerval it;
+	int ms;
+
+	if (!e || !*e || !strcmp(e, "0"))
+		return;
+	ms = atoi(e);
+	if (ms < 10)
+		ms = 10;
+	memset(&it, 0, sizeof(it));
+	it.it_interval.tv_sec = ms / 1000;
+	it.it_interval.tv_usec = (ms % 1000) * 1000;
+	it.it_value = it.it_interval;
+	if (setitimer(ITIMER_VIRTUAL, &it, NULL))
+		printf("  pc sampler: %s\n", strerror(errno));
+	else
+		printf("  pc sampler every %d ms CPU\n", ms);
+}
+
+/* MOCORD_WATCHDOG=<seconds>: a forked child logs where the main process is
+ * (state, blocked syscall, wchan) once a second to /tmp/mocord-wd.log and
+ * SIGKILLs it when the time is up.  The child is a separate process, so it
+ * still runs when the main thread is stuck in the kernel; if the child also
+ * stops logging, the whole guest lost its timer. */
+static void wd_one_line(pid_t pp, unsigned sec, int fd)
+{
+	char path[64], b[700];
+	int n = 0, f, k;
+	char state = '?';
+
+	snprintf(path, sizeof(path), "/proc/%d/stat", (int)pp);
+	if ((f = open(path, O_RDONLY)) >= 0) {
+		k = (int)read(f, b, sizeof(b) - 1);
+		close(f);
+		if (k > 0) {
+			char *rp = strrchr(b, ')');
+
+			if (rp && rp[1] == ' ')
+				state = rp[2];
+		}
+	}
+	n += snprintf(b + n, sizeof(b) - (size_t)n, "[wd] t=%u state=%c ",
+		      sec, state);
+	snprintf(path, sizeof(path), "/proc/%d/syscall", (int)pp);
+	if ((f = open(path, O_RDONLY)) >= 0) {
+		k = (int)read(f, b + n, (size_t)(sizeof(b) - (size_t)n - 1));
+		close(f);
+		if (k > 0) {
+			n += k;
+			while (n > 0 && (b[n - 1] == '\n' || b[n - 1] == ' '))
+				n--;
+		}
+	}
+	n += snprintf(b + n, sizeof(b) - (size_t)n, " wchan=");
+	snprintf(path, sizeof(path), "/proc/%d/wchan", (int)pp);
+	if ((f = open(path, O_RDONLY)) >= 0) {
+		k = (int)read(f, b + n, (size_t)(sizeof(b) - (size_t)n - 1));
+		close(f);
+		if (k > 0) {
+			n += k;
+			while (n > 0 && (b[n - 1] == '\n' || b[n - 1] == ' '))
+				n--;
+		}
+	}
+	n += snprintf(b + n, sizeof(b) - (size_t)n, " avail=%ldkB swapfree=%ldkB\n",
+		      mem_available_kb(), meminfo_kb("SwapFree:"));
+	if (fd >= 0 && write(fd, b, (size_t)n) != n)
+		;
+}
+
+static void watchdog_start(void)
+{
+	const char *e = getenv("MOCORD_WATCHDOG");
+	unsigned secs;
+	pid_t p;
+
+	if (!e || !*e || !strcmp(e, "0"))
+		return;
+	secs = (unsigned)atoi(e);
+	if (!secs)
+		return;
+	p = fork();
+	if (p < 0) {
+		printf("  watchdog: fork: %s\n", strerror(errno));
+		return;
+	}
+	if (p > 0) {
+		printf("  watchdog: %u s (child %d)\n", secs, (int)p);
+		return;
+	}
+	{
+		pid_t pp = getppid();
+		int fd = open("/tmp/mocord-wd.log",
+			      O_WRONLY | O_CREAT | O_APPEND, 0644);
+
+		for (unsigned s = 1; s <= secs; s++) {
+			sleep(1);
+			if (getppid() != pp)
+				_exit(0);
+			wd_one_line(pp, s, fd);
+			if (s % 5 == 0)
+				wd_one_line(pp, s, 1);
+		}
+		kill(pp, SIGKILL);
+		_exit(0);
+	}
+}
+
 static void setup(const char *fake)
 {
 	fake_hw = fake != NULL;
@@ -4992,6 +5641,7 @@ static void setup(const char *fake)
 	sigaddset(&sa.sa_mask, SIG_TICK);
 	sigaddset(&sa.sa_mask, SIG_HW);
 	sigaddset(&sa.sa_mask, SIGALRM);
+	sigaddset(&sa.sa_mask, SIG_SAMPLE);
 	char path[512];
 	struct stat st;
 	int fd;
@@ -5034,13 +5684,20 @@ static void setup(const char *fake)
 	memset((void *)0x80874000u, 0, 0x6000);
 	memset((void *)0x8088A000u, 0, 0x30000);
 
+	/* The stock images are private file mappings, so only the pages the CP
+	 * actually touches are resident and the rest stays in the page cache.
+	 * The source must be tmpfs (or another swap-backed filesystem): a
+	 * squashfs file mapping faults with SIGBUS when the decompressor runs
+	 * out of memory (seen at 0x80e401cc), while tmpfs pages simply swap. */
 	snprintf(path, sizeof(path), "%s/code.bin", dir);
 	fd = open(path, O_RDONLY);
 	if (fd < 0 || fstat(fd, &st))
 		die("%s: %s", path, strerror(errno));
-	map_fixed(CODE_VA, (st.st_size + PG - 1) & ~(PG - 1),
+	map_fixed(CODE_VA, (uint32_t)((st.st_size + PG - 1) & ~(off_t)(PG - 1)),
 		  PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE, fd, 0);
 	close(fd);
+	printf("setup: code image mapped (MemAvailable %ld kB)\n",
+	       mem_available_kb());
 	map_fixed(DATA_LO, DATA_HI - DATA_LO,
 		  PROT_READ | PROT_WRITE | PROT_EXEC,
 		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -5052,16 +5709,16 @@ static void setup(const char *fake)
 	snprintf(path, sizeof(path), "%s/user.bin", dir);
 	fd = open(path, O_RDONLY);
 	if (fd >= 0 && !fstat(fd, &st)) {
-		size_t map_len = ((size_t)st.st_size + PG - 1) & ~(PG - 1);
+		size_t map_len = ((size_t)st.st_size + PG - 1) & ~(size_t)(PG - 1);
 
 		if (st.st_size < 0x200)
 			die("%s: missing 0x200-byte AP prefix", path);
 		user_len = (uint32_t)(st.st_size - 0x200);
-		map_fixed(0x88000000u, map_len, PROT_READ | PROT_EXEC,
-			  MAP_PRIVATE, fd, 0);
+		map_fixed(0x88000000u, (uint32_t)map_len,
+			  PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
 		close(fd);
-		printf("user image mapped at 0x88000200 (%#llx bytes)\n",
-		       (long long)user_len);
+		printf("user image mapped at 0x88000200 (%#llx bytes, MemAvailable %ld kB)\n",
+		       (long long)user_len, mem_available_kb());
 	}
 	/* stock's memory pools (INFRA, STACK, OSA: 0x8276d000 up), used once its
 	 * own memory managers are initialised (docs/modem.md); pages come on first use */
@@ -5099,8 +5756,12 @@ static void setup(const char *fake)
 	sigaction(SIG_IRQ, &sa, NULL);
 	sigaction(SIG_TICK, &sa, NULL);
 	sigaction(SIG_HW, &sa, NULL);
+	sa.sa_sigaction = on_sample;
+	sigaction(SIG_SAMPLE, &sa, NULL);
 	printf("setup: installing hooks\n");
 	load_hooks();
+	install_hw_timer();
+	install_usb_fake();
 	printf("setup: ready\n");
 }
 
@@ -5140,6 +5801,7 @@ static void run(char *cmd)
 			return;
 		}
 		in_call = 1;
+		sample_start();
 		alarm(call_timeout);
 		uint32_t r = fn(a[0], a[1], a[2], a[3]);
 
@@ -5178,6 +5840,59 @@ static void run(char *cmd)
 		close(fd);
 		printf("  loaded %s (%#llx bytes) at %#x\n", f[1],
 		       (long long)st.st_size, num(f[2]));
+	} else if (n == 4 &&
+		   !strcmp(f[0], "loadpad")) { /* loadpad:FILE:ADDR:LEN */
+		const char *path = f[1];
+		uint32_t dst = num(f[2]), len = num(f[3]);
+		int fd = open(path, O_RDONLY);
+		struct stat st;
+
+		if (fd < 0 || fstat(fd, &st))
+			die("%s: %s", path, strerror(errno));
+		size_t want = st.st_size > (off_t)len ? len :
+							(size_t)st.st_size;
+		uint8_t *buf = malloc(want ? want : 1);
+
+		if (!buf)
+			die("loadpad: out of memory");
+		for (size_t done = 0; done < want;) {
+			ssize_t k = pread(fd, buf + done, want - done, done);
+
+			if (k <= 0)
+				die("%s: read failed", path);
+			done += k;
+		}
+		close(fd);
+		/* Stock loads the raw partition bytes: image then 0xff padding. */
+		safe_copy_bytes((void *)(uintptr_t)dst, buf, want);
+		if (want < len)
+			safe_memset((void *)(uintptr_t)(dst + want), 0xff,
+				    len - want);
+		free(buf);
+		printf("  loadpad %s: %zu bytes at %#x, %u bytes 0xff (total %#x)\n",
+		       path, want, dst, len - (uint32_t)want, len);
+	} else if (n == 3 &&
+		   !strcmp(f[0], "hook")) { /* hook:ADDR:NAME */
+		uint32_t at = num(f[1]);
+		size_t i;
+
+		for (i = 0; i < sizeof(impls) / sizeof(impls[0]); i++)
+			if (!strcmp(impls[i].name, f[2]))
+				break;
+		if (i == sizeof(impls) / sizeof(impls[0]))
+			die("hook: unknown %s", f[2]);
+		if (n_hooked == 128)
+			die("too many hooks");
+		hooked[n_hooked].at = at;
+		snprintf(hooked[n_hooked].name, sizeof(hooked[0].name),
+			 "%s", f[2]);
+		memcpy(hooked[n_hooked].orig, (void *)(uintptr_t)at, 12);
+		n_hooked++;
+		if (impls[i].raw)
+			hook(at, impls[i].fn);
+		else
+			hook(at, make_hook_stub(impls[i].fn));
+		printf("  hooked %#x as %s\n", at, f[2]);
 	} else if (n == 3 &&
 		   !strcmp(f[0],
 			   "physsum")) { /* physsum:PHYS:LEN  hash per MiB */
@@ -5233,6 +5948,8 @@ static void run(char *cmd)
 		       k, f[1]);
 	} else if (n == 1 && !strcmp(f[0], "txinit")) {
 		tx_init();
+		printf("  MemAvailable %ld kB after txinit\n",
+		       mem_available_kb());
 	} else if (n == 2 && !strcmp(f[0], "txrun")) { /* txrun:MS */
 		tx_run(num(f[1]));
 	} else if (n == 1 && !strcmp(f[0], "txtest")) {
@@ -5342,6 +6059,17 @@ static void run(char *cmd)
 				munmap((void *)(uintptr_t)io_pages[k], PG);
 			n_io_pages = 0;
 		}
+	} else if (n == 1 && !strcmp(f[0], "freefw")) {
+		/* Drop the firmware squashfs from RAM once every stock image has
+		 * been read.  switch_root already unlinked /firmware.squashfs, so
+		 * the loop device is its last reference; unmounting it releases
+		 * ~14 MB that the CP's pools need. */
+		long before = mem_available_kb();
+		int r = umount2("/lib/firmware", MNT_DETACH);
+
+		printf("  freefw: umount /lib/firmware -> %d (%s), MemAvailable %ld -> %ld kB\n",
+		       r, r ? strerror(errno) : "ok", before,
+		       mem_available_kb());
 	} else if (n == 2 && !strcmp(f[0], "sleep")) { /* sleep:MS */
 		usleep(num(f[1]) * 1000);
 		printf("  slept %u ms\n", num(f[1]));
@@ -5442,6 +6170,18 @@ int main(int argc, char **argv)
 	/* the AT client may close its socket while stock writes a URC to it:
 	 * without this, SIGPIPE ends mocord silently (it did mid-call) */
 	signal(SIGPIPE, SIG_IGN);
+	/* if the guest runs out of RAM, let the OOM killer take mocord (and
+	 * leave sshd/usb networking alive) instead of a random process */
+	{
+		int fd = open("/proc/self/oom_score_adj", O_WRONLY);
+
+		if (fd >= 0) {
+			if (write(fd, "1000\n", 5) != 5)
+				perror("oom_score_adj");
+			close(fd);
+		}
+	}
+	printf("mocord: MemAvailable %ld kB at start\n", mem_available_kb());
 	if (getenv("MOCORD_RTPROF") && strcmp(getenv("MOCORD_RTPROF"), "0")) {
 		rtp_base = rtp_now();
 		rtp = 1;
@@ -5449,8 +6189,11 @@ int main(int argc, char **argv)
 	}
 	if (getenv("MOCORD_IOTRAP") && strcmp(getenv("MOCORD_IOTRAP"), "0"))
 		iot_parse(getenv("MOCORD_IOTRAP"));
+	if (getenv("MOCORD_FAKE") && strcmp(getenv("MOCORD_FAKE"), "0"))
+		fake_parse(getenv("MOCORD_FAKE"));
 	setup(fake);
 	lock_memory();
+	watchdog_start();
 	for (; i < argc; i++)
 		run(argv[i]);
 	return 0;

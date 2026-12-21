@@ -56,6 +56,7 @@ def test_firmware_but_not_old_configuration_survives_initial_root_handoff(
         (root / "board.squashfs").touch()
     if board_layer is None:
         (root / "fail-board-mount").touch()
+    (root / "dev/null").touch()
     # Mount creation is simulated; the full production mount validation still runs.
     (root / "proc/mounts").write_text(
         "overlay /newroot overlay rw,index=on,redirect_dir=on 0 0\n", encoding="ascii"
