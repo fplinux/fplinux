@@ -111,13 +111,17 @@ mirror &
 snapshot() {
 	while :; do
 		{
-			echo "--- uptime $(cut -d' ' -f1 /proc/uptime 2>/dev/null)"
+			echo "--- uptime $(cut -d' ' -f1 /proc/uptime)"
 			for a in signal_level operator_name; do
 				printf '%s=' "$a"
 				cat "$modem/$a" 2>/dev/null || echo '?'
 			done
 			/sbin/ifconfig usb0 2>/dev/null || :
 		} >> "$state"
+		printf -- '--- heartbeat uptime=%s mem=%s procs=%s\n' \
+			"$(cut -d' ' -f1 /proc/uptime 2>/dev/null)" \
+			"$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null)" \
+			"$(ls /proc | grep -c '^[0-9]' 2>/dev/null)" >> "$log"
 		sync
 		sleep 5
 	done

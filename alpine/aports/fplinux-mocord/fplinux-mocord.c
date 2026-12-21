@@ -1838,7 +1838,7 @@ static void cli_send(int i, const void *p, size_t len)
  * thread) and only ever publishes values parsed from the AT task's own answers
  * on the ATC link. Nothing is invented: invalid/absent answers publish -1 and
  * an empty operator name (the driver's unknown defaults). */
-enum { PC_NONE, PC_CSQ, PC_CREG, PC_COPS };
+enum { PC_NONE, PC_CSQ, PC_CREG, PC_COPS, PC_CPIN, PC_CFUN };
 static volatile int prod_active, prod_cmd, prod_done, prod_ok;
 static char prod_line[160], prod_buf[512];
 static size_t prod_llen, prod_blen;
@@ -3601,15 +3601,27 @@ static void producer_entry(uint32_t arg)
 	}
 	for (;;) {
 		int csq_ok = prod_send(PC_CSQ, "AT+CSQ");
+		int csq_valid = prod_csq_valid;
+		unsigned rssi = prod_csq_rssi;
 		int creg_ok = prod_send(PC_CREG, "AT+CREG?");
-		int reg = creg_ok && prod_creg_valid &&
-			  (prod_creg_stat == 1 || prod_creg_stat == 5);
+		int creg_valid = prod_creg_valid;
+		unsigned creg_stat = prod_creg_stat;
+		int reg = creg_ok && creg_valid &&
+			  (creg_stat == 1 || creg_stat == 5);
 		int cops_ok = prod_send(PC_COPS, "AT+COPS?");
+		int cops_valid = prod_cops_valid;
+		int cops_mode = prod_cops_mode, cops_act = prod_cops_act;
+		char cops_name[64];
+		int cpin_ok = prod_send(PC_CPIN, "AT+CPIN?");
+		int cfun_ok = prod_send(PC_CFUN, "AT+CFUN?");
 		int level = -1;
 		char op[64] = "";
 
-		if (reg && csq_ok && prod_csq_valid) {
-			long v = ((long)prod_csq_rssi - 2) * 5 / 28;
+		memcpy(cops_name, (const void *)prod_cops_name,
+		       sizeof(cops_name));
+		cops_name[sizeof(cops_name) - 1] = 0;
+		if (reg && csq_ok && csq_valid) {
+			long v = ((long)rssi - 2) * 5 / 28;
 
 			if (v < 0)
 				v = 0;
@@ -3617,11 +3629,20 @@ static void producer_entry(uint32_t arg)
 				v = 5;
 			level = (int)v;
 		}
-		if (reg && cops_ok && prod_cops_valid && prod_cops_name[0] &&
-		    prod_cops_mode <= 1 && prod_cops_act <= 9) {
-			memcpy(op, (const void *)prod_cops_name, sizeof(op));
+		if (reg && cops_ok && cops_valid && cops_name[0] &&
+		    cops_mode <= 1 && cops_act <= 9) {
+			memcpy(op, cops_name, sizeof(op));
 			op[sizeof(op) - 1] = 0;
 		}
+		printf("  producer: sample mode=%u reason=%08x raw=%08x "
+		       "mem=%ldkB csq=%d/%u creg=%d/%u cops=%d cpin=%d "
+		       "cfun=%d level=%d\n",
+		       *(volatile uint32_t *)0x81732034u,
+		       *(volatile uint32_t *)0x81732030u,
+		       *(volatile uint32_t *)0x81732040u,
+		       mem_available_kb(), csq_ok, rssi, creg_ok, creg_stat,
+		       cops_ok, cpin_ok, cfun_ok, level);
+		fflush(stdout);
 		if (level != last_level) {
 			char v[8];
 
@@ -5698,6 +5719,20 @@ static void setup(const char *fake)
 	close(fd);
 	printf("setup: code image mapped (MemAvailable %ld kB)\n",
 	       mem_available_kb());
+	/* Stock's boot-mode classifier sub_80AE16AC returns 3 (charge-only)
+	 * whenever the PMIC reports a charger, which powers the RF/PS stack
+	 * down. The USB cable is always attached while Linux runs, so mirror
+	 * the stock NAND patch here: force the charger branch's movs r0,#3
+	 * (0x2003) to movs r0,#0 (normal boot). */
+	if (*(volatile uint16_t *)0x80AE16FAu == 0x2003u) {
+		*(volatile uint16_t *)0x80AE16FAu = 0x2000u;
+		__builtin___clear_cache((char *)0x80AE16FAu,
+					(char *)(0x80AE16FAu + 2));
+		printf("setup: patched boot-mode classifier at 0x80ae16fa\n");
+	} else {
+		printf("!! setup: unexpected %#x at 0x80ae16fa\n",
+		       *(volatile uint16_t *)0x80AE16FAu);
+	}
 	map_fixed(DATA_LO, DATA_HI - DATA_LO,
 		  PROT_READ | PROT_WRITE | PROT_EXEC,
 		  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
