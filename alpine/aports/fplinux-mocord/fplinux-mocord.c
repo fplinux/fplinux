@@ -544,6 +544,91 @@ static void fake_parse(const char *e)
 	}
 }
 
+/*
+ * MOCORD_GUARD=PA:MASK[,PA:MASK...]: shared device registers where some
+ * bits belong to a Linux driver. A stock write is merged with the live
+ * register value (the masked bits keep what is there), so stock's
+ * read-modify-write clock/reset sequences cannot gate, reset or re-clock a
+ * peripheral Linux is using. The page is always emulated so the merge sees
+ * the live bits.
+ *
+ * MOCORD_NOWRITE=LO-HI[,LO-HI...]: windows owned by a Linux driver. Stock
+ * still reads the live registers, but its writes are dropped. (run-41: the
+ * stock SDIO bring-up reset and re-clocked the SDHCI controller Linux runs
+ * the root filesystem from.)
+ */
+static struct {
+	uint32_t pa, mask;
+} guard_rng[8];
+static int guard_n;
+static unsigned long guard_hits;
+static struct {
+	uint32_t lo, hi;
+} nowr_rng[8];
+static int nowr_n;
+static unsigned long nowr_hits;
+
+static void guard_parse(const char *e)
+{
+	while (*e && guard_n < 8) {
+		char *end;
+		uint32_t pa = strtoul(e, &end, 16);
+
+		if (*end != ':')
+			die("MOCORD_GUARD: expected PA:MASK near '%s'", e);
+		guard_rng[guard_n].pa = pa;
+		guard_rng[guard_n].mask = strtoul(end + 1, &end, 16);
+		printf("  guard: %#x mask %#x keeps live bits\n",
+		       guard_rng[guard_n].pa, guard_rng[guard_n].mask);
+		guard_n++;
+		e = *end == ',' ? end + 1 : end;
+		if (*end != ',')
+			break;
+	}
+}
+
+static void nowr_parse(const char *e)
+{
+	while (*e && nowr_n < 8) {
+		char *end;
+		uint32_t lo = strtoul(e, &end, 16);
+
+		if (*end != '-')
+			die("MOCORD_NOWRITE: expected LO-HI near '%s'", e);
+		nowr_rng[nowr_n].lo = lo;
+		nowr_rng[nowr_n].hi = strtoul(end + 1, &end, 16);
+		printf("  nowrite: %#x..%#x reads live, writes dropped\n",
+		       nowr_rng[nowr_n].lo, nowr_rng[nowr_n].hi);
+		nowr_n++;
+		e = *end == ',' ? end + 1 : end;
+		if (*end != ',')
+			break;
+	}
+}
+
+static int nowr_match(uint32_t pa)
+{
+	for (int k = 0; k < nowr_n; k++)
+		if (pa >= nowr_rng[k].lo && pa < nowr_rng[k].hi)
+			return 1;
+	return 0;
+}
+
+/* A page holding any guarded/read-only word must never be /dev/mem-mapped:
+ * direct accesses would bypass the guard. */
+static int page_forced(uint32_t page)
+{
+	if (fake_n && fake_page_overlap(page))
+		return 1;
+	for (int k = 0; k < guard_n; k++)
+		if (guard_rng[k].pa >= page && guard_rng[k].pa < page + PG)
+			return 1;
+	for (int k = 0; k < nowr_n; k++)
+		if (page < nowr_rng[k].hi && page + PG > nowr_rng[k].lo)
+			return 1;
+	return 0;
+}
+
 static void iot_dump(const char *why)
 {
 	struct sigbuf b = { .fd = 1 };
@@ -698,6 +783,46 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt,
 
 		if (size < 4)
 			v &= (1u << (size * 8)) - 1;
+		if (nowr_n && nowr_match(a)) {
+			if (nowr_hits++ < 8) {
+				struct sigbuf b = { .fd = 1 };
+
+				sb_puts(&b, "  nowrite dropped write ");
+				sb_hex(&b, a, 0, 1);
+				sb_puts(&b, " = ");
+				sb_hex(&b, v, 0, 1);
+				sb_puts(&b, " (pc ");
+				sb_hex(&b, mc->arm_pc & ~1ul, 0, 1);
+				sb_puts(&b, ")\n");
+				sb_flush(&b);
+			}
+			return;
+		}
+		for (int k = 0; k < guard_n; k++) {
+			uint32_t cur, mask = guard_rng[k].mask;
+
+			if (a != guard_rng[k].pa)
+				continue;
+			if (size < 4)
+				mask &= (1u << (size * 8)) - 1;
+			cur = prd(a, size);
+			v = (v & ~mask) | (cur & mask);
+			if (guard_hits++ < 8) {
+				struct sigbuf b = { .fd = 1 };
+
+				sb_puts(&b, "  guard write ");
+				sb_hex(&b, a, 0, 1);
+				sb_puts(&b, " keeps ");
+				sb_hex(&b, cur & mask, 0, 1);
+				sb_puts(&b, "/");
+				sb_hex(&b, mask, 0, 1);
+				sb_puts(&b, " (pc ");
+				sb_hex(&b, mc->arm_pc & ~1ul, 0, 1);
+				sb_puts(&b, ")\n");
+				sb_flush(&b);
+			}
+			break;
+		}
 		if (tracing) {
 			struct sigbuf b = { .fd = 1 };
 
@@ -1054,7 +1179,7 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 			in_segv = 0;
 			return;
 		}
-	} else if (fake_n && fake_page_overlap(fa & ~(PG - 1))) {
+	} else if (page_forced(fa & ~(PG - 1))) {
 		if (!emulate_ls(mc, fa)) {
 			in_segv = 0;
 			return;
@@ -1432,13 +1557,19 @@ static uint32_t h_sleep(uint32_t ms);
 
 /* SIO read 0x80f35bbc(port, buf, len, *got): stock's serial driver is not set
  * up under Linux (the diagnostics task T_CM reads commands there). Nothing
- * ever arrives: wait a second and report no data. Raw hook (it sleeps). */
+ * ever arrives, but the real driver blocks the caller until its read timeout,
+ * which is what lets the lower-priority tasks run: T_CM (priority 215) spins
+ * on a read that returns at once and, since ThreadX does not time-slice, it
+ * starved every ready task with a lower priority (MTA Task 248, MS_MTA_RECV
+ * 223, mocord serve/sysfs 221, run 40). Yield like the driver would, then
+ * report no data. Raw hook (it sleeps). */
 static uint32_t h_sio_read(uint32_t port, uint32_t buf, uint32_t len,
 			   uint32_t got)
 {
 	(void)port;
 	(void)buf;
 	(void)len;
+	h_sleep(50);
 	if (got)
 		*(uint32_t *)(uintptr_t)got = 0;
 	return 0;
@@ -6553,6 +6684,10 @@ int main(int argc, char **argv)
 		iot_parse(getenv("MOCORD_IOTRAP"));
 	if (getenv("MOCORD_FAKE") && strcmp(getenv("MOCORD_FAKE"), "0"))
 		fake_parse(getenv("MOCORD_FAKE"));
+	if (getenv("MOCORD_GUARD") && strcmp(getenv("MOCORD_GUARD"), "0"))
+		guard_parse(getenv("MOCORD_GUARD"));
+	if (getenv("MOCORD_NOWRITE") && strcmp(getenv("MOCORD_NOWRITE"), "0"))
+		nowr_parse(getenv("MOCORD_NOWRITE"));
 	setup(fake);
 	lock_memory();
 	watchdog_start();

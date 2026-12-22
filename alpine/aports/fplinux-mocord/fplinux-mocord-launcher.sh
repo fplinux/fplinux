@@ -101,6 +101,13 @@ export MOCORD_SAMPLE=2000
 # Keep stock's modem init from resetting the MUSB controller and USB PHY
 # that carry this console (see install_usb_fake in fplinux-mocord.c).
 export MOCORD_FAKE="${MOCORD_FAKE:-0x20200000-0x20202000,0x40430000-0x40433000,0x40608c1c-0x40608cd8,0x40608ce0-0x40609000,0x40310000-0x40311000}"
+# Keep stock's SDIO0 bring-up (run-41) from gating, resetting or re-clocking
+# the SDHCI controller Linux boots its root filesystem from: preserve the
+# SDIO0 gate bit (0x20e00000 bit 7), reset bit (0x20e00004 bit 11) and the
+# SDIO0 clock selector fields (0x2150006c/0x21500074 bits 2:0), and drop any
+# stock write into the SDHCI host register window itself.
+export MOCORD_GUARD="${MOCORD_GUARD:-0x20e00000:0x80,0x20e00004:0x800,0x2150006c:0x7,0x21500074:0x7}"
+export MOCORD_NOWRITE="${MOCORD_NOWRITE:-0x20300000-0x20301000}"
 
 # Freeze diagnostic (run-29): stream the stock CP's output straight to the
 # gadget serial line (read by gist/usb_gser_log.py on the host) and keep the
