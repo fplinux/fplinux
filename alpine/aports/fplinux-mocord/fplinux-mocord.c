@@ -3243,6 +3243,135 @@ static uint32_t h_adi_read_raw(uint32_t addr)
 	return h_adi_read(addr);
 }
 
+/* Stock's RTC driver (rtc_phy.c) talks to the PMIC RTC through ADI
+ * registers 0x40608200.. (time read), 0x40608210.. (time write), 0x40608220..
+ * (alarm) and synchronises completed accesses through busy bits in its
+ * context at 0x81734444 plus an interrupt handler (sub_80B6F456) that clears
+ * the status bits. Under MOCORD_FAKE the PMIC is owned by Linux and no RTC
+ * interrupt reaches stock, so model the four read/write registers from the
+ * Linux clock and let rtc_wait complete the busy bits as the interrupt
+ * would. Day count is days since 1980-01-01 (matching the stock converter
+ * at 0x80D67DB8); seconds/minutes/hours are binary, as stock writes them. */
+#define RTC_CTX_ADDR 0x81734444u
+#define RTC_UNIX_1980 315532800ull
+
+static int rtc_emu_ready;
+static uint64_t rtc_base_sec;
+static uint64_t rtc_base_mono_us;
+static unsigned rtc_write_n, rtc_wait_n;
+
+static uint64_t rtc_mono_us(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+
+static void rtc_emu_init(void)
+{
+	time_t now;
+
+	if (rtc_emu_ready)
+		return;
+	now = time(NULL);
+	rtc_base_sec = now > (time_t)RTC_UNIX_1980 ?
+			       (uint64_t)now - RTC_UNIX_1980 : 0;
+	rtc_base_mono_us = rtc_mono_us();
+	rtc_emu_ready = 1;
+}
+
+static void rtc_emu_now(uint32_t *sec, uint32_t *min, uint32_t *hour,
+			uint32_t *day)
+{
+	uint64_t el, e;
+	uint32_t sod;
+
+	rtc_emu_init();
+	el = (rtc_mono_us() - rtc_base_mono_us) / 1000000u;
+	e = rtc_base_sec + el;
+	*day = (uint32_t)(e / 86400u);
+	sod = (uint32_t)(e % 86400u);
+	*hour = sod / 3600u;
+	*min = (sod / 60u) % 60u;
+	*sec = sod % 60u;
+}
+
+static int rtc_emu_read(uint32_t addr, uint32_t *val)
+{
+	uint32_t s, m, h, d;
+
+	if (addr < 0x40608200u || addr > 0x4060820cu || (addr & 3))
+		return 0;
+	rtc_emu_now(&s, &m, &h, &d);
+	switch (addr) {
+	case 0x40608200u: *val = s; break;
+	case 0x40608204u: *val = m; break;
+	case 0x40608208u: *val = h; break;
+	case 0x4060820cu: *val = d & 0xffffu; break;
+	default: return 0;
+	}
+	return 1;
+}
+
+static int rtc_emu_write(uint32_t addr, uint32_t val)
+{
+	uint32_t s, m, h, d;
+
+	if (addr < 0x40608210u || addr > 0x4060821cu || (addr & 3))
+		return 0;
+	rtc_emu_now(&s, &m, &h, &d);
+	switch (addr) {
+	case 0x40608210u: s = val & 0x3fu; break;
+	case 0x40608214u: m = val & 0x3fu; break;
+	case 0x40608218u: h = val & 0x1fu; break;
+	case 0x4060821cu: d = val & 0xffffu; break;
+	default: return 0;
+	}
+	rtc_base_sec = (uint64_t)d * 86400u + (uint64_t)h * 3600u +
+		       (uint64_t)m * 60u + s;
+	rtc_base_mono_us = rtc_mono_us();
+	return 1;
+}
+
+/* Stock's RTC bus wait (0x80B6F628): block (or test) until the busy bits in
+ * the RTC context clear. The stock handler clears bits from the PMIC status
+ * on the RTC interrupt; with the PMIC owned by Linux no interrupt arrives,
+ * so complete the pending bits here just before stock tests them. */
+static uint32_t h_rtc_wait(uint32_t which, uint32_t do_wait)
+{
+	volatile uint32_t *ctx = (volatile uint32_t *)(uintptr_t)RTC_CTX_ADDR;
+	uint32_t mask, bits;
+
+	if (which > 1)
+		return 1;
+	mask = which ? 0xf000u : 0x0f00u;
+	bits = *ctx & mask;
+	if (!fake_n) {
+		if (!do_wait)
+			return bits != 0;
+		for (int i = 0; i < 100; i++) {
+			struct timespec ts = { 0, 20000000L };
+
+			if (!(*ctx & mask))
+				return 0;
+			nanosleep(&ts, NULL);
+		}
+		printf("  rtc: wait %u timed out (ctx %#x)\n", which, *ctx);
+		return 1;
+	}
+	/* Under emulation every access completes immediately, so a
+	 * nonblocking status check must also see the ready state (0), not
+	 * the busy bits that were pending before this call. */
+	if (bits) {
+		*ctx &= ~mask;
+		if (rtc_wait_n++ < 8)
+			printf("  rtc: wait %u completed, ctx word0 %#x\n",
+			       which, *ctx);
+	}
+	return 0;
+}
+
 /* Stock's ANA write 0x80B46092 waits for space in the ADI FIFO and stores the
  * value straight to the target PMIC/ANA register, behind Linux's back. Under
  * MOCORD_FAKE the Linux drivers own the PMIC, so drop the write (stock's
@@ -3252,6 +3381,12 @@ static unsigned long adi_write_n;
 static uint32_t h_adi_write(uint32_t addr, uint32_t val)
 {
 	if (fake_n) {
+		if (rtc_emu_write(addr, val)) {
+			if (rtc_write_n++ < 8)
+				printf("  rtc: write %#x = %#x emulated\n",
+				       addr, val);
+			return 0;
+		}
 		if (adi_write_n++ < 32)
 			printf("  adi: write %#x = %#x dropped (Linux owns the PMIC)\n",
 			       addr, val);
@@ -3301,6 +3436,12 @@ static uint32_t h_adi_read(uint32_t addr)
 			return 0x1B0u;
 		if (addr == 0x40608314u)
 			return 0x14u;
+		{
+			uint32_t v;
+
+			if (rtc_emu_read(addr, &v))
+				return v;
+		}
 		return 0;
 	}
 	for (int tries = 0; tries < 50; tries++) {
@@ -4900,6 +5041,7 @@ static const struct {
 	{ "adi_read", h_adi_read, 0 },
 	{ "adi_read_raw", h_adi_read_raw, 0 },
 	{ "adi_write", h_adi_write, 0 },
+	{ "rtc_wait", h_rtc_wait, 0 },
 	{ "nand_read", h_nand_read, 0 },
 	{ "alloc", h_alloc, 0 },
 	{ "sci_alloc", h_sci_alloc, 0 },

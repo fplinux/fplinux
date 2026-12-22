@@ -94,6 +94,9 @@ HOOKS = (
     (0x80B46168, "adi_read"),
     (0x80A9EAC2, "adi_read_raw"),
     (0x80B46092, "adi_write"),
+    # RTC bus busy wait: complete emulated RTC accesses instead of waiting
+    # for the PMIC interrupt handler that never runs under MOCORD_FAKE.
+    (0x80B6F628, "rtc_wait"),
     # Stock's ADI controller init re-enables hardware channels and clobbers
     # the controller setup Linux owns; skip it (reads/writes are emulated).
     (0x80B4612E, "zero"),
@@ -138,6 +141,7 @@ MOCORD_HOOK_NAMES = frozenset({
     "adi_read",
     "adi_read_raw",
     "adi_write",
+    "rtc_wait",
     "alloc",
     "sci_alloc",
     "free",

@@ -141,8 +141,10 @@ mirror() {
 		sleep 1
 	done
 }
-if [ -f "$log" ]; then
+mirror_pid=
+if [ -c "$log" ]; then
 	mirror &
+	mirror_pid=$!
 fi
 
 diag() {
@@ -200,6 +202,7 @@ snapshot() {
 	done
 }
 snapshot &
+snapshot_pid=$!
 
 # Stock's CP image loader (sub_80AE14EA) reads the CM4, GSM and LTE images
 # from BML partitions through the AP-side BML service, which is absent under
@@ -232,4 +235,16 @@ set -- "$@" \
 	later:1000:0x80ae1b56 \
 	serve:4750 \
 	txrun:0
-exec "$@" 2>&1 | tee -a "$log" >/dev/null
+"$@" >> "$log" 2>&1 &
+modem_pid=$!
+cleanup() {
+	kill "$modem_pid" $mirror_pid "$snapshot_pid" 2>/dev/null || :
+	wait "$modem_pid" 2>/dev/null || :
+}
+trap cleanup TERM INT HUP
+wait "$modem_pid"
+rc=$?
+trap - TERM INT HUP
+kill $mirror_pid "$snapshot_pid" 2>/dev/null || :
+wait 2>/dev/null || :
+exit "$rc"
