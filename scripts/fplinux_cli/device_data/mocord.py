@@ -86,6 +86,7 @@ HOOKS = (
     (0x810AE220, "sci_alloc"),
     (0x80A3A0D6, "nv_size"),
     (0x80A3A0F8, "nv_read"),
+    (0x80A3A17E, "nv_write"),
     # Stock NV init asserts without BML; mapped to the no-op hook.
     (0x80A3AD6A, "nv_init"),
     (0x80A9EB88, "irq_enable"),
@@ -116,6 +117,7 @@ MOCORD_HOOK_NAMES = frozenset({
     "irq_restore",
     "nv_size",
     "nv_read",
+    "nv_write",
     "tr_d",
     "tr_f",
     "tr_0",

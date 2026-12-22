@@ -2016,8 +2016,34 @@ static uint32_t h_os_fatal(uint32_t msg, uint32_t a, uint32_t b, uint32_t file)
 static uint8_t *nv;
 static size_t nv_len;
 
+/* Items written by stock (e.g. 0x10 s_sys_begin_date during TM_Init) only
+ * live in stock's NV cache, which needs the BML-backed nv_init we skip. Keep
+ * them in a small in-process overlay so a write succeeds and later reads see
+ * it, while nv.bin stays untouched. */
+struct nv_override {
+	uint32_t id;
+	uint32_t len;
+	uint8_t *data;
+};
+static struct nv_override nv_over[64];
+static int n_nv_over;
+
+static struct nv_override *nv_override_find(uint32_t id)
+{
+	for (int i = 0; i < n_nv_over; i++)
+		if (nv_over[i].id == id)
+			return &nv_over[i];
+	return NULL;
+}
+
 static const uint8_t *nv_item(uint32_t id, uint32_t *size)
 {
+	struct nv_override *ov = nv_override_find(id);
+
+	if (ov) {
+		*size = ov->len;
+		return ov->data;
+	}
 	for (size_t o = 4; o + 4 <= nv_len;) {
 		uint16_t i = nv[o] | nv[o + 1] << 8,
 			 n = nv[o + 2] | nv[o + 3] << 8;
@@ -2052,6 +2078,33 @@ static uint32_t h_nv_read(uint32_t id, uint32_t len, uint32_t dst)
 	if (!p)
 		return 1;
 	memcpy((void *)dst, p, len < n ? len : n);
+	return 0;
+}
+
+static uint32_t h_nv_write(uint32_t id, uint32_t len, uint32_t src)
+{
+	struct nv_override *o = nv_override_find(id);
+	uint8_t *p = malloc(len ? len : 1);
+
+	if (!p)
+		die("nv_write %#x: out of memory", id);
+	if (len)
+		memcpy(p, (const void *)(uintptr_t)src, len);
+	if (o) {
+		free(o->data);
+	} else {
+		if (n_nv_over == (int)(sizeof(nv_over) / sizeof(nv_over[0]))) {
+			free(p);
+			printf("  NV write %#x (%#x bytes) FAILED: overlay full\n",
+			       id, len);
+			return 1;
+		}
+		o = &nv_over[n_nv_over++];
+		o->id = id;
+	}
+	o->len = len;
+	o->data = p;
+	printf("  NV write %#x (%#x bytes) from %#x\n", id, len, src);
 	return 0;
 }
 
@@ -4827,6 +4880,7 @@ static const struct {
 	{ "irq_restore", h_zero, 0 },
 	{ "nv_size", h_nv_size, 0 },
 	{ "nv_read", h_nv_read, 0 },
+	{ "nv_write", h_nv_write, 0 },
 	/* INOI CP NV init 0x80a3ad6a: skip (returning 0 leaves all NV ready
 	 * flags clear and every consumer degrades cleanly; evidence note). */
 	{ "nv_init", h_zero, 0 },
