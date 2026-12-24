@@ -2157,10 +2157,22 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 			in_segv = 0;
 			siglongjmp(segv_read_jb, 1);
 		}
-		static const char msg[] =
-			"!! nested fault inside signal handler\n";
+		struct sigbuf nb = { .fd = 2 };
 
-		(void)!write(2, msg, sizeof(msg) - 1);
+		sb_puts(&nb, "!! nested fault inside signal handler fa=");
+		sb_hex(&nb, fa, 0, 1);
+		sb_puts(&nb, " pc=");
+		sb_hex(&nb, mc->arm_pc, 0, 1);
+		sb_puts(&nb, " lr=");
+		sb_hex(&nb, mc->arm_lr, 0, 1);
+		sb_puts(&nb, " sp=");
+		sb_hex(&nb, mc->arm_sp, 0, 1);
+		sb_puts(&nb, " sig=");
+		sb_dec(&nb, si->si_signo);
+		sb_puts(&nb, " code=");
+		sb_dec(&nb, si->si_code);
+		sb_putc(&nb, '\n');
+		sb_flush(&nb);
 		_exit(9);
 	}
 	in_segv = 1;
@@ -8305,23 +8317,25 @@ static void install_debug_hooks(void)
 static void on_sample(int sig, siginfo_t *si, void *uc)
 {
 	ucontext_t *u = uc;
-	char b[80];
-	int n;
+	struct sigbuf b = { .fd = 1 };
 
 	(void)sig;
 	(void)si;
-	n = snprintf(b, sizeof(b), "sample pc=%08lx lr=%08lx\n",
-		     (unsigned long)u->uc_mcontext.arm_pc,
-		     (unsigned long)u->uc_mcontext.arm_lr);
-	if (n > 0)
-		write(1, b, (size_t)n);
+	sb_puts(&b, "sample pc=");
+	sb_hex(&b, u->uc_mcontext.arm_pc, 8, 0);
+	sb_puts(&b, " lr=");
+	sb_hex(&b, u->uc_mcontext.arm_lr, 8, 0);
+	sb_putc(&b, '\n');
+	sb_flush(&b);
 }
 
 /* On-demand snapshot: SIGURG has an empty mask of its own, so it can interrupt
  * any handler including a stock interrupt handler stuck inside tx_service
  * (where the shared sa_mask blocks SIG_SAMPLE).  Send with `kill -URG <pid>`.
- * Logs the interrupted PC/LR/SP and likely stock return addresses on its stack.
- */
+ * Keep this handler strictly async-signal-safe: it only reads fixed mapped
+ * words and writes the shared snapshot; the watchdog child formats the line.
+ * SIGURG can land on top of on_segv() while stock is taking a device-page
+ * fault, so any libc call or speculative stack read here is dangerous. */
 static void on_snap(int sig, siginfo_t *si, void *uc)
 {
 	ucontext_t *u = uc;
@@ -8329,61 +8343,26 @@ static void on_snap(int sig, siginfo_t *si, void *uc)
 	uint32_t lr = (uint32_t)u->uc_mcontext.arm_lr;
 	uint32_t sp = (uint32_t)u->uc_mcontext.arm_sp;
 	uint32_t thread = *(volatile uint32_t *)0x81731F74u;
-	char b[512];
-	int n, k = 0;
+	uint32_t cur = TX_CUR;
+	uint32_t exec = TX_EXEC;
+	uint32_t virq = (uint32_t)virq_off;
+	uint32_t seq;
 
 	(void)sig;
 	(void)si;
-	if (wd_shm) {
-		uint32_t seq = wd_shm[WD_SNAP_SEQ];
-
-		__sync_synchronize();
-		wd_shm[WD_SNAP_PC] = pc;
-		wd_shm[WD_SNAP_LR] = lr;
-		wd_shm[WD_SNAP_SP] = sp;
-		wd_shm[WD_SNAP_THREAD] = thread;
-		wd_shm[WD_SNAP_CUR] = TX_CUR;
-		wd_shm[WD_SNAP_EXEC] = TX_EXEC;
-		wd_shm[WD_SNAP_VIRQ] = (uint32_t)virq_off;
-		__sync_synchronize();
-		wd_shm[WD_SNAP_SEQ] = seq + 1;
-	}
-	n = snprintf(b, sizeof(b),
-		     "!! snapshot pc=%08x lr=%08x sp=%08x r0=%08x r1=%08x "
-		     "r2=%08x r3=%08x thread=%08x cur=%08x exec=%08x virq=%u\n",
-		     pc, lr, sp,
-		     (uint32_t)u->uc_mcontext.arm_r0,
-		     (uint32_t)u->uc_mcontext.arm_r1,
-		     (uint32_t)u->uc_mcontext.arm_r2,
-		     (uint32_t)u->uc_mcontext.arm_r3,
-		     thread, TX_CUR, TX_EXEC, (unsigned)virq_off);
-	if (n > 0)
-		write(1, b, (size_t)n);
-	if (sp < DATA_LO || sp >= 0x84000000u - 384 || (sp & 3))
+	if (!wd_shm)
 		return;
-	const uint32_t *w = (const uint32_t *)(uintptr_t)sp;
-
-	n = snprintf(b, sizeof(b), "   stack:");
-	for (int i = 0; i < 96 && k < 12; i++) {
-		uint32_t v = w[i];
-
-		if (!(v & 1) || !((v >= CODE_VA && v < 0x8158E090u) ||
-				  (v >= 0x88000200u && v < 0x888601C0u)))
-			continue;
-		if (n > 0 && n < (int)sizeof(b) - 16) {
-			int m = snprintf(b + n, sizeof(b) - (size_t)n,
-					 " %08x", v & ~1u);
-
-			if (m > 0)
-				n += m;
-		}
-		k++;
-	}
-	if (n > 0 && n < (int)sizeof(b) - 2) {
-		b[n++] = '\n';
-		b[n] = '\0';
-		write(1, b, (size_t)n);
-	}
+	seq = wd_shm[WD_SNAP_SEQ];
+	__sync_synchronize();
+	wd_shm[WD_SNAP_PC] = pc;
+	wd_shm[WD_SNAP_LR] = lr;
+	wd_shm[WD_SNAP_SP] = sp;
+	wd_shm[WD_SNAP_THREAD] = thread;
+	wd_shm[WD_SNAP_CUR] = cur;
+	wd_shm[WD_SNAP_EXEC] = exec;
+	wd_shm[WD_SNAP_VIRQ] = virq;
+	__sync_synchronize();
+	wd_shm[WD_SNAP_SEQ] = seq + 1;
 }
 
 static void sample_start(void)
