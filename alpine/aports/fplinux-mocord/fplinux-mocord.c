@@ -2932,15 +2932,107 @@ static void upages_load(void)
 }
 #endif
 
+static int diag_word_ok(uint32_t a)
+{
+	if (a & 3u)
+		return 0;
+	return (a >= 0x80000000u && a <= 0x83FFFFFCu) ||
+	       (a >= 0x84100000u && a <= 0x848FFFFCu) ||
+	       (user_len >= 4u && a >= 0x88000200u &&
+		a - 0x88000200u <= user_len - 4u);
+}
+
+static void diag_stack_words(const char *tag, uint32_t sp, unsigned words)
+{
+	if (sp & 3u)
+		sp &= ~3u;
+	if (!diag_word_ok(sp)) {
+		printf("   %s @%#x: unreadable\n", tag, sp);
+		return;
+	}
+	printf("   %s @%#x:", tag, sp);
+	for (unsigned i = 0; i < words; i++) {
+		uint32_t a = sp + i * 4u;
+
+		if (!diag_word_ok(a)) {
+			printf(" ...");
+			break;
+		}
+		if (i && !(i % 4))
+			printf("\n     %#x:", a);
+		printf(" %08x", *(volatile uint32_t *)(uintptr_t)a);
+	}
+	printf("\n");
+}
+
+static void diag_exc_ctx(const char *tag, uint32_t addr)
+{
+	const volatile uint32_t *c = (const volatile uint32_t *)(uintptr_t)addr;
+
+	printf("   %s @%#x: r0=%08x r1=%08x r2=%08x r3=%08x\n", tag, addr,
+	       c[0], c[1], c[2], c[3]);
+	printf("      r4=%08x r5=%08x r6=%08x r7=%08x\n",
+	       c[4], c[5], c[6], c[7]);
+	printf("      r8=%08x r9=%08x r10=%08x r11=%08x\n",
+	       c[8], c[9], c[10], c[11]);
+	printf("      r12=%08x sp=%08x lr=%08x pc=%08x\n",
+	       c[12], c[13], c[14], c[15]);
+	printf("      spsr=%08x (mode=%#x T=%u) apsr=%08x\n",
+	       c[16], c[16] & 0x1fu, (c[16] >> 5) & 1u, c[17]);
+}
+
+static void diag_bank(const char *tag, uint32_t addr)
+{
+	const volatile uint32_t *b = (const volatile uint32_t *)(uintptr_t)addr;
+
+	printf("   bank %-4s @%#x: sp=%08x lr=%08x spsr=%08x\n",
+	       tag, addr, b[0], b[1], b[2]);
+}
+
+static uint32_t diag_bank_for_mode(uint32_t mode)
+{
+	switch (mode & 0x1fu) {
+	case 0x13: return 0x81790A0Cu; /* SVC */
+	case 0x12: return 0x81790A00u; /* IRQ */
+	case 0x17: return 0x81790A24u; /* abort */
+	case 0x1b: return 0x81790A18u; /* undefined */
+	case 0x11: return 0x81790A30u; /* FIQ */
+	default: return 0;
+	}
+}
+
 static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
 	uint32_t cur = *(volatile uint32_t *)0x81731F74u;
+	const volatile uint32_t *ctx1 = (const volatile uint32_t *)0x81790A3Cu;
+	const volatile uint32_t *ctx2 = (const volatile uint32_t *)0x817909B8u;
+	uint32_t spsr = ctx1[16];
+	uint32_t bank = diag_bank_for_mode(spsr);
 
 	printf("!! stock assert: %s / %s / %#x / %#x\n", str(a), str(b), c, d);
+	printf("   raw a=%#x b=%#x c=%#x d=%#x; str(a)=\"%s\" str(b)=\"%s\"\n",
+	       a, b, c, d, str(a), str(b));
 	if (d == H_SPRINTF_BUF)
 		printf("   detail: %s\n", (char *)(uintptr_t)H_SPRINTF_BUF);
 	else if (d)
 		printf("   detail: %s\n", str(d));
+	diag_exc_ctx("exc ctx1", 0x81790A3Cu);
+	diag_exc_ctx("exc ctx2", 0x817909B8u);
+	diag_bank("SVC", 0x81790A0Cu);
+	diag_bank("IRQ", 0x81790A00u);
+	diag_bank("ABT", 0x81790A24u);
+	diag_bank("UND", 0x81790A18u);
+	diag_bank("FIQ", 0x81790A30u);
+	printf("   saved LR @0x81790a1c=%#x (ctx2 lr=%#x)\n",
+	       *(volatile uint32_t *)0x81790A1Cu, ctx2[14]);
+	if (bank) {
+		uint32_t sp = *(volatile uint32_t *)(uintptr_t)bank;
+
+		if (sp != 0)
+			diag_stack_words("interrupted-mode stack", sp, 24);
+	}
+	diag_stack_words("ctx1 stack", ctx1[13], 16);
+	diag_stack_words("hook stack", hook_caller_sp, 16);
 	printf("   osa tasks %u/%u\n",
 	       *(volatile uint16_t *)0x81790B7Eu,
 	       *(volatile uint16_t *)(0x818E6008u + 4));
