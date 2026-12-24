@@ -104,6 +104,33 @@ static volatile int in_call;
 void tx_dump_threads(void);
 static unsigned long emulated, mapped_pages;
 
+/* Shared words between mocord and its watchdog child.  The child runs at a
+ * higher SCHED_FIFO priority than the main thread, because this kernel has
+ * CONFIG_PREEMPT_NONE and no CONFIG_RT_GROUP_SCHED (so global RT throttling
+ * is compiled out): if the main thread busy-loops at RT priority, a normal
+ * watchdog and sshd are starved and the guest goes silent.  The main thread
+ * updates the beat and answers the child's periodic SIGURG snapshots. */
+enum {
+	WD_BEAT,      /* activity counter updated by stock/host progress */
+	WD_SNAP_SEQ,  /* incremented by on_snap after filling the fields below */
+	WD_SNAP_PC,
+	WD_SNAP_LR,
+	WD_SNAP_SP,
+	WD_SNAP_THREAD, /* stock OS thread pointer at the snapshot */
+	WD_TXRUN,       /* 1 while tx_run is active */
+	WD_SNAP_CUR,    /* stock TX_CUR at the snapshot */
+	WD_SNAP_EXEC,   /* stock TX_EXEC at the snapshot */
+	WD_SNAP_VIRQ,   /* virq_off at the snapshot */
+	WD_NWORDS,
+};
+static volatile uint32_t *wd_shm;
+
+static void wd_beat(void)
+{
+	if (wd_shm)
+		wd_shm[WD_BEAT]++;
+}
+
 static void die(const char *fmt, ...)
 {
 	va_list ap;
@@ -2657,6 +2684,7 @@ static uint32_t h_printf(uint32_t fmt, uint32_t a1, uint32_t a2, uint32_t a3)
 		!strncmp(str(fmt), "RRA:", 4) ||
 		!strncmp(str(fmt), "LRRCA:", 6);
 
+	wd_beat();
 	stock_format(line, sizeof(line), str(fmt), regs, 3);
 	if (!strncmp(line, "Error",
 		     5) || trace_caller) /* where stock reports it: caller's lr */
@@ -3949,6 +3977,7 @@ static void tx_load(ucontext_t *uc)
 	virq_off = c->virq;
 	tx_now = c;
 	tx_switches++;
+	wd_beat();
 	if (rtp) {
 		c->since = rtp_now();
 		fp_maybe_snapshot();
@@ -4570,6 +4599,7 @@ static void on_irq(int sig, siginfo_t *si, void *ctx)
 	uint64_t t0 = 0;
 
 	(void)si;
+	wd_beat();
 	sw_arrived(sig);
 	if (rtp) {
 		t0 = rtp_now();
@@ -4667,6 +4697,7 @@ static uint32_t h_tx_intctl(uint32_t new_bits)
 {
 	uint32_t old = virq_off ? 0x80 : 0;
 
+	wd_beat();
 	if (rtp) {
 		if (!old && (new_bits & 0x80)) {
 			off_t0 = rtp_now();
@@ -5859,7 +5890,13 @@ static void tx_run(unsigned ms)
 	TX_STATE = 0;
 	virq_off = 0;
 	tx_running = tx_running_fwd = 1;
+	if (wd_shm) {
+		__sync_synchronize();
+		wd_shm[WD_TXRUN] = 1;
+		__sync_synchronize();
+	}
 	for (;;) {
+		wd_beat();
 		clock_gettime(CLOCK_MONOTONIC, &t);
 		if (ms && (t.tv_sec - t0.tv_sec) * 1000 +
 					  (t.tv_nsec - t0.tv_nsec) / 1000000 >=
@@ -5882,6 +5919,11 @@ static void tx_run(unsigned ms)
 		timer_settime(tx_timer, 0, &off, NULL);
 	}
 	tx_running = tx_running_fwd = 0;
+	if (wd_shm) {
+		__sync_synchronize();
+		wd_shm[WD_TXRUN] = 0;
+		__sync_synchronize();
+	}
 	TX_STATE =
 		TX_INIT_STATE; /* later single calls are "initialisation" again */
 	printf("  ran %u ms: %lu switches, %lu ticks, %lu interrupts\n", ms,
@@ -8283,22 +8325,38 @@ static void on_sample(int sig, siginfo_t *si, void *uc)
 static void on_snap(int sig, siginfo_t *si, void *uc)
 {
 	ucontext_t *u = uc;
+	uint32_t pc = (uint32_t)u->uc_mcontext.arm_pc;
+	uint32_t lr = (uint32_t)u->uc_mcontext.arm_lr;
 	uint32_t sp = (uint32_t)u->uc_mcontext.arm_sp;
+	uint32_t thread = *(volatile uint32_t *)0x81731F74u;
 	char b[512];
 	int n, k = 0;
 
 	(void)sig;
 	(void)si;
+	if (wd_shm) {
+		uint32_t seq = wd_shm[WD_SNAP_SEQ];
+
+		__sync_synchronize();
+		wd_shm[WD_SNAP_PC] = pc;
+		wd_shm[WD_SNAP_LR] = lr;
+		wd_shm[WD_SNAP_SP] = sp;
+		wd_shm[WD_SNAP_THREAD] = thread;
+		wd_shm[WD_SNAP_CUR] = TX_CUR;
+		wd_shm[WD_SNAP_EXEC] = TX_EXEC;
+		wd_shm[WD_SNAP_VIRQ] = (uint32_t)virq_off;
+		__sync_synchronize();
+		wd_shm[WD_SNAP_SEQ] = seq + 1;
+	}
 	n = snprintf(b, sizeof(b),
 		     "!! snapshot pc=%08x lr=%08x sp=%08x r0=%08x r1=%08x "
-		     "r2=%08x r3=%08x thread=%08x\n",
-		     (uint32_t)u->uc_mcontext.arm_pc,
-		     (uint32_t)u->uc_mcontext.arm_lr, sp,
+		     "r2=%08x r3=%08x thread=%08x cur=%08x exec=%08x virq=%u\n",
+		     pc, lr, sp,
 		     (uint32_t)u->uc_mcontext.arm_r0,
 		     (uint32_t)u->uc_mcontext.arm_r1,
 		     (uint32_t)u->uc_mcontext.arm_r2,
 		     (uint32_t)u->uc_mcontext.arm_r3,
-		     *(volatile uint32_t *)0x81731F74u);
+		     thread, TX_CUR, TX_EXEC, (unsigned)virq_off);
 	if (n > 0)
 		write(1, b, (size_t)n);
 	if (sp < DATA_LO || sp >= 0x84000000u - 384 || (sp & 3))
@@ -8351,57 +8409,211 @@ static void sample_start(void)
 
 /* MOCORD_WATCHDOG=<seconds>: a forked child logs where the main process is
  * (state, blocked syscall, wchan) once a second to MOCORD_WD_LOG (default
- * /tmp/mocord-wd.log) and SIGKILLs it when the time is up.  The child is a
- * separate process, so it still runs when the main thread is stuck in the
- * kernel; if the child also stops logging, the whole guest lost its timer.
- * MOCORD_WD_KEEP=1 logs forever instead of killing the main process. */
-static void wd_one_line(pid_t pp, unsigned sec, int fd)
+ * /tmp/mocord-wd.log) and prints the same line to the gadget serial console.
+ * It asks the main thread for a SIGURG snapshot every second (MOCORD_WD_SNAP=0
+ * disables) and reads the shared beat/snapshot words.  The child runs at a
+ * higher SCHED_FIFO priority than mocord's main thread (MOCORD_WD_RT, default
+ * MOCORD_RT+10) because this kernel has PREEMPT_NONE and no RT group
+ * throttling: a normal-priority watchdog would never run if the main thread
+ * busy-looped at RT priority.  MOCORD_WD_KEEP=1 logs forever instead of
+ * SIGKILLing the main process after the timeout. */
+struct wd_hist {
+	uint32_t beat, snap;
+	unsigned long cpu;
+	unsigned stall;
+	int have;
+};
+
+struct wd_snap {
+	uint32_t seq, pc, lr, sp, thread, cur, exec, virq;
+};
+
+static int wd_child_prio(void)
 {
-	char path[64], b[700];
-	int n = 0, f, k;
-	char state = '?';
+	const char *wr = getenv("MOCORD_WD_RT");
+	const char *mr;
+	int mp;
+
+	if (wr && *wr)
+		return atoi(wr);
+	mr = getenv("MOCORD_RT");
+	mp = mr && *mr ? atoi(mr) : 50;
+	if (mp <= 0)
+		return 0;
+	return mp >= 90 ? 99 : mp + 10;
+}
+
+static int wd_appendf(char *b, size_t sz, int n, const char *fmt, ...)
+{
+	va_list ap;
+	int m;
+
+	if (n < 0)
+		n = 0;
+	if ((size_t)n >= sz)
+		return (int)sz - 1;
+	va_start(ap, fmt);
+	m = vsnprintf(b + n, sz - (size_t)n, fmt, ap);
+	va_end(ap);
+	if (m < 0)
+		return n;
+	n += m;
+	if ((size_t)n >= sz)
+		n = (int)sz - 1;
+	return n;
+}
+
+static ssize_t wd_read_file(const char *path, char *buf, size_t sz)
+{
+	int f = open(path, O_RDONLY);
+	ssize_t k;
+
+	if (f < 0)
+		return -1;
+	k = read(f, buf, sz - 1);
+	close(f);
+	if (k < 0)
+		return -1;
+	buf[k] = 0;
+	while (k > 0 && (buf[k - 1] == '\n' || buf[k - 1] == '\r' ||
+			 buf[k - 1] == ' '))
+		buf[--k] = 0;
+	return k;
+}
+
+static int wd_read_stat(pid_t pp, char *state, unsigned long *cpu)
+{
+	char path[64], buf[1024];
+	ssize_t k;
+	char *rp, *p, *end;
+	unsigned long ut, st;
 
 	snprintf(path, sizeof(path), "/proc/%d/stat", (int)pp);
-	if ((f = open(path, O_RDONLY)) >= 0) {
-		k = (int)read(f, b, sizeof(b) - 1);
-		close(f);
-		if (k > 0) {
-			char *rp = strrchr(b, ')');
+	if ((k = wd_read_file(path, buf, sizeof(buf))) <= 0)
+		return -1;
+	rp = strrchr(buf, ')');
+	if (!rp || rp[1] != ' ' || !rp[2])
+		return -1;
+	*state = rp[2];
+	p = rp + 3;
+	/* Fields after state: ppid pgrp session tty_nr tpgid flags minflt
+	 * cminflt majflt cmajflt, then utime and stime. */
+	for (int i = 0; i < 10; i++) {
+		while (*p == ' ')
+			p++;
+		while (*p && *p != ' ')
+			p++;
+	}
+	while (*p == ' ')
+		p++;
+	ut = strtoul(p, &end, 10);
+	if (end == p)
+		return -1;
+	p = end;
+	st = strtoul(p, &end, 10);
+	if (end == p)
+		return -1;
+	*cpu = ut + st;
+	return 0;
+}
 
-			if (rp && rp[1] == ' ')
-				state = rp[2];
+static void wd_read_snap(struct wd_snap *s)
+{
+	memset(s, 0, sizeof(*s));
+	if (!wd_shm)
+		return;
+	for (int tries = 0; tries < 4; tries++) {
+		uint32_t q0 = wd_shm[WD_SNAP_SEQ];
+
+		__sync_synchronize();
+		s->pc = wd_shm[WD_SNAP_PC];
+		s->lr = wd_shm[WD_SNAP_LR];
+		s->sp = wd_shm[WD_SNAP_SP];
+		s->thread = wd_shm[WD_SNAP_THREAD];
+		s->cur = wd_shm[WD_SNAP_CUR];
+		s->exec = wd_shm[WD_SNAP_EXEC];
+		s->virq = wd_shm[WD_SNAP_VIRQ];
+		__sync_synchronize();
+		if (q0 == wd_shm[WD_SNAP_SEQ]) {
+			s->seq = q0;
+			return;
 		}
 	}
-	n += snprintf(b + n, sizeof(b) - (size_t)n, "[wd] t=%u state=%c ",
-		      sec, state);
+	s->seq = wd_shm[WD_SNAP_SEQ];
+}
+
+static void wd_one_line(pid_t pp, unsigned sec, int fd, int fd2,
+			struct wd_hist *h)
+{
+	char path[64], b[1200], tmp[256];
+	int n = 0, f;
+	ssize_t k;
+	char state = '?';
+	unsigned long cpu = 0, dcpu = 0;
+	struct wd_snap sn;
+	uint32_t beat, tx;
+	uint32_t dbeat = 0, dsnap = 0;
+	int had = h->have;
+
+	if (wd_read_stat(pp, &state, &cpu) != 0)
+		cpu = 0;
+	if (had && cpu >= h->cpu)
+		dcpu = cpu - h->cpu;
+	wd_read_snap(&sn);
+	beat = wd_shm ? wd_shm[WD_BEAT] : 0;
+	tx = wd_shm ? wd_shm[WD_TXRUN] : 0;
+	if (had) {
+		dbeat = beat - h->beat;
+		dsnap = sn.seq - h->snap;
+	}
+	if (had && tx && dbeat <= 1 && dcpu >= 5)
+		h->stall++;
+	else if (had)
+		h->stall = 0;
+	h->beat = beat;
+	h->snap = sn.seq;
+	h->cpu = cpu;
+	h->have = 1;
+	n = wd_appendf(b, sizeof(b), n,
+		       "[wd] t=%u state=%c cpu=%lu dcpu=%lu beat=%u dbeat=%u tx=%u snap=%u dsnap=%u stall=%u pc=%08x lr=%08x sp=%08x th=%08x cur=%08x exec=%08x virq=%u",
+		       sec, state, cpu, dcpu, beat, dbeat, tx, sn.seq, dsnap,
+		       h->stall, sn.pc, sn.lr, sn.sp, sn.thread, sn.cur,
+		       sn.exec, sn.virq);
 	snprintf(path, sizeof(path), "/proc/%d/syscall", (int)pp);
 	if ((f = open(path, O_RDONLY)) >= 0) {
-		k = (int)read(f, b + n, (size_t)(sizeof(b) - (size_t)n - 1));
+		k = read(f, tmp, sizeof(tmp) - 1);
 		close(f);
 		if (k > 0) {
-			n += k;
-			while (n > 0 && (b[n - 1] == '\n' || b[n - 1] == ' '))
-				n--;
+			char *e;
+
+			tmp[k] = 0;
+			if ((e = strpbrk(tmp, "\r\n")))
+				*e = 0;
+			n = wd_appendf(b, sizeof(b), n, " sc=%s", tmp);
 		}
 	}
-	n += snprintf(b + n, sizeof(b) - (size_t)n, " wchan=");
 	snprintf(path, sizeof(path), "/proc/%d/wchan", (int)pp);
-	if ((f = open(path, O_RDONLY)) >= 0) {
-		k = (int)read(f, b + n, (size_t)(sizeof(b) - (size_t)n - 1));
-		close(f);
-		if (k > 0) {
-			n += k;
-			while (n > 0 && (b[n - 1] == '\n' || b[n - 1] == ' '))
-				n--;
-		}
+	if ((k = wd_read_file(path, tmp, sizeof(tmp))) > 0)
+		n = wd_appendf(b, sizeof(b), n, " wchan=%s", tmp);
+	if (sec <= 1 || sec % 5 == 0)
+		n = wd_appendf(b, sizeof(b), n,
+			       " avail=%ldkB swapfree=%ldkB mlocked=%ldkB unevict=%ldkB rss=%ldkB lck=%ldkB",
+			       mem_available_kb(), meminfo_kb("SwapFree:"),
+			       meminfo_kb("Mlocked:"),
+			       meminfo_kb("Unevictable:"),
+			       proc_status_kb(pp, "VmRSS:"),
+			       proc_status_kb(pp, "VmLck:"));
+	n = wd_appendf(b, sizeof(b), n, "\n");
+	if (fd >= 0) {
+		ssize_t w = write(fd, b, (size_t)n);
+
+		(void)w;
 	}
-	n += snprintf(b + n, sizeof(b) - (size_t)n,
-		      " avail=%ldkB swapfree=%ldkB mlocked=%ldkB unevict=%ldkB rss=%ldkB lck=%ldkB\n",
-		      mem_available_kb(), meminfo_kb("SwapFree:"),
-		      meminfo_kb("Mlocked:"), meminfo_kb("Unevictable:"),
-		      proc_status_kb(pp, "VmRSS:"), proc_status_kb(pp, "VmLck:"));
-	if (fd >= 0 && write(fd, b, (size_t)n) != n)
-		;
+	if (fd2 >= 0 && fd2 != fd) {
+		ssize_t w = write(fd2, b, (size_t)n);
+
+		(void)w;
+	}
 }
 
 static void watchdog_start(void)
@@ -8409,8 +8621,9 @@ static void watchdog_start(void)
 	const char *e = getenv("MOCORD_WATCHDOG");
 	const char *keepenv = getenv("MOCORD_WD_KEEP");
 	const char *logpath = getenv("MOCORD_WD_LOG");
+	const char *snape = getenv("MOCORD_WD_SNAP");
 	unsigned secs;
-	int keep;
+	int keep, wp, snap_req;
 	pid_t p;
 
 	if (!e || !*e || !strcmp(e, "0"))
@@ -8419,14 +8632,18 @@ static void watchdog_start(void)
 	if (!secs)
 		return;
 	keep = keepenv && *keepenv && strcmp(keepenv, "0");
+	snap_req = !snape || !*snape || strcmp(snape, "0");
+	wp = wd_child_prio();
+	if (wp > 99)
+		wp = 99;
 	p = fork();
 	if (p < 0) {
 		printf("  watchdog: fork: %s\n", strerror(errno));
 		return;
 	}
 	if (p > 0) {
-		printf("  watchdog: %u s%s (child %d)\n", secs,
-		       keep ? " keep" : "", (int)p);
+		printf("  watchdog: %u s%s (child %d, fifo %d, snap %d)\n",
+		       secs, keep ? " keep" : "", (int)p, wp, snap_req);
 		return;
 	}
 	{
@@ -8434,14 +8651,50 @@ static void watchdog_start(void)
 		int fd = open(logpath && *logpath ? logpath :
 			   "/tmp/mocord-wd.log",
 			   O_WRONLY | O_CREAT | O_APPEND, 0644);
+		int rt_err = 0;
+		struct wd_hist h = { 0 };
 
+		if (wp > 0) {
+			struct sched_param sp = { .sched_priority = wp };
+
+			if (syscall(SYS_sched_setscheduler, 0, SCHED_FIFO,
+				    &sp))
+				rt_err = errno;
+		}
+		{
+			char sb[256];
+			int sn = snprintf(sb, sizeof(sb),
+					  "[wd] start pp=%d secs=%u keep=%d fifo=%d%s%s\n",
+					  (int)pp, secs, keep, wp,
+					  rt_err ? " err=" : "",
+					  rt_err ? strerror(rt_err) : "");
+			ssize_t w;
+
+			if (sn > 0) {
+				if (fd >= 0) {
+					w = write(fd, sb, (size_t)sn);
+					(void)w;
+				}
+				w = write(1, sb, (size_t)sn);
+				(void)w;
+			}
+		}
 		for (unsigned s = 1; keep || s <= secs; s++) {
-			sleep(1);
+			struct timespec req = { 1, 0 }, rem;
+
+			while (nanosleep(&req, &rem) && errno == EINTR)
+				req = rem;
 			if (getppid() != pp)
 				_exit(0);
-			wd_one_line(pp, s, fd);
-			if (s % 5 == 0)
-				wd_one_line(pp, s, 1);
+			if (snap_req && wd_shm) {
+				struct timespec tiny = { 0, 3000000 };
+
+				kill(pp, SIGURG);
+				/* Let the main thread (lower RT priority) run
+				 * its handler and fill wd_shm before logging. */
+				nanosleep(&tiny, NULL);
+			}
+			wd_one_line(pp, s, fd, 1, &h);
 		}
 		if (!keep)
 			kill(pp, SIGKILL);
@@ -8657,8 +8910,8 @@ static void setup(const char *fake)
 	sa.sa_sigaction = on_sample;
 	sigaction(SIG_SAMPLE, &sa, NULL);
 	{
-		struct sigaction snap = { .sa_flags = SA_SIGINFO | SA_NODEFER |
-							    SA_ONSTACK };
+		struct sigaction snap = { .sa_flags = SA_SIGINFO | SA_ONSTACK |
+							    SA_RESTART };
 
 		sigemptyset(&snap.sa_mask);
 		snap.sa_sigaction = on_snap;
@@ -9219,6 +9472,14 @@ int main(int argc, char **argv)
 	if (getenv("MOCORD_NOWRITE") && strcmp(getenv("MOCORD_NOWRITE"), "0"))
 		nowr_parse(getenv("MOCORD_NOWRITE"));
 	setup(fake);
+	/* Shared with the watchdog child before fork; on_snap also fills it.
+	 * Allocate after setup's fixed mappings so mmap() cannot land in one. */
+	wd_shm = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+		      MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if ((void *)wd_shm == MAP_FAILED) {
+		wd_shm = NULL;
+		printf("watchdog shared memory: %s\n", strerror(errno));
+	}
 	/* locking/prefaulting happens through the launcher's "lockmem" token
 	 * after "freefw" releases the firmware squashfs pages */
 	watchdog_start();
