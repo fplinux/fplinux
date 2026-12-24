@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 CORRECTION_BITS = 12
 _TOOL_SECTOR_BYTES = 1024
-_RAW_PAGE_SECTOR_BYTES = {1088: 512, 2176: 1024}
+_RAW_PAGE_SECTOR_BYTES = {1088: 512, 2112: 1024, 2176: 1024}
 _OOB_RECORD_BYTES = 32
 _PARITY_OFFSET = 4
 _PARITY_BYTES = 21
@@ -32,7 +32,7 @@ def decode_main(
     """
     sector_bytes = _RAW_PAGE_SECTOR_BYTES.get(page_bytes)
     if sector_bytes is None:
-        message = "UMS9117 BCH12 requires 1088- or 2176-byte raw pages"
+        message = "UMS9117 BCH12 requires 1088-, 2112- or 2176-byte raw pages"
         raise RuntimeError(message)
     if tool.is_symlink() or not tool.is_file():
         raise RuntimeError(f"NAND ECC host tool is missing or invalid: {tool}")

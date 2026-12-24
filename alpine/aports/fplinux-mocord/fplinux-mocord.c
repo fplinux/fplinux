@@ -96,7 +96,11 @@ static uint32_t user_len; /* bytes of user.bin mapped at 0x88000200 */
 				 * redirected here, data accesses emulated against it */
 
 static int memfd = -1;
+static int fw_freed;
 static const char *dir = "/sdcard/.weaveros/mocord";
+static char user_path[512];
+static size_t user_map_len, user_file_len;
+static uint64_t user_hash;
 static sigjmp_buf abort_call;
 static volatile int in_call;
 void tx_dump_threads(void);
@@ -160,6 +164,209 @@ static long mem_available_kb(void)
 	return meminfo_kb("MemAvailable:");
 }
 
+static int drop_page_cache(void)
+{
+	int fd = open("/proc/sys/vm/drop_caches", O_WRONLY);
+	int ret;
+	int saved;
+
+	if (fd < 0)
+		return -1;
+	ret = write(fd, "3\n", 2) == 2 ? 0 : -1;
+	saved = errno;
+	close(fd);
+	errno = saved;
+	return ret;
+}
+
+/* Read a file twice from the card, evicting the cache in between, and compare.
+ * The SDHCI read path has returned a 0xff-filled 1024-byte range in the page
+ * cache after a successful read (run-77: code.bin page 0x80b5e000), which then
+ * reaches a mapping and turns into an illegal instruction.  A second fresh
+ * read catches that; retry until both passes agree. */
+static void read_verified(int fd, const char *path, void *dst, size_t len)
+{
+	unsigned char buf[4096];
+
+	for (int attempt = 0; attempt < 5; attempt++) {
+		off_t done = 0;
+
+		while (done < (off_t)len) {
+			ssize_t n = pread(fd, (char *)dst + done,
+					  len - (size_t)done, done);
+
+			if (n < 0 && errno == EINTR)
+				continue;
+			if (n <= 0)
+				die("%s: read failed", path);
+			done += n;
+		}
+		if (drop_page_cache())
+			printf("!! %s: cannot drop page cache\n", path);
+		int ok = 1;
+
+		for (size_t off = 0; off < len;) {
+			size_t n = len - off;
+			off_t got = 0;
+
+			if (n > sizeof(buf))
+				n = sizeof(buf);
+			while (got < (off_t)n) {
+				ssize_t k = pread(fd, buf + got,
+						  n - (size_t)got,
+						  (off_t)off + got);
+
+				if (k < 0 && errno == EINTR)
+					continue;
+				if (k <= 0)
+					die("%s: verify read failed", path);
+				got += k;
+			}
+			if (memcmp(buf, (char *)dst + off, n)) {
+				printf("!! %s: read mismatch at %#llx (attempt %d), retrying\n",
+				       path, (long long)off, attempt + 1);
+				ok = 0;
+				break;
+			}
+			off += n;
+		}
+		if (ok) {
+			drop_page_cache();
+			return;
+		}
+	}
+	die("%s: failed read verification", path);
+}
+
+static uint64_t hash_bytes(uint64_t h, const void *p, size_t n)
+{
+	const unsigned char *b = p;
+
+	for (size_t i = 0; i < n; i++)
+		h = (h ^ b[i]) * 1099511628211ULL;
+	return h;
+}
+
+static uint64_t hash_fd(int fd, const char *path, size_t len)
+{
+	unsigned char buf[4096];
+	uint64_t h = 14695981039346656037ULL;
+	off_t done = 0;
+
+	while (done < (off_t)len) {
+		size_t n = len - (size_t)done;
+		ssize_t k;
+
+		if (n > sizeof(buf))
+			n = sizeof(buf);
+		k = pread(fd, buf, n, done);
+		if (k < 0 && errno == EINTR)
+			continue;
+		if (k <= 0)
+			die("%s: verify read failed", path);
+		h = hash_bytes(h, buf, (size_t)k);
+		done += k;
+	}
+	return h;
+}
+
+static uint64_t hash_mem(const void *p, size_t len)
+{
+	return hash_bytes(14695981039346656037ULL, p, len);
+}
+
+/* Map a stock image directly from the file (clean page cache pages, so they
+ * can be evicted without swapping) after verifying that the SD read path
+ * delivered the same bytes twice, with a cache drop in between.  The mapping
+ * is then faulted in and hashed again; an image page that changed in the
+ * cache would show up here.  With lock != 0 the pages are pinned in RAM:
+ * clean file pages cost no swap/zram space, unlike an anonymous copy.
+ * Run-77's 0xff SIGILL page came from the SD->page-cache path; run-78's
+ * anonymous copy filled RAM and a zram page failed to decompress. */
+static uint64_t map_verified_image(const char *path, uint32_t va,
+				   size_t map_len, size_t file_len,
+				   int prot, int lock)
+{
+	for (int attempt = 0; attempt < 6; attempt++) {
+		struct stat st;
+		int fd = open(path, O_RDONLY);
+		uint64_t h1, h2, h3;
+
+		if (fd < 0 || fstat(fd, &st))
+			die("%s: %s", path, strerror(errno));
+		if ((size_t)st.st_size != file_len)
+			die("%s: size changed", path);
+		map_fixed(va, (uint32_t)map_len, prot, MAP_PRIVATE, fd, 0);
+		if (drop_page_cache())
+			printf("!! %s: cannot drop page cache\n", path);
+		h1 = hash_fd(fd, path, file_len);
+		if (drop_page_cache())
+			printf("!! %s: cannot drop page cache\n", path);
+		h2 = hash_fd(fd, path, file_len);
+		if (h1 != h2) {
+			printf("!! %s: SD read mismatch (%#llx != %#llx, attempt %d), retrying\n",
+			       path, (unsigned long long)h1,
+			       (unsigned long long)h2, attempt + 1);
+			close(fd);
+			continue;
+		}
+		h3 = hash_mem((void *)(uintptr_t)va, file_len);
+		if (h3 != h2) {
+			printf("!! %s: mapping hash mismatch (%#llx != %#llx, attempt %d), retrying\n",
+			       path, (unsigned long long)h3,
+			       (unsigned long long)h2, attempt + 1);
+			close(fd);
+			continue;
+		}
+		if (lock && mlock((void *)(uintptr_t)va, map_len)) {
+			printf("!! %s: mlock: %s\n", path, strerror(errno));
+			close(fd);
+			continue;
+		}
+		close(fd);
+		printf("  mapped verified %s at %#x (%#zx bytes)%s\n",
+		       path, va, file_len, lock ? ", locked" : "");
+		return h2;
+	}
+	die("%s: failed mapping verification", path);
+	return 0;
+}
+
+/* After the launcher's loadpad tokens have read and dropped other file
+ * caches, refill the AP user image's page cache with verified SD content
+ * without touching the mapping (its hooked pages are private COW pages).
+ * Faulting user code then finds a warm page-cache page instead of waiting
+ * for the SD card inside layer 1. */
+static void warm_user_image(void)
+{
+	if (!user_path[0])
+		return;
+	for (int attempt = 0; attempt < 6; attempt++) {
+		int fd = open(user_path, O_RDONLY);
+		uint64_t h1, h2;
+
+		if (fd < 0)
+			die("%s: %s", user_path, strerror(errno));
+		if (drop_page_cache())
+			printf("!! %s: cannot drop page cache\n", user_path);
+		h1 = hash_fd(fd, user_path, user_file_len);
+		if (drop_page_cache())
+			printf("!! %s: cannot drop page cache\n", user_path);
+		h2 = hash_fd(fd, user_path, user_file_len);
+		close(fd);
+		if (h1 == user_hash && h2 == user_hash) {
+			printf("  user image page cache warmed and verified (MemAvailable %ld kB)\n",
+			       mem_available_kb());
+			return;
+		}
+		printf("!! %s: warm read mismatch (%#llx/%#llx != %#llx, attempt %d), retrying\n",
+		       user_path, (unsigned long long)h1,
+		       (unsigned long long)h2, (unsigned long long)user_hash,
+		       attempt + 1);
+	}
+	die("%s: failed warm verification", user_path);
+}
+
 static void load_file(const char *name, uint32_t va, uint32_t max)
 {
 	char path[512];
@@ -172,14 +379,7 @@ static void load_file(const char *name, uint32_t va, uint32_t max)
 		die("%s: %s", path, strerror(errno));
 	if ((uint32_t)st.st_size > max)
 		die("%s: too big", path);
-	for (off_t done = 0; done < st.st_size;) {
-		ssize_t n =
-			pread(fd, (char *)va + done, st.st_size - done, done);
-
-		if (n <= 0)
-			die("%s: read failed", path);
-		done += n;
-	}
+	read_verified(fd, path, (void *)(uintptr_t)va, (size_t)st.st_size);
 	close(fd);
 }
 
@@ -568,6 +768,17 @@ static struct {
 static int nowr_n;
 static unsigned long nowr_hits;
 
+/* MOCORD_GPTADBG=1: log the stock GPTA/Comanche busy-check inputs without
+ * changing them (run-65 asserted at drv_rf_ic_comanche.c:633 because GPTA was
+ * reported busy) and the accesses to the GPTA window 0xE0010000..0xE0019000. */
+static int gpta_dbg;
+static unsigned long gpta_status_n, gpta_rd_n, gpta_wr_n;
+static unsigned long gpta_status_seen, gpta_status_unrel, gpta_status_dropped;
+static unsigned long gpta_rd_seen, gpta_rd_dropped;
+static unsigned long gpta_wr_seen, gpta_wr_init, gpta_wr_cfg, gpta_wr_dropped;
+static unsigned long wcdma_rd_seen, wcdma_rd_n, wcdma_rd_dropped;
+static unsigned long wcdma_wr_seen, wcdma_wr_n, wcdma_wr_dropped;
+
 static void guard_parse(const char *e)
 {
 	while (*e && guard_n < 8) {
@@ -670,6 +881,267 @@ static void iot_dump(const char *why)
 static uint32_t iot_access(int load, uint32_t a, uint32_t v, int size,
 			   uint32_t pc, uint32_t lr);
 
+/* SIM bring-up trace (MOCORD_SIMDBG): print the clock/gate and SIM controller
+ * accesses that decide whether the card gets a clock. In normal runs these
+ * pages are mapped to /dev/mem and not traced; the launcher adds them to
+ * MOCORD_IOTRAP so every access comes through access_reg(). */
+static int simdbg_on;
+static unsigned simdbg_rd_n, simdbg_wr_n;
+
+static int simdbg_clk(uint32_t a)
+{
+	return (a >= 0x71300000u && a < 0x71303000u) ||
+	       (a >= 0x21500000u && a < 0x21501000u);
+}
+
+static int simdbg_ctl(uint32_t a)
+{
+	return (a >= 0x70F00000u && a < 0x70F01000u) ||
+	       (a >= 0x71000000u && a < 0x71001000u);
+}
+
+static void simdbg_event(int load, uint32_t a, uint32_t v, int size,
+			 uint32_t pc, const char *tag)
+{
+	struct sigbuf b = { .fd = 1 };
+
+	sb_puts(&b, "  simdbg ");
+	sb_puts(&b, tag);
+	sb_putc(&b, ' ');
+	sb_putc(&b, load ? 'R' : 'W');
+	sb_u64(&b, (uint64_t)size * 8);
+	sb_putc(&b, ' ');
+	sb_hex(&b, a, 0, 1);
+	sb_puts(&b, load ? " -> " : " = ");
+	sb_hex(&b, v, 0, 1);
+	sb_puts(&b, " (pc ");
+	sb_hex(&b, pc & ~1ul, 0, 1);
+	sb_puts(&b, ")\n");
+	sb_flush(&b);
+}
+
+/* MOCORD_SIMTRACE: low-stack runtime trace of the SIM card driver state
+ * machine.  The traced functions run on stock task stacks (often 0x650 bytes),
+ * so the formatter uses a static buffer instead of printf/sigbuf locals. */
+static int simtr_on;
+static char simtr_buf[256];
+static unsigned simtr_off;
+static unsigned simtr_n_ccd2, simtr_n_aafc, simtr_n_aa72,
+	simtr_n_df7e, simtr_n_dir;
+
+static void simtr_ch(char c)
+{
+	if (simtr_off < sizeof(simtr_buf))
+		simtr_buf[simtr_off++] = c;
+}
+
+static void simtr_str(const char *s)
+{
+	while (*s)
+		simtr_ch(*s++);
+}
+
+static void simtr_hex(uint32_t v)
+{
+	static const char xd[] = "0123456789abcdef";
+	char t[8];
+	int i = 0;
+
+	if (!v) {
+		simtr_ch('0');
+		return;
+	}
+	while (v) {
+		t[i++] = xd[v & 15];
+		v >>= 4;
+	}
+	while (i > 0)
+		simtr_ch(t[--i]);
+}
+
+static const char *tx_name(uint32_t thread);
+
+static void simtr_tx(void)
+{
+	uint32_t t = *(volatile uint32_t *)0x81731F74u;
+	const char *n = tx_name(t);
+	int k;
+
+	simtr_str(" tx=");
+	simtr_hex(t);
+	simtr_ch('(');
+	for (k = 0; n && n[k] && k < 12; k++)
+		simtr_ch(n[k] == ' ' ? '_' : n[k]);
+	simtr_ch(')');
+}
+
+static void simtr_line(const char *tag, uint32_t a, uint32_t b,
+		       uint32_t lr, uint32_t extra)
+{
+	if (!simtr_on)
+		return;
+	simtr_off = 0;
+	simtr_str("simtr ");
+	simtr_str(tag);
+	simtr_str(" a=");
+	simtr_hex(a);
+	simtr_str(" b=");
+	simtr_hex(b);
+	simtr_str(" lr=");
+	simtr_hex(lr & ~1u);
+	simtr_str(" x=");
+	simtr_hex(extra);
+	simtr_tx();
+	simtr_ch('\n');
+	write(1, simtr_buf, simtr_off);
+}
+
+static __attribute__((always_inline)) inline uint32_t simtr_lr(void)
+{
+	uint32_t lr;
+
+	__asm__ volatile("mov %0, lr" : "=r"(lr) :: "memory");
+	return lr;
+}
+
+static void gpta_io_log(int load, uint32_t a, uint32_t v, int size,
+			uint32_t pc, uint32_t lr)
+{
+	int status = a == 0xE0010008u;
+	int first = a >= 0xE0010000u && a < 0xE0010200u;
+	struct sigbuf b = { .fd = 1 };
+
+	if (!gpta_dbg)
+		return;
+	if (status) {
+		gpta_status_seen++;
+		/* The WCDMA wrapper polls GPTA status through 0x80c49f.. on
+		 * every pass (lr 0x80d4ef13); keep those out of the cap so
+		 * Comanche/GPTA apply-time status reads are always captured. */
+		if (lr == 0x80D4EF13u ||
+		    (pc >= 0x80C49F94u && pc <= 0x80C49FFEu)) {
+			gpta_status_unrel++;
+			return;
+		}
+		if (gpta_status_n >= 4096) {
+			gpta_status_dropped++;
+			return;
+		}
+		gpta_status_n++;
+	} else if (!load) {
+		gpta_wr_seen++;
+		/* GPTA init clears two config arrays (0xE0014000..40fc and
+		 * 0xE0018000..853c, 400 writes) from PCs 0x80d4ec*.  Do not
+		 * let that one-time loop consume the useful write log. */
+		if (v == 0 && lr == 0x810C97C7u &&
+		    (pc == 0x80D4ECE2u || pc == 0x80D4ECE6u ||
+		     pc == 0x80D4ECF4u || pc == 0x80D4ECF6u) &&
+		    ((a >= 0xE0014000u && a <= 0xE00140FCu) ||
+		     (a >= 0xE0018000u && a <= 0xE00187FCu))) {
+			gpta_wr_init++;
+			return;
+		}
+		/* Run-94: 763 FUN_80d4ef0a sequences (lr 80d4ef13) and 2
+		 * FUN_80d4ef42 sequences (lr 80d4ef4b) during WCDMA CP init
+		 * write 0xE0014078/7c/8140/8144 and 0xE0010004=0x8000. That
+		 * is 3815+10 lines; keep the first 8 sequences visible and
+		 * count the rest so Comanche apply-time writes survive. */
+		if ((lr == 0x80D4EF13u &&
+		     (pc == 0x80D4EF1Cu || pc == 0x80D4EF22u ||
+		      pc == 0x80D4EF2Cu || pc == 0x80D4EF30u ||
+		      pc == 0x80D4EF3Eu)) ||
+		    (lr == 0x80D4EF4Bu &&
+		     (pc == 0x80D4EF54u || pc == 0x80D4EF5Au ||
+		      pc == 0x80D4EF64u || pc == 0x80D4EF68u ||
+		      pc == 0x80D4F108u))) {
+			if (gpta_wr_cfg++ >= 40)
+				return;
+		}
+		if (gpta_wr_n >= 4096) {
+			gpta_wr_dropped++;
+			return;
+		}
+		gpta_wr_n++;
+	} else if (first) {
+		gpta_rd_seen++;
+		if (gpta_rd_n >= 4096) {
+			gpta_rd_dropped++;
+			return;
+		}
+		gpta_rd_n++;
+	} else {
+		return;
+	}
+	sb_puts(&b, "  gpta-io: ");
+	sb_putc(&b, load ? 'R' : 'W');
+	sb_u64(&b, (uint64_t)size * 8);
+	sb_putc(&b, ' ');
+	sb_hex(&b, a, 0, 1);
+	sb_puts(&b, load ? " -> " : " = ");
+	sb_hex(&b, v, 0, 1);
+	sb_puts(&b, " pc ");
+	sb_hex(&b, pc & ~1u, 0, 1);
+	sb_puts(&b, " lr ");
+	sb_hex(&b, lr, 0, 1);
+	if (status)
+		sb_puts(&b, " [GPTA+8]");
+	sb_putc(&b, '\n');
+	sb_flush(&b);
+}
+
+static void wcdma_io_log(int load, uint32_t a, uint32_t v, int size,
+			 uint32_t pc, uint32_t lr)
+{
+	unsigned long *seen = load ? &wcdma_rd_seen : &wcdma_wr_seen;
+	unsigned long *n = load ? &wcdma_rd_n : &wcdma_wr_n;
+	unsigned long *drop = load ? &wcdma_rd_dropped : &wcdma_wr_dropped;
+	struct sigbuf b = { .fd = 1 };
+
+	if (!gpta_dbg)
+		return;
+	(*seen)++;
+	if (*n >= 2048) {
+		(*drop)++;
+		return;
+	}
+	(*n)++;
+	sb_puts(&b, "  wcdma-io: ");
+	sb_putc(&b, load ? 'R' : 'W');
+	sb_u64(&b, (uint64_t)size * 8);
+	sb_putc(&b, ' ');
+	sb_hex(&b, a, 0, 1);
+	sb_puts(&b, load ? " -> " : " = ");
+	sb_hex(&b, v, 0, 1);
+	sb_puts(&b, " pc ");
+	sb_hex(&b, pc & ~1u, 0, 1);
+	sb_puts(&b, " lr ");
+	sb_hex(&b, lr, 0, 1);
+	sb_putc(&b, '\n');
+	sb_flush(&b);
+}
+
+static void gpta_dbg_report(void)
+{
+	if (!gpta_dbg)
+		return;
+	printf("  gpta-io totals: status seen %lu logged %lu unrelated %lu dropped %lu\n",
+	       gpta_status_seen, gpta_status_n, gpta_status_unrel,
+	       gpta_status_dropped);
+	printf("  gpta-io totals: rd seen %lu logged %lu dropped %lu; wr seen %lu logged %lu init-clear %lu cfg-noise %lu dropped %lu\n",
+	       gpta_rd_seen, gpta_rd_n, gpta_rd_dropped, gpta_wr_seen,
+	       gpta_wr_n, gpta_wr_init, gpta_wr_cfg, gpta_wr_dropped);
+	printf("  wcdma-io totals: rd seen %lu logged %lu dropped %lu; wr seen %lu logged %lu dropped %lu\n",
+	       wcdma_rd_seen, wcdma_rd_n, wcdma_rd_dropped, wcdma_wr_seen,
+	       wcdma_wr_n, wcdma_wr_dropped);
+}
+
+static int adi_pmic_range(uint32_t addr);
+static int adi_pmic_rw(uint32_t addr);
+static uint32_t adi_pmic_read(uint32_t addr);
+static uint32_t adi_pmic_write(uint32_t addr, uint32_t val);
+static void pmic_log_access(uint32_t addr, int wr, uint32_t val,
+			    int passed, int ok);
+
 static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt,
 		       uint32_t a)
 {
@@ -733,6 +1205,27 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt,
 		return;
 	}
 	if (fake_n && fake_match(a)) {
+		if (adi_pmic_range(a)) {
+			/* Direct PMIC access (not through stock's ANA helper):
+			 * apply the same whitelist as h_adi_read/write. */
+			if (load) {
+				uint32_t v = 0;
+
+				if (adi_pmic_rw(a) && size == 4)
+					v = adi_pmic_read(a);
+				else
+					pmic_log_access(a, 0, 0, 0, 0);
+				*reg(mc, rt) = v;
+			} else {
+				uint32_t v = *reg(mc, rt);
+
+				if (adi_pmic_rw(a) && size == 4)
+					adi_pmic_write(a, v);
+				else
+					pmic_log_access(a, 1, v, 0, 0);
+			}
+			return;
+		}
 		/* a device the Linux USB gadget owns (MOCORD_FAKE): reads give
 		 * 0, writes are dropped, so stock's modem init cannot reset the
 		 * controller out from under the console link */
@@ -753,12 +1246,50 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt,
 			*reg(mc, rt) = 0;
 		return;
 	}
+	if (simdbg_on && simdbg_ctl(a)) {
+		/* SIM0/SIM1 controller: only touch the block while its clock gate
+		 * is on (the bus faults otherwise). */
+		uint32_t gate = prd(0x71300000u, 4);
+		int on = a < 0x71000000u ? (gate & 1u) != 0 :
+					   (gate & 0x800000u) != 0;
+
+		if (load) {
+			uint32_t v = on ? prd(a, size) : 0;
+
+			if (simdbg_rd_n++ < 256)
+				simdbg_event(1, a, v, size, mc->arm_pc,
+					     on ? "simctl" : "simctl-gated");
+			if (sign && size == 1)
+				v = (int8_t)v;
+			if (sign && size == 2)
+				v = (int16_t)v;
+			*reg(mc, rt) = v;
+		} else {
+			uint32_t v = *reg(mc, rt);
+
+			if (size < 4)
+				v &= (1u << (size * 8)) - 1;
+			if (simdbg_wr_n++ < 512)
+				simdbg_event(0, a, v, size, mc->arm_pc,
+					     on ? "simctl" : "simctl-gated");
+			if (on)
+				pwr(a, v, size);
+		}
+		return;
+	}
 	if (load) {
 		uint32_t v = iot_n && iot_match(a) ?
 				     iot_access(1, a, 0, size, mc->arm_pc,
 						mc->arm_lr) :
 				     prd(a, size);
 
+		if (simdbg_on && simdbg_clk(a) && simdbg_rd_n++ < 256)
+			simdbg_event(1, a, v, size, mc->arm_pc, "clk");
+
+		if (gpta_dbg && a >= 0xE0010000u && a < 0xE0019000u)
+			gpta_io_log(1, a, v, size, mc->arm_pc, mc->arm_lr);
+		if (gpta_dbg && a >= 0xE00F2000u && a < 0xE00F2100u)
+			wcdma_io_log(1, a, v, size, mc->arm_pc, mc->arm_lr);
 		if (tracing) {
 			struct sigbuf b = { .fd = 1 };
 
@@ -784,7 +1315,7 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt,
 		if (size < 4)
 			v &= (1u << (size * 8)) - 1;
 		if (nowr_n && nowr_match(a)) {
-			if (nowr_hits++ < 8) {
+			if (nowr_hits++ < 64) {
 				struct sigbuf b = { .fd = 1 };
 
 				sb_puts(&b, "  nowrite dropped write ");
@@ -807,7 +1338,7 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt,
 				mask &= (1u << (size * 8)) - 1;
 			cur = prd(a, size);
 			v = (v & ~mask) | (cur & mask);
-			if (guard_hits++ < 8) {
+			if (guard_hits++ < 32) {
 				struct sigbuf b = { .fd = 1 };
 
 				sb_puts(&b, "  guard write ");
@@ -823,6 +1354,10 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt,
 			}
 			break;
 		}
+		if (gpta_dbg && a >= 0xE0010000u && a < 0xE0019000u)
+			gpta_io_log(0, a, v, size, mc->arm_pc, mc->arm_lr);
+		if (gpta_dbg && a >= 0xE00F2000u && a < 0xE00F2100u)
+			wcdma_io_log(0, a, v, size, mc->arm_pc, mc->arm_lr);
 		if (tracing) {
 			struct sigbuf b = { .fd = 1 };
 
@@ -837,6 +1372,8 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt,
 			sb_putc(&b, '\n');
 			sb_flush(&b);
 		}
+		if (simdbg_on && simdbg_clk(a) && simdbg_wr_n++ < 512)
+			simdbg_event(0, a, v, size, mc->arm_pc, "clk");
 		if (iot_n && iot_match(a))
 			iot_access(0, a, v, size, mc->arm_pc, mc->arm_lr);
 		else
@@ -1052,6 +1589,32 @@ static uint32_t iot_access(int load, uint32_t a, uint32_t v, int size,
 static volatile int cipher_probing;
 static sigjmp_buf cipher_jb;
 
+/* Guarded live hardware read for GPTA/WCDMA diagnostic snapshots: a gated
+ * peripheral can bus-fault, which must not kill the diagnostic run. */
+static volatile int hw_probe_active;
+static sigjmp_buf hw_probe_jb;
+
+static int hw_probe_r32(uint32_t a, uint32_t *out)
+{
+	volatile int ok = 0;
+	volatile uint32_t v = 0;
+
+	if (sigsetjmp(hw_probe_jb, 1) == 0) {
+		hw_probe_active = 1;
+		v = prd(a, 4);
+		hw_probe_active = 0;
+		ok = 1;
+	} else {
+		hw_probe_active = 0;
+	}
+	if (ok) {
+		*out = v;
+		return 0;
+	}
+	*out = 0;
+	return -1;
+}
+
 /* Fault-recovery guard for live !get / !set / !call commands in serve_cmd. */
 static volatile int live_guard, live_guard_sig;
 static volatile uint32_t live_guard_thread, live_guard_fa;
@@ -1139,6 +1702,11 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 		cipher_probing = 0;
 		in_segv = 0;
 		siglongjmp(cipher_jb, 1);
+	}
+	if (hw_probe_active) {
+		hw_probe_active = 0;
+		in_segv = 0;
+		siglongjmp(hw_probe_jb, 1);
 	}
 	if (fa < 0x2000 &&
 	    (mc->arm_pc & ~1ul) == fa) { /* a jump into on-chip RAM code */
@@ -1359,6 +1927,23 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 			it_advance(mc);
 			return;
 		}
+		/* FUN_80c81052 contains 0xfaba0008 where the compiler emitted
+		 * ldrh.w r0,[sl,#8] (the 0xf8ba encoding).  The intended
+		 * instruction loads the 16-bit field at +8 of the card/status
+		 * structure passed in r8+8 and immediately stores it to
+		 * [sp,#0x12c] (0x80c810da).  Emulate just that site. */
+		if ((mc->arm_cpsr & 0x20) && mc->arm_pc == 0x80C810D6u &&
+		    h1 == 0xFABA && h2 == 0x0008) {
+			uint32_t base = *reg(mc, 10);
+
+			if (base >= 0x80000000u && base < 0x84000000u) {
+				*reg(mc, 0) =
+					*(volatile uint16_t *)(uintptr_t)(base + 8);
+				mc->arm_pc += 4;
+				it_advance(mc);
+				return;
+			}
+		}
 		if (!(mc->arm_cpsr & 0x20) &&
 		    !(mc->arm_pc & 3)) { /* ARM mode MRC/MCR p15 */
 			uint32_t w =
@@ -1389,6 +1974,99 @@ static void on_ill(int sig, siginfo_t *si, void *ctx)
 	sb_putc(&b, ' ');
 	sb_hex(&b, h2, 4, 0);
 	sb_puts(&b, ")\n");
+	if (!in_call && !live_guard) {
+		static const char rn[] = "r0r1r2r3r4r5r6r7r8r9slfpip";
+		unsigned long sp = mc->arm_sp, lr = mc->arm_lr;
+
+		sb_puts(&b, "  regs:");
+		for (int i = 0; i < 13; i++) {
+			sb_putc(&b, ' ');
+			sb_puts(&b, (char[]){rn[i*2], rn[i*2+1], 0});
+			sb_putc(&b, '=');
+			sb_hex(&b, (uint32_t)*reg(mc, i), 0, 1);
+		}
+		sb_puts(&b, " sp=");
+		sb_hex(&b, (uint32_t)sp, 0, 1);
+		sb_puts(&b, " lr=");
+		sb_hex(&b, (uint32_t)lr, 0, 1);
+		sb_puts(&b, " pc=");
+		sb_hex(&b, (uint32_t)mc->arm_pc, 0, 1);
+		sb_puts(&b, " cpsr=");
+		sb_hex(&b, (uint32_t)mc->arm_cpsr, 0, 1);
+		sb_putc(&b, '\n');
+		sb_puts(&b, "  stack:");
+		for (unsigned i = 0; i < 0x60; i++) {
+			if (!(i % 4))
+				sb_puts(&b, "\n   ");
+			sb_hex(&b, sp + i * 4, 0, 1);
+			sb_putc(&b, ':');
+			sb_hex(&b, *(volatile uint32_t *)(uintptr_t)(sp + i * 4), 0, 1);
+			sb_putc(&b, ' ');
+		}
+		sb_putc(&b, '\n');
+		uint32_t card = 0xffffffffu;
+		if (sp >= 0x80000000u && sp < 0x84000000u) {
+			uint32_t *fr = (uint32_t *)(uintptr_t)sp;
+			if (pc_readable((uint32_t)sp) || 1)
+				card = fr[0x124 / 4];
+			sb_puts(&b, "  frame: card=");
+			sb_hex(&b, card, 0, 1);
+			sb_puts(&b, " param2=");
+			sb_hex(&b, fr[0x14c / 4], 0, 1);
+			sb_puts(&b, " ret=");
+			sb_hex(&b, fr[0x15c / 4], 0, 1);
+			sb_putc(&b, '\n');
+			uint32_t p2 = fr[0x14c / 4];
+			if (p2 >= 0x80000000u && p2 < 0x84000000u) {
+				sb_puts(&b, "  param2 mem:");
+				for (int i = 0; i < 8; i++) {
+					sb_putc(&b, ' ');
+					sb_hex(&b, *(volatile uint32_t *)(uintptr_t)(p2 + i * 4), 0, 1);
+				}
+				sb_putc(&b, '\n');
+			}
+		}
+		if (card < 4) {
+			uint32_t a = 0x8197d588u + card * 0x148u;
+			uint32_t c = 0x81983150u + card * 0x4c74u;
+			sb_puts(&b, "  mnsim ptr ");
+			sb_hex(&b, *(volatile uint32_t *)(uintptr_t)(0x8173effcu + card * 4), 0, 1);
+			sb_puts(&b, " base ");
+			sb_hex(&b, a, 0, 1);
+			sb_puts(&b, " bytes100..11c:");
+			for (int i = 0x100; i <= 0x11c; i += 4)
+				sb_puts(&b, (i % 8) ? " " : "  "),
+				sb_hex(&b, *(volatile uint32_t *)(uintptr_t)(a + i), 0, 1);
+			sb_puts(&b, "\n  card2 base ");
+			sb_hex(&b, c, 0, 1);
+			sb_puts(&b, " words340..37c:");
+			for (int i = 0x340; i <= 0x37c; i += 4)
+				sb_puts(&b, (i % 8) ? " " : "  "),
+				sb_hex(&b, *(volatile uint32_t *)(uintptr_t)(c + i), 0, 1);
+			sb_putc(&b, '\n');
+			uint32_t msg = (uint32_t)*reg(mc, 10);
+			sb_puts(&b, "  r10mem:");
+			if (msg >= 0x80000000u && msg < 0x84000000u) {
+				for (int i = 0; i < 8; i++) {
+					sb_putc(&b, ' ');
+					sb_hex(&b, *(volatile uint32_t *)(uintptr_t)(msg + i * 4), 0, 1);
+				}
+			} else sb_puts(&b, " n/a");
+			sb_putc(&b, '\n');
+		}
+		sb_puts(&b, "  cards:");
+		for (uint32_t c = 0; c < 4; c++) {
+			sb_puts(&b, " c");
+			sb_hex(&b, c, 1, 0);
+			sb_puts(&b, ":b10c=");
+			sb_hex(&b, *(volatile uint8_t *)(uintptr_t)(0x8197d588u + c * 0x148u + 0x10c), 2, 0);
+			sb_puts(&b, " b114=");
+			sb_hex(&b, *(volatile uint8_t *)(uintptr_t)(0x8197d588u + c * 0x148u + 0x114), 2, 0);
+			sb_puts(&b, " f35c=");
+			sb_hex(&b, *(volatile uint8_t *)(uintptr_t)(0x81983150u + c * 0x4c74u + 0x35c), 2, 0);
+		}
+		sb_putc(&b, '\n');
+	}
 	sb_flush(&b);
 	if (in_call)
 		siglongjmp(abort_call, 1);
@@ -1447,6 +2125,15 @@ static const char *str(uint32_t p)
 static uint32_t h_zero(void)
 {
 	return 0;
+}
+/* SFS FAT format path (AP sub_88711A64): the emulated CP partition geometry
+ * word copied into the SFS descriptor is corrupt (0x80C124F1, run-51), so
+ * the format allocation asserts in OSA_MemAlloc.  Fail the format cleanly
+ * with the same nonzero error code it returns on allocation failure; the
+ * SFS/FAT mount caller closes the device and returns the error. */
+static uint32_t h_format_fail(void)
+{
+	return 2;
 }
 static uint32_t h_trace(void)
 {
@@ -1524,10 +2211,15 @@ static uint32_t h_printf(uint32_t fmt, uint32_t a1, uint32_t a2, uint32_t a3)
 	uint32_t regs[3] = { a1, a2, a3 };
 	char line[400];
 	uint64_t t0 = rtp ? rtp_now() : 0;
+	int trace_caller =
+		!strncmp(str(fmt), "s_is_layer1_active", 18) ||
+		!strncmp(str(fmt), "RRDM:", 5) ||
+		!strncmp(str(fmt), "RRA:", 4) ||
+		!strncmp(str(fmt), "LRRCA:", 6);
 
 	stock_format(line, sizeof(line), str(fmt), regs, 3);
 	if (!strncmp(line, "Error",
-		     5)) /* where stock reports it: caller's lr */
+		     5) || trace_caller) /* where stock reports it: caller's lr */
 		printf("  stock: %s (from %#x)\n", line,
 		       ((const uint32_t *)(uintptr_t)hook_caller_sp)[3]);
 	else
@@ -1540,16 +2232,21 @@ static uint32_t h_printf(uint32_t fmt, uint32_t a1, uint32_t a2, uint32_t a3)
 }
 
 /* SCI assert-message formatter 0x815224AC: fmt, varargs -> stock buffer.
- * This is not sprintf(dst, fmt, ...); its first argument is read-only text. */
-static char h_sprintf_buf[100];
+ * This is not sprintf(dst, fmt, ...); its first argument is read-only text.
+ * The stock implementation formats into the global buffer at 0x81793061 and
+ * returns it; callers retain/append to that pointer.  Format there too, not
+ * in host BSS: run-84 put it in a 100-byte host static buffer next to `tr`
+ * and callers appending past 100 bytes silently enabled trace modules
+ * (tr.on at h_sprintf_buf+104) and corrupted host state. */
+#define H_SPRINTF_BUF 0x81793061u
 
 static uint32_t h_sprintf(uint32_t fmt, uint32_t a1, uint32_t a2, uint32_t a3)
 {
 	uint32_t regs[3] = { a1, a2, a3 };
-	char *buf = h_sprintf_buf;
+	char *buf = (char *)(uintptr_t)H_SPRINTF_BUF;
 
 	stock_format(buf, 100, str(fmt), regs, 3);
-	return (uint32_t)(uintptr_t)buf;
+	return H_SPRINTF_BUF;
 }
 
 static volatile int tx_running_fwd;
@@ -1760,7 +2457,9 @@ static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 	uint32_t cur = *(volatile uint32_t *)0x81731F74u;
 
 	printf("!! stock assert: %s / %s / %#x / %#x\n", str(a), str(b), c, d);
-	if (d)
+	if (d == H_SPRINTF_BUF)
+		printf("   detail: %s\n", (char *)(uintptr_t)H_SPRINTF_BUF);
+	else if (d)
 		printf("   detail: %s\n", str(d));
 	printf("   osa tasks %u/%u\n",
 	       *(volatile uint16_t *)0x81790B7Eu,
@@ -1840,6 +2539,72 @@ static void safe_copy_bytes(void *dst, const void *src, size_t n)
 
 	while (n--)
 		*d++ = *s++;
+}
+
+/* read_verified for a /dev/mem (device) destination, streaming through a
+ * 4 KB buffer instead of malloc'ing the whole 3 MB LTE DSP image: at run-79
+ * setup the 13.5 MB MemAvailable could not afford that temporary copy, and
+ * the freed pages ended up in zram.  Verify by reading the card again after
+ * dropping its cache and comparing against the bytes actually stored. */
+static void read_verified_ram(int fd, const char *path, uint32_t dst,
+			      size_t len)
+{
+	unsigned char buf[4096];
+
+	for (int attempt = 0; attempt < 5; attempt++) {
+		size_t off = 0;
+
+		while (off < len) {
+			size_t n = len - off;
+			ssize_t k;
+
+			if (n > sizeof(buf))
+				n = sizeof(buf);
+			k = pread(fd, buf, n, (off_t)off);
+			if (k < 0 && errno == EINTR)
+				continue;
+			if (k <= 0)
+				die("%s: read failed", path);
+			safe_copy_bytes((void *)(uintptr_t)(dst + off),
+					buf, (size_t)k);
+			off += (size_t)k;
+		}
+		if (drop_page_cache())
+			printf("!! %s: cannot drop page cache\n", path);
+		int ok = 1;
+
+		off = 0;
+		while (off < len) {
+			size_t n = len - off;
+			ssize_t k;
+
+			if (n > sizeof(buf))
+				n = sizeof(buf);
+			k = pread(fd, buf, n, (off_t)off);
+			if (k < 0 && errno == EINTR)
+				continue;
+			if (k <= 0)
+				die("%s: verify read failed", path);
+			volatile uint8_t *d =
+				(volatile uint8_t *)(uintptr_t)(dst + off);
+			for (ssize_t i = 0; i < k; i++) {
+				if (d[i] != buf[i]) {
+					printf("!! %s: read mismatch at %#llx (attempt %d), retrying\n",
+					       path, (long long)off, attempt + 1);
+					ok = 0;
+					break;
+				}
+			}
+			if (!ok)
+				break;
+			off += (size_t)k;
+		}
+		if (ok) {
+			drop_page_cache();
+			return;
+		}
+	}
+	die("%s: failed read verification", path);
 }
 
 /* cm.c 0x80cdb1d6: append a message to the CM diagnostic ring at
@@ -2156,8 +2921,8 @@ struct nv_override {
 	uint32_t len;
 	uint8_t *data;
 };
-static struct nv_override nv_over[64];
-static int n_nv_over;
+static struct nv_override *nv_over;
+static int n_nv_over, nv_over_cap;
 
 static struct nv_override *nv_override_find(uint32_t id)
 {
@@ -2224,11 +2989,19 @@ static uint32_t h_nv_write(uint32_t id, uint32_t len, uint32_t src)
 	if (o) {
 		free(o->data);
 	} else {
-		if (n_nv_over == (int)(sizeof(nv_over) / sizeof(nv_over[0]))) {
-			free(p);
-			printf("  NV write %#x (%#x bytes) FAILED: overlay full\n",
-			       id, len);
-			return 1;
+		if (n_nv_over == nv_over_cap) {
+			int ncap = nv_over_cap ? nv_over_cap * 2 : 128;
+			struct nv_override *np =
+				realloc(nv_over, (size_t)ncap * sizeof(*nv_over));
+
+			if (!np) {
+				free(p);
+				printf("  NV write %#x (%#x bytes) FAILED: out of memory\n",
+				       id, len);
+				return 1;
+			}
+			nv_over = np;
+			nv_over_cap = ncap;
 		}
 		o = &nv_over[n_nv_over++];
 		o->id = id;
@@ -2757,9 +3530,11 @@ static void on_switch(int sig, siginfo_t *si, void *ctx)
 	tx_load(ctx);
 }
 
-/* stock's line table (int_hal.c): 128 entries of 28 bytes; stock's own
- * registration 0x811eaaca fills it (it touches no hardware) */
-#define ISR_TABLE 0x81732290u
+/* stock's line table (int_hal.c): 128 entries of 28 bytes; the GIC
+ * dispatcher 0x80ce6514 and registration 0x80ce6620 use the table at
+ * 0x817302a4 (the parallel 0x81732290 table is only used by the GIC
+ * enable/disable helpers and carries no LISR/HISR registrations) */
+#define ISR_TABLE 0x817302A4u
 
 static uint32_t stock_lisr(uint32_t line, uint32_t *index)
 {
@@ -2782,16 +3557,23 @@ static uint32_t stock_lisr(uint32_t line, uint32_t *index)
 #define SIG_HW (SIGRTMIN + 3)
 static uint32_t fwd_line[16]; /* by the driver's bit number; 0 = none */
 static uint32_t fwd_off; /* lines stock disabled: not unmasked */
-static unsigned long fwd_count[16], fwd_held;
+static unsigned long fwd_count[16], fwd_held, fwd_held_cnt[16];
 
 static void tx_irq_report(void)
 {
 	printf("  interrupts serviced:");
 	for (int n = 0; n < 16; n++)
 		if (fwd_line[n])
-			printf(" line %u: %lu%s;", fwd_line[n], fwd_count[n],
-			       fwd_off & (1u << n) ? " (off)" : "");
-	printf(" ticks %lu, switches %lu\n", tx_ticks, tx_switches);
+			printf(" line %u: %lu%s%s;", fwd_line[n], fwd_count[n],
+			       fwd_off & (1u << n) ? " (off)" : "",
+			       fwd_held_cnt[n] ? " (held)" : "");
+	printf(" held %lu", fwd_held);
+	for (int n = 0; n < 16; n++)
+		if (fwd_held_cnt[n])
+			printf(" [line %u held %lu]", fwd_line[n],
+			       fwd_held_cnt[n]);
+	printf("; ticks %lu, switches %lu\n", tx_ticks, tx_switches);
+	gpta_dbg_report();
 }
 
 /* Messages left in the DSP -> AP mailbox from before (the CM4 and the LTE
@@ -2965,6 +3747,35 @@ static void sim_coal_check(void)
 /* bit 0 = ThreadX timer; bit 1 + n = /dev/mocirq line n; bits 17.. = raise: */
 static uint32_t raised_line[14];
 
+static void fwd_held_log(uint32_t bit, uint32_t line)
+{
+	struct sigbuf b = { .fd = 1 };
+	const volatile uint32_t *c =
+		(const volatile uint32_t *)(uintptr_t)0x81AA9EF4u;
+
+	sb_puts(&b, "  held hardware interrupt: line ");
+	sb_u64(&b, line);
+	sb_puts(&b, " bit ");
+	sb_u64(&b, bit);
+	sb_puts(&b, " t=");
+	sb_u64(&b, rtp_now() / 1000);
+	sb_puts(&b, "ms");
+	static const char *const labels[] = { "w00", "w10", "msk0", "msk1" };
+	static const unsigned idx[] = { 0, 4, 8, 88 };
+	for (unsigned k = 0; k < 4; k++) {
+		sb_putc(&b, ' ');
+		sb_puts(&b, labels[k]);
+		sb_putc(&b, '=');
+		for (int i = 0; i < 4; i++) {
+			if (i)
+				sb_putc(&b, ',');
+			sb_hex(&b, c[idx[k] + i], 8, 0);
+		}
+	}
+	sb_putc(&b, '\n');
+	sb_flush(&b);
+}
+
 static void tx_service(uint32_t bits)
 {
 	TX_STATE++;
@@ -2982,6 +3793,8 @@ static void tx_service(uint32_t bits)
 			 * handler asserts during start-up (docs/modem.md). GSM does not
 			 * need them. */
 			if (fwd_line[n] == 113 || fwd_line[n] == 115) {
+				if (!fwd_held_cnt[n]++)
+					fwd_held_log(n, fwd_line[n]);
 				fwd_held++;
 				continue;
 			}
@@ -3503,6 +4316,228 @@ static uint32_t h_rtc_wait(uint32_t which, uint32_t do_wait)
 	return 0;
 }
 
+/* Under MOCORD_FAKE the Linux drivers own most of the PMIC, so stock's
+ * reads see zero and writes are dropped.  The two SIM rails and the RF/PA
+ * rails are controlled only by the stock CP; Linux has no regulator driver
+ * for them.  These registers, plus the shared auxiliary/sequence registers
+ * the stock LDO driver read-modify-writes, go to the real SC2720 under the
+ * ADI user lock.  Their reads must return the live value so stock's RMW
+ * preserves every other rail's bits.  Registers Linux really owns
+ * (CAMIO/CAMD/CAMA/SDCORE/SDIO/USB33 control and voltage, plus the charger,
+ * RTC, efuse and power-off controls) stay fake/dropped.
+ *
+ * Linux's spi-sprd-adi driver shares the ADI controller through the
+ * REG_ADI_USER_LOCK semaphore at 0x40600224: a read returns 0 and takes
+ * ownership (the read itself is the acquire), and a write of 0x5348554c
+ * releases it.  Never read the lock back after releasing: that acquires it
+ * again. */
+static unsigned long adi_lock_err_n;
+
+static int adi_pmic_range(uint32_t addr)
+{
+	return addr >= 0x40608000u && addr < 0x40609000u;
+}
+
+static int adi_pmic_rw(uint32_t addr)
+{
+	switch (addr) {
+	/* Shared DCDC control and dcdcgen trim.  Linux has no SC2720 DCDC
+	 * regulator; stock's read-modify-write uses the live control value. */
+	case 0x40608C1Cu:
+	case 0x40608C54u:
+	/* RF/PA LDOs: vddrfa1v8, dcdcwpa, vddwcn, vddwifipa, vddsim2. */
+	case 0x40608C60u: case 0x40608C64u: /* dcdcwpa */
+	case 0x40608C94u: case 0x40608C98u: /* vddrfa1v8 */
+	case 0x40608CACu: case 0x40608CB0u: /* vddwcn */
+	case 0x40608CD8u: case 0x40608CDCu: /* vddsim2 */
+	case 0x40608D1Cu: case 0x40608D20u: /* vddwifipa */
+	/* Other rails with no Linux owner: ID29/35 controls and emmccore. */
+	case 0x40608C9Cu: case 0x40608CE8u:
+	case 0x40608CF4u: case 0x40608CF8u:
+	/* SIM0/SIM1 rails. */
+	case 0x40608CC0u: case 0x40608CC4u:
+	case 0x40608CCCu: case 0x40608CD0u:
+	/* Shared aux/reg2 registers: bit masks for several rails. */
+	case 0x40608D50u:
+	case 0x40608D6Cu: case 0x40608D70u: case 0x40608D74u:
+	case 0x40608D78u: case 0x40608D7Cu: case 0x40608D80u:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* Bounded per-register ADI log: first access, any value change, and any
+ * failure.  This exposes the complete PMIC register traffic without
+ * flooding the serial console while stock polls status registers. */
+static struct {
+	uint32_t addr;
+	uint32_t rd_n, wr_n;
+	uint32_t last_rd, last_wr;
+	uint32_t log_n;
+	uint8_t have_rd, have_wr;
+	uint8_t last_rd_ok, last_wr_ok;
+} pmic_log[160];
+static unsigned pmic_log_n;
+static unsigned long pmic_log_n_evt;
+
+static void pmic_log_access(uint32_t addr, int wr, uint32_t val,
+			    int passed, int ok)
+{
+	int i, slot = -1;
+	int status = passed ? (ok ? 2 : 1) : 0;
+
+	for (i = 0; i < (int)pmic_log_n; i++) {
+		if (pmic_log[i].addr == addr) {
+			slot = i;
+			break;
+		}
+	}
+	if (slot < 0) {
+		if (pmic_log_n >= sizeof(pmic_log) / sizeof(pmic_log[0]))
+			return;
+		slot = (int)pmic_log_n++;
+		pmic_log[slot].addr = addr;
+	}
+	if (wr) {
+		pmic_log[slot].wr_n++;
+		if (pmic_log[slot].have_wr &&
+		    pmic_log[slot].last_wr == val &&
+		    pmic_log[slot].last_wr_ok == status)
+			return;
+		pmic_log[slot].have_wr = 1;
+		pmic_log[slot].last_wr = val;
+		pmic_log[slot].last_wr_ok = status;
+	} else {
+		pmic_log[slot].rd_n++;
+		if (pmic_log[slot].have_rd &&
+		    pmic_log[slot].last_rd == val &&
+		    pmic_log[slot].last_rd_ok == status)
+			return;
+		pmic_log[slot].have_rd = 1;
+		pmic_log[slot].last_rd = val;
+		pmic_log[slot].last_rd_ok = status;
+	}
+	/* The charger status poll 0x40608408 toggles between 0 and 4 every
+	 * pass; keep a few samples but do not let it hide post-boot RF/LDO
+	 * traffic.  Every other register gets more than enough changes. */
+	if (addr == 0x40608408u && pmic_log[slot].log_n >= 8)
+		return;
+	if (pmic_log[slot].log_n >= 512)
+		return;
+	pmic_log[slot].log_n++;
+	if (pmic_log_n_evt++ >= 100000)
+		return;
+	printf("  pmic: %s %#x %s %#x %s (n=%u)\n",
+	       wr ? "wr" : "rd", addr, wr ? "=" : "->", val,
+	       passed ? (ok ? "ok" : "FAILED") : "drop",
+	       wr ? pmic_log[slot].wr_n : pmic_log[slot].rd_n);
+}
+
+static int adi_user_lock(void)
+{
+	struct timespec ts = { 0, 50000L };
+	struct timespec now, limit;
+
+	clock_gettime(CLOCK_MONOTONIC, &limit);
+	limit.tv_nsec += 30000000L; /* Linux's own ADI timeout is 3 ms */
+	if (limit.tv_nsec >= 1000000000L) {
+		limit.tv_sec++;
+		limit.tv_nsec -= 1000000000L;
+	}
+	for (;;) {
+		if (!prd(0x40600224u, 4))
+			return 1;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		if (now.tv_sec > limit.tv_sec ||
+		    (now.tv_sec == limit.tv_sec &&
+		     now.tv_nsec >= limit.tv_nsec))
+			return 0;
+		nanosleep(&ts, NULL);
+	}
+}
+
+static void adi_user_unlock(void)
+{
+	int empty = 0, idle = 0;
+
+	for (int spin = 0; spin < 20000; spin++) {
+		if (prd(0x40600030u, 4) & (1u << 10)) {
+			empty = 1;
+			break;
+		}
+	}
+	for (int spin = 0; empty && spin < 20000; spin++) {
+		if (!(prd(0x4060002Cu, 4) & 0x80000000u)) {
+			idle = 1;
+			break;
+		}
+	}
+	if (!idle) {
+		if (adi_lock_err_n++ < 8)
+			printf("!! adi: unlock %s timeout, lock left held\n",
+			       empty ? "read-busy" : "fifo");
+		return;
+	}
+	if (prd(0x40600014u, 4) & (1u << 3))
+		pwr(0x4060001Cu, 1u << 3, 4);
+	pwr(0x40600224u, 0x5348554Cu, 4);
+}
+
+static uint32_t adi_pmic_read(uint32_t addr)
+{
+	uint32_t val = 0xffffu;
+	int ok = 0;
+
+	if (!adi_user_lock()) {
+		if (adi_lock_err_n++ < 8)
+			printf("!! adi: lock timeout reading %#x\n", addr);
+		pmic_log_access(addr, 0, 0, 1, 0);
+		return 0;
+	}
+	for (int tries = 0; tries < 50 && !ok; tries++) {
+		uint32_t a = 0x80000000u;
+
+		pwr(0x40600028u, addr, 4);
+		for (int spin = 0;
+		     spin < 20000 &&
+		     (a = prd(0x4060002Cu, 4)) & 0x80000000u;
+		     spin++)
+			;
+		if (!(a & 0x80000000u) &&
+		    (a >> 16 & 0x7fff) == (addr >> 2 & 0x7fff)) {
+			val = a & 0xffffu;
+			ok = 1;
+		}
+	}
+	adi_user_unlock();
+	pmic_log_access(addr, 0, ok ? val : 0, 1, ok);
+	return ok ? val : 0;
+}
+
+static uint32_t adi_pmic_write(uint32_t addr, uint32_t val)
+{
+	int empty = 0;
+
+	if (!adi_user_lock()) {
+		if (adi_lock_err_n++ < 8)
+			printf("!! adi: lock timeout writing %#x\n", addr);
+		pmic_log_access(addr, 1, val, 1, 0);
+		return 0;
+	}
+	for (int spin = 0; spin < 20000; spin++) {
+		if (prd(0x40600030u, 4) & (1u << 10)) {
+			empty = 1;
+			break;
+		}
+	}
+	if (empty)
+		pwr(addr, val, 4);
+	adi_user_unlock();
+	pmic_log_access(addr, 1, val, 1, empty);
+	return empty ? 0 : 0xFFFFFFFDu;
+}
+
 /* Stock's ANA write 0x80B46092 waits for space in the ADI FIFO and stores the
  * value straight to the target PMIC/ANA register, behind Linux's back. Under
  * MOCORD_FAKE the Linux drivers own the PMIC, so drop the write (stock's
@@ -3516,6 +4551,12 @@ static uint32_t h_adi_write(uint32_t addr, uint32_t val)
 			if (rtc_write_n++ < 8)
 				printf("  rtc: write %#x = %#x emulated\n",
 				       addr, val);
+			return 0;
+		}
+		if (adi_pmic_rw(addr))
+			return adi_pmic_write(addr, val);
+		if (adi_pmic_range(addr)) {
+			pmic_log_access(addr, 1, val, 0, 0);
 			return 0;
 		}
 		if (adi_write_n++ < 32)
@@ -3548,6 +4589,405 @@ static uint32_t h_nand_read(void)
 	return 0;
 }
 
+/* Stock CP NAND page read 0x80ACD3AA (Thumb).  It programs the NANDC
+ * controller to DMA pages into fixed stock RAM addresses (0x81935880 main,
+ * 0x81937880 spare, 0x81937c80 status) and then copies them to the caller's
+ * buffers.  Those are private virtual addresses in mocord, so the bus-master
+ * DMA writes unrelated Linux physical RAM (run-92 clobbered mocord's own text
+ * at physical 0x81935880).  Skip controller/DMA and serve synthetic all-zero
+ * pages with zero status directly to the caller: all-zero main and OOB is
+ * valid BCH12 data for zero bytes and its spare marker byte is not 0xff, so
+ * stock's ECC and bad-block checks accept it.  Reproduce stock's descriptor
+ * and argument checks and return 4 (d3aa's invalid-argument status) on a bad
+ * call.  Stack arguments come from the hooked caller's frame:
+ * entry [sp+0]=count, [1]=main out, [2]=spare out, [3]=status out, [4]=p9. */
+static unsigned nand_page_n, nand_page_err_n;
+
+static int stock_buf_ok(uint32_t a, uint32_t n)
+{
+	if (!a)
+		return 1;
+	if (n > 0x100000u)
+		return 0;
+	if (a >= 0x88000000u)
+		return a <= 0x89000000u && n <= 0x89000000u - a;
+	if (a >= 0x84100000u)
+		return a <= 0x84900000u && n <= 0x84900000u - a;
+	return a >= 0x80000000u && a <= 0x83FE0000u &&
+	       n <= 0x83FE0000u - a;
+}
+
+static uint32_t h_nand_page_read(uint32_t desc, uint32_t param2,
+				 uint32_t page, uint32_t param4)
+{
+	const uint32_t *sp =
+		(const uint32_t *)(uintptr_t)(hook_caller_sp + 16);
+	const uint32_t *lrsp = (const uint32_t *)(uintptr_t)hook_caller_sp;
+	uint32_t count = sp[0], main_out = sp[1], spare_out = sp[2];
+	uint32_t status_out = sp[3], param9 = sp[4];
+	uint32_t nand0 = *(const volatile uint32_t *)0x80ACDE78u;
+	uint32_t ident = 0, field8 = 0, align16 = 0, sp_off = 0;
+	uint32_t main_sz = 0, spare_sz = 0, max_page = 0;
+	uint32_t main_len, spare_len;
+	int bad = 0;
+
+	if (desc == nand0 || desc == nand0 + 0x68) {
+		ident = *(const volatile uint32_t *)desc;
+		field8 = *(const volatile uint32_t *)(desc + 8);
+		align16 = *(const volatile uint16_t *)(desc + 0x16);
+		sp_off = *(const volatile uint16_t *)(desc + 0x24);
+		main_sz = *(const volatile uint16_t *)(desc + 0xc);
+		spare_sz = *(const volatile uint16_t *)(desc + 0x26);
+		max_page = *(const volatile uint16_t *)(desc + 0xe);
+	} else {
+		bad = 4;
+	}
+	main_len = count * main_sz;
+	spare_len = count * spare_sz;
+	if (!bad && (!ident || page >= max_page || count > 8))
+		bad = 4;
+	else if (!bad &&
+		 (main_len > 0x10000u || spare_len > 0x1000u ||
+		  !stock_buf_ok(main_out, main_len) ||
+		  !stock_buf_ok(spare_out, spare_len) ||
+		  !stock_buf_ok(status_out, count)))
+		bad = 4;
+	if (nand_page_n++ < 16 || (bad && nand_page_err_n++ < 16))
+		printf("  nand_page%s: desc %#x id %#x f8 %#x main %u spare %u maxp %u a16 %u spo %u page %#x p4 %#x p2 %#x count %u out %#x/%#x/%#x p9 %#x lr %#x\n",
+		       bad ? " BAD" : "", desc, ident, field8, main_sz,
+		       spare_sz, max_page, align16, sp_off, page, param4,
+		       param2, count, main_out, spare_out, status_out,
+		       param9, lrsp[3]);
+	if (bad)
+		return (uint32_t)bad;
+	if (main_out && main_len)
+		safe_memset((void *)(uintptr_t)main_out, 0, main_len);
+	if (spare_out && spare_len)
+		safe_memset((void *)(uintptr_t)spare_out, 0, spare_len);
+	if (status_out && count)
+		safe_memset((void *)(uintptr_t)status_out, 0, count);
+	return 0;
+}
+
+/* Stock CP BML reader 0x80B9C310 for the MMI resource partition
+ * ("BML MMI Resource Partition"): (dest, offset, len), returns nonzero on
+ * success.  The AP resource loader reads its sres0001 container through this
+ * function (AP sub_881EB5E4 type 3).  The stock BML stack is not present under
+ * Linux, so serve the real saved sres partition staged beside the mocord
+ * images.  The file stays on the SD card; pread does not keep it in RAM. */
+/* Stock CP's ARM LDO driver 0x81537EC4 is a dead copy; the code that actually
+ * runs is the Thumb ldo_disable at 0x80DF2BBC (both print the same message;
+ * run-45 hooked the ARM copy and stock still printed "LDO[14] will be turn
+ * off").  After Card_SD init fails against the Linux-owned SDHCI controller
+ * stock tears down the SD rails: LDO[14] (vddsdio) and LDO[31] (vddsdcore).
+ * Keep those two rails powered (writes to the PMIC are dropped anyway, but
+ * skipping the disable keeps stock from running the rest of its teardown). */
+static uint32_t call_thumb_orig(uint32_t at, void *rehook,
+				uint32_t a, uint32_t b, uint32_t c, uint32_t d);
+static unsigned ldo_off_kept;
+
+static uint32_t h_ldo_off(uint32_t id, uint32_t b, uint32_t c, uint32_t d)
+{
+	if (id == 14 || id == 31) {
+		if (ldo_off_kept++ < 16)
+			printf("  ldo_off: keep LDO[%u] powered (SD owned by Linux)\n",
+			       id);
+		return 0;
+	}
+	return call_thumb_orig(0x80DF2BBCu, (void *)h_ldo_off, id, b, c, d);
+}
+
+static uint64_t call_thumb_orig64(uint32_t at, void *rehook,
+				  uint32_t a, uint32_t b, uint32_t c, uint32_t d);
+
+/* Map byte per logical card and driver state arrays (from CP literals:
+ * 0x80a0e224 -> 0x8173f0dc mapbyte, 0x80a0ac10 -> 0x8173d2ca base). */
+static uint32_t h_simtr_ccd2(uint32_t slot, uint32_t b, uint32_t c, uint32_t d)
+{
+	uint32_t lr = simtr_lr();
+
+	if (simtr_on && simtr_n_ccd2++ < 64) {
+		uint32_t map = slot < 4 ? *(volatile uint8_t *)(uintptr_t)(0x8173F0DCu + slot) : 0xff;
+		uint32_t mst = slot < 4 ? *(volatile uint8_t *)(uintptr_t)(0x8173D2CAu + slot) : 0xff;
+		simtr_line("ccd2", slot, map, lr, mst);
+	}
+	call_thumb_orig64(0x80A0CCD2u, (void *)h_simtr_ccd2, slot, b, c, d);
+	return 0;
+}
+
+static uint32_t h_simtr_aafc(uint32_t slot, uint32_t param2, uint32_t c, uint32_t d)
+{
+	uint32_t lr = simtr_lr();
+
+	if (simtr_on && simtr_n_aafc++ < 128) {
+		uint32_t map = slot < 4 ? *(volatile uint8_t *)(uintptr_t)(0x8173F0DCu + slot) : 0xff;
+		uint32_t mst = slot < 4 ? *(volatile uint8_t *)(uintptr_t)(0x8173D2CAu + slot) : 0xff;
+		uint32_t st = slot < 4 ? *(volatile uint32_t *)(uintptr_t)(0x8173D3F4u + slot * 4) : 0xffffffff;
+		simtr_line("aafc", slot | (param2 << 8), map | (mst << 8), lr, st);
+	}
+	call_thumb_orig64(0x80A0AAFCu, (void *)h_simtr_aafc, slot, param2, c, d);
+	return 0;
+}
+
+static uint32_t h_simtr_aa72(uint32_t slot, uint32_t param, uint32_t c, uint32_t d)
+{
+	uint32_t lr = simtr_lr();
+
+	if (simtr_on && simtr_n_aa72++ < 128)
+		simtr_line("aa72", slot, param, lr, 0);
+	call_thumb_orig64(0x80A0AA72u, (void *)h_simtr_aa72, slot, param, c, d);
+	return 0;
+}
+
+static uint64_t h_simtr_df7e(uint32_t slot, uint32_t p2, uint32_t c, uint32_t d)
+{
+	uint32_t lr = simtr_lr();
+
+	if (simtr_on && simtr_n_df7e++ < 64) {
+		uint32_t map = slot < 4 ? *(volatile uint8_t *)(uintptr_t)(0x8173F0DCu + slot) : 0xff;
+		simtr_line("df7e", slot, p2, lr, map);
+	}
+	return call_thumb_orig64(0x80A0DF7Eu, (void *)h_simtr_df7e, slot, p2, c, d);
+}
+
+static uint32_t h_simtr_dir(uint32_t arg, uint32_t b, uint32_t c, uint32_t d)
+{
+	uint32_t lr = simtr_lr();
+	uint32_t slot = (arg >> 16) & 0xff;
+
+	if (simtr_on && simtr_n_dir++ < 64) {
+		uint32_t map = slot < 4 ? *(volatile uint8_t *)(uintptr_t)(0x8173F0DCu + slot) : 0xff;
+		simtr_line("dir", slot, arg, lr, map);
+	}
+	return call_thumb_orig64(0x80A10130u, (void *)h_simtr_dir, arg, b, c, d);
+}
+
+/* ---- GPTA/Comanche busy-check diagnostics (MOCORD_GPTADBG=1) ---- */
+static unsigned gpta_hook42_n, gpta_hookcom_n;
+
+static int gpta_ptr_ok(uint32_t p)
+{
+	return p >= 0x80000000u && p + 8u <= 0x83FE0000u;
+}
+
+static void gpta_dump_handle(const char *tag, uint32_t h, unsigned maxent)
+{
+	const volatile uint8_t *p;
+	unsigned start, count, active = 0;
+	uint16_t magic;
+
+	if (!h) {
+		printf("  gpta-dbg: %s NULL\n", tag);
+		return;
+	}
+	if (!gpta_ptr_ok(h)) {
+		printf("  gpta-dbg: %s %#x (unreadable)\n", tag, h);
+		return;
+	}
+	p = (const volatile uint8_t *)(uintptr_t)h;
+	magic = (uint16_t)(p[6] | (p[7] << 8));
+	printf("  gpta-dbg: %s h=%#x bytes %02x %02x %02x %02x %02x %02x %02x %02x magic=%04x\n",
+	       tag, h, p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
+	       magic);
+	if (magic != 0x6666)
+		return;
+	start = p[1];
+	count = p[2];
+	if (!count || count > 256 || start > 256 - count) {
+		printf("    slice start=%u count=%u out of range\n", start,
+		       count);
+		return;
+	}
+	for (unsigned i = 0; i < count; i++) {
+		uint32_t ea = 0x81AAA874u + (start + i) * 0x14u;
+		const volatile uint8_t *e =
+			(const volatile uint8_t *)(uintptr_t)ea;
+		uint16_t w0 = (uint16_t)(e[0] | (e[1] << 8));
+		uint32_t w1 = (uint32_t)e[4] | ((uint32_t)e[5] << 8) |
+			      ((uint32_t)e[6] << 16) |
+			      ((uint32_t)e[7] << 24);
+		uint32_t w2 = (uint32_t)e[8] | ((uint32_t)e[9] << 8) |
+			      ((uint32_t)e[10] << 16) |
+			      ((uint32_t)e[11] << 24);
+		uint32_t w3 = (uint32_t)e[12] | ((uint32_t)e[13] << 8) |
+			      ((uint32_t)e[14] << 16) |
+			      ((uint32_t)e[15] << 24);
+		uint32_t w4 = (uint32_t)e[16] | ((uint32_t)e[17] << 8) |
+			      ((uint32_t)e[18] << 16) |
+			      ((uint32_t)e[19] << 24);
+
+		if (!e[2] && !e[3])
+			continue;
+		if (active < maxent)
+			printf("    tbl[%u]: f2=%u f3=%u w0=%04x w1=%#x w2=%#x w3=%#x w4=%#x\n",
+			       start + i, e[2], e[3], w0, w1, w2, w3, w4);
+		active++;
+	}
+	if (active)
+		printf("    table active entries: %u/%u\n", active, count);
+}
+
+static void snap_mem_row(const char *name, uint32_t a, unsigned words)
+{
+	struct sigbuf b = { .fd = 1 };
+	const volatile uint32_t *p = (const volatile uint32_t *)(uintptr_t)a;
+
+	sb_puts(&b, "    ");
+	sb_puts(&b, name);
+	sb_puts(&b, " @");
+	sb_hex(&b, a, 8, 0);
+	sb_putc(&b, ':');
+	for (unsigned i = 0; i < words; i++) {
+		sb_putc(&b, ' ');
+		sb_hex(&b, p[i], 8, 0);
+	}
+	sb_putc(&b, '\n');
+	sb_flush(&b);
+}
+
+static void snap_hw_row(const char *name, uint32_t a, unsigned words)
+{
+	struct sigbuf b = { .fd = 1 };
+
+	sb_puts(&b, "    ");
+	sb_puts(&b, name);
+	sb_puts(&b, " @");
+	sb_hex(&b, a, 8, 0);
+	sb_putc(&b, ':');
+	for (unsigned i = 0; i < words; i++) {
+		uint32_t v;
+
+		sb_putc(&b, ' ');
+		if (hw_probe_r32(a + 4 * i, &v) == 0)
+			sb_hex(&b, v, 8, 0);
+		else
+			sb_puts(&b, "--------");
+	}
+	sb_putc(&b, '\n');
+	sb_flush(&b);
+}
+
+static unsigned gpta_snap_n;
+
+static void gpta_dbg_snapshot(const char *tag)
+{
+	unsigned n = gpta_snap_n++;
+
+	if (!gpta_dbg || n >= 48)
+		return;
+	printf("  gpta-snap#%u: %s t=%llums\n", n, tag,
+	       (unsigned long long)(rtp_now() / 1000));
+	snap_mem_row("cache0", 0x81AA9EF4u, 16);
+	snap_mem_row("cache1", 0x81AA9EF4u + 0x150u, 12);
+	snap_mem_row("wstate", 0x81AABCA0u, 20);
+	snap_hw_row("gpta-ctl", 0xE0010000u, 4);
+	snap_hw_row("gpta-act", 0xE0010010u, 4);
+	snap_hw_row("gpta-msk", 0xE0010020u, 4);
+	snap_hw_row("gpta-raw", 0xE0010030u, 4);
+	snap_hw_row("gpta1-ctl", 0xE0010150u, 4);
+	snap_hw_row("gpta1-msk", 0xE0010160u, 4);
+	snap_hw_row("gpta1-raw", 0xE0010170u, 4);
+	snap_hw_row("wcdma", 0xE00F2000u, 8);
+}
+
+static uint32_t h_gpta_dbg_42dd2(uint32_t h, uint32_t arg2, uint32_t c,
+				 uint32_t d)
+{
+	unsigned n = gpta_hook42_n++;
+	uint32_t r;
+
+	if (gpta_dbg && n < 120) {
+		printf("  gpta-dbg: 42dd2#%u h=%#x arg2=%#x\n", n, h, arg2);
+		gpta_dump_handle("handle", h, 8);
+		gpta_dbg_snapshot("42dd2-in");
+	}
+	r = call_thumb_orig(0x80A42DD2u, (void *)h_gpta_dbg_42dd2, h, arg2,
+			    c, d);
+	if (gpta_dbg && n < 120) {
+		uint32_t cached =
+			*(volatile uint32_t *)(uintptr_t)0x81AA9EFCu;
+
+		printf("  gpta-dbg: 42dd2#%u -> %u cached_hw=%#x\n", n, r,
+		       cached);
+		gpta_dump_handle("handle after", h, 8);
+		gpta_dbg_snapshot("42dd2-out");
+	}
+	return r;
+}
+
+static uint32_t h_gpta_dbg_comanche(uint32_t r0, uint32_t r1, uint32_t r2,
+				    uint32_t r3)
+{
+	unsigned n = gpta_hookcom_n++;
+	uint32_t p0, p1, p2, ret;
+
+	if (gpta_dbg && n < 80) {
+		p0 = *(volatile uint32_t *)(uintptr_t)0x817577D4u;
+		p1 = *(volatile uint32_t *)(uintptr_t)0x817577D8u;
+		p2 = *(volatile uint32_t *)(uintptr_t)0x817577DCu;
+		printf("  gpta-dbg: comanche#%u action=%u r0=%#x r1=%#x ptrs=%#x %#x %#x\n",
+		       n, r2, r0, r1, p0, p1, p2);
+		gpta_dump_handle("h0", p0, 4);
+		gpta_dump_handle("h1", p1, 4);
+		gpta_dump_handle("h2", p2, 4);
+		gpta_dbg_snapshot("comanche-in");
+	}
+	ret = call_thumb_orig(0x810B728Au, (void *)h_gpta_dbg_comanche, r0,
+			      r1, r2, r3);
+	if (gpta_dbg && n < 80) {
+		p0 = *(volatile uint32_t *)(uintptr_t)0x817577D4u;
+		p1 = *(volatile uint32_t *)(uintptr_t)0x817577D8u;
+		p2 = *(volatile uint32_t *)(uintptr_t)0x817577DCu;
+		printf("  gpta-dbg: comanche#%u returned %#x ptrs=%#x %#x %#x\n",
+		       n, ret, p0, p1, p2);
+		gpta_dump_handle("h0 after", p0, 4);
+		gpta_dump_handle("h1 after", p1, 4);
+		gpta_dump_handle("h2 after", p2, 4);
+		gpta_dbg_snapshot("comanche-out");
+	}
+	return ret;
+}
+
+static int sres_fd = -1;
+static unsigned sres_reads, sres_errors;
+
+static uint32_t h_bml_read(uint32_t dest, uint32_t offset, uint32_t len)
+{
+	char path[512];
+	ssize_t n;
+
+	if (sres_fd < 0) {
+		const char *e = getenv("MOCORD_SRES");
+
+		if (e && *e)
+			snprintf(path, sizeof(path), "%s", e);
+		else
+			snprintf(path, sizeof(path), "%s/sres.bin", dir);
+		sres_fd = open(path, O_RDONLY);
+		if (sres_fd < 0) {
+			printf("!! bml_read: cannot open %s: %s\n", path,
+			       strerror(errno));
+			return 0;
+		}
+		printf("  bml_read: serving sres from %s\n", path);
+	}
+	if (!len)
+		return 1;
+	if (!dest)
+		return 0;
+	n = pread(sres_fd, (void *)(uintptr_t)dest, len, offset);
+	if (sres_reads++ < 24 || n != (ssize_t)len)
+		printf("  bml_read(%#x, %#x, %#x) -> %zd%s\n", dest, offset,
+		       len, n, n == (ssize_t)len ? "" : " FAILED");
+	if (n != (ssize_t)len) {
+		if (sres_errors++ < 16)
+			printf("!! bml_read failed at offset %#x len %#x\n",
+			       offset, len);
+		return 0;
+	}
+	return 1;
+}
+
 static uint32_t h_adi_read(uint32_t addr)
 {
 	/* MOCORD_FAKE answers every ADI read with zero so stock never sees
@@ -3572,6 +5012,12 @@ static uint32_t h_adi_read(uint32_t addr)
 
 			if (rtc_emu_read(addr, &v))
 				return v;
+		}
+		if (adi_pmic_rw(addr))
+			return adi_pmic_read(addr);
+		if (adi_pmic_range(addr)) {
+			pmic_log_access(addr, 0, 0, 0, 0);
+			return 0;
 		}
 		return 0;
 	}
@@ -3692,7 +5138,7 @@ static void tx_run(unsigned ms)
 		struct sched_param sp = { .sched_priority = e ? atoi(e) : 50 };
 
 		if (sp.sched_priority > 0) {
-			if (sched_setscheduler(0, SCHED_FIFO, &sp))
+			if (syscall(SYS_sched_setscheduler, 0, SCHED_FIFO, &sp))
 				printf("  real-time priority: %s\n",
 				       strerror(errno));
 			else
@@ -3732,10 +5178,15 @@ static void tx_run(unsigned ms)
 	printf("  ran %u ms: %lu switches, %lu ticks, %lu interrupts\n", ms,
 	       tx_switches, tx_ticks, tx_irqs);
 	for (int n = 0; n < 16; n++)
-		if (fwd_line[n])
-			printf("  line %u: %lu%s\n", fwd_line[n], fwd_count[n],
-			       fwd_off & (1u << n) ? " (stock has it off)" :
-						     "");
+		if (fwd_line[n]) {
+			printf("  line %u: %lu%s", fwd_line[n], fwd_count[n],
+			       fwd_off & (1u << n) ? " (stock has it off)" : "");
+			if (fwd_held_cnt[n])
+				printf(" held %lu", fwd_held_cnt[n]);
+			printf("\n");
+		}
+	printf("  held hardware interrupts: %lu\n", fwd_held);
+	gpta_dbg_report();
 }
 
 /*
@@ -3746,11 +5197,47 @@ static void tx_run(unsigned ms)
  */
 #define ATC_RECEIVE \
 	0x887B4537u /* user image: ATC receive callback (link, len, data), docs/modem.md */
+#define LATER_MAX 64
 static struct {
 	uint32_t ms, fn, a[4];
 	char at[100];
-} later[40];
+	char prio[24];
+	uint32_t prio_val;
+} later[LATER_MAX];
 static unsigned n_later;
+
+/* Stock's _tx_thread_priority_change 0x80A08940 (Thumb entry
+ * 0x80A08941; the error-checking entry 0x80A07F84 refuses callers outside
+ * a thread).  Called from the
+ * "mocord calls" thread after CP init has returned, when the stock protocol
+ * threads exist.  LTE mode: LGRANT (13) above the ADX task (12), so each
+ * subframe indication the ADX task queues is taken at once; a burst of 8 from
+ * the DSP otherwise overflows stock's 8-slot ring (docs/lte.md). */
+static void later_prio(const char *want, uint32_t newprio)
+{
+	uint32_t head = *(volatile uint32_t *)0x81731F7Cu, t = head, old = 0;
+	unsigned k = 0;
+
+	while (t && k++ < 300) {
+		const char *nm = tx_name(t);
+
+		if (!strncmp(nm, want, strlen(want)) &&
+		    (!nm[strlen(want)] || nm[strlen(want)] == ' ')) {
+			uint32_t r =
+				((uint32_t (*)(uint32_t, uint32_t,
+					       uint32_t *))0x80A08941u)(
+					t, newprio, &old);
+
+			printf("  thread %#x \"%s\": priority %u -> %u (status %#x)\n",
+			       t, nm, old, newprio, r);
+			return;
+		}
+		t = ((uint32_t *)(uintptr_t)t)[42];
+		if (t == head)
+			t = 0;
+	}
+	printf("  prio: no thread \"%s\"\n", want);
+}
 
 static void later_entry(uint32_t arg)
 {
@@ -3764,6 +5251,20 @@ static void later_entry(uint32_t arg)
 			((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(later[i].ms -
 								  now);
 			now = later[i].ms;
+		}
+		if (later[i].prio[0]) {
+			virq_off = 1;
+			printf("> at %u ms: prio %s:%u\n", now,
+			       later[i].prio, later[i].prio_val);
+			fflush(stdout);
+			virq_off = 0;
+			deliver_pending();
+			later_prio(later[i].prio, later[i].prio_val);
+			virq_off = 1;
+			fflush(stdout);
+			virq_off = 0;
+			deliver_pending();
+			continue;
 		}
 		if (later[i].at[0]) { /* an AT command line for stock's AT task */
 			virq_off = 1;
@@ -3826,27 +5327,31 @@ static void atc_entry(uint32_t arg)
 	uint32_t r;
 
 	(void)arg;
-	/* CP init starts at 1000 ms and takes a while; the ATC task needs the
-	 * MUX and OSA tables it builds.  Now that CP init gets past the LCD
-	 * draw it runs the PS stack init itself and calls this AP-side
-	 * atc_main (it allocated P_ATC_THREAD_ADDR at 0x81735e00 and created
-	 * T_P_ATC before 4 s, run 36).  A second call trips stock's own
-	 * "atc_main.c:0x67" assert, so only fall back to calling it if PS
-	 * init has not. */
-	((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(4000);
-	if (*(volatile uint32_t *)0x81735E00u) {
-		virq_off = 1;
-		printf("  atc: stock init already ran atc_main (atc thread %#x, ctx %#x)\n",
-		       *(volatile uint32_t *)0x81735E00u,
-		       *(volatile uint32_t *)0x8173B984u);
-		fflush(stdout);
-		virq_off = 0;
-		deliver_pending();
+	/* CP init starts at 1000 ms and takes a while; it eventually runs the
+	 * PS stack init itself and calls this AP-side atc_main, which checks
+	 * NULL == P_ATC_THREAD_ADDR (0x81735e00) and trips stock's own
+	 * "atc_main.c:0x67" assert if called twice (run 46: the old fixed
+	 * 4 s fallback raced ahead of CP init and called it first, then stock
+	 * called it again and asserted).  Wait for stock's init to create the
+	 * ATC thread; only call atc_main ourselves if it never shows up. */
+	for (unsigned i = 1; i <= 60; i++) {
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(1000);
+		if (*(volatile uint32_t *)0x81735E00u) {
+			virq_off = 1;
+			printf("  atc: stock init ran atc_main after %u s (atc thread %#x, ctx %#x)\n",
+			       i, *(volatile uint32_t *)0x81735E00u,
+			       *(volatile uint32_t *)0x8173B984u);
+			fflush(stdout);
+			virq_off = 0;
+			deliver_pending();
+			break;
+		}
+	}
+	if (*(volatile uint32_t *)0x81735E00u)
 		for (;;)
 			((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(60000);
-	}
 	virq_off = 1;
-	printf("> atc: atc_main %#x (atc ctx %#x)\n", ATC_MAIN,
+	printf("> atc: fallback atc_main %#x (atc ctx %#x)\n", ATC_MAIN,
 	       *(volatile uint32_t *)0x8173B984u);
 	fflush(stdout);
 	virq_off = 0;
@@ -4648,6 +6153,13 @@ static void serve_cmd(char *s, int who)
 					a, live_guard_sig, live_guard_fa);
 			}
 		}
+	} else if (n == 1 && !strcmp(f[0], "rtprof")) {
+		virq_off = 1;
+		rtp_report(0);
+		virq_off = 0;
+		deliver_pending();
+		snprintf(out, sizeof(out), "! rtprof %s\r\n",
+			 rtp ? "written to the log" : "off (MOCORD_RTPROF=1)");
 	} else {
 		snprintf(out, sizeof(out), "! bad command\r\n");
 	}
@@ -5136,7 +6648,7 @@ uint64_t hook_dispatch(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 static const struct {
 	const char *name;
 	void *fn;
-	int raw;
+	int raw; /* 0: Thumb via hook_common, 1: direct, 2: direct ARM */
 } impls[] = {
 	{ "isr_reg", h_isr_reg, 0 },
 	{ "irq_enable", h_irq_enable, 0 },
@@ -5156,6 +6668,7 @@ static const struct {
 	/* INOI CP NV init 0x80a3ad6a: skip (returning 0 leaves all NV ready
 	 * flags clear and every consumer degrades cleanly; evidence note). */
 	{ "nv_init", h_zero, 0 },
+	{ "format_fail", h_format_fail, 0 },
 	{ "tr_d", h_tr_d, 0 },
 	{ "tr_f", h_tr_f, 0 },
 	{ "tr_0", h_tr_0, 0 },
@@ -5174,10 +6687,18 @@ static const struct {
 	{ "adi_write", h_adi_write, 0 },
 	{ "rtc_wait", h_rtc_wait, 0 },
 	{ "nand_read", h_nand_read, 0 },
+	{ "nand_page", h_nand_page_read, 0 },
+	{ "bml_read", h_bml_read, 1 },
+	{ "ldo_off", h_ldo_off, 1 },
 	{ "alloc", h_alloc, 0 },
 	{ "sci_alloc", h_sci_alloc, 0 },
 	{ "free", h_zero, 0 },
 	{ "os_fatal", h_os_fatal, 0 },
+	{ "simtr_ccd2", h_simtr_ccd2, 1 },
+	{ "simtr_aafc", h_simtr_aafc, 1 },
+	{ "simtr_aa72", h_simtr_aa72, 1 },
+	{ "simtr_df7e", h_simtr_df7e, 1 },
+	{ "simtr_dir", h_simtr_dir, 1 },
 };
 
 /* Patch a Thumb function entry with "ldr.w pc, [pc, #k]" and the address. */
@@ -5187,6 +6708,60 @@ static struct {
 	uint8_t orig[12];
 } hooked[128];
 static unsigned n_hooked;
+
+static void hook(uint32_t at, void *fn);
+
+/* Patch a normal ARM function entry with the classic ARM veneer
+ * "ldr pc, [pc, #-4]; .word target".  Unlike hook() (Thumb), the hooked
+ * function can be restored and called through call_thumb_orig(). */
+static void hook_arm(uint32_t at, void *fn)
+{
+	uint32_t *p = (uint32_t *)(uintptr_t)at;
+
+	p[0] = 0xE51FF004u;
+	p[1] = (uint32_t)(uintptr_t)fn;
+	__builtin___clear_cache((char *)p, (char *)p + 8);
+}
+
+static uint32_t call_thumb_orig(uint32_t at, void *rehook,
+				uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	uint32_t *p = (uint32_t *)(uintptr_t)(at & ~1u);
+	unsigned i;
+	uint32_t ret;
+
+	for (i = 0; i < n_hooked; i++)
+		if (hooked[i].at == at || hooked[i].at == (at & ~1u))
+			break;
+	if (i == n_hooked)
+		return 0;
+	memcpy(p, hooked[i].orig, 12);
+	__builtin___clear_cache((char *)p, (char *)p + 12);
+	ret = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(
+		       uintptr_t)(at | 1u))(a, b, c, d);
+	hook(at, rehook);
+	return ret;
+}
+
+static uint64_t call_thumb_orig64(uint32_t at, void *rehook,
+				  uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	uint32_t *p = (uint32_t *)(uintptr_t)(at & ~1u);
+	unsigned i;
+	uint64_t ret;
+
+	for (i = 0; i < n_hooked; i++)
+		if (hooked[i].at == at || hooked[i].at == (at & ~1u))
+			break;
+	if (i == n_hooked)
+		return 0;
+	memcpy(p, hooked[i].orig, 12);
+	__builtin___clear_cache((char *)p, (char *)p + 12);
+	ret = ((uint64_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(
+		       uintptr_t)(at | 1u))(a, b, c, d);
+	hook(at, rehook);
+	return ret;
+}
 
 static void hook(uint32_t at, void *fn)
 {
@@ -5888,6 +7463,19 @@ static void install_usb_fake(void)
 	printf("  usb fake: 5 stock USB init hooks disabled\n");
 }
 
+/* AP code is mapped directly from user.bin as PROT_READ|PROT_EXEC.  A hook
+ * needs to modify that private file mapping, which faults in a writable COW
+ * page for the hooked page. */
+static void make_hook_page_writable(uint32_t at)
+{
+	uint32_t start = at & ~(PG - 1);
+	uint32_t end = (at + 12 + PG - 1) & ~(PG - 1);
+
+	if (mprotect((void *)(uintptr_t)start, end - start,
+		     PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
+		die("mprotect hook %#x: %s", at, strerror(errno));
+}
+
 static void load_hooks(void)
 {
 	char path[512], name[64];
@@ -5912,7 +7500,10 @@ static void load_hooks(void)
 		snprintf(hooked[n_hooked].name, sizeof(hooked[0].name), "%s",
 			 name);
 		memcpy(hooked[n_hooked++].orig, (void *)(uintptr_t)addr, 12);
-		if (impls[i].raw) {
+		make_hook_page_writable(addr);
+		if (impls[i].raw == 2) {
+			hook_arm(addr, impls[i].fn);
+		} else if (impls[i].raw == 1) {
 			hook(addr, impls[i].fn);
 		} else { /* ARM stub: ip = the hook, jump to hook_common */
 			hook(addr, make_hook_stub(impls[i].fn));
@@ -5921,6 +7512,68 @@ static void load_hooks(void)
 	}
 	fclose(f);
 	printf("%u stock functions replaced\n", n);
+}
+
+/* MADV_DONTNEED on the AP user-image mapping drops its private COW hook
+ * pages as well as the clean file pages, so restore hooks inside that range
+ * after the PTEs are dropped.  The file-backed bytes are then the original
+ * image again; hooked[].orig holds exactly the same bytes. */
+static unsigned reapply_user_hooks(uint32_t lo, uint32_t len)
+{
+	unsigned k = 0;
+
+	for (unsigned h = 0; h < n_hooked; h++) {
+		uint32_t at = hooked[h].at;
+		size_t i;
+
+		if (at < lo || at - lo >= len)
+			continue;
+		for (i = 0; i < sizeof(impls) / sizeof(impls[0]); i++)
+			if (!strcmp(impls[i].name, hooked[h].name))
+				break;
+		if (i == sizeof(impls) / sizeof(impls[0]))
+			die("reapply hook %#x: unknown %s", at,
+			    hooked[h].name);
+		make_hook_page_writable(at);
+		if (impls[i].raw == 2)
+			hook_arm(at, impls[i].fn);
+		else if (impls[i].raw == 1)
+			hook(at, impls[i].fn);
+		else
+			hook(at, make_hook_stub(impls[i].fn));
+		k++;
+	}
+	return k;
+}
+
+static void install_debug_hooks(void)
+{
+	const char *e = getenv("MOCORD_GPTADBG");
+	struct {
+		uint32_t at;
+		void *fn;
+		const char *name;
+	} dbg[2] = {
+		{ 0x80A42DD2u, (void *)h_gpta_dbg_42dd2, "gpta_dbg_42dd2" },
+		{ 0x810B728Au, (void *)h_gpta_dbg_comanche,
+		  "gpta_dbg_comanche" },
+	};
+
+	if (!e || !*e || !strcmp(e, "0"))
+		return;
+	gpta_dbg = 1;
+	for (unsigned i = 0; i < sizeof(dbg) / sizeof(dbg[0]); i++) {
+		if (n_hooked == 128)
+			die("too many hooks");
+		hooked[n_hooked].at = dbg[i].at;
+		snprintf(hooked[n_hooked].name,
+			 sizeof(hooked[0].name), "%s", dbg[i].name);
+		memcpy(hooked[n_hooked].orig,
+		       (void *)(uintptr_t)dbg[i].at, 12);
+		n_hooked++;
+		hook(dbg[i].at, dbg[i].fn);
+	}
+	printf("  gpta-dbg: installed %u hooks\n", 2u);
 }
 
 /* ---- set-up ---- */
@@ -5942,6 +7595,59 @@ static void on_sample(int sig, siginfo_t *si, void *uc)
 		     (unsigned long)u->uc_mcontext.arm_lr);
 	if (n > 0)
 		write(1, b, (size_t)n);
+}
+
+/* On-demand snapshot: SIGURG has an empty mask of its own, so it can interrupt
+ * any handler including a stock interrupt handler stuck inside tx_service
+ * (where the shared sa_mask blocks SIG_SAMPLE).  Send with `kill -URG <pid>`.
+ * Logs the interrupted PC/LR/SP and likely stock return addresses on its stack.
+ */
+static void on_snap(int sig, siginfo_t *si, void *uc)
+{
+	ucontext_t *u = uc;
+	uint32_t sp = (uint32_t)u->uc_mcontext.arm_sp;
+	char b[512];
+	int n, k = 0;
+
+	(void)sig;
+	(void)si;
+	n = snprintf(b, sizeof(b),
+		     "!! snapshot pc=%08x lr=%08x sp=%08x r0=%08x r1=%08x "
+		     "r2=%08x r3=%08x thread=%08x\n",
+		     (uint32_t)u->uc_mcontext.arm_pc,
+		     (uint32_t)u->uc_mcontext.arm_lr, sp,
+		     (uint32_t)u->uc_mcontext.arm_r0,
+		     (uint32_t)u->uc_mcontext.arm_r1,
+		     (uint32_t)u->uc_mcontext.arm_r2,
+		     (uint32_t)u->uc_mcontext.arm_r3,
+		     *(volatile uint32_t *)0x81731F74u);
+	if (n > 0)
+		write(1, b, (size_t)n);
+	if (sp < DATA_LO || sp >= 0x84000000u - 384 || (sp & 3))
+		return;
+	const uint32_t *w = (const uint32_t *)(uintptr_t)sp;
+
+	n = snprintf(b, sizeof(b), "   stack:");
+	for (int i = 0; i < 96 && k < 12; i++) {
+		uint32_t v = w[i];
+
+		if (!(v & 1) || !((v >= CODE_VA && v < 0x8158E090u) ||
+				  (v >= 0x88000200u && v < 0x888601C0u)))
+			continue;
+		if (n > 0 && n < (int)sizeof(b) - 16) {
+			int m = snprintf(b + n, sizeof(b) - (size_t)n,
+					 " %08x", v & ~1u);
+
+			if (m > 0)
+				n += m;
+		}
+		k++;
+	}
+	if (n > 0 && n < (int)sizeof(b) - 2) {
+		b[n++] = '\n';
+		b[n] = '\0';
+		write(1, b, (size_t)n);
+	}
 }
 
 static void sample_start(void)
@@ -6082,10 +7788,26 @@ static void setup(const char *fake)
 	sigaddset(&sa.sa_mask, SIG_TICK);
 	sigaddset(&sa.sa_mask, SIG_HW);
 	sigaddset(&sa.sa_mask, SIGALRM);
-	sigaddset(&sa.sa_mask, SIG_SAMPLE);
+	/* SIG_SAMPLE is deliberately not in sa_mask: ITIMER_VIRTUAL must be
+	 * able to interrupt a stock handler stuck inside tx_service. */
 	char path[512];
 	struct stat st;
 	int fd;
+
+	/* When the launcher staged the images to the card, nothing in this
+	 * process needs /lib/firmware.  Free its ~14 MB ramfs-backed squashfs
+	 * before loading the images, so copying code.bin and user.bin into
+	 * swap-backed anonymous memory fits.  (The old "freefw" token after
+	 * loadpad freed it too late for the images to be copied.) */
+	if (strncmp(dir, "/lib/firmware", 13)) {
+		long before = mem_available_kb();
+		int r = umount2("/lib/firmware", MNT_DETACH);
+
+		fw_freed = !r;
+		printf("  freefw(early): umount /lib/firmware -> %d (%s), MemAvailable %ld -> %ld kB\n",
+		       r, r ? strerror(errno) : "ok", before,
+		       mem_available_kb());
+	}
 
 	if (fake) {
 		memfd = open(fake, O_RDWR | O_CREAT, 0600);
@@ -6125,19 +7847,28 @@ static void setup(const char *fake)
 	memset((void *)0x80874000u, 0, 0x6000);
 	memset((void *)0x8088A000u, 0, 0x30000);
 
-	/* The stock images are private file mappings, so only the pages the CP
-	 * actually touches are resident and the rest stays in the page cache.
-	 * The source must be tmpfs (or another swap-backed filesystem): a
-	 * squashfs file mapping faults with SIGBUS when the decompressor runs
-	 * out of memory (seen at 0x80e401cc), while tmpfs pages simply swap. */
+	/* Map the CP code from the staged file and pin it: the GSM DSP needs
+	 * layer 1 to answer within its 4.6 ms frame, so a code page must never
+	 * fault in from the slow SD card while the modem runs; mlocked clean
+	 * file pages stay resident without consuming swap/zram space.
+	 * Run-94 OOM-killed mocord in early mode-14 CP init with this code
+	 * mapping (11.5 MB) plus CP data mlocked on fault; MOCORD_LOCK=0 turns
+	 * the pinning off so diagnostic runs keep run-66's ~25 MB headroom. */
 	snprintf(path, sizeof(path), "%s/code.bin", dir);
-	fd = open(path, O_RDONLY);
-	if (fd < 0 || fstat(fd, &st))
+	if (stat(path, &st))
 		die("%s: %s", path, strerror(errno));
-	map_fixed(CODE_VA, (uint32_t)((st.st_size + PG - 1) & ~(off_t)(PG - 1)),
-		  PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE, fd, 0);
-	close(fd);
-	printf("setup: code image mapped (MemAvailable %ld kB)\n",
+	{
+		const char *le = getenv("MOCORD_LOCK");
+		int lock_code = !(le && !strcmp(le, "0"));
+
+		(void)map_verified_image(path, CODE_VA,
+					 ((size_t)st.st_size + PG - 1) &
+						 ~(size_t)(PG - 1),
+					 (size_t)st.st_size,
+					 PROT_READ | PROT_WRITE | PROT_EXEC,
+					 lock_code);
+	}
+	printf("setup: code image loaded and verified (MemAvailable %ld kB)\n",
 	       mem_available_kb());
 	/* Stock's boot-mode classifier sub_80AE16AC returns 3 (charge-only)
 	 * whenever the PMIC reports a charger, which powers the RF/PS stack
@@ -6197,20 +7928,23 @@ static void setup(const char *fake)
 	load_file("rw.bin", RW_VA, 0x61194);
 	/* INOI AP image: user.bin is prepared with a 0x200-byte zero prefix
 	 * so its payload (runtime base 0x88000200) maps directly at
-	 * 0x88000000. A private file mapping keeps the image from being
-	 * copied into anonymous RAM on top of the ramfs squashfs. */
+	 * 0x88000000.  Keep it as a verified clean file mapping (not an
+	 * anonymous copy) so cold AP pages can be evicted without zram;
+	 * hooks get their own writable COW page via make_hook_page_writable. */
 	snprintf(path, sizeof(path), "%s/user.bin", dir);
-	fd = open(path, O_RDONLY);
-	if (fd >= 0 && !fstat(fd, &st)) {
+	if (!stat(path, &st)) {
 		size_t map_len = ((size_t)st.st_size + PG - 1) & ~(size_t)(PG - 1);
 
 		if (st.st_size < 0x200)
 			die("%s: missing 0x200-byte AP prefix", path);
 		user_len = (uint32_t)(st.st_size - 0x200);
-		map_fixed(0x88000000u, (uint32_t)map_len,
-			  PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
-		close(fd);
-		printf("user image mapped at 0x88000200 (%#llx bytes, MemAvailable %ld kB)\n",
+		user_map_len = map_len;
+		user_file_len = (size_t)st.st_size;
+		snprintf(user_path, sizeof(user_path), "%s", path);
+		user_hash = map_verified_image(path, 0x88000000u, map_len,
+					       (size_t)st.st_size,
+					       PROT_READ | PROT_EXEC, 0);
+		printf("user image loaded at 0x88000200 (%#llx bytes, MemAvailable %ld kB)\n",
 		       (long long)user_len, mem_available_kb());
 	}
 	/* stock's memory pools (INFRA, STACK, OSA: 0x8276d000 up), used once its
@@ -6231,8 +7965,9 @@ static void setup(const char *fake)
 		die("%s: %s", path, strerror(errno));
 	nv_len = st.st_size;
 	nv = malloc(nv_len);
-	if (!nv || pread(fd, nv, nv_len, 0) != (ssize_t)nv_len)
-		die("nv.bin: read failed");
+	if (!nv)
+		die("nv.bin: out of memory");
+	read_verified(fd, path, nv, nv_len);
 	close(fd);
 	printf("setup: NV loaded (%zu bytes)\n", nv_len);
 
@@ -6251,8 +7986,17 @@ static void setup(const char *fake)
 	sigaction(SIG_HW, &sa, NULL);
 	sa.sa_sigaction = on_sample;
 	sigaction(SIG_SAMPLE, &sa, NULL);
+	{
+		struct sigaction snap = { .sa_flags = SA_SIGINFO | SA_NODEFER |
+							    SA_ONSTACK };
+
+		sigemptyset(&snap.sa_mask);
+		snap.sa_sigaction = on_snap;
+		sigaction(SIGURG, &snap, NULL);
+	}
 	printf("setup: installing hooks\n");
 	load_hooks();
+	install_debug_hooks();
 	install_hw_timer();
 	install_usb_fake();
 	printf("setup: ready\n");
@@ -6264,6 +8008,7 @@ static uint32_t num(const char *s)
 }
 
 static void run(char *cmd);
+static void lock_memory(void);
 
 static void run(char *cmd)
 {
@@ -6344,24 +8089,13 @@ static void run(char *cmd)
 			die("%s: %s", path, strerror(errno));
 		size_t want = st.st_size > (off_t)len ? len :
 							(size_t)st.st_size;
-		uint8_t *buf = malloc(want ? want : 1);
 
-		if (!buf)
-			die("loadpad: out of memory");
-		for (size_t done = 0; done < want;) {
-			ssize_t k = pread(fd, buf + done, want - done, done);
-
-			if (k <= 0)
-				die("%s: read failed", path);
-			done += k;
-		}
+		read_verified_ram(fd, path, dst, want);
 		close(fd);
 		/* Stock loads the raw partition bytes: image then 0xff padding. */
-		safe_copy_bytes((void *)(uintptr_t)dst, buf, want);
 		if (want < len)
 			safe_memset((void *)(uintptr_t)(dst + want), 0xff,
 				    len - want);
-		free(buf);
 		printf("  loadpad %s: %zu bytes at %#x, %u bytes 0xff (total %#x)\n",
 		       path, want, dst, len - (uint32_t)want, len);
 	} else if (n == 3 &&
@@ -6381,7 +8115,9 @@ static void run(char *cmd)
 			 "%s", f[2]);
 		memcpy(hooked[n_hooked].orig, (void *)(uintptr_t)at, 12);
 		n_hooked++;
-		if (impls[i].raw)
+		if (impls[i].raw == 2)
+			hook_arm(at, impls[i].fn);
+		else if (impls[i].raw == 1)
 			hook(at, impls[i].fn);
 		else
 			hook(at, make_hook_stub(impls[i].fn));
@@ -6456,7 +8192,7 @@ static void run(char *cmd)
 	} else if (n == 3 &&
 		   !strcmp(f[0],
 			   "at")) { /* at:MS:COMMAND  e.g. at:2000:AT+CPIN? */
-		if (n_later < 40) {
+		if (n_later < LATER_MAX) {
 			later[n_later].ms = num(f[1]);
 			snprintf(later[n_later].at, sizeof(later[0].at) - 2,
 				 "%s", f[2]);
@@ -6464,7 +8200,7 @@ static void run(char *cmd)
 		}
 	} else if (n >= 3 &&
 		   !strcmp(f[0], "later")) { /* later:MS:ADDR[:ARG..] */
-		if (n_later < 40) {
+		if (n_later < LATER_MAX) {
 			later[n_later].ms = num(f[1]);
 			later[n_later].fn = num(f[2]);
 			for (int i = 3; i < n && i < 7; i++)
@@ -6483,42 +8219,21 @@ static void run(char *cmd)
 		}
 	} else if (n == 3 &&
 		   !strcmp(f[0], "prio")) { /* prio:NAME:N (spaces as +) */
-		/* stock's _tx_thread_priority_change 0x80E68870 (Thumb; the
-		 * error-checking entry 0x80E67F18 refuses callers outside a thread;
-		 * before txrun the system state is "initialising", so nothing is
-		 * preempted here). LTE mode: LGRANT (13) above the ADX task (12), so
-		 * each subframe indication the ADX task queues is taken at once;
-		 * a burst of 8 from the DSP otherwise overflows stock's 8-slot
-		 * ring (docs/lte.md) */
-		uint32_t head = *(volatile uint32_t *)0x81731F7Cu, t = head,
-			 old = 0;
-		char want[24];
-		unsigned k = 0;
-
-		snprintf(want, sizeof(want), "%s", f[1]);
-		for (char *c = want; *c; c++)
-			if (*c == '+')
-				*c = ' ';
-		while (t && k++ < 300) {
-			const char *nm = tx_name(t);
-
-			if (!strncmp(nm, want, strlen(want)) &&
-			    (!nm[strlen(want)] || nm[strlen(want)] == ' ')) {
-				uint32_t r =
-					((uint32_t (*)(uint32_t, uint32_t,
-						       uint32_t *))0x80E68871u)(
-						t, num(f[2]), &old);
-
-				printf("  thread %#x \"%s\": priority %u -> %u (status %#x)\n",
-				       t, nm, old, num(f[2]), r);
-				break;
-			}
-			t = ((uint32_t *)(uintptr_t)t)[42];
-			if (t == head)
-				t = 0;
+		/* Deferred to later_entry at the same logical time as the
+		 * preceding later:/at: entry (normally the 1000 ms CP-init call),
+		 * so stock's protocol threads exist when the priority changes. */
+		if (n_later < LATER_MAX) {
+			snprintf(later[n_later].prio,
+				 sizeof(later[0].prio), "%s", f[1]);
+			for (char *c = later[n_later].prio; *c; c++)
+				if (*c == '+')
+					*c = ' ';
+			later[n_later].prio_val = num(f[2]);
+			later[n_later].ms = n_later ? later[n_later - 1].ms : 0;
+			n_later++;
+		} else {
+			printf("  prio: later table full\n");
 		}
-		if (!t)
-			printf("  prio: no thread \"%s\"\n", want);
 	} else if (n == 1 &&
 		   !strcmp(f[0], "threads")) { /* stock's thread list */
 		tx_dump_threads();
@@ -6557,12 +8272,22 @@ static void run(char *cmd)
 		 * been read.  switch_root already unlinked /firmware.squashfs, so
 		 * the loop device is its last reference; unmounting it releases
 		 * ~14 MB that the CP's pools need. */
-		long before = mem_available_kb();
-		int r = umount2("/lib/firmware", MNT_DETACH);
+		if (fw_freed) {
+			printf("  freefw: already unmounted, MemAvailable %ld kB\n",
+			       mem_available_kb());
+		} else {
+			long before = mem_available_kb();
+			int r = umount2("/lib/firmware", MNT_DETACH);
 
-		printf("  freefw: umount /lib/firmware -> %d (%s), MemAvailable %ld -> %ld kB\n",
-		       r, r ? strerror(errno) : "ok", before,
-		       mem_available_kb());
+			fw_freed = !r;
+			printf("  freefw: umount /lib/firmware -> %d (%s), MemAvailable %ld -> %ld kB\n",
+			       r, r ? strerror(errno) : "ok", before,
+			       mem_available_kb());
+		}
+	} else if (n == 1 && !strcmp(f[0], "lockmem")) {
+		lock_memory();
+	} else if (n == 1 && !strcmp(f[0], "warmuser")) {
+		warm_user_image();
 	} else if (n == 2 && !strcmp(f[0], "sleep")) { /* sleep:MS */
 		usleep(num(f[1]) * 1000);
 		printf("  slept %u ms\n", num(f[1]));
@@ -6586,27 +8311,22 @@ static void run(char *cmd)
 }
 
 /*
- * Keep stock's pages in RAM. The GSM DSP needs layer 1 to answer within its
- * 4.6 ms frame; a major page fault (a code page re-read from the SD card or an
- * anonymous page from swap) takes longer, and the DSP then reports its own
- * assert (dspintisr.c:0x24B, "dsp assert 0x1c20/0x1c61,..."). Measured on the
- * phone: 27 major faults in the second after the stack power-on, then the
- * assert. Locking everything (mlockall) needs about 35 MB and the OOM killer
- * ends mocord (43 MB of RAM in all), so only the stock kernel image and its
- * RAM (CODE_VA..DATA_HI) are locked, each page when first touched
- * (MLOCK_ONFAULT). So are mocord's own code and data (its SIGSEGV handler
- * emulates every modem I/O access: a page of it read back from the SD card
- * stalls the whole stack) and the touched pages of stock's user image
- * (file-backed from the card too; about 3 MB are used). The pools stay
- * pageable: they go to zram, which reads back in microseconds.
- * MOCORD_LOCK=0 turns this off; MOCORD_LOCK=all uses mlockall instead.
- * MOCORD_LOCK=core locks the stock kernel range and mocord but not user.bin.
- * MOCORD_PREFAULT=1 also touches every page of the stock kernel image now
- * (12.7 MB), so layer 1 never faults on first use either.
+ * Keep stock's pages in RAM while the CP runs.  The GSM DSP needs layer 1 to
+ * answer within its 4.6 ms frame; a major page fault (a user-image page re-read
+ * from the SD card or an anonymous CP data page from zram) takes longer and the
+ * DSP reports its own assert (dspintisr.c:0x24B, "dsp assert 0x1c20/0x1c61,...").
+ * code.bin is verified and mlocked in setup; here the CP's RW/BSS data range and
+ * the touched pages of stock's user image are locked with MLOCK_ONFAULT so they
+ * never fault twice.  Our own image/libraries are locked as well so the
+ * fault/signal handler never faults while the CP is running.  The CP's memory
+ * pools stay pageable: they go to zram, which reads back in microseconds.
+ * MOCORD_LOCK=0 turns this off; "all" uses mlockall; "core" leaves user.bin
+ * pageable; MOCORD_PREFAULT=1 only touches the stock image for diagnostics.
  */
 static void lock_memory(void)
 {
 	const char *e = getenv("MOCORD_LOCK");
+	long before = mem_available_kb();
 
 	if (e && !strcmp(e, "0"))
 		return;
@@ -6615,26 +8335,85 @@ static void lock_memory(void)
 			printf("mlockall: %s\n", strerror(errno));
 		else
 			printf("memory locked on fault (all)\n");
-	} else if (syscall(SYS_mlock2, CODE_VA, DATA_HI - CODE_VA,
-			   1 /* MLOCK_ONFAULT */)) {
-		printf("mlock2: %s\n", strerror(errno));
 	} else {
-		extern char __executable_start[], _end[];
-		uintptr_t lo = (uintptr_t)__executable_start &
-			       ~(uintptr_t)(PG - 1);
-		uintptr_t hi = ((uintptr_t)_end + PG - 1) &
-			       ~(uintptr_t)(PG - 1);
+		FILE *f = fopen("/proc/self/maps", "r");
+		char line[512];
+		unsigned long total = 0;
+		unsigned n = 0;
 
-		printf("stock kernel image and RAM locked on fault\n");
-		if (syscall(SYS_mlock2, lo, hi - lo, 1))
-			printf("mlock2 (mocord): %s\n", strerror(errno));
-		/* MOCORD_LOCK=core: leave stock's user image (MMI/ATC code, not
-		 * timing-critical, 5+ MB once touched) pageable */
+		if (f) {
+			while (fgets(line, sizeof(line), f)) {
+				unsigned long lo, hi, off, ino;
+				char perms[8], dev[16], path[256] = "";
+				char *p;
+
+				if (sscanf(line, "%lx-%lx %7s %lx %15s %lu "
+						 " %255[^\n]",
+					   &lo, &hi, perms, &off, dev, &ino,
+					   path) < 6)
+					continue;
+				p = path;
+				while (*p == ' ' || *p == '\t')
+					p++;
+				if (*p != '/' || !ino)
+					continue;
+				/* The AP user image is dropped and re-locked on
+				 * fault below; mlocking any split part here makes
+				 * madvise(MADV_DONTNEED) fail with EINVAL. */
+				if (user_map_len && lo >= 0x88000000u &&
+				    lo < 0x88000000u + user_map_len)
+					continue;
+				if (hi <= lo || hi - lo > 0x200000u ||
+				    total + (hi - lo) > 0x400000u)
+					continue;
+				if (mlock((void *)(uintptr_t)lo, hi - lo)) {
+					printf("mlock %#lx+%#lx: %s\n", lo,
+					       hi - lo, strerror(errno));
+					continue;
+				}
+				total += hi - lo;
+				n++;
+			}
+			fclose(f);
+		}
+		printf("mocord image locked: %u ranges, %lu kB\n", n,
+		       total / 1024);
+		if (syscall(SYS_mlock2, DATA_LO, DATA_HI - DATA_LO,
+			    1 /* MLOCK_ONFAULT */))
+			printf("mlock2 CP data %#x..%#x: %s\n", DATA_LO,
+			       DATA_HI, strerror(errno));
+		else
+			printf("CP data %#x..%#x locked on fault (MemAvailable %ld kB)\n",
+			       DATA_LO, DATA_HI, mem_available_kb());
 		if (e && !strcmp(e, "core"))
 			printf("user image not locked (MOCORD_LOCK=core)\n");
-		else if (user_len &&
-			 syscall(SYS_mlock2, 0x88000200u, user_len, 1))
-			printf("mlock2 (user image): %s\n", strerror(errno));
+		else if (user_len) {
+			/* map_verified_image() hashed the whole mapping, so every
+			 * user page is resident now.  Drop its PTEs first: mlock2
+			 * ONFAULT locks resident pages immediately, and pinning all
+			 * 8.4 MB at once left ~120 kB MemAvailable and OOM-killed
+			 * run-82 during CP init.  Future faults hit the verified
+			 * page cache, then stay locked instead of going back to SD. */
+			if (madvise((void *)0x88000000u, user_map_len,
+				    MADV_DONTNEED))
+				printf("madvise user image: %s\n",
+				       strerror(errno));
+			else
+				printf("user image PTEs dropped (MemAvailable %ld kB)\n",
+				       mem_available_kb());
+			if (syscall(SYS_mlock2, 0x88000000u, user_map_len,
+				    1 /* MLOCK_ONFAULT */))
+				printf("mlock2 user image: %s\n",
+				       strerror(errno));
+			else {
+				unsigned rh = reapply_user_hooks(0x88000000u,
+								 user_map_len);
+
+				printf("user image locked on fault (%zu kB, %u hooks restored, MemAvailable %ld kB)\n",
+				       user_map_len / 1024, rh,
+				       mem_available_kb());
+			}
+		}
 	}
 	e = getenv("MOCORD_PREFAULT");
 	if (e && !strcmp(e, "1")) {
@@ -6644,6 +8423,8 @@ static void lock_memory(void)
 			sum += *(volatile uint8_t *)(uintptr_t)a;
 		printf("stock kernel image prefaulted\n");
 	}
+	printf("lockmem: MemAvailable %ld -> %ld kB\n", before,
+	       mem_available_kb());
 }
 
 int main(int argc, char **argv)
@@ -6651,6 +8432,14 @@ int main(int argc, char **argv)
 	const char *fake = NULL;
 	int i = 1;
 
+	/* The launcher streams our stdout to the gadget serial console.  If
+	 * the host reader is not draining it yet (or falls behind), a blocking
+	 * write from the emulated CP stops all stock execution and starves
+	 * the DSP until it asserts (run-57/58: /dev/ttyGS0 filled while the
+	 * host reader was not attached).  Never let log output block the
+	 * modem: write what fits and drop the rest. */
+	fcntl(1, F_SETFL, fcntl(1, F_GETFL) | O_NONBLOCK);
+	fcntl(2, F_SETFL, fcntl(2, F_GETFL) | O_NONBLOCK);
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	for (; i < argc && argv[i][0] == '-'; i++) {
 		if (!strcmp(argv[i], "--fake") && i + 1 < argc)
@@ -6682,6 +8471,24 @@ int main(int argc, char **argv)
 	}
 	if (getenv("MOCORD_IOTRAP") && strcmp(getenv("MOCORD_IOTRAP"), "0"))
 		iot_parse(getenv("MOCORD_IOTRAP"));
+	if (getenv("MOCORD_SIMDBG") && strcmp(getenv("MOCORD_SIMDBG"), "0")) {
+		simdbg_on = 1;
+		printf("simdbg: tracing SIM clock/gate and controller accesses\n");
+	}
+	if (getenv("MOCORD_SIMTRACE") && strcmp(getenv("MOCORD_SIMTRACE"), "0")) {
+		simtr_on = 1;
+		printf("simtr: tracing SIM state-machine calls\n");
+	}
+	tr_load();
+	{
+		const char *e = getenv("MOCORD_TRACE");
+		int non = 0;
+
+		for (int m = 0; m < TR_NMOD; m++)
+			non += !!tr.on[m];
+		printf("trace: MOCORD_TRACE=%s -> %d/%d modules on (rate %u)\n",
+		       e ? e : "(unset)", non, TR_NMOD, tr.rate);
+	}
 	if (getenv("MOCORD_FAKE") && strcmp(getenv("MOCORD_FAKE"), "0"))
 		fake_parse(getenv("MOCORD_FAKE"));
 	if (getenv("MOCORD_GUARD") && strcmp(getenv("MOCORD_GUARD"), "0"))
@@ -6689,7 +8496,8 @@ int main(int argc, char **argv)
 	if (getenv("MOCORD_NOWRITE") && strcmp(getenv("MOCORD_NOWRITE"), "0"))
 		nowr_parse(getenv("MOCORD_NOWRITE"));
 	setup(fake);
-	lock_memory();
+	/* locking/prefaulting happens through the launcher's "lockmem" token
+	 * after "freefw" releases the firmware squashfs pages */
 	watchdog_start();
 	for (; i < argc; i++)
 		run(argv[i]);

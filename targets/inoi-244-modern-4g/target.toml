@@ -8,6 +8,9 @@ hardware_codes = []
 compatible = "inoi,244-modern-4g"
 
 [nand]
+id = 0x21e5
+raw_page_bytes = 2112
+ecc_format = "ums9117-bch12"
 
 [display]
 panel = "platforms/ums9117/panels/nv3030-dbi-240x320.toml"
@@ -82,7 +85,7 @@ firmware = [
   { source = "inoi244-mocord-iram.bin", destination = "fplinux-mocord/iram.bin", size = 8192 },
   { source = "inoi244-mocord-user.bin", destination = "fplinux-mocord/user.bin", size = 8782272 },
   { source = "inoi244-mocord-nv.bin", destination = "fplinux-mocord/nv.bin", size = 1048576 },
-  { source = "inoi244-mocord-hooks.txt", destination = "fplinux-mocord/hooks.txt", size = 725 },
+  { source = "inoi244-mocord-hooks.txt", destination = "fplinux-mocord/hooks.txt", size = 824 },
 ]
 
 [microsd]

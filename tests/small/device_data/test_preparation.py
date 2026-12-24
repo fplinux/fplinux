@@ -27,7 +27,18 @@ from tests.small.device_data.mocord_fixtures import (
     mocord_ap_partition,
     mocord_cp_partition,
 )
-from tests.small.device_data.nv_fixtures import fixed_records, nv1, radio_records, running_nv
+from tests.small.device_data.mocord_fixtures import (
+    mocord_ap_partition,
+    mocord_cp_partition,
+)
+from tests.small.device_data.nv_fixtures import (
+    empty_remapping_blocks,
+    fixed_records,
+    indexed_running_nv,
+    nv1,
+    radio_records,
+    running_nv,
+)
 from tests.small.device_data.partition_fixtures import vbm_table
 
 
@@ -153,23 +164,34 @@ class PartitionPreparationTests:
                     (0x10000005, 0x100, b"LTE DSP\x00"),
                 )
             )
-        chunks = []
+        raw_parts = []
         partitions = {}
         offset = 0
+        page_bytes = 2048 + oob_bytes
         for identifier, _attributes, payload in entries:
-            size = max(
-                partition_size,
-                (len(payload) + 131071) // 131072 * 131072,
-            )
+            if identifier == 0x10000003 and include_lte_calibration:
+                size = 48 * 131072
+                raw_parts.append(
+                    indexed_running_nv(
+                        fixed_records(), size_bytes=size, page_bytes=page_bytes
+                    )
+                )
+            else:
+                size = max(
+                    partition_size,
+                    (len(payload) + 131071) // 131072 * 131072,
+                )
+                main = payload.ljust(size, b"\xff")
+                raw_parts.append(
+                    b"".join(
+                        main[offset : offset + 2048] + b"\xff" * oob_bytes
+                        for offset in range(0, len(main), 2048)
+                    )
+                )
             partitions[identifier] = (offset, size)
-            chunks.append(payload.ljust(size, b"\xff"))
             offset += size
-        main = b"".join(chunks)
-        raw = b"".join(
-            main[offset : offset + 2048] + b"\xff" * oob_bytes
-            for offset in range(0, len(main), 2048)
-        )
-        return device_data.PhysicalNand(raw, 2048 + oob_bytes), partitions
+        raw = b"".join(raw_parts)
+        return device_data.PhysicalNand(raw, page_bytes), partitions
 
     @staticmethod
     def _with_table(nand: device_data.PhysicalNand) -> device_data.PhysicalNand:
@@ -222,7 +244,10 @@ class PartitionPreparationTests:
             table[offset : offset + 2048] + b"\xff" * oob_bytes
             for offset in range(0, len(table), 2048)
         )
-        nand = device_data.PhysicalNand(nand.raw + table_raw * 2, 2048 + oob_bytes)
+        raw = nand.raw + table_raw * 2
+        if include_lte_calibration:
+            raw += empty_remapping_blocks(page_bytes=2048 + oob_bytes)
+        nand = device_data.PhysicalNand(raw, 2048 + oob_bytes)
         fitted_prefix = load_target(target)["device_data"]["fitted_prefix"]
         audio = device_data.AudioProfileContext(
             machine_compatible=b"example,phone",

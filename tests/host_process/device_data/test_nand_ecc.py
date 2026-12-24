@@ -70,7 +70,14 @@ def _child_response(
     (tools / "diagnostic.txt").write_text(diagnostic, encoding="utf-8")
 
 
-def _raw_page(first: bytes, second: bytes, first_parity: bytes, second_parity: bytes) -> bytes:
+def _raw_page(
+    first: bytes,
+    second: bytes,
+    first_parity: bytes,
+    second_parity: bytes,
+    *,
+    unused_oob: int = 64,
+) -> bytes:
     """Build two main sectors and two 32-byte OOB records, followed by unused OOB."""
     return (
         first
@@ -81,7 +88,7 @@ def _raw_page(first: bytes, second: bytes, first_parity: bytes, second_parity: b
         + b"defg"
         + second_parity
         + b"outside"
-        + b"Z" * 64
+        + b"Z" * unused_oob
     )
 
 
@@ -160,6 +167,34 @@ def test_sector_crossing_uses_only_main_and_parity_and_returns_the_exact_slice(
     assert nand.main_bytes(1020, 8) == b"SECTORbb"
     assert nand.raw == raw
     assert PhysicalNand(raw, 2176).main_bytes(1020, 8) == b"AAAABBBB"
+
+
+def test_64_byte_oob_pages_place_their_records_at_the_same_offsets(
+    ecc_module: ModuleType, correction_process: Path
+) -> None:
+    """DS35M1GA 2112-byte pages use the 64-byte OOB start for both parity records."""
+    first_parity = bytes.fromhex("0102030405060708090a0b0c0d0e0f101112131415")
+    second_parity = bytes.fromhex("2122232425262728292a2b2c2d2e2f303132333435")
+    raw = _raw_page(
+        b"A" * 1024, b"B" * 1024, first_parity, second_parity, unused_oob=0
+    )
+    assert len(raw) == 2112
+    _child_response(
+        correction_process,
+        records=b"B" * 1024 + second_parity,
+        corrected=b"b" * 100 + b"SECOND" + b"b" * 918,
+    )
+    nand = PhysicalNand(raw, 2112, partial(ecc_module.decode_main, host_tools=correction_process))
+
+    assert nand.main_bytes(1124, 8) == b"SECONDbb"
+
+
+def test_unrelated_page_geometry_is_rejected_before_running_the_host_tool(
+    ecc_module: ModuleType, tmp_path: Path
+) -> None:
+    """Neither 2048-byte main-only pages nor other OOB sizes can select BCH12."""
+    with pytest.raises(ValueError, match="64- or 128-byte OOB"):
+        ecc_module.decode_main(b"", 2048, 0, 8, host_tools=tmp_path)
 
 
 def test_page_crossing_selects_adjacent_sectors_and_skips_physical_oob(
