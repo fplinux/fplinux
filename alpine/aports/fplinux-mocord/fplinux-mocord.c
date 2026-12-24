@@ -121,6 +121,30 @@ enum {
 	WD_SNAP_CUR,    /* stock TX_CUR at the snapshot */
 	WD_SNAP_EXEC,   /* stock TX_EXEC at the snapshot */
 	WD_SNAP_VIRQ,   /* virq_off at the snapshot */
+	WD_L115_REASON, /* line 115 readiness gate state */
+	WD_L115_EVENTS,
+	WD_L115_PASS,
+	WD_L115_BLOCK,
+	WD_L115_RTC,
+	WD_L115_PREV,
+	WD_L115_R0,
+	WD_L115_R1,
+	WD_L115_US,
+	WD_L115_PTR,
+	WD_L115_MARK,
+	WD_L113_EVENTS,
+	WD_L113_PASS,
+	WD_L113_BLOCK,
+	WD_TX_TICKS,
+	WD_TX_IRQS,
+	WD_FWD_HELD,
+	WD_PMIC_ADDR,
+	WD_PMIC_VAL,
+	WD_PMIC_WR,
+	WD_PMIC_EVENTS,
+	WD_GPIO_LINES,
+	WD_FWD_OFF,
+	WD_SWITCHES,
 	WD_NWORDS,
 };
 static volatile uint32_t *wd_shm;
@@ -2736,6 +2760,8 @@ static void stock_format(char *out, size_t cap, const char *fmt,
 	out[n] = 0;
 }
 
+static unsigned long gpio_lines;
+
 static uint32_t h_printf(uint32_t fmt, uint32_t a1, uint32_t a2, uint32_t a3)
 {
 	uint32_t regs[3] = { a1, a2, a3 };
@@ -2749,6 +2775,8 @@ static uint32_t h_printf(uint32_t fmt, uint32_t a1, uint32_t a2, uint32_t a3)
 
 	wd_beat();
 	stock_format(line, sizeof(line), str(fmt), regs, 3);
+	if (strstr(line, "GPIO_PROD") || strstr(line, "GPIO_"))
+		gpio_lines++;
 	if (!strncmp(line, "Error",
 		     5) || trace_caller) /* where stock reports it: caller's lr */
 		printf("  stock: %s (from %#x)\n", line,
@@ -3694,6 +3722,8 @@ static uint32_t h_isr_reg(uint32_t irq, uint32_t handler, uint32_t c,
 
 static uint32_t h_irq_enable(uint32_t irq);
 static uint32_t h_irq_disable(uint32_t irq);
+static uint64_t hw_timer_us(void);
+static uint32_t h_hw_counter(void);
 
 /* ---- stock's scheduler (ThreadX) in this process: docs/modem.md ----
  *
@@ -4257,6 +4287,43 @@ static int fwd113_bit = -1, fwd113_deferred, fwd113_last_reason = -1;
 static unsigned long fwd113_events, fwd113_retries, fwd113_pass,
 	fwd113_block;
 
+/* Line 115 (WCDMA sleep/RTC clock) readiness gate.  The stock handler writes
+ * live AON/APB/modem registers and rejects RTC tick deltas below 2, so it is
+ * only run when explicitly enabled and its live readiness words are stable at
+ * the values its internal 0x80c24b78 poll requires. */
+#define L115_RADIO_STATE 0x817371DCu
+#define L115_STATE_PTR 0x81759008u
+#define L115_STATE_EXPECT 0xE0040000u
+#define L115_WCDMA_STATE 0x817420E4u
+#define L115_RD_C4 0x402B00C4u
+#define L115_RD_D4 0x402B00D4u
+
+enum l115_reason {
+	L115_OK = 0,
+	L115_DISABLED,
+	L115_STOCK_OFF,
+	L115_NO_HANDLER,
+	L115_BAD_PTR,
+	L115_NO_STATE,
+	L115_RADIO_OFF,
+	L115_HW_FAULT,
+	L115_NOT_READY,
+	L115_BAD_DELTA,
+	L115_NREASON,
+};
+static const char *const l115_reason_names[L115_NREASON] = {
+	"ok",		  "disabled",	"stock_disabled",
+	"no_handler",	  "bad_ptr",	"no_wcdma_state",
+	"radio_off",	  "hw_fault",	"not_ready",
+	"bad_delta",
+};
+static int l115_on, fwd115_bit = -1, fwd115_deferred;
+static int l115_last_reason = -1;
+static unsigned long l115_events, l115_pass, l115_block;
+static uint32_t l115_last_rtc, l115_last_prev, l115_last_r0, l115_last_r1;
+static uint32_t l115_last_us;
+static uint64_t l115_next_retry_us;
+
 static void tx_irq_report(void)
 {
 	printf("  interrupts serviced:");
@@ -4277,6 +4344,16 @@ static void tx_irq_report(void)
 	       fwd113_last_reason >= 0 ?
 		       l113_reason_names[fwd113_last_reason] :
 		       "none");
+	printf("  line115-gate: enabled %d events %lu pass %lu block %lu deferred %d reason %s ptr=%#x mark=%#x rtc=%#x prev=%#x r0=%#x r1=%#x us=%u\n",
+	       l115_on, l115_events, l115_pass, l115_block,
+	       fwd115_deferred,
+	       l115_last_reason >= 0 ?
+		       l115_reason_names[l115_last_reason] :
+		       "none",
+	       *((const volatile uint32_t *)(uintptr_t)L115_STATE_PTR),
+	       *((const volatile uint32_t *)(uintptr_t)L115_RADIO_STATE),
+	       l115_last_rtc, l115_last_prev, l115_last_r0, l115_last_r1,
+	       l115_last_us);
 	gpta_dbg_report();
 }
 
@@ -4310,7 +4387,8 @@ static void mbox_drain(void)
 static void fwd_open(void)
 {
 	/* Reduced INOI port: DSP mailbox lines 68/69, 3G line 113
-	 * (readiness-gated), line 115 (held), and SIM controller lines 10/13.
+	 * (readiness-gated), line 115 (opt-in readiness-gated), and SIM
+	 * controller lines 10/13.
 	 * LTE SEC/cipher lines are omitted. */
 	static const int lines[] = { 68, 69, 113, 115, 10, 13 };
 	int sig = SIG_HW;
@@ -4349,6 +4427,8 @@ static void fwd_open(void)
 		printf("  line %d claimed (bit %d)\n", line, bit);
 		if (line == 113)
 			fwd113_bit = bit;
+		if (line == 115)
+			fwd115_bit = bit;
 	}
 }
 
@@ -4547,6 +4627,153 @@ static int l113_attempt(uint32_t bit, int retry)
 	return 0;
 }
 
+/* Line 115 (RTC/WCDMA sleep clock) readiness gate.  Stock's handler calls
+ * 0x80c25154, which writes live AON/APB/modem registers and polls:
+ *   [0x402b00c4] & 0x1f == 0 and ([0x402b00d4] >> 4) & 0xf == 6
+ * three times, then writes *(*0x81759008 + 0x28) and checks the 32.768 kHz
+ * tick counter advanced by at least 2.  CP init radio power-on (0x80c2506a)
+ * sets byte 0x817371dc+3 and FUN_810c9778 calls FUN_80d919b8 to set
+ * *0x81759008 = 0xe0040000.  Require all of that live before ever running
+ * the handler, and keep the line masked while any check fails. */
+struct l115_gate {
+	enum l115_reason why;
+	uint32_t ptr, mark, base, prev, now;
+	unsigned count;
+	uint32_t r0[3], r1[3];
+	uint32_t handler, index;
+};
+
+static void l115_gate_eval(struct l115_gate *g)
+{
+	uint32_t index;
+
+	memset(g, 0, sizeof(*g));
+	g->ptr = *(const volatile uint32_t *)(uintptr_t)L115_STATE_PTR;
+	g->mark = *(const volatile uint32_t *)(uintptr_t)L115_RADIO_STATE;
+	g->base = *(const volatile uint32_t *)(uintptr_t)GPTA_WCDMA_BASE_PTR;
+	g->count = *(const volatile uint8_t *)(uintptr_t)
+		(L115_WCDMA_STATE + 2u);
+	g->prev = *(const volatile uint32_t *)(uintptr_t)
+		(L115_WCDMA_STATE + 0x28u);
+	g->now = h_hw_counter();
+	if (g->ptr != L115_STATE_EXPECT) {
+		g->why = L115_BAD_PTR;
+		return;
+	}
+	if (g->base != GPTA_WCDMA_BASE || !g->count || g->count > 0x20u) {
+		g->why = L115_NO_STATE;
+		return;
+	}
+	if (((g->mark >> 24) & 0xffu) != 1u) {
+		g->why = L115_RADIO_OFF;
+		return;
+	}
+	for (int i = 0; i < 3; i++)
+		if (hw_probe_r32(L115_RD_C4, &g->r0[i]) ||
+		    hw_probe_r32(L115_RD_D4, &g->r1[i])) {
+			g->why = L115_HW_FAULT;
+			return;
+		}
+	if (g->r0[0] != g->r0[1] || g->r0[1] != g->r0[2] ||
+	    (g->r0[0] & 0x1fu) != 0 ||
+	    g->r1[0] != g->r1[1] || g->r1[1] != g->r1[2] ||
+	    ((g->r1[0] >> 4) & 0xfu) != 6u) {
+		g->why = L115_NOT_READY;
+		return;
+	}
+	if (g->prev != 0xffffffffu) {
+		if (g->prev < g->now) {
+			if (g->now - g->prev < 2) {
+				g->why = L115_BAD_DELTA;
+				return;
+			}
+		} else if (g->prev - g->now < 2) {
+			g->why = L115_BAD_DELTA;
+			return;
+		}
+	}
+	g->handler = stock_lisr(115, &index);
+	g->index = index;
+	if (!g->handler) {
+		g->why = L115_NO_HANDLER;
+		return;
+	}
+	g->why = L115_OK;
+}
+
+static void l115_gate_log(const char *what, const struct l115_gate *g)
+{
+	printf("  line115-gate: %s t=%llums reason=%s ptr=%#x mark=%#x base=%#x count=%u c4=%#x/%#x/%#x d4=%#x/%#x/%#x prev=%#x now=%#x delta=%#x idx=%#x handler=%#x\n",
+	       what, (unsigned long long)(rtp_now() / 1000),
+	       l115_reason_names[g->why], g->ptr, g->mark, g->base,
+	       g->count, g->r0[0], g->r0[1], g->r0[2],
+	       g->r1[0], g->r1[1], g->r1[2], g->prev, g->now,
+	       g->now - g->prev, g->index, g->handler);
+}
+
+static int l115_attempt(uint32_t bit, int retry)
+{
+	struct l115_gate g;
+	unsigned int ack = 1u << bit;
+
+	if (!retry)
+		l115_events++;
+	if (!l115_on) {
+		fwd115_deferred = 1;
+		l115_block++;
+		if (l115_last_reason != L115_DISABLED) {
+			printf("  line115-gate: HOLD t=%llums reason=%s\n",
+			       (unsigned long long)(rtp_now() / 1000),
+			       l115_reason_names[L115_DISABLED]);
+			l115_last_reason = L115_DISABLED;
+		}
+		return 0;
+	}
+	if (fwd_off & ack) {
+		fwd115_deferred = 1;
+		l115_block++;
+		if (l115_last_reason != L115_STOCK_OFF) {
+			printf("  line115-gate: HOLD t=%llums reason=%s\n",
+			       (unsigned long long)(rtp_now() / 1000),
+			       l115_reason_names[L115_STOCK_OFF]);
+			l115_last_reason = L115_STOCK_OFF;
+		}
+		return 0;
+	}
+	l115_gate_eval(&g);
+	l115_last_rtc = g.now;
+	l115_last_prev = g.prev;
+	l115_last_r0 = g.r0[0];
+	l115_last_r1 = g.r1[0];
+	if (g.why == L115_OK) {
+		int log = l115_last_reason != L115_OK;
+		uint64_t t0 = hw_timer_us();
+
+		fwd115_deferred = 0;
+		l115_pass++;
+		l115_last_reason = L115_OK;
+		fwd_count[bit]++;
+		if (log)
+			l115_gate_log("PASS", &g);
+		run_line(115);
+		l115_last_us = (uint32_t)(hw_timer_us() - t0);
+		if (l115_last_us > 5000)
+			printf("  line115-gate: SLOW t=%llums handler_us=%u\n",
+			       (unsigned long long)(rtp_now() / 1000),
+			       l115_last_us);
+		if (!(fwd_off & ack))
+			ioctl(fwd_fd, MOCIRQ_IOC_ACK, &ack);
+		return 1;
+	}
+	fwd115_deferred = 1;
+	l115_block++;
+	if (l115_last_reason != (int)g.why) {
+		l115_gate_log("HOLD", &g);
+		l115_last_reason = (int)g.why;
+	}
+	return 0;
+}
+
 #if 0 /* sibling LTE security-engine polling / SIM coalescing omitted */
 /* MOCORD_SECPOLL=1 (LTE mode, docs/lte.md): the LTE security engine "SEC"
  * (0x60810000, sec_phy.c) does NAS/PDCP integrity and ciphering for stock's
@@ -4669,6 +4896,7 @@ static void fwd_held_log(uint32_t bit, uint32_t line)
 static void tx_service(uint32_t bits)
 {
 	int l113_was_deferred = fwd113_deferred;
+	int l115_was_deferred = fwd115_deferred;
 
 	TX_STATE++;
 	if (bits & IRQ_TICK) {
@@ -4680,10 +4908,15 @@ static void tx_service(uint32_t bits)
 			unsigned int ack = 1u << n;
 
 			if (fwd_line[n] == 115) {
-				/* Sleep-clock measurement stays held forever. */
-				if (!fwd_held_cnt[n]++)
-					fwd_held_log(n, fwd_line[n]);
-				fwd_held++;
+				/* RTC/WCDMA sleep clock: opt-in and only
+				 * while its live readiness words and tick
+				 * delta are valid; otherwise keep masked and
+				 * retry from the timer tick. */
+				if (!l115_attempt((uint32_t)n, 0)) {
+					if (!fwd_held_cnt[n]++)
+						fwd_held_log(n, fwd_line[n]);
+					fwd_held++;
+				}
 				continue;
 			}
 			if (fwd_line[n] == 113) {
@@ -4711,6 +4944,13 @@ static void tx_service(uint32_t bits)
 	    fwd113_bit >= 0 && fwd113_bit < 16 &&
 	    fwd_line[fwd113_bit] == 113)
 		l113_attempt((uint32_t)fwd113_bit, 1);
+	if ((bits & IRQ_TICK) && l115_was_deferred && fwd115_deferred &&
+	    l115_on && fwd115_bit >= 0 && fwd115_bit < 16 &&
+	    fwd_line[fwd115_bit] == 115 &&
+	    hw_timer_us() >= l115_next_retry_us) {
+		l115_next_retry_us = hw_timer_us() + 10000u;
+		l115_attempt((uint32_t)fwd115_bit, 1);
+	}
 	TX_STATE--;
 }
 
@@ -4722,15 +4962,19 @@ static uint32_t h_irq_enable(uint32_t irq)
 	if (irq_ctl_logged++ < 40)
 		printf("  stock: interrupt line %u on\n", irq);
 	for (int n = 0; n < 16; n++)
-		if (fwd_line[n] == irq && irq != 115 &&
-		    (fwd_off & (1u << n))) {
+		if (fwd_line[n] == irq && (fwd_off & (1u << n))) {
 			unsigned int ack = 1u << n;
 
 			fwd_off &= ~ack;
 			/* If line 113 was deferred by its readiness gate, leave
-			 * it masked until the gate passes and ACKs it. */
-			if (irq != 113 || !fwd113_deferred)
-				ioctl(fwd_fd, MOCIRQ_IOC_ACK, &ack);
+			 * it masked until the gate passes and ACKs it.  Line 115
+			 * is ACKed here only when explicitly enabled and not
+			 * held by its cleanup gate. */
+			if (irq == 113 && fwd113_deferred)
+				continue;
+			if (irq == 115 && (!l115_on || fwd115_deferred))
+				continue;
+			ioctl(fwd_fd, MOCIRQ_IOC_ACK, &ack);
 		}
 	return 0;
 }
@@ -5289,12 +5533,19 @@ static struct {
 } pmic_log[160];
 static unsigned pmic_log_n;
 static unsigned long pmic_log_n_evt;
+static uint32_t pmic_last_addr, pmic_last_val, pmic_events;
+static uint8_t pmic_last_wr;
 
 static void pmic_log_access(uint32_t addr, int wr, uint32_t val,
 			    int passed, int ok)
 {
 	int i, slot = -1;
 	int status = passed ? (ok ? 2 : 1) : 0;
+
+	pmic_last_addr = addr;
+	pmic_last_val = val;
+	pmic_last_wr = wr ? 1 : 0;
+	pmic_events++;
 
 	for (i = 0; i < (int)pmic_log_n; i++) {
 		if (pmic_log[i].addr == addr) {
@@ -5979,6 +6230,7 @@ static void tx_init(void)
 static void later_start(void);
 static void producer_start(void);
 static void sample_start(void);
+static void sdlog_start(void);
 
 #if 0 /* sibling LTE response-ring polling omitted in the INOI port */
 /*
@@ -6033,6 +6285,7 @@ static void tx_run(unsigned ms)
 	sigaddset(&async, SIG_TICK);
 	sigaddset(&async, SIG_IRQ);
 	sigaddset(&async, SIG_HW);
+	sdlog_start();
 	later_start();
 	producer_start();
 	sample_start();
@@ -8531,6 +8784,35 @@ static void on_snap(int sig, siginfo_t *si, void *uc)
 	wd_shm[WD_SNAP_CUR] = cur;
 	wd_shm[WD_SNAP_EXEC] = exec;
 	wd_shm[WD_SNAP_VIRQ] = virq;
+	wd_shm[WD_L115_REASON] =
+		(uint32_t)(l115_last_reason >= 0 &&
+				   l115_last_reason < L115_NREASON ?
+				   l115_last_reason : 0xff);
+	wd_shm[WD_L115_EVENTS] = (uint32_t)l115_events;
+	wd_shm[WD_L115_PASS] = (uint32_t)l115_pass;
+	wd_shm[WD_L115_BLOCK] = (uint32_t)l115_block;
+	wd_shm[WD_L115_RTC] = l115_last_rtc;
+	wd_shm[WD_L115_PREV] = l115_last_prev;
+	wd_shm[WD_L115_R0] = l115_last_r0;
+	wd_shm[WD_L115_R1] = l115_last_r1;
+	wd_shm[WD_L115_US] = l115_last_us;
+	wd_shm[WD_L115_PTR] =
+		*(const volatile uint32_t *)(uintptr_t)L115_STATE_PTR;
+	wd_shm[WD_L115_MARK] =
+		*(const volatile uint32_t *)(uintptr_t)L115_RADIO_STATE;
+	wd_shm[WD_L113_EVENTS] = (uint32_t)fwd113_events;
+	wd_shm[WD_L113_PASS] = (uint32_t)fwd113_pass;
+	wd_shm[WD_L113_BLOCK] = (uint32_t)fwd113_block;
+	wd_shm[WD_TX_TICKS] = (uint32_t)tx_ticks;
+	wd_shm[WD_TX_IRQS] = (uint32_t)tx_irqs;
+	wd_shm[WD_FWD_HELD] = (uint32_t)fwd_held;
+	wd_shm[WD_PMIC_ADDR] = pmic_last_addr;
+	wd_shm[WD_PMIC_VAL] = pmic_last_val;
+	wd_shm[WD_PMIC_WR] = pmic_last_wr;
+	wd_shm[WD_PMIC_EVENTS] = pmic_events;
+	wd_shm[WD_GPIO_LINES] = (uint32_t)gpio_lines;
+	wd_shm[WD_FWD_OFF] = fwd_off;
+	wd_shm[WD_SWITCHES] = (uint32_t)tx_switches;
 	__sync_synchronize();
 	wd_shm[WD_SNAP_SEQ] = seq + 1;
 }
@@ -8728,6 +9010,29 @@ static void wd_one_line(pid_t pp, unsigned sec, int fd, int fd2,
 		       sec, state, cpu, dcpu, beat, dbeat, tx, sn.seq, dsnap,
 		       h->stall, sn.pc, sn.lr, sn.sp, sn.thread, sn.cur,
 		       sn.exec, sn.virq);
+	if (wd_shm) {
+		uint32_t r = wd_shm[WD_L115_REASON];
+		const char *rn = r < L115_NREASON ?
+			l115_reason_names[r] : "none";
+
+		n = wd_appendf(b, sizeof(b), n,
+			       " l115=%s ev=%u ps=%u bl=%u ptr=%08x mk=%08x rtc=%08x pv=%08x r0=%08x r1=%08x us=%u l113=%u/%u/%u txk=%u txi=%u held=%u",
+			       rn, wd_shm[WD_L115_EVENTS],
+			       wd_shm[WD_L115_PASS], wd_shm[WD_L115_BLOCK],
+			       wd_shm[WD_L115_PTR], wd_shm[WD_L115_MARK],
+			       wd_shm[WD_L115_RTC], wd_shm[WD_L115_PREV],
+			       wd_shm[WD_L115_R0], wd_shm[WD_L115_R1],
+			       wd_shm[WD_L115_US], wd_shm[WD_L113_EVENTS],
+			       wd_shm[WD_L113_PASS], wd_shm[WD_L113_BLOCK],
+			       wd_shm[WD_TX_TICKS], wd_shm[WD_TX_IRQS],
+			       wd_shm[WD_FWD_HELD]);
+		n = wd_appendf(b, sizeof(b), n,
+			       " pmic=%s %08x=%08x ev=%u gpio=%u fwd_off=%08x sw=%u",
+			       wd_shm[WD_PMIC_WR] ? "wr" : "rd",
+			       wd_shm[WD_PMIC_ADDR], wd_shm[WD_PMIC_VAL],
+			       wd_shm[WD_PMIC_EVENTS], wd_shm[WD_GPIO_LINES],
+			       wd_shm[WD_FWD_OFF], wd_shm[WD_SWITCHES]);
+	}
 	snprintf(path, sizeof(path), "/proc/%d/syscall", (int)pp);
 	if ((f = open(path, O_RDONLY)) >= 0) {
 		k = read(f, tmp, sizeof(tmp) - 1);
@@ -8848,6 +9153,231 @@ static void watchdog_start(void)
 		if (!keep)
 			kill(pp, SIGKILL);
 		_exit(0);
+	}
+}
+
+#ifndef SCHED_IDLE
+#define SCHED_IDLE 5
+#endif
+static int sdlog_started;
+
+static void sdlog_add(char *b, size_t cap, int *n, const char *s)
+{
+	size_t l = strlen(s);
+	size_t r = cap - 1u > (size_t)(*n < 0 ? 0 : *n) ?
+			   cap - 1u - (size_t)(*n < 0 ? 0 : *n) :
+			   0;
+
+	if (*n < 0)
+		*n = 0;
+	if (l > r)
+		l = r;
+	memcpy(b + *n, s, l);
+	*n += (int)l;
+	b[*n] = 0;
+}
+
+static void sdlog_proc(const char *path, char *b, size_t cap, int *n,
+		       int interrupts)
+{
+	char buf[4096];
+	int f = open(path, O_RDONLY);
+	ssize_t k;
+
+	if (f < 0)
+		return;
+	k = read(f, buf, sizeof(buf) - 1);
+	close(f);
+	if (k <= 0)
+		return;
+	buf[k] = 0;
+	for (char *p = buf; *p && *n < (int)cap - 160;) {
+		char *e = strchr(p, '\n'), *line = p;
+		int keep;
+
+		if (e)
+			*e = 0;
+		while (*line == ' ' || *line == '\t')
+			line++;
+		if (interrupts)
+			keep = strstr(line, "mocirq") ||
+			       strstr(line, "irqfwd") ||
+			       strstr(line, "musb") ||
+			       strstr(line, "mmc") ||
+			       strstr(line, "sdhci") ||
+			       strstr(line, "usb") ||
+			       strstr(line, "adi") ||
+			       strstr(line, "rtc");
+		else
+			keep = !strncmp(line, "cpu ", 4) ||
+			       !strncmp(line, "intr ", 5) ||
+			       !strncmp(line, "ctxt ", 5) ||
+			       !strncmp(line, "procs_running ", 14) ||
+			       !strncmp(line, "procs_blocked ", 14) ||
+			       !strncmp(line, "softirq ", 8);
+		if (keep && *line) {
+			sdlog_add(b, cap, n, line);
+			sdlog_add(b, cap, n, "; ");
+		}
+		if (!e)
+			break;
+		p = e + 1;
+	}
+}
+
+/* MOCORD_SD_LOG: low-priority (nice 19 / SCHED_IDLE) child copies compact
+ * per-second diagnostics to the SD card, so a guest freeze still leaves a
+ * persistent trail for the next boot.  The FIFO watchdog and mocord's RT
+ * main loop never touch the card here; this child only appends bounded
+ * lines and flushes once per second. */
+static void sdlog_start(void)
+{
+	const char *path = getenv("MOCORD_SD_LOG");
+	const char *wdp;
+	pid_t pp, p;
+
+	if (sdlog_started || !path || !*path)
+		return;
+	sdlog_started = 1;
+	wdp = getenv("MOCORD_WD_LOG");
+	if (!wdp || !*wdp)
+		wdp = "/tmp/mocord-wd.log";
+	pp = getpid();
+	p = fork();
+	if (p < 0) {
+		printf("  sdlog: fork: %s\n", strerror(errno));
+		return;
+	}
+	if (p > 0) {
+		printf("  sdlog: child %d -> %s\n", (int)p, path);
+		return;
+	}
+	{
+		struct sched_param sp = { .sched_priority = 0 };
+		char out[4096], wdbuf[1800];
+		int sdf = -1, wdf = -1;
+		off_t wdoff = 0;
+
+		(void)nice(19);
+		(void)syscall(SYS_sched_setscheduler, 0, SCHED_IDLE, &sp);
+		for (;;) {
+			struct timespec req = { 1, 0 }, rem;
+			struct stat st;
+			int n = 0, k;
+
+			if (getppid() != pp || kill(pp, 0))
+				_exit(0);
+			if (sdf < 0)
+				sdf = open(path, O_WRONLY | O_CREAT |
+						   O_APPEND,
+					   0644);
+			if (wdf < 0)
+				wdf = open(wdp, O_RDONLY);
+			if (sdf >= 0) {
+				if (fstat(sdf, &st) == 0 &&
+				    st.st_size > 2 * 1024 * 1024) {
+					if (ftruncate(sdf, 0) == 0)
+						lseek(sdf, 0, SEEK_SET);
+				}
+				{
+					int ui = open("/proc/uptime",
+						      O_RDONLY);
+					char ub[64] = "";
+
+					if (ui >= 0) {
+						char *e;
+
+						k = (int)read(ui, ub,
+							      sizeof(ub) - 1);
+						close(ui);
+						if (k > 0) {
+							ub[k] = 0;
+							e = strpbrk(ub,
+								    " \r\n");
+							if (e)
+								*e = 0;
+						}
+					}
+					k = snprintf(out, sizeof(out),
+						     "S up=%s", ub);
+					if (k < 0)
+						k = 0;
+					if (k >= (int)sizeof(out))
+						k = (int)sizeof(out) - 1;
+					n = k;
+				}
+				sdlog_proc("/proc/stat", out, sizeof(out),
+					   &n, 0);
+				sdlog_proc("/proc/interrupts", out,
+					   sizeof(out), &n, 1);
+				if (wd_shm) {
+					uint32_t r = wd_shm[WD_L115_REASON];
+					const char *rn = r < L115_NREASON ?
+								 l115_reason_names[r] :
+								 "none";
+					char line[300];
+					int m = snprintf(
+						line, sizeof(line),
+						"l115=%s ev=%u ps=%u bl=%u ptr=%08x mk=%08x rtc=%08x pv=%08x r0=%08x r1=%08x us=%u l113=%u/%u/%u txk=%u txi=%u held=%u pmic=%s %08x=%08x ev=%u gpio=%u foff=%08x sw=%u; ",
+						rn, wd_shm[WD_L115_EVENTS],
+						wd_shm[WD_L115_PASS],
+						wd_shm[WD_L115_BLOCK],
+						wd_shm[WD_L115_PTR],
+						wd_shm[WD_L115_MARK],
+						wd_shm[WD_L115_RTC],
+						wd_shm[WD_L115_PREV],
+						wd_shm[WD_L115_R0],
+						wd_shm[WD_L115_R1],
+						wd_shm[WD_L115_US],
+						wd_shm[WD_L113_EVENTS],
+						wd_shm[WD_L113_PASS],
+						wd_shm[WD_L113_BLOCK],
+						wd_shm[WD_TX_TICKS],
+						wd_shm[WD_TX_IRQS],
+						wd_shm[WD_FWD_HELD],
+						wd_shm[WD_PMIC_WR] ? "wr" :
+								     "rd",
+						wd_shm[WD_PMIC_ADDR],
+						wd_shm[WD_PMIC_VAL],
+						wd_shm[WD_PMIC_EVENTS],
+						wd_shm[WD_GPIO_LINES],
+						wd_shm[WD_FWD_OFF],
+						wd_shm[WD_SWITCHES]);
+					if (m > 0)
+						sdlog_add(out, sizeof(out),
+							  &n, line);
+				}
+				sdlog_add(out, sizeof(out), &n, "\n");
+				if (wdf >= 0 && fstat(wdf, &st) == 0) {
+					if (st.st_size < wdoff)
+						wdoff = 0;
+					if (st.st_size > wdoff) {
+						k = (int)pread(
+							wdf, wdbuf,
+							sizeof(wdbuf) - 1,
+							wdoff);
+						if (k > 0) {
+							wdoff += k;
+							wdbuf[k] = 0;
+							sdlog_add(
+								out,
+								sizeof(out),
+								&n,
+								wdbuf);
+						}
+					}
+				}
+				if (n > 0) {
+					ssize_t w = write(sdf, out,
+							  (size_t)n);
+
+					(void)w;
+					(void)fdatasync(sdf);
+				}
+			}
+			while (nanosleep(&req, &rem) && errno == EINTR)
+				req = rem;
+		}
 	}
 }
 
@@ -9605,6 +10135,10 @@ int main(int argc, char **argv)
 	if (getenv("MOCORD_SIMTRACE") && strcmp(getenv("MOCORD_SIMTRACE"), "0")) {
 		simtr_on = 1;
 		printf("simtr: tracing SIM state-machine calls\n");
+	}
+	if (getenv("MOCORD_L115") && strcmp(getenv("MOCORD_L115"), "0")) {
+		l115_on = 1;
+		printf("line115-gate: opt-in enabled (MOCORD_L115)\n");
 	}
 	tr_load();
 	{

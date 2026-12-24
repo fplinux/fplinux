@@ -168,6 +168,28 @@ else
 	echo "fplinux-mocord: SD staging failed, using $dir" >&2
 fi
 
+# Persistent SD diagnostics: keep the last boot in previous.log and write
+# the current boot's compact per-second diagnostics in current.log.  The SD
+# writer is a low-priority child inside mocord (MOCORD_SD_LOG), decoupled
+# from the FIFO watchdog and the RT main loop.
+if grep -q ' /mnt/card ' /proc/mounts 2>/dev/null &&
+	mkdir -p "$logs" 2>/dev/null; then
+	if [ -f "$logs/current.log" ]; then
+		mv -f "$logs/current.log" "$logs/previous.log" 2>/dev/null || :
+	fi
+	if {
+		printf '=== fplinux-mocord SD log boot uptime=%s\n' \
+			"$(cut -d' ' -f1 /proc/uptime 2>/dev/null || :)"
+	} > "$logs/current.log" 2>/dev/null; then
+		export MOCORD_SD_LOG="$logs/current.log"
+	fi
+fi
+# Line 115 is opt-in: create /mnt/card/fplinux-mocord.l115 to enable its
+# live-state-gated service on a controlled diagnostic boot.
+if [ -f /mnt/card/fplinux-mocord.l115 ]; then
+	export MOCORD_L115="${MOCORD_L115:-1}"
+fi
+
 # Kernel freeze diagnostics: report an uninterruptible-sleep task after 20 s
 # with its stack, and a CPU that stops scheduling after 10 s (softlockup
 # detector, watchdog_thresh=5 in bootargs). Both print to the ttyGS0 console,
@@ -256,11 +278,9 @@ extra_args_file=/mnt/card/fplinux-mocord.extra
 
 # Freeze diagnostic (run-29): stream the stock CP's output straight to the
 # gadget serial line (read by gist/usb_gser_log.py on the host) and keep the
-# small state files in tmpfs.  No log writes touch the SD card and the stock
-# output is not sent through printk, so a guest that stops streaming while the
-# kernel is alive tells us the stall is inside the hosted CP / its own
-# scheduler rather than the SD writeback or console paths.  The SD card is
-# still used to stage the modem images, as before.
+# small state files in tmpfs.  Persistent SD diagnostics are emitted by the
+# low-priority mocord child (MOCORD_SD_LOG) and never block this RT path or
+# the FIFO watchdog; the stock output is not sent through printk.
 log=/dev/ttyGS0
 state=/tmp/state.log
 kmsg=/tmp/kmsg.log
