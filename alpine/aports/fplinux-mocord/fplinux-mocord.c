@@ -3559,6 +3559,31 @@ static uint32_t fwd_line[16]; /* by the driver's bit number; 0 = none */
 static uint32_t fwd_off; /* lines stock disabled: not unmasked */
 static unsigned long fwd_count[16], fwd_held, fwd_held_cnt[16];
 
+/* Line 113 (WCDMA/GPTA) readiness gate: stock initialises the GPTA/WCDMA
+ * dispatch state after enabling the line.  Service it only when that state
+ * and every resource callback it will dispatch are initialised; otherwise
+ * keep the line masked and retry from the timer tick. */
+enum l113_reason {
+	L113_OK = 0,
+	L113_OFF,
+	L113_NO_BASE,
+	L113_BAD_COUNT,
+	L113_HW_FAULT,
+	L113_NO_PENDING,
+	L113_BAD_RESOURCE,
+	L113_UNCOVERED,
+	L113_NO_HANDLER,
+	L113_NREASON,
+};
+static const char *const l113_reason_names[L113_NREASON] = {
+	"ok",		 "stock_disabled", "no_wcdma_base",
+	"bad_disp_count", "hw_fault",       "no_pending",
+	"bad_resource",	 "uncovered",	   "no_handler",
+};
+static int fwd113_bit = -1, fwd113_deferred, fwd113_last_reason = -1;
+static unsigned long fwd113_events, fwd113_retries, fwd113_pass,
+	fwd113_block;
+
 static void tx_irq_report(void)
 {
 	printf("  interrupts serviced:");
@@ -3573,6 +3598,12 @@ static void tx_irq_report(void)
 			printf(" [line %u held %lu]", fwd_line[n],
 			       fwd_held_cnt[n]);
 	printf("; ticks %lu, switches %lu\n", tx_ticks, tx_switches);
+	printf("  line113-gate: events %lu retries %lu pass %lu block %lu deferred %d reason %s\n",
+	       fwd113_events, fwd113_retries, fwd113_pass, fwd113_block,
+	       fwd113_deferred,
+	       fwd113_last_reason >= 0 ?
+		       l113_reason_names[fwd113_last_reason] :
+		       "none");
 	gpta_dbg_report();
 }
 
@@ -3605,8 +3636,9 @@ static void mbox_drain(void)
 
 static void fwd_open(void)
 {
-	/* Reduced INOI port: DSP mailbox lines 68/69, 3G lines 113/115 (held),
-	 * and SIM controller lines 10/13. LTE SEC/cipher lines are omitted. */
+	/* Reduced INOI port: DSP mailbox lines 68/69, 3G line 113
+	 * (readiness-gated), line 115 (held), and SIM controller lines 10/13.
+	 * LTE SEC/cipher lines are omitted. */
 	static const int lines[] = { 68, 69, 113, 115, 10, 13 };
 	int sig = SIG_HW;
 
@@ -3642,6 +3674,8 @@ static void fwd_open(void)
 			continue;
 		}
 		printf("  line %d claimed (bit %d)\n", line, bit);
+		if (line == 113)
+			fwd113_bit = bit;
 	}
 }
 
@@ -3655,6 +3689,189 @@ static void run_line(uint32_t line)
 	if (((uint32_t (*)(uint32_t))(uintptr_t)(h | 1))(line) ==
 	    LISR_WANTS_HISR)
 		((void (*)(uint32_t))HISR_QUEUE)(index);
+}
+
+/* Stock's WCDMA/GPTA interrupt state (0x817420e4): FUN_80a3ee40 reads raw
+ * status E00F2008/E00F2018, masks with wstate words 0/4, and dispatches every
+ * pending mask through the 30-entry table 0x81742138 to resource entry
+ * 0x81aaa074+idx*0x1c.  Type 1 uses +0x10 LISR / +0xc HISR, type 2 uses
+ * +0x18 LISR / +0x14 HISR (the HISR runs later via FUN_80a3f01a).  Require
+ * the base pointer, a valid nonzero pending set, and every matched resource's
+ * type and both callbacks before running line 113; otherwise leave it masked
+ * and retry from the timer tick. */
+#define GPTA_DISP_STATE 0x817420E4u
+#define GPTA_DISP_TABLE 0x81742138u
+#define GPTA_RES_TABLE 0x81AAA074u
+#define GPTA_RES_COUNT 0x40u
+#define GPTA_WSTATE 0x81AABCA0u
+#define GPTA_WCDMA_BASE 0xE00F2000u
+#define GPTA_WCDMA_BASE_PTR 0x817420F0u
+#define GPTA_WCDMA_STATUS_LO 0xE00F2008u
+#define GPTA_WCDMA_STATUS_HI 0xE00F2018u
+
+struct l113_gate {
+	enum l113_reason why;
+	uint32_t base;
+	unsigned count;
+	uint32_t raw_lo, raw_hi;
+	uint32_t mask_lo, mask_hi;
+	uint32_t pend_lo, pend_hi;
+	uint32_t cover_lo, cover_hi;
+	uint64_t match_bits;
+	unsigned matched;
+	uint16_t bad_idx, bad_type;
+	uint32_t bad_hisr, bad_lisr;
+};
+
+static void l113_gate_eval(struct l113_gate *g)
+{
+	memset(g, 0, sizeof(*g));
+	g->base = *(const volatile uint32_t *)(uintptr_t)GPTA_WCDMA_BASE_PTR;
+	if (g->base != GPTA_WCDMA_BASE) {
+		g->why = L113_NO_BASE;
+		return;
+	}
+	g->count = *(const volatile uint8_t *)(uintptr_t)
+		(GPTA_DISP_STATE + 2u);
+	if (!g->count || g->count > 0x20u) {
+		g->why = L113_BAD_COUNT;
+		return;
+	}
+	if (hw_probe_r32(GPTA_WCDMA_STATUS_LO, &g->raw_lo) ||
+	    hw_probe_r32(GPTA_WCDMA_STATUS_HI, &g->raw_hi)) {
+		g->why = L113_HW_FAULT;
+		return;
+	}
+	g->mask_lo = *(const volatile uint32_t *)(uintptr_t)GPTA_WSTATE;
+	g->mask_hi = *(const volatile uint32_t *)(uintptr_t)
+		(GPTA_WSTATE + 0x10u);
+	g->pend_lo = g->raw_lo & ~g->mask_lo;
+	g->pend_hi = g->raw_hi & ~g->mask_hi;
+	if (!(g->pend_lo | g->pend_hi)) {
+		g->why = L113_NO_PENDING;
+		return;
+	}
+	for (unsigned i = 0; i < g->count; i++) {
+		uint32_t ea = GPTA_DISP_TABLE + i * 8u;
+		uint16_t idx = *(const volatile uint16_t *)(uintptr_t)
+			(ea + 2u);
+		uint32_t mask = *(const volatile uint32_t *)(uintptr_t)
+			(ea + 4u);
+		uint32_t pend = idx < 0x20u ? g->pend_lo : g->pend_hi;
+
+		if (!(pend & mask))
+			continue;
+		g->matched++;
+		if (idx >= GPTA_RES_COUNT) {
+			g->bad_idx = idx;
+			g->why = L113_BAD_RESOURCE;
+			return;
+		}
+		g->match_bits |= (uint64_t)1u << idx;
+		uint32_t r = GPTA_RES_TABLE + (uint32_t)idx * 0x1cu;
+		uint16_t type = *(const volatile uint16_t *)(uintptr_t)
+			(r + 6u);
+		uint32_t hisr = 0, lisr = 0;
+
+		if (type == 1) {
+			hisr = *(const volatile uint32_t *)(uintptr_t)
+				(r + 0xcu);
+			lisr = *(const volatile uint32_t *)(uintptr_t)
+				(r + 0x10u);
+		} else if (type == 2) {
+			hisr = *(const volatile uint32_t *)(uintptr_t)
+				(r + 0x14u);
+			lisr = *(const volatile uint32_t *)(uintptr_t)
+				(r + 0x18u);
+		}
+		if (!type || !hisr || !lisr) {
+			g->bad_idx = idx;
+			g->bad_type = type;
+			g->bad_hisr = hisr;
+			g->bad_lisr = lisr;
+			g->why = L113_BAD_RESOURCE;
+			return;
+		}
+		if (idx < 0x20u)
+			g->cover_lo |= mask;
+		else
+			g->cover_hi |= mask;
+	}
+	if (!g->matched) {
+		g->why = L113_UNCOVERED;
+		return;
+	}
+	if ((g->cover_lo & g->pend_lo) != g->pend_lo ||
+	    (g->cover_hi & g->pend_hi) != g->pend_hi) {
+		g->why = L113_UNCOVERED;
+		return;
+	}
+	uint32_t index;
+	if (!stock_lisr(113, &index)) {
+		g->why = L113_NO_HANDLER;
+		return;
+	}
+	g->why = L113_OK;
+}
+
+static void l113_gate_log(const char *what, const struct l113_gate *g)
+{
+	printf("  line113-gate: %s t=%llums reason=%s base=%#x count=%u raw=%#x,%#x mask=%#x,%#x pend=%#x,%#x match=%#x:%#x cover=%#x,%#x matched=%u",
+	       what, (unsigned long long)(rtp_now() / 1000),
+	       l113_reason_names[g->why], g->base, g->count,
+	       g->raw_lo, g->raw_hi, g->mask_lo, g->mask_hi,
+	       g->pend_lo, g->pend_hi,
+	       (unsigned)(g->match_bits >> 32), (unsigned)g->match_bits,
+	       g->cover_lo, g->cover_hi, g->matched);
+	if (g->why == L113_BAD_RESOURCE)
+		printf(" bad_idx=%#x bad_type=%u hisr=%#x lisr=%#x",
+		       (unsigned)g->bad_idx, (unsigned)g->bad_type,
+		       g->bad_hisr, g->bad_lisr);
+	printf("\n");
+}
+
+static int l113_attempt(uint32_t bit, int retry)
+{
+	struct l113_gate g;
+	unsigned int ack = 1u << bit;
+
+	if (retry)
+		fwd113_retries++;
+	else
+		fwd113_events++;
+	if (fwd_off & ack) {
+		fwd113_deferred = 1;
+		fwd113_block++;
+		if (fwd113_last_reason != L113_OFF) {
+			printf("  line113-gate: HOLD t=%llums reason=%s\n",
+			       (unsigned long long)(rtp_now() / 1000),
+			       l113_reason_names[L113_OFF]);
+			fwd113_last_reason = L113_OFF;
+		}
+		return 0;
+	}
+	l113_gate_eval(&g);
+	if (g.why == L113_OK) {
+		int log = fwd113_last_reason != L113_OK;
+
+		fwd113_deferred = 0;
+		fwd113_pass++;
+		fwd113_last_reason = L113_OK;
+		fwd_count[bit]++;
+		if (log)
+			l113_gate_log("PASS", &g);
+		run_line(113);
+		if (!(fwd_off & ack))
+			ioctl(fwd_fd, MOCIRQ_IOC_ACK, &ack);
+		return 1;
+	}
+	fwd113_deferred = 1;
+	fwd113_block++;
+	if (fwd113_last_reason != (int)g.why) {
+		l113_gate_log("HOLD", &g);
+		fwd113_last_reason = (int)g.why;
+	}
+	return 0;
 }
 
 #if 0 /* sibling LTE security-engine polling / SIM coalescing omitted */
@@ -3778,6 +3995,8 @@ static void fwd_held_log(uint32_t bit, uint32_t line)
 
 static void tx_service(uint32_t bits)
 {
+	int l113_was_deferred = fwd113_deferred;
+
 	TX_STATE++;
 	if (bits & IRQ_TICK) {
 		tx_ticks++;
@@ -3787,15 +4006,23 @@ static void tx_service(uint32_t bits)
 		if ((bits & (2u << n)) && fwd_line[n]) {
 			unsigned int ack = 1u << n;
 
-			/* 113/115 (3G searcher, sleep-clock measurement) are claimed so
-			 * Linux keeps them quiet, but never serviced or unmasked:
-			 * unmasking 113 after start-up froze the phone, and stock's
-			 * handler asserts during start-up (docs/modem.md). GSM does not
-			 * need them. */
-			if (fwd_line[n] == 113 || fwd_line[n] == 115) {
+			if (fwd_line[n] == 115) {
+				/* Sleep-clock measurement stays held forever. */
 				if (!fwd_held_cnt[n]++)
 					fwd_held_log(n, fwd_line[n]);
 				fwd_held++;
+				continue;
+			}
+			if (fwd_line[n] == 113) {
+				/* 3G/GPTA line: service only when stock's state
+				 * and all matched resource callbacks are ready;
+				 * otherwise keep it masked until a timer tick
+				 * retries the gate. */
+				if (!l113_attempt((uint32_t)n, 0)) {
+					if (!fwd_held_cnt[n]++)
+						fwd_held_log(n, fwd_line[n]);
+					fwd_held++;
+				}
 				continue;
 			}
 
@@ -3807,6 +4034,10 @@ static void tx_service(uint32_t bits)
 	for (int n = 0; n < 14; n++)
 		if (bits & (0x20000u << n))
 			run_line(raised_line[n]);
+	if ((bits & IRQ_TICK) && l113_was_deferred && fwd113_deferred &&
+	    fwd113_bit >= 0 && fwd113_bit < 16 &&
+	    fwd_line[fwd113_bit] == 113)
+		l113_attempt((uint32_t)fwd113_bit, 1);
 	TX_STATE--;
 }
 
@@ -3818,12 +4049,15 @@ static uint32_t h_irq_enable(uint32_t irq)
 	if (irq_ctl_logged++ < 40)
 		printf("  stock: interrupt line %u on\n", irq);
 	for (int n = 0; n < 16; n++)
-		if (fwd_line[n] == irq && irq != 113 && irq != 115 &&
+		if (fwd_line[n] == irq && irq != 115 &&
 		    (fwd_off & (1u << n))) {
 			unsigned int ack = 1u << n;
 
 			fwd_off &= ~ack;
-			ioctl(fwd_fd, MOCIRQ_IOC_ACK, &ack);
+			/* If line 113 was deferred by its readiness gate, leave
+			 * it masked until the gate passes and ACKs it. */
+			if (irq != 113 || !fwd113_deferred)
+				ioctl(fwd_fd, MOCIRQ_IOC_ACK, &ack);
 		}
 	return 0;
 }
