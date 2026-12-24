@@ -2140,6 +2140,10 @@ static void raw_dump_threads(void)
 	sb_flush(&b);
 }
 
+static int diag_word_ok(uint32_t a);
+extern uint32_t hook_caller_sp, hook_stack_top;
+extern uint32_t sigstack_lo, sigstack_hi;
+
 static volatile sig_atomic_t in_segv, segv_read_armed;
 static sigjmp_buf segv_read_jb;
 
@@ -2189,6 +2193,53 @@ static void on_segv(int sig, siginfo_t *si, void *ctx)
 	}
 	if (fa < 0x2000 &&
 	    (mc->arm_pc & ~1ul) == fa) { /* a jump into on-chip RAM code */
+		uint32_t sp = (uint32_t)mc->arm_sp;
+
+		sb_puts(&b, "!! low-vector fetch fa=");
+		sb_hex(&b, fa, 0, 1);
+		sb_puts(&b, " pc=");
+		sb_hex(&b, mc->arm_pc, 0, 1);
+		sb_puts(&b, " lr=");
+		sb_hex(&b, mc->arm_lr, 0, 1);
+		sb_puts(&b, " sp=");
+		sb_hex(&b, sp, 0, 1);
+		sb_puts(&b, " cpsr=");
+		sb_hex(&b, mc->arm_cpsr, 0, 1);
+		sb_puts(&b, "\n   r0..r12:");
+		for (int i = 0; i < 13; i++) {
+			sb_putc(&b, ' ');
+			sb_hex(&b, *reg(mc, i), 8, 0);
+		}
+		sb_puts(&b, " sp=");
+		sb_hex(&b, sp, 0, 1);
+		sb_puts(&b, " lr=");
+		sb_hex(&b, mc->arm_lr, 0, 1);
+		sb_puts(&b, " pc=");
+		sb_hex(&b, mc->arm_pc, 0, 1);
+		sb_puts(&b, " hook_caller_sp=");
+		sb_hex(&b, hook_caller_sp, 0, 1);
+		sb_puts(&b, " hook_stack_top=");
+		sb_hex(&b, hook_stack_top, 0, 1);
+		sb_putc(&b, '\n');
+		if ((sp & 3u) == 0 && sp >= 16u) {
+			uint32_t base = sp - 16u;
+
+			sb_puts(&b, "   frame @sp-16:");
+			for (int i = 0; i < 20; i++) {
+				uint32_t a = base + 4u * (uint32_t)i;
+
+				if (!diag_word_ok(a)) {
+					sb_puts(&b, " ...");
+					break;
+				}
+				sb_putc(&b, ' ');
+				sb_hex(&b,
+				       *(volatile uint32_t *)(uintptr_t)a,
+				       8, 0);
+			}
+			sb_putc(&b, '\n');
+		}
+		sb_flush(&b);
 		mc->arm_pc = IRAM_ALIAS + fa;
 		in_segv = 0;
 		return;
@@ -2934,10 +2985,15 @@ static void upages_load(void)
 
 static int diag_word_ok(uint32_t a)
 {
+	extern char __executable_start[], _end[];
+	uint32_t lo = (uint32_t)(uintptr_t)__executable_start;
+	uint32_t hi = (uint32_t)(uintptr_t)_end;
+
 	if (a & 3u)
 		return 0;
 	return (a >= 0x80000000u && a <= 0x83FFFFFCu) ||
 	       (a >= 0x84100000u && a <= 0x848FFFFCu) ||
+	       (a >= lo && a + 4u <= hi) ||
 	       (user_len >= 4u && a >= 0x88000200u &&
 		a - 0x88000200u <= user_len - 4u);
 }
@@ -3032,7 +3088,15 @@ static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 			diag_stack_words("interrupted-mode stack", sp, 24);
 	}
 	diag_stack_words("ctx1 stack", ctx1[13], 16);
-	diag_stack_words("hook stack", hook_caller_sp, 16);
+	diag_stack_words("ctx2 stack", ctx2[13], 24);
+	printf("   hook_caller_sp=%#x hook_stack_top=%#x sigstack=[%#x,%#x) %s\n",
+	       hook_caller_sp, hook_stack_top, sigstack_lo, sigstack_hi,
+	       hook_caller_sp >= sigstack_lo && hook_caller_sp < sigstack_hi ?
+		       "(on sigstack; hook_stack_top not used)" :
+		       "(not on sigstack)");
+	diag_stack_words("hook caller frame", hook_caller_sp, 16);
+	diag_stack_words("stack above hook frame", hook_caller_sp + 16, 32);
+	printf("   ctx1/ctx2 PCs are stock handler STM markers (not fault pc)\n");
 	printf("   osa tasks %u/%u\n",
 	       *(volatile uint16_t *)0x81790B7Eu,
 	       *(volatile uint16_t *)(0x818E6008u + 4));
@@ -3667,6 +3731,7 @@ volatile uint32_t irq_pending;
 
 static int fwd_fd = -1; /* /dev/mocirq once irqfwd has run */
 uint32_t hook_stack_top;
+uint32_t sigstack_lo, sigstack_hi;
 static volatile int virq_off, tx_running;
 static volatile unsigned long tx_switches, tx_ticks, tx_irqs;
 
@@ -7440,9 +7505,22 @@ __asm__("	.text\n"
 	"	ldr r5, =in_hook\n"
 	"	ldr r6, [r5]\n"
 	"	cmp r6, #0\n"
-	"	ldreq lr, =hook_stack_top\n"
-	"	ldreq sp, [lr]\n"
-	"	add r6, r6, #1\n"
+	"	bne 2f\n"
+	/* A hook called from a Linux signal handler is already running on
+	 * the signal stack: switching to hook_stack_top would make a nested
+	 * signal frame land at the signal-stack top, overlapping the active
+	 * handler.  Stay on the signal stack when SP is already inside it. */
+	"	ldr lr, =sigstack_lo\n"
+	"	ldr lr, [lr]\n"
+	"	cmp r4, lr\n"
+	"	blo 3f\n"
+	"	ldr lr, =sigstack_hi\n"
+	"	ldr lr, [lr]\n"
+	"	cmp r4, lr\n"
+	"	blo 2f\n"
+	"3:	ldr lr, =hook_stack_top\n"
+	"	ldr sp, [lr]\n"
+	"2:	add r6, r6, #1\n"
 	"	str r6, [r5]\n"
 	"	ldr r6, =hook_fn\n"
 	"	str ip, [r6]\n"
@@ -8785,6 +8863,8 @@ static void setup(const char *fake)
 	stack_t ss = { .ss_sp = sigstack, .ss_size = sizeof(sigstack) };
 
 	sigaltstack(&ss, NULL);
+	sigstack_lo = (uint32_t)(uintptr_t)sigstack;
+	sigstack_hi = sigstack_lo + (uint32_t)sizeof(sigstack);
 	hook_stack_top =
 		(uint32_t)(uintptr_t)(hookstack + sizeof(hookstack) - 16);
 	sigemptyset(&sa.sa_mask);
