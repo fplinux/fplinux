@@ -98,9 +98,7 @@ static uint32_t user_len; /* bytes of user.bin mapped at 0x88000200 */
 static int memfd = -1;
 static int fw_freed;
 static const char *dir = "/sdcard/.weaveros/mocord";
-static char user_path[512];
-static size_t user_map_len, user_file_len;
-static uint64_t user_hash;
+static size_t code_map_len, user_map_len;
 static sigjmp_buf abort_call;
 static volatile int in_call;
 void tx_dump_threads(void);
@@ -164,207 +162,481 @@ static long mem_available_kb(void)
 	return meminfo_kb("MemAvailable:");
 }
 
-static int drop_page_cache(void)
+/* Read one "Key:   N kB" field from /proc/<pid>/status. */
+static long proc_status_kb(pid_t pid, const char *key)
 {
-	int fd = open("/proc/sys/vm/drop_caches", O_WRONLY);
-	int ret;
-	int saved;
+	char path[64], buf[4096], *p;
+	ssize_t n;
+	size_t off = 0;
+	int fd;
 
+	snprintf(path, sizeof(path), "/proc/%d/status", (int)pid);
+	fd = open(path, O_RDONLY);
 	if (fd < 0)
 		return -1;
-	ret = write(fd, "3\n", 2) == 2 ? 0 : -1;
-	saved = errno;
+	while (off + 1 < sizeof(buf)) {
+		n = read(fd, buf + off, sizeof(buf) - 1 - off);
+		if (n < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (n == 0)
+			break;
+		off += (size_t)n;
+	}
 	close(fd);
-	errno = saved;
-	return ret;
+	buf[off] = 0;
+	if (!(p = strstr(buf, key)))
+		return -1;
+	p += strlen(key);
+	while (*p == ' ' || *p == '\t')
+		p++;
+	return strtol(p, NULL, 10);
 }
 
-/* Read a file twice from the card, evicting the cache in between, and compare.
- * The SDHCI read path has returned a 0xff-filled 1024-byte range in the page
- * cache after a successful read (run-77: code.bin page 0x80b5e000), which then
- * reaches a mapping and turns into an illegal instruction.  A second fresh
- * read catches that; retry until both passes agree. */
-static void read_verified(int fd, const char *path, void *dst, size_t len)
+static void mem_summary(const char *tag)
 {
-	unsigned char buf[4096];
+	printf("  mem %s: MemAvailable %ld kB, Mlocked %ld kB, Unevictable %ld kB, Cached %ld kB, SwapFree %ld kB; mocord VmRSS %ld kB VmLck %ld kB\n",
+	       tag, meminfo_kb("MemAvailable:"), meminfo_kb("Mlocked:"),
+	       meminfo_kb("Unevictable:"), meminfo_kb("Cached:"),
+	       meminfo_kb("SwapFree:"), proc_status_kb(getpid(), "VmRSS:"),
+	       proc_status_kb(getpid(), "VmLck:"));
+}
 
-	for (int attempt = 0; attempt < 5; attempt++) {
-		off_t done = 0;
+/* Sum Rss/Locked from /proc/self/smaps over a virtual range, scaling for
+ * partially overlapping VMAs.  Used to verify that prefaulted CP code pages
+ * are both resident and locked after mlock2(ONFAULT). */
+static void range_smaps_kb(uint32_t lo, uint32_t hi, long *rss, long *locked)
+{
+	FILE *f = fopen("/proc/self/smaps", "r");
+	char line[512];
+	unsigned long span = 0, overlap = 0;
+	long r = 0, l = 0;
 
-		while (done < (off_t)len) {
-			ssize_t n = pread(fd, (char *)dst + done,
-					  len - (size_t)done, done);
+	*rss = *locked = -1;
+	if (!f)
+		return;
+	while (fgets(line, sizeof(line), f)) {
+		unsigned long a, b;
+		long v;
 
-			if (n < 0 && errno == EINTR)
-				continue;
-			if (n <= 0)
-				die("%s: read failed", path);
-			done += n;
+		if (sscanf(line, "%lx-%lx", &a, &b) == 2) {
+			unsigned long lo2 = lo, hi2 = hi, x, y;
+
+			span = b > a ? b - a : 0;
+			x = a > lo2 ? a : lo2;
+			y = b < hi2 ? b : hi2;
+			overlap = y > x ? y - x : 0;
+			continue;
 		}
-		if (drop_page_cache())
-			printf("!! %s: cannot drop page cache\n", path);
+		if (!overlap || !span)
+			continue;
+		if (sscanf(line, "Rss: %ld kB", &v) == 1)
+			r += v * (long)overlap / (long)span;
+		else if (sscanf(line, "Locked: %ld kB", &v) == 1)
+			l += v * (long)overlap / (long)span;
+	}
+	fclose(f);
+	*rss = r;
+	*locked = l;
+}
+
+/* Streaming SHA-256 for verifying staged images against the launcher's
+ * manifest.  The earlier setup hashed whole mappings and called
+ * drop_caches 18 times, faulting every code/user page and evicting the
+ * clean page cache; that churn plus full-image mlock caused run-94 OOM and
+ * left hot pages to major-fault again.  Verify bytes as they are read once,
+ * leave those clean pages in the page cache, and let mlock2(ONFAULT) pin
+ * only pages stock actually touches. */
+struct sha256 {
+	uint32_t s[8];
+	uint64_t bits;
+	uint8_t buf[64];
+	size_t n;
+};
+
+static const uint32_t sha256_k[64] = {
+	0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+	0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+	0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+	0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+	0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+	0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+	0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+	0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+	0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+	0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+	0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+	0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+	0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+	0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+	0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+	0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u,
+};
+
+static uint32_t ror32(uint32_t x, unsigned n)
+{
+	return (x >> n) | (x << (32u - n));
+}
+
+static void sha256_init(struct sha256 *c)
+{
+	static const uint32_t iv[8] = {
+		0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+		0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
+	};
+
+	memcpy(c->s, iv, sizeof(iv));
+	c->bits = 0;
+	c->n = 0;
+}
+
+static void sha256_block(struct sha256 *ctx, const uint8_t *p)
+{
+	uint32_t w[64], a, b, c, d, e, f, g, h;
+
+	for (unsigned i = 0; i < 16; i++)
+		w[i] = (uint32_t)p[i * 4] << 24 |
+		       (uint32_t)p[i * 4 + 1] << 16 |
+		       (uint32_t)p[i * 4 + 2] << 8 | p[i * 4 + 3];
+	for (unsigned i = 16; i < 64; i++) {
+		uint32_t s0 = ror32(w[i - 15], 7) ^ ror32(w[i - 15], 18) ^
+			      (w[i - 15] >> 3);
+		uint32_t s1 = ror32(w[i - 2], 17) ^ ror32(w[i - 2], 19) ^
+			      (w[i - 2] >> 10);
+
+		w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+	}
+	a = ctx->s[0];
+	b = ctx->s[1];
+	c = ctx->s[2];
+	d = ctx->s[3];
+	e = ctx->s[4];
+	f = ctx->s[5];
+	g = ctx->s[6];
+	h = ctx->s[7];
+	for (unsigned i = 0; i < 64; i++) {
+		uint32_t s1 = ror32(e, 6) ^ ror32(e, 11) ^ ror32(e, 25);
+		uint32_t ch = (e & f) ^ (~e & g);
+		uint32_t s0 = ror32(a, 2) ^ ror32(a, 13) ^ ror32(a, 22);
+		uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+		uint32_t t1 = h + s1 + ch + sha256_k[i] + w[i];
+		uint32_t t2 = s0 + maj;
+
+		h = g;
+		g = f;
+		f = e;
+		e = d + t1;
+		d = c;
+		c = b;
+		b = a;
+		a = t1 + t2;
+	}
+	ctx->s[0] += a;
+	ctx->s[1] += b;
+	ctx->s[2] += c;
+	ctx->s[3] += d;
+	ctx->s[4] += e;
+	ctx->s[5] += f;
+	ctx->s[6] += g;
+	ctx->s[7] += h;
+}
+
+static void sha256_update(struct sha256 *c, const void *p, size_t n)
+{
+	const uint8_t *b = p;
+
+	c->bits += (uint64_t)n * 8u;
+	while (n) {
+		size_t k = 64 - c->n;
+
+		if (k > n)
+			k = n;
+		memcpy(c->buf + c->n, b, k);
+		c->n += k;
+		b += k;
+		n -= k;
+		if (c->n == 64) {
+			sha256_block(c, c->buf);
+			c->n = 0;
+		}
+	}
+}
+
+static void sha256_final(struct sha256 *c, uint8_t out[32])
+{
+	uint64_t bits = c->bits;
+	uint8_t pad[72] = { 0x80 };
+	size_t padn = (c->n < 56 ? 56 : 120) - c->n;
+
+	for (unsigned i = 0; i < 8; i++)
+		pad[padn + i] = (uint8_t)(bits >> (56 - i * 8));
+	sha256_update(c, pad, padn + 8);
+	for (unsigned i = 0; i < 8; i++) {
+		out[i * 4] = (uint8_t)(c->s[i] >> 24);
+		out[i * 4 + 1] = (uint8_t)(c->s[i] >> 16);
+		out[i * 4 + 2] = (uint8_t)(c->s[i] >> 8);
+		out[i * 4 + 3] = (uint8_t)c->s[i];
+	}
+}
+
+static void sha256_hex(const uint8_t h[32], char out[65])
+{
+	static const char x[] = "0123456789abcdef";
+
+	for (unsigned i = 0; i < 32; i++) {
+		out[i * 2] = x[h[i] >> 4];
+		out[i * 2 + 1] = x[h[i] & 15];
+	}
+	out[64] = 0;
+}
+
+/* Look up @path's basename in <dir>/manifest.sha256.  Returns 1 with the
+ * expected hash, 0 when running directly from /lib/firmware without a
+ * manifest (pre-trusted squashfs), or -1 for a staged image without a
+ * matching manifest entry. */
+static int manifest_lookup(const char *path, uint8_t out[32])
+{
+	const char *base = strrchr(path, '/');
+	char mp[600], line[400];
+	FILE *f;
+
+	base = base ? base + 1 : path;
+	snprintf(mp, sizeof(mp), "%s/manifest.sha256", dir);
+	f = fopen(mp, "r");
+	if (!f) {
+		if (!strncmp(dir, "/lib/firmware/", 14))
+			return 0;
+		printf("!! %s: cannot open manifest for %s: %s\n", mp, path,
+		       strerror(errno));
+		return -1;
+	}
+	while (fgets(line, sizeof(line), f)) {
+		uint8_t h[32];
+		char *p = line;
 		int ok = 1;
 
-		for (size_t off = 0; off < len;) {
-			size_t n = len - off;
-			off_t got = 0;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		if (strlen(p) < 66)
+			continue;
+		for (unsigned i = 0; i < 32; i++) {
+			int hi = p[i * 2], lo = p[i * 2 + 1];
+			unsigned a = hi >= '0' && hi <= '9' ? (unsigned)(hi - '0') :
+				     hi >= 'a' && hi <= 'f' ? (unsigned)(hi - 'a' + 10) :
+				     hi >= 'A' && hi <= 'F' ? (unsigned)(hi - 'A' + 10) : 99;
+			unsigned b = lo >= '0' && lo <= '9' ? (unsigned)(lo - '0') :
+				     lo >= 'a' && lo <= 'f' ? (unsigned)(lo - 'a' + 10) :
+				     lo >= 'A' && lo <= 'F' ? (unsigned)(lo - 'A' + 10) : 99;
 
-			if (n > sizeof(buf))
-				n = sizeof(buf);
-			while (got < (off_t)n) {
-				ssize_t k = pread(fd, buf + got,
-						  n - (size_t)got,
-						  (off_t)off + got);
-
-				if (k < 0 && errno == EINTR)
-					continue;
-				if (k <= 0)
-					die("%s: verify read failed", path);
-				got += k;
-			}
-			if (memcmp(buf, (char *)dst + off, n)) {
-				printf("!! %s: read mismatch at %#llx (attempt %d), retrying\n",
-				       path, (long long)off, attempt + 1);
+			if (a > 15 || b > 15) {
 				ok = 0;
 				break;
 			}
-			off += n;
+			h[i] = (uint8_t)(a << 4 | b);
 		}
-		if (ok) {
-			drop_page_cache();
-			return;
+		if (!ok)
+			continue;
+		p += 64;
+		if (*p != ' ' && *p != '\t')
+			continue;
+		while (*p == ' ' || *p == '\t')
+			p++;
+		char *e = p + strlen(p);
+		while (e > p && (e[-1] == '\n' || e[-1] == '\r' ||
+				 e[-1] == ' ' || e[-1] == '\t'))
+			*--e = 0;
+		if (!strcmp(p, base)) {
+			memcpy(out, h, 32);
+			fclose(f);
+			return 1;
 		}
 	}
-	die("%s: failed read verification", path);
+	fclose(f);
+	if (!strncmp(dir, "/lib/firmware/", 14))
+		return 0;
+	printf("!! %s: no manifest entry for %s\n", mp, base);
+	return -1;
 }
 
-static uint64_t hash_bytes(uint64_t h, const void *p, size_t n)
+static void fadvise_drop(int fd)
 {
-	const unsigned char *b = p;
-
-	for (size_t i = 0; i < n; i++)
-		h = (h ^ b[i]) * 1099511628211ULL;
-	return h;
+	(void)posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
 }
 
-static uint64_t hash_fd(int fd, const char *path, size_t len)
+/* Hash @len bytes at offset 0; return 0 if @fd matches @want, 1 on a
+ * hash mismatch, -1 on a read failure.  The file's clean page cache stays
+ * populated on success, so later mapping faults are minor and fast. */
+static int sha256_fd_check(int fd, const char *path, size_t len,
+			   const uint8_t want[32], uint8_t got[32])
 {
-	unsigned char buf[4096];
-	uint64_t h = 14695981039346656037ULL;
-	off_t done = 0;
+	uint8_t buf[4096];
+	struct sha256 c;
 
-	while (done < (off_t)len) {
-		size_t n = len - (size_t)done;
+	sha256_init(&c);
+	for (off_t off = 0; off < (off_t)len;) {
+		size_t n = len - (size_t)off;
 		ssize_t k;
 
 		if (n > sizeof(buf))
 			n = sizeof(buf);
-		k = pread(fd, buf, n, done);
+		k = pread(fd, buf, n, off);
 		if (k < 0 && errno == EINTR)
 			continue;
-		if (k <= 0)
-			die("%s: verify read failed", path);
-		h = hash_bytes(h, buf, (size_t)k);
-		done += k;
+		if (k <= 0) {
+			printf("!! %s: read failed at %#llx: %s\n", path,
+			       (long long)off,
+			       k < 0 ? strerror(errno) : "short read");
+			return -1;
+		}
+		sha256_update(&c, buf, (size_t)k);
+		off += k;
 	}
-	return h;
+	sha256_final(&c, got);
+	return memcmp(got, want, 32) ? 1 : 0;
 }
 
-static uint64_t hash_mem(const void *p, size_t len)
+/* Verify a small read-only file before parsing it (hooks.txt). */
+static void verify_file(const char *path)
 {
-	return hash_bytes(14695981039346656037ULL, p, len);
+	uint8_t want[32], got[32];
+	char hx[65], wx[65];
+	int have = manifest_lookup(path, want);
+	struct stat st;
+	int fd;
+
+	if (have < 0)
+		die("%s: manifest error", path);
+	if (!have)
+		return;
+	fd = open(path, O_RDONLY);
+	if (fd < 0 || fstat(fd, &st))
+		die("%s: %s", path, strerror(errno));
+	for (int attempt = 0; attempt < 5; attempt++) {
+		int r = sha256_fd_check(fd, path, (size_t)st.st_size, want,
+					got);
+
+		if (!r) {
+			close(fd);
+			return;
+		}
+		if (r > 0) {
+			sha256_hex(got, hx);
+			sha256_hex(want, wx);
+			printf("!! %s: sha256 mismatch %s != %s (attempt %d), retrying\n",
+			       path, hx, wx, attempt + 1);
+		}
+		fadvise_drop(fd);
+	}
+	close(fd);
+	die("%s: failed sha256 verification", path);
 }
 
-/* Map a stock image directly from the file (clean page cache pages, so they
- * can be evicted without swapping) after verifying that the SD read path
- * delivered the same bytes twice, with a cache drop in between.  The mapping
- * is then faulted in and hashed again; an image page that changed in the
- * cache would show up here.  With lock != 0 the pages are pinned in RAM:
- * clean file pages cost no swap/zram space, unlike an anonymous copy.
- * Run-77's 0xff SIGILL page came from the SD->page-cache path; run-78's
- * anonymous copy filled RAM and a zram page failed to decompress. */
-static uint64_t map_verified_image(const char *path, uint32_t va,
-				   size_t map_len, size_t file_len,
-				   int prot, int lock)
+static void read_verified(int fd, const char *path, void *dst, size_t len)
 {
+	uint8_t want[32], got[32], buf[4096];
+	char hx[65], wx[65];
+	int have = manifest_lookup(path, want);
+
+	if (have < 0)
+		die("%s: manifest error", path);
+	if (!have) {
+		for (off_t off = 0; off < (off_t)len;) {
+			ssize_t k = pread(fd, (char *)dst + off,
+					  len - (size_t)off, off);
+
+			if (k < 0 && errno == EINTR)
+				continue;
+			if (k <= 0)
+				die("%s: read failed", path);
+			off += k;
+		}
+		return;
+	}
+	for (int attempt = 0; attempt < 5; attempt++) {
+		struct sha256 c;
+		int ok = 1;
+
+		sha256_init(&c);
+		for (off_t off = 0; off < (off_t)len;) {
+			size_t n = len - (size_t)off;
+			ssize_t k;
+
+			if (n > sizeof(buf))
+				n = sizeof(buf);
+			k = pread(fd, buf, n, off);
+			if (k < 0 && errno == EINTR)
+				continue;
+			if (k <= 0) {
+				printf("!! %s: read failed at %#llx: %s\n",
+				       path, (long long)off,
+				       k < 0 ? strerror(errno) : "short read");
+				ok = 0;
+				break;
+			}
+			sha256_update(&c, buf, (size_t)k);
+			memcpy((char *)dst + off, buf, (size_t)k);
+			off += k;
+		}
+		if (ok) {
+			sha256_final(&c, got);
+			if (!memcmp(got, want, 32))
+				return;
+			sha256_hex(got, hx);
+			sha256_hex(want, wx);
+			printf("!! %s: sha256 mismatch %s != %s (attempt %d), retrying\n",
+			       path, hx, wx, attempt + 1);
+		}
+		fadvise_drop(fd);
+	}
+	die("%s: failed read verification", path);
+}
+
+/* Map a stock image directly from the file after verifying its bytes once
+ * against the manifest.  Do not touch the new mapping: stock pages are
+ * faulted lazily and mlock2(ONFAULT) pins them only when stock uses them.
+ * The verified clean page cache stays warm, so first faults are minor. */
+static void map_verified_image(const char *path, uint32_t va,
+			       size_t map_len, size_t file_len, int prot)
+{
+	uint8_t want[32], got[32];
+	char hx[65], wx[65];
+	int have = manifest_lookup(path, want);
+
+	if (have < 0)
+		die("%s: manifest error", path);
 	for (int attempt = 0; attempt < 6; attempt++) {
 		struct stat st;
 		int fd = open(path, O_RDONLY);
-		uint64_t h1, h2, h3;
 
 		if (fd < 0 || fstat(fd, &st))
 			die("%s: %s", path, strerror(errno));
 		if ((size_t)st.st_size != file_len)
 			die("%s: size changed", path);
+		if (have) {
+			int r = sha256_fd_check(fd, path, file_len, want,
+						got);
+
+			if (r) {
+				if (r > 0) {
+					sha256_hex(got, hx);
+					sha256_hex(want, wx);
+					printf("!! %s: sha256 mismatch %s != %s (attempt %d), retrying\n",
+					       path, hx, wx, attempt + 1);
+				}
+				fadvise_drop(fd);
+				close(fd);
+				continue;
+			}
+		}
 		map_fixed(va, (uint32_t)map_len, prot, MAP_PRIVATE, fd, 0);
-		if (drop_page_cache())
-			printf("!! %s: cannot drop page cache\n", path);
-		h1 = hash_fd(fd, path, file_len);
-		if (drop_page_cache())
-			printf("!! %s: cannot drop page cache\n", path);
-		h2 = hash_fd(fd, path, file_len);
-		if (h1 != h2) {
-			printf("!! %s: SD read mismatch (%#llx != %#llx, attempt %d), retrying\n",
-			       path, (unsigned long long)h1,
-			       (unsigned long long)h2, attempt + 1);
-			close(fd);
-			continue;
-		}
-		h3 = hash_mem((void *)(uintptr_t)va, file_len);
-		if (h3 != h2) {
-			printf("!! %s: mapping hash mismatch (%#llx != %#llx, attempt %d), retrying\n",
-			       path, (unsigned long long)h3,
-			       (unsigned long long)h2, attempt + 1);
-			close(fd);
-			continue;
-		}
-		if (lock && mlock((void *)(uintptr_t)va, map_len)) {
-			printf("!! %s: mlock: %s\n", path, strerror(errno));
-			close(fd);
-			continue;
-		}
 		close(fd);
-		printf("  mapped verified %s at %#x (%#zx bytes)%s\n",
-		       path, va, file_len, lock ? ", locked" : "");
-		return h2;
+		printf("  mapped verified %s at %#x (%#zx bytes, lazy)%s\n",
+		       path, va, file_len, have ? "" : " (source)");
+		return;
 	}
 	die("%s: failed mapping verification", path);
-	return 0;
-}
-
-/* After the launcher's loadpad tokens have read and dropped other file
- * caches, refill the AP user image's page cache with verified SD content
- * without touching the mapping (its hooked pages are private COW pages).
- * Faulting user code then finds a warm page-cache page instead of waiting
- * for the SD card inside layer 1. */
-static void warm_user_image(void)
-{
-	if (!user_path[0])
-		return;
-	for (int attempt = 0; attempt < 6; attempt++) {
-		int fd = open(user_path, O_RDONLY);
-		uint64_t h1, h2;
-
-		if (fd < 0)
-			die("%s: %s", user_path, strerror(errno));
-		if (drop_page_cache())
-			printf("!! %s: cannot drop page cache\n", user_path);
-		h1 = hash_fd(fd, user_path, user_file_len);
-		if (drop_page_cache())
-			printf("!! %s: cannot drop page cache\n", user_path);
-		h2 = hash_fd(fd, user_path, user_file_len);
-		close(fd);
-		if (h1 == user_hash && h2 == user_hash) {
-			printf("  user image page cache warmed and verified (MemAvailable %ld kB)\n",
-			       mem_available_kb());
-			return;
-		}
-		printf("!! %s: warm read mismatch (%#llx/%#llx != %#llx, attempt %d), retrying\n",
-		       user_path, (unsigned long long)h1,
-		       (unsigned long long)h2, (unsigned long long)user_hash,
-		       attempt + 1);
-	}
-	die("%s: failed warm verification", user_path);
 }
 
 static void load_file(const char *name, uint32_t va, uint32_t max)
@@ -618,6 +890,174 @@ static void rtp_log(uint32_t kind, uint32_t a, uint32_t b)
 }
 
 static void rtp_report(unsigned last_events);
+
+/* MOCORD_FAULTPROF=1: lightweight major-fault diagnostics.  Take a resident
+ * page snapshot from mincore() at most every 100 ms at thread-switch points,
+ * and when a stock thread turn increments ru_majflt print the pages that
+ * became resident (or nonresident) since the last snapshot.  With
+ * MLOCK_ONFAULT active, a major fault is normally a first touch of a cold
+ * code/CP-data/user page or a swapped-out stock pool page; the candidate
+ * addresses identify which mapping it came from without per-fault overhead. */
+static int rtp_faultprof;
+static const char *tx_name(uint32_t thread);
+static uint64_t fp_last_snap;
+static int fp_have;
+static uint8_t fp_prev[20000], fp_cur[20000];
+
+struct fp_range {
+	const char *name;
+	uint32_t va;
+	size_t len;
+};
+
+static size_t fp_ranges(struct fp_range r[5])
+{
+	r[0] = (struct fp_range){ "code", CODE_VA,
+				 code_map_len ? code_map_len :
+						DATA_LO - CODE_VA };
+	r[1] = (struct fp_range){ "cpdata", DATA_LO, DATA_HI - DATA_LO };
+	r[2] = (struct fp_range){ "pool", DATA_HI, 0x83FE0000u - DATA_HI };
+	r[3] = (struct fp_range){ "osa", 0x84100000u, 0x00800000u };
+	r[4] = (struct fp_range){ "user", 0x88000000u, user_map_len };
+	return 5;
+}
+
+static const char *fp_label(uint32_t a)
+{
+	struct fp_range r[5];
+
+	fp_ranges(r);
+	for (int i = 0; i < 5; i++)
+		if (r[i].len && a >= r[i].va &&
+		    (size_t)(a - r[i].va) < r[i].len)
+			return r[i].name;
+	return "?";
+}
+
+static int fp_scan(uint8_t *out)
+{
+	struct fp_range r[5];
+	size_t off = 0;
+
+	fp_ranges(r);
+	for (int i = 0; i < 5; i++) {
+		size_t n = (r[i].len + PG - 1) / PG;
+
+		if (!n)
+			continue;
+		if (off + n > 20000)
+			return -1;
+		if (mincore((void *)(uintptr_t)r[i].va, r[i].len,
+			    out + off)) {
+			memset(out + off, 0, n);
+			off += n;
+			continue;
+		}
+		for (size_t k = 0; k < n; k++)
+			out[off + k] &= 1;
+		off += n;
+	}
+	return (int)off;
+}
+
+static int fp_addr(int idx, uint32_t *a)
+{
+	struct fp_range r[5];
+	size_t off = 0;
+
+	fp_ranges(r);
+	for (int i = 0; i < 5; i++) {
+		size_t n = (r[i].len + PG - 1) / PG;
+
+		if ((size_t)idx < off + n) {
+			*a = r[i].va + (uint32_t)((size_t)idx - off) * PG;
+			return 1;
+		}
+		off += n;
+	}
+	return 0;
+}
+
+static void fp_snapshot(void)
+{
+	if (fp_scan(fp_prev) > 0) {
+		fp_have = 1;
+		fp_last_snap = rtp_now();
+	}
+}
+
+static void fp_maybe_snapshot(void)
+{
+	uint64_t now;
+
+	if (!rtp_faultprof)
+		return;
+	now = rtp_now();
+	if (!fp_have || now - fp_last_snap >= 100000)
+		fp_snapshot();
+}
+
+static void fp_report_major(unsigned long delta, uint32_t thread)
+{
+	int n = fp_scan(fp_cur), added = 0, gone = 0;
+	uint32_t show_add[24], show_gone[8];
+	int na = 0, ng = 0;
+	uint32_t now_ms;
+	const char *name = thread ? tx_name(thread) : "-";
+	struct sigbuf b = { .fd = 1 };
+
+	if (n <= 0)
+		return;
+	now_ms = (uint32_t)(rtp_now() / 1000);
+	for (int i = 0; i < n; i++) {
+		if (!fp_have || !(fp_prev[i] & 1)) {
+			if (fp_cur[i] & 1) {
+				added++;
+				if (na < 24)
+					fp_addr(i, &show_add[na++]);
+			}
+		} else if (!(fp_cur[i] & 1)) {
+			gone++;
+			if (ng < 8)
+				fp_addr(i, &show_gone[ng++]);
+		}
+	}
+	sb_puts(&b, "faultprof: t=");
+	sb_u64(&b, now_ms);
+	sb_puts(&b, " ms turn ");
+	for (int i = 0; i < 20 && name[i]; i++)
+		sb_putc(&b, name[i]);
+	sb_puts(&b, " maj +");
+	sb_u64(&b, delta);
+	sb_puts(&b, ": +res ");
+	sb_dec(&b, added);
+	sb_puts(&b, " -res ");
+	sb_dec(&b, gone);
+	sb_puts(&b, " (snap age ");
+	sb_u64(&b, fp_have ? (uint32_t)((rtp_now() - fp_last_snap) / 1000) : 0);
+	sb_puts(&b, " ms)\n");
+	for (int i = 0; i < na; i++) {
+		sb_puts(&b, i ? " " : "  +");
+		sb_hex(&b, show_add[i], 0, 1);
+		sb_putc(&b, ' ');
+		sb_puts(&b, fp_label(show_add[i]));
+	}
+	if (na)
+		sb_putc(&b, '\n');
+	for (int i = 0; i < ng; i++) {
+		sb_puts(&b, i ? " " : "  -");
+		sb_hex(&b, show_gone[i], 0, 1);
+		sb_putc(&b, ' ');
+		sb_puts(&b, fp_label(show_gone[i]));
+	}
+	if (ng)
+		sb_putc(&b, '\n');
+	sb_flush(&b);
+	memcpy(fp_prev, fp_cur, (size_t)n);
+	fp_have = 1;
+	fp_last_snap = rtp_now();
+}
+
 /* sibling LTE subframe-ring profile omitted */
 #define lte_polled (0ul)
 #define lte_poll_hits (0ul)
@@ -2544,17 +2984,27 @@ static void safe_copy_bytes(void *dst, const void *src, size_t n)
 /* read_verified for a /dev/mem (device) destination, streaming through a
  * 4 KB buffer instead of malloc'ing the whole 3 MB LTE DSP image: at run-79
  * setup the 13.5 MB MemAvailable could not afford that temporary copy, and
- * the freed pages ended up in zram.  Verify by reading the card again after
- * dropping its cache and comparing against the bytes actually stored. */
+ * the freed pages ended up in zram.  Hash the streamed bytes against the
+ * staging manifest while copying; on mismatch evict just this file's clean
+ * cache and retry instead of dropping the whole system's page cache. */
 static void read_verified_ram(int fd, const char *path, uint32_t dst,
 			      size_t len)
 {
 	unsigned char buf[4096];
+	uint8_t want[32], got[32];
+	char hx[65], wx[65];
+	struct stat st;
+	size_t file_len;
+	int have = manifest_lookup(path, want);
 
-	for (int attempt = 0; attempt < 5; attempt++) {
-		size_t off = 0;
-
-		while (off < len) {
+	if (have < 0)
+		die("%s: manifest error", path);
+	if (fstat(fd, &st) || st.st_size < 0 ||
+	    (size_t)st.st_size < len)
+		die("%s: bad size", path);
+	file_len = (size_t)st.st_size;
+	if (!have) {
+		for (size_t off = 0; off < len;) {
 			size_t n = len - off;
 			ssize_t k;
 
@@ -2564,18 +3014,26 @@ static void read_verified_ram(int fd, const char *path, uint32_t dst,
 			if (k < 0 && errno == EINTR)
 				continue;
 			if (k <= 0)
-				die("%s: read failed", path);
+				die("%s: read failed at %#llx: %s", path,
+				    (long long)off,
+				    k < 0 ? strerror(errno) : "short read");
 			safe_copy_bytes((void *)(uintptr_t)(dst + off),
 					buf, (size_t)k);
 			off += (size_t)k;
 		}
-		if (drop_page_cache())
-			printf("!! %s: cannot drop page cache\n", path);
+		return;
+	}
+	/* Hash the whole file (the manifest covers the full staged image),
+	 * while copying only the @len-byte prefix stock loads into RAM.  The
+	 * LTE DSP file is 0x300000 bytes but loadpad copies 0x2e4000. */
+	for (int attempt = 0; attempt < 5; attempt++) {
+		struct sha256 c;
+		size_t off = 0;
 		int ok = 1;
 
-		off = 0;
-		while (off < len) {
-			size_t n = len - off;
+		sha256_init(&c);
+		while (off < file_len) {
+			size_t n = file_len - off;
 			ssize_t k;
 
 			if (n > sizeof(buf))
@@ -2583,26 +3041,34 @@ static void read_verified_ram(int fd, const char *path, uint32_t dst,
 			k = pread(fd, buf, n, (off_t)off);
 			if (k < 0 && errno == EINTR)
 				continue;
-			if (k <= 0)
-				die("%s: verify read failed", path);
-			volatile uint8_t *d =
-				(volatile uint8_t *)(uintptr_t)(dst + off);
-			for (ssize_t i = 0; i < k; i++) {
-				if (d[i] != buf[i]) {
-					printf("!! %s: read mismatch at %#llx (attempt %d), retrying\n",
-					       path, (long long)off, attempt + 1);
-					ok = 0;
-					break;
-				}
-			}
-			if (!ok)
+			if (k <= 0) {
+				printf("!! %s: read failed at %#llx: %s\n",
+				       path, (long long)off,
+				       k < 0 ? strerror(errno) : "short read");
+				ok = 0;
 				break;
+			}
+			sha256_update(&c, buf, (size_t)k);
+			if (off < len) {
+				size_t copy = (size_t)k;
+
+				if (copy > len - off)
+					copy = len - off;
+				safe_copy_bytes((void *)(uintptr_t)(dst + off),
+						buf, copy);
+			}
 			off += (size_t)k;
 		}
 		if (ok) {
-			drop_page_cache();
-			return;
+			sha256_final(&c, got);
+			if (!memcmp(got, want, 32))
+				return;
+			sha256_hex(got, hx);
+			sha256_hex(want, wx);
+			printf("!! %s: sha256 mismatch %s != %s (attempt %d), retrying\n",
+			       path, hx, wx, attempt + 1);
 		}
+		fadvise_drop(fd);
 	}
 	die("%s: failed read verification", path);
 }
@@ -3171,6 +3637,14 @@ static void tx_save(ucontext_t *uc)
 			tx_now->max_us = d;
 			tx_now->max_at = (uint32_t)now;
 		}
+		if (rtp_faultprof) {
+			struct rusage ru;
+
+			getrusage(RUSAGE_SELF, &ru);
+			if (ru.ru_majflt > rtp_ru.ru_majflt)
+				fp_report_major(ru.ru_majflt - rtp_ru.ru_majflt,
+						tx_now->thread);
+		}
 		if (d > 2000 && tx_now != &tx_idle) {
 			/* a long turn: was mocord off the CPU (other tasks, page
 			 * faults, reclaim) or did the thread compute? */
@@ -3477,6 +3951,7 @@ static void tx_load(ucontext_t *uc)
 	tx_switches++;
 	if (rtp) {
 		c->since = rtp_now();
+		fp_maybe_snapshot();
 		getrusage(RUSAGE_SELF, &rtp_ru);
 		rtp_cpu0 = rtp_cpu();
 		rtp_emu0 = emu_n;
@@ -7717,6 +8192,7 @@ static void load_hooks(void)
 	FILE *f;
 
 	snprintf(path, sizeof(path), "%s/hooks.txt", dir);
+	verify_file(path);
 	f = fopen(path, "r");
 	if (!f)
 		die("%s: %s", path, strerror(errno));
@@ -7746,38 +8222,6 @@ static void load_hooks(void)
 	}
 	fclose(f);
 	printf("%u stock functions replaced\n", n);
-}
-
-/* MADV_DONTNEED on the AP user-image mapping drops its private COW hook
- * pages as well as the clean file pages, so restore hooks inside that range
- * after the PTEs are dropped.  The file-backed bytes are then the original
- * image again; hooked[].orig holds exactly the same bytes. */
-static unsigned reapply_user_hooks(uint32_t lo, uint32_t len)
-{
-	unsigned k = 0;
-
-	for (unsigned h = 0; h < n_hooked; h++) {
-		uint32_t at = hooked[h].at;
-		size_t i;
-
-		if (at < lo || at - lo >= len)
-			continue;
-		for (i = 0; i < sizeof(impls) / sizeof(impls[0]); i++)
-			if (!strcmp(impls[i].name, hooked[h].name))
-				break;
-		if (i == sizeof(impls) / sizeof(impls[0]))
-			die("reapply hook %#x: unknown %s", at,
-			    hooked[h].name);
-		make_hook_page_writable(at);
-		if (impls[i].raw == 2)
-			hook_arm(at, impls[i].fn);
-		else if (impls[i].raw == 1)
-			hook(at, impls[i].fn);
-		else
-			hook(at, make_hook_stub(impls[i].fn));
-		k++;
-	}
-	return k;
 }
 
 static void install_debug_hooks(void)
@@ -7951,8 +8395,11 @@ static void wd_one_line(pid_t pp, unsigned sec, int fd)
 				n--;
 		}
 	}
-	n += snprintf(b + n, sizeof(b) - (size_t)n, " avail=%ldkB swapfree=%ldkB\n",
-		      mem_available_kb(), meminfo_kb("SwapFree:"));
+	n += snprintf(b + n, sizeof(b) - (size_t)n,
+		      " avail=%ldkB swapfree=%ldkB mlocked=%ldkB unevict=%ldkB rss=%ldkB lck=%ldkB\n",
+		      mem_available_kb(), meminfo_kb("SwapFree:"),
+		      meminfo_kb("Mlocked:"), meminfo_kb("Unevictable:"),
+		      proc_status_kb(pp, "VmRSS:"), proc_status_kb(pp, "VmLck:"));
 	if (fd >= 0 && write(fd, b, (size_t)n) != n)
 		;
 }
@@ -8081,27 +8528,18 @@ static void setup(const char *fake)
 	memset((void *)0x80874000u, 0, 0x6000);
 	memset((void *)0x8088A000u, 0, 0x30000);
 
-	/* Map the CP code from the staged file and pin it: the GSM DSP needs
-	 * layer 1 to answer within its 4.6 ms frame, so a code page must never
-	 * fault in from the slow SD card while the modem runs; mlocked clean
-	 * file pages stay resident without consuming swap/zram space.
-	 * Run-94 OOM-killed mocord in early mode-14 CP init with this code
-	 * mapping (11.5 MB) plus CP data mlocked on fault; MOCORD_LOCK=0 turns
-	 * the pinning off so diagnostic runs keep run-66's ~25 MB headroom. */
+	/* Map the CP code lazily from the verified staged file.  lock_memory()
+	 * marks CODE_VA..DATA_HI MLOCK_ONFAULT; MOCORD_PREFAULT=1 then touches
+	 * all CP code while its verified page cache is warm, pinning it before
+	 * layer 1 runs.  Run-98 lost the DSP to cold CP code pages faulting from
+	 * SD in the WTX power-on window; user.bin stays pageable with
+	 * MOCORD_LOCK=core so the 47 MB guest is not OOM-killed (run-94). */
 	snprintf(path, sizeof(path), "%s/code.bin", dir);
 	if (stat(path, &st))
 		die("%s: %s", path, strerror(errno));
-	{
-		const char *le = getenv("MOCORD_LOCK");
-		int lock_code = !(le && !strcmp(le, "0"));
-
-		(void)map_verified_image(path, CODE_VA,
-					 ((size_t)st.st_size + PG - 1) &
-						 ~(size_t)(PG - 1),
-					 (size_t)st.st_size,
-					 PROT_READ | PROT_WRITE | PROT_EXEC,
-					 lock_code);
-	}
+	code_map_len = ((size_t)st.st_size + PG - 1) & ~(size_t)(PG - 1);
+	map_verified_image(path, CODE_VA, code_map_len, (size_t)st.st_size,
+			   PROT_READ | PROT_WRITE | PROT_EXEC);
 	printf("setup: code image loaded and verified (MemAvailable %ld kB)\n",
 	       mem_available_kb());
 	/* Stock's boot-mode classifier sub_80AE16AC returns 3 (charge-only)
@@ -8173,11 +8611,9 @@ static void setup(const char *fake)
 			die("%s: missing 0x200-byte AP prefix", path);
 		user_len = (uint32_t)(st.st_size - 0x200);
 		user_map_len = map_len;
-		user_file_len = (size_t)st.st_size;
-		snprintf(user_path, sizeof(user_path), "%s", path);
-		user_hash = map_verified_image(path, 0x88000000u, map_len,
-					       (size_t)st.st_size,
-					       PROT_READ | PROT_EXEC, 0);
+		map_verified_image(path, 0x88000000u, map_len,
+				   (size_t)st.st_size,
+				   PROT_READ | PROT_EXEC);
 		printf("user image loaded at 0x88000200 (%#llx bytes, MemAvailable %ld kB)\n",
 		       (long long)user_len, mem_available_kb());
 	}
@@ -8520,8 +8956,6 @@ static void run(char *cmd)
 		}
 	} else if (n == 1 && !strcmp(f[0], "lockmem")) {
 		lock_memory();
-	} else if (n == 1 && !strcmp(f[0], "warmuser")) {
-		warm_user_image();
 	} else if (n == 2 && !strcmp(f[0], "sleep")) { /* sleep:MS */
 		usleep(num(f[1]) * 1000);
 		printf("  slept %u ms\n", num(f[1]));
@@ -8546,24 +8980,34 @@ static void run(char *cmd)
 
 /*
  * Keep stock's pages in RAM while the CP runs.  The GSM DSP needs layer 1 to
- * answer within its 4.6 ms frame; a major page fault (a user-image page re-read
- * from the SD card or an anonymous CP data page from zram) takes longer and the
- * DSP reports its own assert (dspintisr.c:0x24B, "dsp assert 0x1c20/0x1c61,...").
- * code.bin is verified and mlocked in setup; here the CP's RW/BSS data range and
- * the touched pages of stock's user image are locked with MLOCK_ONFAULT so they
- * never fault twice.  Our own image/libraries are locked as well so the
- * fault/signal handler never faults while the CP is running.  The CP's memory
- * pools stay pageable: they go to zram, which reads back in microseconds.
- * MOCORD_LOCK=0 turns this off; "all" uses mlockall; "core" leaves user.bin
- * pageable; MOCORD_PREFAULT=1 only touches the stock image for diagnostics.
+ * answer within its 4.6 ms frame; a major page fault (CP code/CP data or a
+ * user-image page evicted to SD/zram) takes longer and the DSP reports its
+ * own assert (dspintisr.c:0x24B, "dsp assert 0x1c20/0x1c61,...").
+ * MLOCK_ONFAULT over CODE_VA..DATA_HI and (unless MOCORD_LOCK=core) the user
+ * image pins pages when stock touches them, while stock's memory pools stay
+ * pageable/zram-backed.  Run-98 showed that on-fault locking alone still lets
+ * never-touched CP code pages be evicted from the page cache; when layer 1
+ * first reached them inside WTX's power-on critical section they major-faulted
+ * from SD and the DSP asserted.  Default MOCORD_PREFAULT=1 therefore touches
+ * all CP code right after locking while its verified page cache is warm, so
+ * every CP code page is resident and unevictable before the CP starts.
+ * MOCORD_LOCK=core (launcher default, sibling LTE recipe) leaves user.bin
+ * pageable: run-94 OOM-killed mocord when the whole image and ~17 MB of
+ * unevictable pages coexisted on the 47 MB guest.  Our own image/libraries
+ * are locked per VMA so the fault/signal handler never faults while the CP
+ * runs.  MOCORD_LOCK=0 turns this off; "all" uses mlockall; "1" also pins the
+ * user image on fault.
  */
 static void lock_memory(void)
 {
 	const char *e = getenv("MOCORD_LOCK");
 	long before = mem_available_kb();
 
-	if (e && !strcmp(e, "0"))
+	if (e && !strcmp(e, "0")) {
+		printf("lockmem: off (MOCORD_LOCK=0), MemAvailable %ld kB\n",
+		       before);
 		return;
+	}
 	if (e && !strcmp(e, "all")) {
 		if (mlockall(MCL_CURRENT | MCL_FUTURE | 4 /* MCL_ONFAULT */))
 			printf("mlockall: %s\n", strerror(errno));
@@ -8575,6 +9019,13 @@ static void lock_memory(void)
 		unsigned long total = 0;
 		unsigned n = 0;
 
+		/* Lock each file-backed VMA of our own executable and the
+		 * dynamic loader/libraries separately (MLOCK_ONFAULT).  A
+		 * single mlock2 over __executable_start.._end fails with
+		 * ENOMEM whenever the linker leaves a gap/guard page between
+		 * segments (run-98 left mocord's own image unlocked).  Skip
+		 * code/user images and large ranges so nothing cold is
+		 * prefaulted here. */
 		if (f) {
 			while (fgets(line, sizeof(line), f)) {
 				unsigned long lo, hi, off, ino;
@@ -8591,17 +9042,17 @@ static void lock_memory(void)
 					p++;
 				if (*p != '/' || !ino)
 					continue;
-				/* The AP user image is dropped and re-locked on
-				 * fault below; mlocking any split part here makes
-				 * madvise(MADV_DONTNEED) fail with EINVAL. */
+				if (lo >= CODE_VA && lo < DATA_HI)
+					continue;
 				if (user_map_len && lo >= 0x88000000u &&
 				    lo < 0x88000000u + user_map_len)
 					continue;
 				if (hi <= lo || hi - lo > 0x200000u ||
 				    total + (hi - lo) > 0x400000u)
 					continue;
-				if (mlock((void *)(uintptr_t)lo, hi - lo)) {
-					printf("mlock %#lx+%#lx: %s\n", lo,
+				if (syscall(SYS_mlock2, lo, hi - lo,
+					    1 /* MLOCK_ONFAULT */)) {
+					printf("mlock2 %#lx+%#lx: %s\n", lo,
 					       hi - lo, strerror(errno));
 					continue;
 				}
@@ -8610,8 +9061,25 @@ static void lock_memory(void)
 			}
 			fclose(f);
 		}
-		printf("mocord image locked: %u ranges, %lu kB\n", n,
-		       total / 1024);
+		printf("mocord image/libraries locked: %u ranges, %lu kB\n",
+		       n, total / 1024);
+		/* Code mapping is exactly CODE_VA..DATA_LO; CP RW/BSS data
+		 * is DATA_LO..DATA_HI.  Mark both ONFAULT; none of these pages
+		 * are prefaulted by the lazy mapping, only hook/patch pages
+		 * and copied rw.bin pages are resident now. */
+		if (syscall(SYS_mlock2, CODE_VA,
+			    code_map_len ? code_map_len : DATA_LO - CODE_VA,
+			    1 /* MLOCK_ONFAULT */))
+			printf("mlock2 CP code %#x+%zu: %s\n", CODE_VA,
+			       (size_t)(code_map_len ? code_map_len :
+						      DATA_LO - CODE_VA),
+			       strerror(errno));
+		else
+			printf("CP code %#x+%zu locked on fault (MemAvailable %ld kB)\n",
+			       CODE_VA,
+			       (size_t)(code_map_len ? code_map_len :
+						      DATA_LO - CODE_VA),
+			       mem_available_kb());
 		if (syscall(SYS_mlock2, DATA_LO, DATA_HI - DATA_LO,
 			    1 /* MLOCK_ONFAULT */))
 			printf("mlock2 CP data %#x..%#x: %s\n", DATA_LO,
@@ -8622,43 +9090,60 @@ static void lock_memory(void)
 		if (e && !strcmp(e, "core"))
 			printf("user image not locked (MOCORD_LOCK=core)\n");
 		else if (user_len) {
-			/* map_verified_image() hashed the whole mapping, so every
-			 * user page is resident now.  Drop its PTEs first: mlock2
-			 * ONFAULT locks resident pages immediately, and pinning all
-			 * 8.4 MB at once left ~120 kB MemAvailable and OOM-killed
-			 * run-82 during CP init.  Future faults hit the verified
-			 * page cache, then stay locked instead of going back to SD. */
-			if (madvise((void *)0x88000000u, user_map_len,
-				    MADV_DONTNEED))
-				printf("madvise user image: %s\n",
-				       strerror(errno));
-			else
-				printf("user image PTEs dropped (MemAvailable %ld kB)\n",
-				       mem_available_kb());
 			if (syscall(SYS_mlock2, 0x88000000u, user_map_len,
 				    1 /* MLOCK_ONFAULT */))
 				printf("mlock2 user image: %s\n",
 				       strerror(errno));
-			else {
-				unsigned rh = reapply_user_hooks(0x88000000u,
-								 user_map_len);
-
-				printf("user image locked on fault (%zu kB, %u hooks restored, MemAvailable %ld kB)\n",
-				       user_map_len / 1024, rh,
+			else
+				printf("user image %#x+%zu locked on fault (MemAvailable %ld kB, hooks kept)\n",
+				       0x88000000u, user_map_len,
 				       mem_available_kb());
-			}
 		}
 	}
 	e = getenv("MOCORD_PREFAULT");
 	if (e && !strcmp(e, "1")) {
 		volatile uint8_t sum = 0;
+		uint32_t ce = CODE_VA +
+			(uint32_t)(code_map_len ? code_map_len :
+						  DATA_LO - CODE_VA);
+		unsigned pages = 0;
 
-		for (uint32_t a = CODE_VA; a < 0x8158E090u; a += PG)
+		/* Touch every CP code page now, while the freshly verified
+		 * page cache is still warm and the stack is not powered on.
+		 * With MLOCK_ONFAULT above, each first touch also locks the
+		 * page.  Run-98 showed cold code pages evicted under memory
+		 * pressure and then major-faulted from SD inside the WTX
+		 * power-on window (2 major faults -> dsp assert 0x1c20). */
+		for (uint32_t a = CODE_VA; a < ce; a += PG) {
 			sum += *(volatile uint8_t *)(uintptr_t)a;
-		printf("stock kernel image prefaulted\n");
+			pages++;
+		}
+		(void)sum;
+		printf("stock kernel image prefaulted (%u pages, MemAvailable %ld kB)\n",
+		       pages, mem_available_kb());
+		{
+			long rss, lck;
+			size_t cl = code_map_len ? code_map_len :
+							   DATA_LO - CODE_VA;
+
+			range_smaps_kb(CODE_VA, CODE_VA + (uint32_t)cl, &rss, &lck);
+			printf("  range code %#x+%zu: Rss %ld kB Locked %ld kB\n",
+			       CODE_VA, cl, rss, lck);
+			range_smaps_kb(DATA_LO, DATA_HI, &rss, &lck);
+			printf("  range cpdata %#x..%#x: Rss %ld kB Locked %ld kB\n",
+			       DATA_LO, DATA_HI, rss, lck);
+			if (user_map_len) {
+				range_smaps_kb(0x88000000u,
+					       0x88000000u + (uint32_t)user_map_len,
+					       &rss, &lck);
+				printf("  range user %#x+%zu: Rss %ld kB Locked %ld kB\n",
+				       0x88000000u, user_map_len, rss, lck);
+			}
+		}
 	}
 	printf("lockmem: MemAvailable %ld -> %ld kB\n", before,
 	       mem_available_kb());
+	mem_summary("lockmem");
 }
 
 int main(int argc, char **argv)
@@ -8702,6 +9187,10 @@ int main(int argc, char **argv)
 		rtp_base = rtp_now();
 		rtp = 1;
 		printf("real-time profile on (MOCORD_RTPROF)\n");
+	}
+	if (getenv("MOCORD_FAULTPROF") && strcmp(getenv("MOCORD_FAULTPROF"), "0")) {
+		rtp_faultprof = 1;
+		printf("faultprof: major-fault page diagnostics on (MOCORD_FAULTPROF)\n");
 	}
 	if (getenv("MOCORD_IOTRAP") && strcmp(getenv("MOCORD_IOTRAP"), "0"))
 		iot_parse(getenv("MOCORD_IOTRAP"));

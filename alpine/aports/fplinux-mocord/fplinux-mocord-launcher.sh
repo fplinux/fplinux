@@ -71,6 +71,8 @@ fi
 # let the stock image pages fault from the card instead of squashfs (which
 # can SIGBUS under pressure).  A tmpfs copy is not an option: 22 MB of
 # shmem plus the still-mounted squashfs does not fit in the 47 MB guest.
+# The staged files are checked against a manifest of the source hashes so a
+# stale/unwritten SD block (run-70) cannot reach mocord.
 staged=0
 data=/mnt/card/fplinux-mocord-data
 logs=/mnt/card/fplinux-logs
@@ -84,42 +86,78 @@ if [ -d "$dir" ]; then
 else
 	src=
 fi
+# Verify all nine staged files against the manifest written from the source
+# images.  The manifest uses bare basenames because mocord looks up entries
+# by basename for both $dir files and $dsp files.
+manifest_verify() {
+	_manifest=$data/fplinux-mocord/manifest.sha256
+	[ -s "$_manifest" ] || return 1
+	_seen=0
+	while read -r _want _name; do
+		case "$_name" in
+		code.bin) _bit=1; _path=$data/fplinux-mocord/$_name ;;
+		rw.bin) _bit=2; _path=$data/fplinux-mocord/$_name ;;
+		iram.bin) _bit=4; _path=$data/fplinux-mocord/$_name ;;
+		nv.bin) _bit=8; _path=$data/fplinux-mocord/$_name ;;
+		user.bin) _bit=16; _path=$data/fplinux-mocord/$_name ;;
+		hooks.txt) _bit=32; _path=$data/fplinux-mocord/$_name ;;
+		inoi244-cm4.bin) _bit=64; _path=$data/ums9117/$_name ;;
+		gsm_dsp.bin) _bit=128; _path=$data/ums9117/$_name ;;
+		lte_dsp.bin) _bit=256; _path=$data/ums9117/$_name ;;
+		*) return 1 ;;
+		esac
+		[ $((_seen & _bit)) -eq 0 ] || return 1
+		_seen=$((_seen | _bit))
+		[ -f "$_path" ] || return 1
+		_got=$(sha256sum "$_path" 2>/dev/null) || return 1
+		_got=${_got%% *}
+		[ "$_got" = "$_want" ] || return 1
+	done < "$_manifest"
+	[ "$_seen" = 511 ]
+}
 if (grep -q ' /mnt/card ' /proc/mounts ||
 	mount -t vfat -o rw /dev/mmcblk0p1 /mnt/card 2>/dev/null) &&
 	mkdir -p "$logs"; then
 	if [ -n "$src" ]; then
 		# Run-70: the staged code.bin on the SD card had one 1024-byte
 		# range of 0xff while the source was intact, and mocord then hit
-		# an illegal instruction there.  Flush the copy to the card,
-		# evict its page cache, and compare every staged image against
-		# the source so a stale/unwritten SD block cannot reach mocord.
+		# an illegal instruction there.  Copy and flush to the card, drop
+		# the clean page cache once (so verification reads the SD card,
+		# not the copy still cached in RAM), then verify every staged
+		# file against the source-hash manifest.
 		rm -rf "$data"
 		mkdir -p "$data"
 		if cp -a "$src" "$data/" &&
+		   rm -f "$data/fplinux-mocord/manifest.sha256" &&
 		   mkdir -p "$data/ums9117" &&
 		   cp "$dsp/inoi244-cm4.bin" "$dsp/gsm_dsp.bin" \
-		      "$dsp/lte_dsp.bin" "$data/ums9117/"; then
+		      "$dsp/lte_dsp.bin" "$data/ums9117/" &&
+		   (
+			cd "$src" &&
+			sha256sum code.bin rw.bin iram.bin nv.bin user.bin \
+				hooks.txt &&
+			cd "$dsp" &&
+			sha256sum inoi244-cm4.bin gsm_dsp.bin lte_dsp.bin
+		   ) > "$data/fplinux-mocord/manifest.sha256"; then
 			sync || :
 			echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || :
-			ok=1
-			for f in code.bin rw.bin iram.bin nv.bin user.bin \
-				hooks.txt; do
-				cmp -s "$src/$f" "$data/fplinux-mocord/$f" ||
-					ok=0
-			done
-			for f in inoi244-cm4.bin gsm_dsp.bin lte_dsp.bin; do
-				cmp -s "$dsp/$f" "$data/ums9117/$f" || ok=0
-			done
-			if [ "$ok" = 1 ]; then
+			if manifest_verify; then
 				staged=1
 			else
-				echo "fplinux-mocord: staged images failed verification" >&2
+				echo "fplinux-mocord: staged images failed manifest verification" >&2
 				rm -rf "$data"
 			fi
+		else
+			echo "fplinux-mocord: staging or manifest generation failed" >&2
+			rm -rf "$data"
 		fi
 	elif [ -f "$data/fplinux-mocord/code.bin" ]; then
-		echo "fplinux-mocord: reusing staged images in $data" >&2
-		staged=1
+		if manifest_verify; then
+			echo "fplinux-mocord: reusing verified staged images in $data" >&2
+			staged=1
+		else
+			echo "fplinux-mocord: staged images failed manifest verification" >&2
+		fi
 	fi
 fi
 if [ "$staged" = 1 ]; then
@@ -139,22 +177,29 @@ echo 20 > /proc/sys/kernel/hung_task_timeout_secs 2>/dev/null || :
 echo 1 > /proc/sys/kernel/hung_task_all_cpu_backtrace 2>/dev/null || :
 echo 1 > /proc/sys/kernel/softlockup_all_cpu_backtrace 2>/dev/null || :
 
-# Keep the stock code/data and user-image pages resident on fault: SD-card or
-# zram major faults took milliseconds and made the GSM DSP assert
+# Keep stock's hot code/data and user-image pages resident once touched:
+# SD-card or zram major faults took milliseconds and made the GSM DSP assert
 # dspintisr.c:0x24b / 0x1c20/0x1c61 (run-81 still had 454 major faults with
-# code.bin mlocked but CP data and user.bin pageable).  With MOCORD_LOCK=self
-# code.bin is verified and mlocked in setup and lock_memory() adds
-# MLOCK_ONFAULT for CP data and touched user-image pages; "core" leaves
-# user.bin pageable; "all" uses mlockall.
-# Run-94 OOM-killed mocord during early mode-14 CP init with self/prefault:
-# the 11.5 MB mlocked code.bin plus CP data locked on fault left only ~15 MB
-# MemAvailable (run-93 mode 21 survived similar pressure by luck).  The
-# run-95 diagnostic turns MOCORD_LOCK=0 (which also skips the code.bin mlock
-# in setup and prefault) to keep run-66's ~25 MB headroom while tracing
-# WCDMA mode 14.  Restore "self"/"1" for normal boots.
-export MOCORD_LOCK=${MOCORD_LOCK:-0}
-export MOCORD_PREFAULT=${MOCORD_PREFAULT:-0}
+# code.bin mlocked but CP data and user.bin pageable).  The sibling fix
+# (itel-weaver commit e347682) is MLOCK_ONFAULT over the code/CP-data and
+# user-image ranges, leaving cold pages and the stock memory pools pageable.
+# Run-94 OOM-killed mocord with the earlier full-image pinning/prefault path;
+# the redesigned mocord now maps code/user lazily and marks them ONFAULT.
+# Run-98 showed that ONFAULT alone leaves cold CP code pages evictable until
+# first use; under memory pressure they were then read back from SD in the
+# WTX power-on window and the GSM DSP asserted (dsp assert 0x1c20).  Prefault
+# the 12 MB CP code while the verified page cache is warm (locking each page
+# via ONFAULT) so layer 1 never takes a cold code fault.  Default to the
+# sibling LTE recipe MOCORD_LOCK=core: user.bin and pools stay pageable while
+# CP code/CP data are pinned on fault.  "0" turns locking off, "1" also locks
+# the user image on fault, "all" uses mlockall.
+export MOCORD_LOCK=${MOCORD_LOCK:-core}
+export MOCORD_PREFAULT=${MOCORD_PREFAULT:-1}
 export MOCORD_RTPROF=${MOCORD_RTPROF:-1}
+# Diagnostic: on each turn that increments ru_majflt, snapshot
+# resident pages with mincore() (100 ms cadence) and log the
+# pages/ranges that became resident, to locate major faults.
+export MOCORD_FAULTPROF=${MOCORD_FAULTPROF:-1}
 # Run-80: the sibling's SCHED_FIFO 50 fixed DSP deadline asserts on its
 # PREEMPT_RT kernel (docs/lte.md, handoff.md); INOI had forced this to 0.
 # The stock GSM DSP expects its frame every 4.6 ms and run-79 still showed
@@ -297,6 +342,13 @@ if [ "${MOCORD_SNAPSHOT:-0}" = 1 ]; then
 	snapshot_pid=$!
 fi
 
+# Keep any SD page-in latency short (sibling phoned tuning): the CP code and
+# user image are read lazily from the card, and a fault behind a large queued
+# request can exceed the GSM DSP's 4.6 ms deadline.
+q=/sys/block/mmcblk0/queue
+if [ -w "$q/max_sectors_kb" ]; then echo 16 > "$q/max_sectors_kb" || :; fi
+if [ -w "$q/read_ahead_kb" ]; then echo 32 > "$q/read_ahead_kb" || :; fi
+
 # Stock's CP image loader (sub_80AE14EA) reads the CM4, GSM and LTE images
 # from BML partitions through the AP-side BML service, which is absent under
 # Linux. Preload the same partition bytes into CP/DSP SRAM (stock loads the
@@ -313,11 +365,12 @@ set -- \
 # The image setup itself unmounts /lib/firmware as soon as it knows the
 # images were staged on the card (freeing ~14 MB before copying them to
 # anonymous memory); keep the token for the non-staged fallback.  lockmem
-# then locks only mocord's own image/libraries.
+# marks the CP code/data MLOCK_ONFAULT, prefaults all CP code, leaves user.bin
+# pageable (MOCORD_LOCK=core) and locks mocord's own image/libraries on fault.
 if [ "$staged" = 1 ]; then
 	set -- "$@" freefw
 fi
-set -- "$@" lockmem warmuser
+set -- "$@" lockmem
 # At run-21 the MTA (SDI/test) reader spun on the absent serial peer, leaking
 # OSA pool blocks until the charge timer's fixed-pool allocation fell back to
 # a blocking ThreadX byte-heap alloc on the System Timer Thread and asserted.
