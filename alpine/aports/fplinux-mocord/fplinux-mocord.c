@@ -5514,6 +5514,16 @@ static int adi_pmic_rw(uint32_t addr)
 	case 0x40608D50u:
 	case 0x40608D6Cu: case 0x40608D70u: case 0x40608D74u:
 	case 0x40608D78u: case 0x40608D7Cu: case 0x40608D80u:
+	/* RF/WCDMA controls the CP owns directly:
+	 *  - 0x40608c5c: ldo_phy.c bit7 pulse around dcdcwpa on/off and
+	 *    bit5 when LDO[23] (dcdcwpa) is turned off.
+	 *  - 0x40608e88: WCDMA RF init clears bit3 and sets bit5
+	 *    (0x80c258c2); dropping it leaves the RF LDO/switch unset.
+	 *  - 0x40608de8: CP requests the shared 26 MHz XTAL (bit8); Linux's
+	 *    clk-sc2720 only toggles the same bit, so pass the RMW through. */
+	case 0x40608C5Cu:
+	case 0x40608DE8u:
+	case 0x40608E88u:
 		return 1;
 	default:
 		return 0;
