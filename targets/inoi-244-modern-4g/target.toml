@@ -8,16 +8,17 @@ hardware_codes = []
 compatible = "inoi,244-modern-4g"
 
 [nand]
+ecc_format = "ums9117-bch12"
 
 [display]
 panel = "platforms/ums9117/panels/nv3030-dbi-240x320.toml"
 boot_font = "7x14"
 
 [rootfs]
-packages = ["fplinux-font-terminus-8x16"]
+packages = ["fplinux-audio", "fplinux-font-terminus-8x16", "fplinux-jack", "fplinux-mocord"]
 
 [linux]
-memory = { base = 0x80200000, size = 0x03c00000 }
+memory = { base = 0x80800000, size = 0x03600000 }
 dtb = "unisoc/ums9117-inoi-244-modern-4g.dtb"
 debug_dtb = "ums9117-inoi-244-modern-4g.dtb"
 overlay = "linux/overlay"
@@ -61,6 +62,28 @@ firmware = [
 [fm_radio]
 firmware = [
   { source = "inoi244-fm-config.bin", destination = "fplinux/inoi244-fm-config.bin", size = 128 },
+]
+
+[lte_calibration]
+firmware = [
+  { source = "inoi244-lte-calibration-downloaded.bin", destination = "fplinux/inoi244-lte-calibration-downloaded.bin", size = 466616 },
+  { source = "inoi244-lte-calibration-protect.bin", destination = "fplinux/inoi244-lte-calibration-protect.bin", size = 466616 },
+]
+
+[modem_dsp]
+firmware = [
+  { source = "inoi244-gsm-dsp.bin", destination = "ums9117/gsm_dsp.bin", size = 2654208 },
+  { source = "inoi244-lte-dsp.bin", destination = "ums9117/lte_dsp.bin", size = 3145728 },
+]
+
+[mocord]
+firmware = [
+  { source = "inoi244-mocord-code.bin", destination = "fplinux-mocord/code.bin", size = 12091536 },
+  { source = "inoi244-mocord-rw.bin", destination = "fplinux-mocord/rw.bin", size = 397716 },
+  { source = "inoi244-mocord-iram.bin", destination = "fplinux-mocord/iram.bin", size = 8192 },
+  { source = "inoi244-mocord-user.bin", destination = "fplinux-mocord/user.bin", size = 8782272 },
+  { source = "inoi244-mocord-nv.bin", destination = "fplinux-mocord/nv.bin", size = 1048576 },
+  { source = "inoi244-mocord-hooks.txt", destination = "fplinux-mocord/hooks.txt", size = 824 },
 ]
 
 [microsd.bootstrap]

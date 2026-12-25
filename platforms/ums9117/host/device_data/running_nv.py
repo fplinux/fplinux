@@ -12,15 +12,22 @@ from fplinux_cli.device_data.nand_format import (
     PAGE_MAIN_BYTES,
     PAGES_PER_BLOCK,
 )
+from fplinux_cli.device_data.formats import nv_checksum
 from fplinux_cli.device_data.nv_volume import NvVolume
 
 if TYPE_CHECKING:
     from fplinux_cli.device_data.formats import PhysicalNand
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 _SECTOR_BYTES = 1024
 _SPARE_BYTES = 32
 _SECTORS_PER_PAGE = 2
 _SECTORS_PER_VIRTUAL_BLOCK = (PAGES_PER_BLOCK - 1) * _SECTORS_PER_PAGE
+_VOLUME_HEADER = struct.Struct("<IIHHHHHHBB")
+_INDEX = struct.Struct("<HHIII")
+_RECORD = struct.Struct("<HHHHI")
 
 
 def _gf_powers() -> tuple[int, ...]:
@@ -167,6 +174,51 @@ def _logical_read(nand: PhysicalNand, mapping: dict[int, int], address: int, siz
     return nand.main_bytes(mapping[sector] + column, size)
 
 
+def _logical_read_range(
+    read_main: Callable[[int, int], bytes],
+    mapping: dict[int, int],
+    address: int,
+    size: int,
+) -> bytes:
+    """Read a logical range that may cross sector, page and virtual-block boundaries."""
+    if address < 0 or size < 0:
+        message = "unsupported RunningNV record extent"
+        raise ValueError(message)
+    output = bytearray()
+    while size:
+        sector, column = divmod(address, _SECTOR_BYTES)
+        if sector not in mapping:
+            message = "current RunningNV sector is missing"
+            raise ValueError(message)
+        count = min(_SECTOR_BYTES - column, size)
+        output.extend(read_main(mapping[sector] + column, count))
+        address += count
+        size -= count
+    return bytes(output)
+
+
+def _extent_main_reader(
+    nand: PhysicalNand, extent: tuple[int, int]
+) -> Callable[[int, int], bytes]:
+    """Decode one selected extent once so record iteration needs a single ECC pass."""
+    offset, size = extent
+    if nand.main_decoder is None:
+        return nand.main_bytes
+    main = nand.main_bytes(offset, size)
+    if len(main) != size:
+        message = "decoded RunningNV extent has the wrong size"
+        raise ValueError(message)
+
+    def read_main(physical: int, length: int) -> bytes:
+        start = physical - offset
+        if start < 0 or start + length > size:
+            message = "selected RunningNV main read is outside its extent"
+            raise ValueError(message)
+        return main[start : start + length]
+
+    return read_main
+
+
 def read_running_nv_record(
     nand: PhysicalNand,
     extent: tuple[int, int],
@@ -191,3 +243,88 @@ def read_running_nv_record(
 
     data_end = layout.sector_count * _SECTOR_BYTES - _SECTOR_BYTES * 128
     return layout.read_record(read, identifier=identifier, size=size, data_end=data_end)
+
+def read_running_nv_records(
+    nand: PhysicalNand,
+    extent: tuple[int, int],
+    *,
+    virtual_blocks: int,
+) -> dict[int, bytes]:
+    """Return every checksum-valid current short and long record in one volume."""
+    _require_empty_remapping(nand)
+    mapping = _sector_map(nand, extent, virtual_blocks)
+    read_main = _extent_main_reader(nand, extent)
+
+    def logical(address: int, size: int) -> bytes:
+        return _logical_read_range(read_main, mapping, address, size)
+
+    header = logical(0, _VOLUME_HEADER.size)
+    (
+        magic,
+        _header_word,
+        minimum,
+        maximum,
+        sector_count,
+        sector_bytes,
+        record_count,
+        index_bytes,
+        header_copy,
+        index_copy,
+    ) = _VOLUME_HEADER.unpack(header)
+    if (
+        magic != 0x53544E56
+        or sector_bytes != _SECTOR_BYTES
+        or index_bytes != _INDEX.size
+        or not 0 < minimum <= maximum <= 0xFFFF
+        or record_count != maximum - minimum + 1
+        or sector_count != virtual_blocks * _SECTORS_PER_VIRTUAL_BLOCK
+        or header_copy != 1
+        or index_copy != 1
+    ):
+        message = "unsupported RunningNV index format"
+        raise ValueError(message)
+    index_sectors = (record_count * index_bytes + sector_bytes - 1) // sector_bytes
+    primary = 2
+    backup = primary + index_sectors
+    data_start = (backup + index_sectors) * sector_bytes
+    data_end = sector_count * sector_bytes - sector_bytes * 128
+    records: dict[int, bytes] = {}
+    for entry_index in range(record_count):
+        identifier = minimum + entry_index
+        primary_entry = logical(
+            primary * sector_bytes + entry_index * index_bytes, index_bytes
+        )
+        backup_entry = logical(
+            backup * sector_bytes + entry_index * index_bytes, index_bytes
+        )
+        primary_fields = _INDEX.unpack(primary_entry)
+        backup_fields = _INDEX.unpack(backup_entry)
+        if primary_fields[1] == 0 or backup_fields[1] == 0:
+            if primary_fields[1] != 0 or backup_fields[1] != 0:
+                message = "current RunningNV indices disagree"
+                raise ValueError(message)
+            continue
+        if primary_entry != backup_entry:
+            message = "current RunningNV indices disagree"
+            raise ValueError(message)
+        checksum, length, record_address, _flags, _auxiliary = primary_fields
+        if checksum != nv_checksum(primary_entry[2:]):
+            message = "invalid current RunningNV index entry"
+            raise ValueError(message)
+        if record_address < data_start or record_address + length > data_end:
+            message = "current RunningNV data is outside its record region"
+            raise ValueError(message)
+        record = logical(record_address, _RECORD.size + length)
+        header_crc, payload_crc, record_id, record_size, state = _RECORD.unpack_from(record)
+        payload = record[_RECORD.size :]
+        if (
+            record_id != identifier
+            or record_size != length
+            or not state & 1
+            or header_crc != nv_checksum(record[4 : _RECORD.size])
+            or payload_crc != nv_checksum(payload)
+        ):
+            message = "invalid selected RunningNV record"
+            raise ValueError(message)
+        records[identifier] = payload
+    return records

@@ -39,12 +39,20 @@ def runtime_dependencies(groups: Collection[str], *, fitted: bool) -> dict[str, 
     modules: list[str] = []
     if groups:
         modules.append("scripts/fplinux_cli/device_data/nv_volume.py")
+        if fitted or {"lte-calibration", "modem-dsp", "mocord"} & set(groups):
+            modules.extend(
+                (
+                    "scripts/fplinux_cli/device_data/lte_calibration.py",
+                    "scripts/fplinux_cli/device_data/modem_dsp.py",
+                    "scripts/fplinux_cli/device_data/mocord.py",
+                )
+            )
         platform_modules: list[str] = []
         if fitted or {"bluetooth", "fm-radio"} & set(groups):
             platform_modules.extend(("bluetooth_firmware", "cm4", "fitted", "fm_radio"))
         if "wcn-firmware" in groups:
             platform_modules.append("marlin2")
-        if "wcn-firmware" in groups or (not fitted and {"bluetooth", "fm-radio"} & set(groups)):
+        if fitted or "wcn-firmware" in groups or {"bluetooth", "fm-radio"} & set(groups):
             platform_modules.append("running_nv")
         if platform_modules:
             modules.extend(

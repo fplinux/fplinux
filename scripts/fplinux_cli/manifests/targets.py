@@ -80,6 +80,9 @@ def load_target(
             *({"bluetooth"} if "bluetooth" in raw else set()),
             *({"audio_profile"} if "audio_profile" in raw else set()),
             *({"fm_radio"} if "fm_radio" in raw else set()),
+            *({"lte_calibration"} if "lte_calibration" in raw else set()),
+            *({"modem_dsp"} if "modem_dsp" in raw else set()),
+            *({"mocord"} if "mocord" in raw else set()),
             *({"wcn_firmware"} if "wcn_firmware" in raw else set()),
             *({"loader"} if "loader" in raw else set()),
             *({"nand"} if "nand" in raw else set()),
@@ -265,6 +268,24 @@ def load_target(
             fm_radio["firmware"],
             "target FM radio firmware",
         )
+    if "lte_calibration" in config:
+        lte = exact_table(config.pop("lte_calibration"), {"firmware"}, "target LTE calibration")
+        device_data_groups["lte-calibration"] = firmware_array(
+            lte["firmware"],
+            "target LTE calibration firmware",
+        )
+    if "modem_dsp" in config:
+        modem = exact_table(config.pop("modem_dsp"), {"firmware"}, "target modem DSP")
+        device_data_groups["modem-dsp"] = firmware_array(
+            modem["firmware"],
+            "target modem DSP firmware",
+        )
+    if "mocord" in config:
+        mocord = exact_table(config.pop("mocord"), {"firmware"}, "target mocord host")
+        device_data_groups["mocord"] = firmware_array(
+            mocord["firmware"],
+            "target mocord host firmware",
+        )
     if "wcn_firmware" in config:
         device_data_groups["wcn-firmware"] = wcn_firmware_declaration(config.pop("wcn_firmware"))
     if device_data_groups:
@@ -302,7 +323,12 @@ def load_target(
             if VALUE_NAME.fullmatch(prefix) is None:
                 fail("target device_data fitted_prefix must be a filename prefix")
             fitted_groups = {"bluetooth", "audio-profile", "fm-radio"}
-            if "nand" not in config or set(device_data_groups) != fitted_groups:
+            extra_fitted = {"lte-calibration", "modem-dsp", "mocord"}
+            if (
+                "nand" not in config
+                or not fitted_groups <= set(device_data_groups)
+                or not set(device_data_groups) <= fitted_groups | extra_fitted
+            ):
                 fail("target fitted preparation requires NAND and the fitted groups")
         required = device_data.get("required_groups", list(device_data_groups))
         if (

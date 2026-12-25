@@ -1,14 +1,31 @@
 --- a/drivers/spi/spi-sprd-adi.c
 +++ b/drivers/spi/spi-sprd-adi.c
-@@ -447,6 +447,36 @@
+@@ -447,6 +447,83 @@
  	return ret;
  }
  
 +/* The final sys-off notifier cannot sleep in the SPI message queue. */
 +int sprd_adi_sc2720_power_off(struct spi_device *spi)
 +{
++	/*
++	 * SC2720 register map from the vendor headers, not the SC2731-only
++	 * 0xdf0/0xc2c pair used by the generic SC27xx helper.  On this phone
++	 * the power-down write restarts into BootROM/charging-like mode
++	 * instead of a true off state; that is a board/PMIC behavior, not a
++	 * successful power-off.
++	 */
++#define SC2720_SLP_CTRL 0xd68U
++#define SC2720_LDO_XTL_EN BIT(3)
++#define SC2720_SLP_LDO_PD_EN BIT(0)
++#define SC2720_SLP_CTRL_MASK (SC2720_LDO_XTL_EN | SC2720_SLP_LDO_PD_EN)
++#define SC2720_PWR_PD_HW 0xc20U
++#define SC2720_PWR_OFF_EN BIT(0)
++#define SC2720_PWR_WR_PROT 0xe48U
++#define SC2720_PWR_WR_PROT_KEY 0x6e7fU
++#define SC2720_PWR_WR_PROT_EN BIT(15)
 +	struct sprd_adi *sadi = spi_controller_get_devdata(spi->controller);
 +	unsigned long flags;
++	u32 slp_ctrl;
 +	u32 value;
 +	int ret;
 +	int end_ret;
@@ -18,17 +35,47 @@
 +	ret = sprd_adi_user_lock(sadi, &flags);
 +	if (ret)
 +		return ret;
-+	ret = sprd_adi_read(sadi, 0xc00, &value);
++	/* SC2720 write protection is at 0xe48; 0xefc is not this PMIC. */
++	ret = sprd_adi_write(sadi, SC2720_PWR_WR_PROT, SC2720_PWR_WR_PROT_KEY);
++	if (!ret)
++		ret = sprd_adi_drain_fifo(sadi);
++	if (!ret)
++		ret = sprd_adi_read(sadi, SC2720_PWR_WR_PROT, &value);
++	if (!ret && !(value & SC2720_PWR_WR_PROT_EN))
++		ret = -EACCES;
++	if (!ret)
++		ret = sprd_adi_read(sadi, 0xc00, &value);
 +	if (!ret && value != 0xa003)
 +		ret = -ENODEV;
 +	if (!ret)
 +		ret = sprd_adi_read(sadi, 0xc04, &value);
 +	if (!ret && value != 0x2720)
 +		ret = -ENODEV;
++	/* Disable external subsystem power before cutting the main rails. */
 +	if (!ret)
-+		ret = sprd_adi_read(sadi, 0xc20, &value);
++		ret = sprd_adi_read(sadi, SC2720_SLP_CTRL, &slp_ctrl);
 +	if (!ret)
-+		ret = sprd_adi_write(sadi, 0xc20, value | BIT(0));
++		ret = sprd_adi_write(sadi, SC2720_SLP_CTRL,
++				     slp_ctrl & ~SC2720_SLP_CTRL_MASK);
++	if (!ret)
++		ret = sprd_adi_write(sadi, SC2720_PWR_PD_HW, SC2720_PWR_OFF_EN);
++	if (!ret) {
++		u32 pwr_pd_hw;
++		u32 wr_prot;
++
++		ret = sprd_adi_drain_fifo(sadi);
++		if (!ret)
++			ret = sprd_adi_read(sadi, SC2720_SLP_CTRL, &value);
++		if (!ret)
++			ret = sprd_adi_read(sadi, SC2720_PWR_PD_HW, &pwr_pd_hw);
++		if (!ret)
++			ret = sprd_adi_read(sadi, SC2720_PWR_WR_PROT, &wr_prot);
++		if (!ret)
++			dev_emerg(
++				sadi->dev,
++				"SC2720 power-off: slp_ctrl=0x%x->0x%x pwr_pd_hw=0x%x wr_prot=0x%x\n",
++				slp_ctrl, value, pwr_pd_hw, wr_prot);
++	}
 +	end_ret = sprd_adi_user_unlock(sadi, flags);
 +	return ret ? ret : end_ret;
 +}

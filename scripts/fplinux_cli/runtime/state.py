@@ -25,7 +25,10 @@ def private_directory(path: Path) -> Path:
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     if path.is_symlink() or not path.is_dir():
         fail(f"Private data directory is invalid: {path}")
-    if path.stat().st_uid != os.getuid():
+    # Root can already access any of these trees; let a root-run loader reuse
+    # a tree prepared by the normal user. Non-root users still cannot reuse
+    # another user's private directory.
+    if path.stat().st_uid != os.getuid() and os.getuid() != 0:
         fail(f"Private data directory belongs to another user: {path}")
     path.chmod(0o700)
     return path

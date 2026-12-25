@@ -7,9 +7,18 @@ import struct
 
 import pytest
 from fplinux_cli.device_data import formats as device_data
+from fplinux_cli.device_data import mocord as mocord_data
+from platforms.ums9117.host.device_data.running_nv import read_running_nv_records
 
 from platforms.ums9117.host.device_data import bluetooth_firmware as bluetooth
-from tests.small.device_data.nv_fixtures import FIXED_RECORD_SIZES, fixed_records, nv1, running_nv
+from tests.small.device_data.nv_fixtures import (
+    FIXED_RECORD_SIZES,
+    empty_remapping_blocks,
+    fixed_records,
+    indexed_running_nv,
+    nv1,
+    running_nv,
+)
 
 
 class FixedNvFormatTests:
@@ -143,3 +152,36 @@ class BluetoothRunningNvFormatTests:
     ) -> None:
         """Literal format vectors cover padding-independent checksum behavior."""
         assert device_data.nv_checksum(payload) == expected
+
+
+class IndexedRunningNvFormatTests:
+    """Cover complete current-record iteration for the mocord NV overlay."""
+
+    def test_reads_short_and_long_current_records_and_skips_absent_indices(self) -> None:
+        """Records crossing sectors are returned while gaps in the ID range are skipped."""
+        records = {
+            401: b"A" * 8,
+            402: b"B" * 176,
+            405: bytes(range(256)) * 17,
+            430: b"short",
+        }
+        volume = indexed_running_nv(records)
+        image = volume + empty_remapping_blocks()
+        nand = device_data.PhysicalNand(image, 2112)
+
+        current = read_running_nv_records(nand, (0, 48 * 131072), virtual_blocks=40)
+
+        assert current == records
+
+    def test_mocord_merge_overlays_current_short_and_long_records_on_fixed_defaults(self) -> None:
+        """Current NV values replace matching fixed records and add new records in sorted order."""
+        fixed = nv1(tuple(sorted(fixed_records().items()))).ljust(mocord_data.NV_SIZE, b"\xff")
+        long_value = bytes(range(256)) * 5
+        current = {402: b"Z" * 176, 403: b"new", 500: long_value}
+
+        merged = mocord_data._merge_nv(fixed, current)
+        header, records = mocord_data._parse_nv(merged)
+
+        assert len(merged) == mocord_data.NV_SIZE
+        assert header == fixed[:4]
+        assert records == {401: b"A" * 8, 402: b"Z" * 176, 403: b"new", 404: b"C" * 252, 500: long_value}

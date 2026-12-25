@@ -12,6 +12,7 @@ from fplinux_cli.device_data import (
     formats as device_data,
 )
 from fplinux_cli.manifests.targets import load_target
+from fplinux_cli.device_data.lte_calibration import LTE_CALIBRATION_RECORD_SIZES
 
 from platforms.ums9117.host.device_data import fitted as fitted_device_data
 from platforms.ums9117.host.device_data.marlin2 import radio_image
@@ -22,7 +23,22 @@ from tests.small.device_data.audio_expected import (
 )
 from tests.small.device_data.audio_fixtures import inoi_audio_records
 from tests.small.device_data.cm4_fixtures import cm4_firmware
-from tests.small.device_data.nv_fixtures import fixed_records, nv1, radio_records, running_nv
+from tests.small.device_data.mocord_fixtures import (
+    mocord_ap_partition,
+    mocord_cp_partition,
+)
+from tests.small.device_data.mocord_fixtures import (
+    mocord_ap_partition,
+    mocord_cp_partition,
+)
+from tests.small.device_data.nv_fixtures import (
+    empty_remapping_blocks,
+    fixed_records,
+    indexed_running_nv,
+    nv1,
+    radio_records,
+    running_nv,
+)
 from tests.small.device_data.partition_fixtures import vbm_table
 
 
@@ -96,6 +112,14 @@ def itel_external_radio_nand(
     return device_data.PhysicalNand(bytes(raw), 2176)
 
 
+def lte_calibration_records() -> dict[int, bytes]:
+    """Build one deterministic fixed-NV record for every staged calibration identifier."""
+    return {
+        identifier: bytes([identifier & 0xFF]) * size
+        for identifier, size in LTE_CALIBRATION_RECORD_SIZES.items()
+    }
+
+
 class PartitionPreparationTests:
     """Exercise extraction and copy preservation on synthetic physical pages."""
 
@@ -105,6 +129,7 @@ class PartitionPreparationTests:
         protected_fm: bytes = bytes(range(128)),
         *,
         oob_bytes: int = 64,
+        include_lte_calibration: bool = False,
     ) -> tuple[
         device_data.PhysicalNand,
         dict[int, tuple[int, int]],
@@ -118,24 +143,55 @@ class PartitionPreparationTests:
             404: b"C" * 252,
             419: protected_fm,
         } | protected_audio
-        payloads = (
-            original,
-            nv1(tuple(downloaded_records.items())),
-            nv1(tuple(protected_records.items())),
-            running_nv(),
-        )
-        main = b"".join(payload.ljust(131072, b"\xff") for payload in payloads)
-        raw = b"".join(
-            main[offset : offset + 2048] + b"\xff" * oob_bytes
-            for offset in range(0, len(main), 2048)
-        )
-        partitions = {
-            0x10000018: (0, 131072),
-            0x10000001: (131072, 131072),
-            0x1000000F: (262144, 131072),
-            0x10000003: (393216, 131072),
-        }
-        return device_data.PhysicalNand(raw, 2048 + oob_bytes), partitions
+        if include_lte_calibration:
+            calibration = lte_calibration_records()
+            downloaded_records |= calibration
+            protected_records |= calibration
+        blocks_per_partition = 8 if include_lte_calibration else 1
+        partition_size = blocks_per_partition * 131072
+        entries = [
+            (0x10000018, 0x100, original),
+            (0x10000001, 0x100, nv1(tuple(sorted(downloaded_records.items())))),
+            (0x1000000F, 0x100, nv1(tuple(sorted(protected_records.items())))),
+            (0x10000003, 0x001, running_nv()),
+        ]
+        if include_lte_calibration:
+            entries.extend(
+                (
+                    (0x00000003, 0x100, mocord_cp_partition()),
+                    (0x00000004, 0x100, mocord_ap_partition()),
+                    (0x10000006, 0x100, b"GSM DSP\x00"),
+                    (0x10000005, 0x100, b"LTE DSP\x00"),
+                )
+            )
+        raw_parts = []
+        partitions = {}
+        offset = 0
+        page_bytes = 2048 + oob_bytes
+        for identifier, _attributes, payload in entries:
+            if identifier == 0x10000003 and include_lte_calibration:
+                size = 48 * 131072
+                raw_parts.append(
+                    indexed_running_nv(
+                        fixed_records(), size_bytes=size, page_bytes=page_bytes
+                    )
+                )
+            else:
+                size = max(
+                    partition_size,
+                    (len(payload) + 131071) // 131072 * 131072,
+                )
+                main = payload.ljust(size, b"\xff")
+                raw_parts.append(
+                    b"".join(
+                        main[offset : offset + 2048] + b"\xff" * oob_bytes
+                        for offset in range(0, len(main), 2048)
+                    )
+                )
+            partitions[identifier] = (offset, size)
+            offset += size
+        raw = b"".join(raw_parts)
+        return device_data.PhysicalNand(raw, page_bytes), partitions
 
     @staticmethod
     def _with_table(nand: device_data.PhysicalNand) -> device_data.PhysicalNand:
@@ -169,20 +225,29 @@ class PartitionPreparationTests:
         self, target: str, prefix: str, oob_bytes: int
     ) -> None:
         """Target partition discovery retains the selected profile identity and topology."""
-        nand, _partitions = self._inputs(oob_bytes=oob_bytes)
+        include_lte_calibration = target == "inoi-244-modern-4g"
+        nand, partitions = self._inputs(
+            oob_bytes=oob_bytes, include_lte_calibration=include_lte_calibration
+        )
         table = vbm_table(
-            (
-                (0x10000018, 0x100, 0, 0),
-                (0x10000001, 0x100, 1, 1),
-                (0x1000000F, 0x100, 2, 2),
-                (0x10000003, 1, 3, 3),
+            tuple(
+                (
+                    identifier,
+                    0x001 if identifier == 0x10000003 else 0x100,
+                    offset // 131072,
+                    (offset + size) // 131072 - 1,
+                )
+                for identifier, (offset, size) in partitions.items()
             )
         ).ljust(131072, b"\xff")
         table_raw = b"".join(
             table[offset : offset + 2048] + b"\xff" * oob_bytes
             for offset in range(0, len(table), 2048)
         )
-        nand = device_data.PhysicalNand(nand.raw + table_raw * 2, 2048 + oob_bytes)
+        raw = nand.raw + table_raw * 2
+        if include_lte_calibration:
+            raw += empty_remapping_blocks(page_bytes=2048 + oob_bytes)
+        nand = device_data.PhysicalNand(raw, 2048 + oob_bytes)
         fitted_prefix = load_target(target)["device_data"]["fitted_prefix"]
         audio = device_data.AudioProfileContext(
             machine_compatible=b"example,phone",

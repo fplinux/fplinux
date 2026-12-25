@@ -2,7 +2,7 @@ diff --git a/drivers/spi/spi-sprd-adi.c b/drivers/spi/spi-sprd-adi.c
 index 3586fc1..51aa120 100644
 --- a/drivers/spi/spi-sprd-adi.c
 +++ b/drivers/spi/spi-sprd-adi.c
-@@ -5,15 +5,18 @@
+@@ -5,15 +5,30 @@
   */
  
  #include <linux/delay.h>
@@ -11,6 +11,9 @@ index 3586fc1..51aa120 100644
  #include <linux/init.h>
  #include <linux/io.h>
 +#include <linux/iopoll.h>
++#include <linux/kobject.h>
++#include <linux/limits.h>
++#include <linux/sysfs.h>
  #include <linux/kernel.h>
  #include <linux/module.h>
  #include <linux/of.h>
@@ -19,9 +22,18 @@ index 3586fc1..51aa120 100644
  #include <linux/spi/spi.h>
 +#include <linux/spi/sprd-adi.h>
  #include <linux/sizes.h>
++
++struct sprd_adi;
++static struct kobject *bootrom_kobj;
++static struct sprd_adi *bootrom_sadi;
++static struct kobj_attribute bootrom_attr;
++static int sprd_adi_bootrom_reboot_notifier(struct notifier_block *nb,
++					    unsigned long action, void *cmd);
++static void sprd_adi_unregister_bootrom_notifier(void *data);
++static void sprd_adi_remove_bootrom_sysfs(void *data);
  
  /* Registers definitions for ADI controller */
-@@ -34,7 +37,12 @@
+@@ -34,7 +49,12 @@
  #define REG_ADI_ARM_CMD_STS		0x3c
  #define REG_ADI_CHN_EN			0x40
  #define REG_ADI_CHN_ADDR(id)		(0x44 + (id - 2) * 4)
@@ -35,7 +47,7 @@ index 3586fc1..51aa120 100644
  
  /* Bits definitions for register REG_ADI_GSSI_CFG0 */
  #define BIT_CLK_ALL_ON			BIT(30)
-@@ -140,6 +148,7 @@ struct sprd_adi_data {
+@@ -140,6 +160,7 @@ struct sprd_adi_data {
  	int (*read_check)(u32 val, u32 reg);
  	int (*restart)(struct sys_off_data *data);
  	void (*wdg_rst)(void *p);
@@ -43,12 +55,14 @@ index 3586fc1..51aa120 100644
  };
  
  struct sprd_adi {
-@@ -150,8 +159,62 @@ struct sprd_adi {
+@@ -150,8 +171,64 @@ struct sprd_adi {
  	unsigned long		slave_vbase;
  	unsigned long		slave_pbase;
  	const struct sprd_adi_data *data;
 +	raw_spinlock_t lock;
 +	bool faulted;
++	struct notifier_block bootrom_nb;
++	bool bootrom_armed;
  };
  
 +/* UMS9117's semaphore is acquired by reading zero, not by writing a token. */
@@ -106,7 +120,7 @@ index 3586fc1..51aa120 100644
  static int sprd_adi_check_addr(struct sprd_adi *sadi, u32 reg)
  {
  	if (reg >= sadi->data->slave_addr_size) {
-@@ -335,8 +398,16 @@ static int sprd_adi_transfer_one(struct spi_controller *ctlr,
+@@ -335,8 +412,16 @@ static int sprd_adi_transfer_one(struct spi_controller *ctlr,
  				 struct spi_transfer *t)
  {
  	struct sprd_adi *sadi = spi_controller_get_devdata(ctlr);
@@ -123,7 +137,7 @@ index 3586fc1..51aa120 100644
  
  	if (t->rx_buf) {
  		reg = *(u32 *)t->rx_buf;
-@@ -353,6 +424,11 @@ static int sprd_adi_transfer_one(struct spi_controller *ctlr,
+@@ -353,6 +438,11 @@ static int sprd_adi_transfer_one(struct spi_controller *ctlr,
  		ret = -EINVAL;
  	}
  
@@ -135,7 +149,7 @@ index 3586fc1..51aa120 100644
  	return ret;
  }
  
-@@ -546,6 +622,24 @@ static int sprd_adi_probe(struct platform_device *pdev)
+@@ -546,6 +636,54 @@ static int sprd_adi_probe(struct platform_device *pdev)
  	sadi->ctlr = ctlr;
  	sadi->dev = &pdev->dev;
  	sadi->data = data;
@@ -143,6 +157,36 @@ index 3586fc1..51aa120 100644
 +	if (data->user_lock) {
 +		struct clk *clk;
 +		u32 value;
++
++		sadi->bootrom_nb.notifier_call =
++			sprd_adi_bootrom_reboot_notifier;
++		sadi->bootrom_nb.priority = INT_MAX;
++		ret = register_reboot_notifier(&sadi->bootrom_nb);
++		if (ret)
++			return dev_err_probe(
++				&pdev->dev, ret,
++				"cannot register BootROM reboot notifier\n");
++		ret = devm_add_action_or_reset(
++			&pdev->dev, sprd_adi_unregister_bootrom_notifier,
++			sadi);
++		if (ret)
++			return ret;
++
++		bootrom_sadi = sadi;
++		bootrom_kobj = kobject_create_and_add("sprd_adi", kernel_kobj);
++		if (!bootrom_kobj)
++			return -ENOMEM;
++		ret = sysfs_create_file(bootrom_kobj, &bootrom_attr.attr);
++		if (ret) {
++			kobject_put(bootrom_kobj);
++			bootrom_kobj = NULL;
++			bootrom_sadi = NULL;
++			return ret;
++		}
++		ret = devm_add_action_or_reset(
++			&pdev->dev, sprd_adi_remove_bootrom_sysfs, sadi);
++		if (ret)
++			return ret;
 +
 +		clk = devm_clk_get_enabled(&pdev->dev, "enable");
 +		if (IS_ERR(clk))
@@ -160,7 +204,7 @@ index 3586fc1..51aa120 100644
  	ret = of_hwspin_lock_get_id(np, 0);
  	if (ret > 0 || (IS_ENABLED(CONFIG_HWSPINLOCK) && ret == 0)) {
  		sadi->hwlock =
-@@ -602,6 +696,13 @@ static struct sprd_adi_data sc9860_data = {
+@@ -602,6 +740,13 @@ static struct sprd_adi_data sc9860_data = {
  	.wdg_rst = sprd_adi_set_wdt_rst_mode,
  };
  
@@ -174,7 +218,7 @@ index 3586fc1..51aa120 100644
  static struct sprd_adi_data sc9863_data = {
  	.slave_offset = ADI_12BIT_SLAVE_OFFSET,
  	.slave_addr_size = ADI_12BIT_SLAVE_ADDR_SIZE,
-@@ -615,6 +716,10 @@ static struct sprd_adi_data ums512_data = {
+@@ -615,6 +760,10 @@ static struct sprd_adi_data ums512_data = {
  };
  
  static const struct of_device_id sprd_adi_of_match[] = {
@@ -185,7 +229,7 @@ index 3586fc1..51aa120 100644
  	{
  		.compatible = "sprd,sc9860-adi",
  		.data = &sc9860_data,
-@@ -627,7 +732,7 @@ static const struct of_device_id sprd_adi_of_match[] = {
+@@ -627,7 +776,7 @@ static const struct of_device_id sprd_adi_of_match[] = {
  		.compatible = "sprd,ums512-adi",
  		.data = &ums512_data,
  	},

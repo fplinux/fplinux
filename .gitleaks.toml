@@ -14,3 +14,7 @@ paths = [
 ]
 regexTarget = "secret"
 regexes = ['''^bluetooth\.l2cap\.receiveMTU\.max$''']
+
+[[allowlists]]
+description = "Generated and runtime directories"
+paths = [''(^|/)\.data/'', ''(^|/)node_modules/'', ''(^|/)site/runtime/'']

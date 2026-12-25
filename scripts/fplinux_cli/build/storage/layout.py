@@ -126,10 +126,14 @@ def root_bootargs(root: Mapping[str, Any]) -> str:
     # buffer twice over. The default claim is 2.75 MB on these phones, which a
     # loaded system cannot spare, so the buffer a tracer grows into is sized for
     # the machine; callers that need more still ask for it explicitly.
+    # The gadget serial line is a second console so kernel warnings and stack
+    # traces reach the host over USB even while FPLinux userspace is stuck.
+    # Order keeps tty0 (the phone screen and /dev/console) preferred.
     return (
-        f"console=tty0 loglevel=8 {root_arguments} "
+        f"console=ttyGS0 console=tty0 loglevel=8 {root_arguments} "
         "panic=-1 vt.global_cursor_default=1 random.trust_bootloader=on "
-        "sysctl.vm.watermark_boost_factor=0 trace_buf_size=256K"
+        "sysctl.vm.watermark_boost_factor=0 trace_buf_size=256K "
+        "watchdog_thresh=5"
     )
 
 

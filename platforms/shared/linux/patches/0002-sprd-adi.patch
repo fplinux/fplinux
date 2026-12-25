@@ -1,4 +1,5 @@
 diff --git a/drivers/spi/Kconfig b/drivers/spi/Kconfig
+index 8782514..ae3a9ab 100644
 --- a/drivers/spi/Kconfig
 +++ b/drivers/spi/Kconfig
 @@ -1112,7 +1112,7 @@ config SPI_SPRD

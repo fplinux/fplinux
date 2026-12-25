@@ -16,7 +16,92 @@
 #include "ums9117-inoi-modern-wiring.dtsi"
 
 / {
+	/*
+	 * Linux RAM starts above the stock CEVA DSP load windows
+	 * (GSM 0x80100000..0x803fffff, LTE 0x80448000..0x8072bfff).
+	 * The decompressor derives PHYS_OFFSET from this base, so keeping it
+	 * below 0x80800000 would put the running kernel inside the GSM region
+	 * and any DSP image copy would overwrite live kernel memory.
+	 */
+	memory@80800000 {
+		device_type = "memory";
+		reg = <0x80800000 0x03600000>;
+	};
+
+	reserved-memory {
+		/* Carve out the stock CEVA DSP load regions for the modem loader. */
+		dsp_gsm: dsp-gsm@80100000 {
+			reg = <0x80100000 0x00300000>;
+			no-map;
+		};
+
+		dsp_lte: dsp-lte@80448000 {
+			/* Stock LTE image is 0x300000 bytes; fit the full payload. */
+			reg = <0x80448000 0x00300000>;
+			no-map;
+		};
+
+		/* LTE DSP shared-memory page: the ready magic lives at +0xe14. */
+		dsp_shared: dsp-shared@80447000 {
+			reg = <0x80447000 0x00001000>;
+			no-map;
+		};
+
+		/*
+		 * Capture-only reservation (remove after the ADX ring anchor is
+		 * known): keeps the stock CP's ring pointers (*0x81790dc0 /
+		 * *0x81790dc4) intact across a warm reset so they can be read
+		 * back from Linux.
+		 */
+		cp_globals: cp-globals@81700000 {
+			reg = <0x81700000 0x00100000>;
+			no-map;
+		};
+
+		/*
+		 * CP ADX working blocks that lte_adx_init_interface() clears
+		 * before the cold DSP release. They sit inside the Linux memory
+		 * node, so they are reserved to keep the buddy allocator off
+		 * them.
+		 *
+		 * Deliberately *without* no-map: these boundaries are not 2 MiB
+		 * aligned, and a no-map hole there splits lowmem into ranges the
+		 * early section/PTE mapping cannot express, which hangs the
+		 * kernel before the display driver takes over. A plain
+		 * reservation leaves the linear map contiguous; the modem driver
+		 * writes through it (memremap WB) and flushes to PoC.
+		 */
+		adx_ul: adx-ul@81907000 {
+			reg = <0x81907000 0x0000a000>;
+		};
+
+		adx_misc: adx-misc@81e4a000 {
+			reg = <0x81e4a000 0x00002000>;
+		};
+	};
+
 	soc {
+		/* Cellular DSP loader (image load + opt-in power-on from CP RE). */
+		modem@80100000 {
+			compatible = "fplinux,ums9117-modem";
+			reg = <0x80100000 0x00300000>, <0x80448000 0x00300000>,
+			      <0x80447000 0x00001000>;
+			firmware-name-gsm = "ums9117/gsm_dsp.bin";
+			firmware-name-lte = "ums9117/lte_dsp.bin";
+			/* CP FUN_81146dd8 registers target 3 (MBOX_DSP_CMD). */
+			mbox-names = "dsp";
+			mboxes = <&mailbox 3>;
+			nvmem-cells = <&apcdac>;
+			nvmem-cell-names = "apcdac";
+			/* Stock CP copies (0x81732268) to shared +0xe18. FDL1
+			 * reports CHIP ID = 0x98180001 for this target.
+			 */
+			fplinux,chip-id = <0x98180001>;
+			reg-names = "dsp-gsm", "dsp-lte", "dsp-shared";
+			fplinux,aon-apb = <&aon_apb>;
+			fplinux,pmu-apb = <&pmu_apb>;
+		};
+
 		display@20800000 {
 #include "fplinux-inoi-244-modern-4g-panel.dtsi"
 			fplinux,backlight-name = "inoi244-backlight";
@@ -35,4 +120,33 @@
 
 &keypad {
 	label = "INOI 244 Modern 4G keypad";
+};
+
+/*
+ * mocord host (/dev/mocirq): take GIC lines 68/69 (mailbox), 113/115
+ * (WCDMA), 10/13 (SIM controllers) from Linux and give them to the single
+ * userspace stock-MOCOR process. The sprd-mailbox and Bluetooth nodes would
+ * otherwise own 68/69 (see evidence/mocirq-port-2026-12-20.md); both are
+ * disabled for this target. The passive modem loader stays probing for the
+ * /sys/class/fplinux_modem/modem status class.
+ */
+&mailbox {
+	status = "disabled";
+};
+
+&bluetooth {
+	status = "disabled";
+};
+
+/ {
+	mocirq {
+		compatible = "itel,ums9117-irqfwd";
+		itel,lines = <68 69 113 115 10 13>;
+		interrupts = <GIC_SPI 68 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 69 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 115 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 10 IRQ_TYPE_LEVEL_HIGH>,
+			     <GIC_SPI 13 IRQ_TYPE_LEVEL_HIGH>;
+	};
 };

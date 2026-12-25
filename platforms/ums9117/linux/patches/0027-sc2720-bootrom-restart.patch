@@ -2,157 +2,214 @@ diff --git a/drivers/spi/spi-sprd-adi.c b/drivers/spi/spi-sprd-adi.c
 index 3caa38c..263c484 100644
 --- a/drivers/spi/spi-sprd-adi.c
 +++ b/drivers/spi/spi-sprd-adi.c
-@@ -578,6 +578,149 @@ static int sprd_adi_restart_sc9860(struct sys_off_data *data)
+@@ -578,6 +578,206 @@ static int sprd_adi_restart_sc9860(struct sys_off_data *data)
  	return sprd_adi_restart(data->cb_data, data->mode, data->cmd, &wdg);
  }
 
-+#define SC2720_CHIP_ID_LOW_REG 0xc00
-+#define SC2720_CHIP_ID_HIGH_REG 0xc04
-+#define SC2720_CHIP_ID_LOW 0xa003
-+#define SC2720_CHIP_ID_HIGH 0x2720
-+#define SC2720_RST_MONITOR 0xe24
-+#define SC2720_RST_MONITOR_MODE_MASK GENMASK(8, 4)
-+#define SC2720_RST_MONITOR_DOWNLOAD (0x17 << 4)
-+#define SC2720_RTC_CLK_EN 0xc10
-+#define SC2720_WDG_BASE 0x40
-+#define SC2720_WDG_IRQ_ENABLE BIT(0)
-+#define SC2720_WDG_RESET_TICKS 32768
-+#define SC2720_WDG_RESET_WAIT_MS 1500
-+
-+static int sc2720_write_sync(struct sprd_adi *sadi, u32 reg, u32 val)
++static int sprd_adi_arm_watchdog_reset(struct sprd_adi *sadi, bool autodl,
++				       const char *label)
 +{
-+	int ret = sprd_adi_write(sadi, reg, val);
-+
-+	return ret ? ret : sprd_adi_drain_fifo(sadi);
-+}
-+
-+static int sc2720_enable_wdg_clock(struct sprd_adi *sadi, u32 reg)
-+{
++#define UMS9117_PMIC_RST_MONITOR 0xe24U
++#define UMS9117_RST_REASON_SHIFT 4U
++#define UMS9117_RST_REASON_MASK 0x1fU
++#define UMS9117_RST_REASON_AUTODL 0x17U
++#define UMS9117_PMIC_MODULE_EN 0xc08U
++#define UMS9117_PMIC_RTC_EN 0xc10U
++#define UMS9117_WDG_BASE 0x40U
++#define UMS9117_WDG_UNLOCK 0xe551U
++#define UMS9117_WDG_LOCKED 0x1aaeU
++#define UMS9117_WDG_TIMEOUT 32768U
++	unsigned long flags;
 +	u32 value;
 +	int ret;
++	int end_ret;
 +
-+	ret = sprd_adi_read(sadi, reg, &value);
-+	if (ret || (value & BIT_WDG_EN))
-+		return ret;
-+	ret = sc2720_write_sync(sadi, reg, value | BIT_WDG_EN);
-+	if (ret)
-+		return ret;
-+	ret = sprd_adi_read(sadi, reg, &value);
-+	if (ret)
-+		return ret;
-+	return value & BIT_WDG_EN ? 0 : -EIO;
-+}
++	if (!sadi->data->user_lock)
++		return -EOPNOTSUPP;
 +
-+static int sc2720_arm_usb_loader_reset(struct sprd_adi *sadi)
-+{
-+	const u32 ctrl_mask = BIT_WDG_RUN | BIT_WDG_NEW | BIT_WDG_RST |
-+			      SC2720_WDG_IRQ_ENABLE;
-+	bool start_requested = false;
-+	u32 ctrl, previous, value;
-+	int ret, lock_ret;
-+
-+	ret = sprd_adi_read(sadi, SC2720_CHIP_ID_LOW_REG, &value);
-+	if (ret || value != SC2720_CHIP_ID_LOW)
-+		return ret ? ret : -ENODEV;
-+	ret = sprd_adi_read(sadi, SC2720_CHIP_ID_HIGH_REG, &value);
-+	if (ret || value != SC2720_CHIP_ID_HIGH)
-+		return ret ? ret : -ENODEV;
-+	ret = sc2720_enable_wdg_clock(sadi, PMIC_MODULE_EN);
-+	if (!ret)
-+		ret = sc2720_enable_wdg_clock(sadi, SC2720_RTC_CLK_EN);
++	ret = sprd_adi_user_lock(sadi, &flags);
 +	if (ret)
 +		return ret;
 +
-+	ret = sprd_adi_read(sadi, SC2720_WDG_BASE + REG_WDG_CTRL, &ctrl);
-+	if (ret || (ctrl & BIT_WDG_RUN))
-+		return ret ? ret : -EBUSY;
-+	ctrl &= ~SC2720_WDG_IRQ_ENABLE;
-+	ctrl |= BIT_WDG_NEW | BIT_WDG_RST;
++	/* Stock SML checks bits [8:4] for the 0x17 auto-download reason. */
++	if (autodl) {
++		ret = sprd_adi_read(sadi, UMS9117_PMIC_RST_MONITOR, &value);
++		if (!ret) {
++			value &= ~(UMS9117_RST_REASON_MASK
++				   << UMS9117_RST_REASON_SHIFT);
++			value |= UMS9117_RST_REASON_AUTODL
++				 << UMS9117_RST_REASON_SHIFT;
++			ret = sprd_adi_write(sadi, UMS9117_PMIC_RST_MONITOR,
++					     value);
++		}
++	}
 +
-+	ret = sc2720_write_sync(sadi, SC2720_WDG_BASE + REG_WDG_LOCK,
-+				WDG_UNLOCK_KEY);
++	/* The PMIC watchdog clocks are bit 2 on UMS9117/SC2720. */
 +	if (!ret)
-+		ret = sc2720_write_sync(sadi, SC2720_WDG_BASE + REG_WDG_CTRL,
-+					ctrl);
++		ret = sprd_adi_read(sadi, UMS9117_PMIC_MODULE_EN, &value);
 +	if (!ret)
-+		ret = sprd_adi_write(sadi, SC2720_WDG_BASE + REG_WDG_LOAD_HIGH,
-+				     0);
++		ret = sprd_adi_write(sadi, UMS9117_PMIC_MODULE_EN,
++				     value | BIT_WDG_EN);
 +	if (!ret)
-+		ret = sc2720_write_sync(sadi,
-+					SC2720_WDG_BASE + REG_WDG_LOAD_LOW,
-+					SC2720_WDG_RESET_TICKS);
++		ret = sprd_adi_read(sadi, UMS9117_PMIC_RTC_EN, &value);
 +	if (!ret)
-+		ret = sprd_adi_read(sadi, SC2720_RST_MONITOR, &previous);
-+	if (ret)
-+		goto relock;
++		ret = sprd_adi_write(sadi, UMS9117_PMIC_RTC_EN,
++				     value | BIT_WDG_EN);
 +
-+	value = (previous & ~SC2720_RST_MONITOR_MODE_MASK) |
-+		SC2720_RST_MONITOR_DOWNLOAD;
-+	ret = sprd_adi_write(sadi, SC2720_RST_MONITOR, value);
-+	if (ret)
-+		goto relock;
-+	ret = sprd_adi_drain_fifo(sadi);
++	/*
++	 * ADI writes are posted through a FIFO: sprd_adi_write() only drains
++	 * previous transactions, and a following sprd_adi_read() can still
++	 * observe the old value.  A read-modify-write after every step loses
++	 * the bit set by the previous step (the failed attempt left only the
++	 * NEW bit, ctrl=0x4).  Read CTRL once, accumulate every bit locally,
++	 * and commit it in a single write as the FDL sequence intends.
++	 */
 +	if (!ret)
-+		ret = sprd_adi_read(sadi, SC2720_RST_MONITOR, &value);
-+	if (!ret && (value & SC2720_RST_MONITOR_MODE_MASK) !=
-+			    SC2720_RST_MONITOR_DOWNLOAD)
-+		ret = -EIO;
-+
-+	/* Reuse CTRL across posted writes so RUN preserves reset mode. */
-+	ctrl |= BIT_WDG_RUN;
++		ret = sprd_adi_write(sadi, UMS9117_WDG_BASE + REG_WDG_LOCK,
++				     UMS9117_WDG_UNLOCK);
 +	if (!ret)
-+		ret = sprd_adi_write(sadi, SC2720_WDG_BASE + REG_WDG_CTRL,
-+				     ctrl);
++		ret = sprd_adi_read(sadi, UMS9117_WDG_BASE + REG_WDG_CTRL,
++				    &value);
 +	if (!ret) {
-+		start_requested = true;
-+		ret = sprd_adi_drain_fifo(sadi);
++		value |= BIT_WDG_NEW | BIT_WDG_RST;
++		ret = sprd_adi_write(sadi, UMS9117_WDG_BASE + REG_WDG_LOAD_HIGH,
++				     (UMS9117_WDG_TIMEOUT >> 16) & 0xffff);
 +	}
 +	if (!ret)
-+		ret = sprd_adi_read(sadi, SC2720_WDG_BASE + REG_WDG_CTRL,
-+				    &value);
-+	if (!ret && (value & ctrl_mask) != (ctrl & ctrl_mask))
-+		ret = -EIO;
++		ret = sprd_adi_write(sadi, UMS9117_WDG_BASE + REG_WDG_LOAD_LOW,
++				     UMS9117_WDG_TIMEOUT & 0xffff);
++	if (!ret) {
++		value |= BIT_WDG_RUN;
++		ret = sprd_adi_write(sadi, UMS9117_WDG_BASE + REG_WDG_CTRL,
++				     value);
++	}
++	if (!ret)
++		ret = sprd_adi_write(sadi, UMS9117_WDG_BASE + REG_WDG_LOCK,
++				     UMS9117_WDG_LOCKED);
++	if (!ret)
++		ret = sprd_adi_drain_fifo(sadi);
++	if (!ret) {
++		u32 dbg;
 +
-+	/* A posted RUN write may already have started the reset. */
-+	if (!start_requested)
-+		sc2720_write_sync(sadi, SC2720_RST_MONITOR, previous);
++		if (!sprd_adi_read(sadi, UMS9117_WDG_BASE + REG_WDG_CTRL, &dbg))
++			dev_emerg(sadi->dev, "%s watchdog ctrl=0x%x\n", label,
++				  dbg);
++		if (!sprd_adi_read(sadi, UMS9117_PMIC_RST_MONITOR, &dbg))
++			dev_emerg(sadi->dev,
++				  "%s reset reason=0x%x (raw=0x%x)\n", label,
++				  (dbg >> UMS9117_RST_REASON_SHIFT) &
++					  UMS9117_RST_REASON_MASK,
++				  dbg);
++	}
 +
-+relock:
-+	lock_ret = sc2720_write_sync(sadi, SC2720_WDG_BASE + REG_WDG_LOCK,
-+				     (~WDG_UNLOCK_KEY) & WDG_LOAD_MASK);
-+	return ret ? ret : lock_ret;
++	end_ret = sprd_adi_user_unlock(sadi, flags);
++	if (!ret)
++		ret = end_ret;
++	if (ret)
++		dev_emerg(sadi->dev, "%s watchdog arm failed: %d\n", label,
++			  ret);
++	else
++		dev_emerg(sadi->dev, "%s watchdog armed\n", label);
++	return ret;
 +}
++
++static int sprd_adi_arm_bootrom_reset(struct sprd_adi *sadi, const char *cmd)
++{
++	int ret;
++
++	if (!cmd ||
++	    (strncmp(cmd, "autodloader", 11) && strncmp(cmd, "bootrom", 7)))
++		return NOTIFY_DONE;
++	ret = sprd_adi_arm_watchdog_reset(sadi, true, "BootROM");
++	if (!ret)
++		dev_emerg(sadi->dev, "Rebooting into BootROM download mode\n");
++
++	/*
++	 * One second at 32.768 kHz; give USB and the PMIC time to reset.
++	 * Both callers are process context (blocking reboot notifier or sysfs
++	 * store).  Sleeping here also lets the kernel log reader run, so the
++	 * readback above is observable before the PMIC drops the SoC.
++	 */
++	msleep(1500);
++	return ret;
++}
++
++/* Last resort if the power-off write does not drop the rails: reset instead. */
++int sprd_adi_sc2720_watchdog_reset(struct spi_device *spi)
++{
++	struct sprd_adi *sadi = spi_controller_get_devdata(spi->controller);
++
++	return sprd_adi_arm_watchdog_reset(sadi, false, "Power-off fallback");
++}
++EXPORT_SYMBOL_GPL(sprd_adi_sc2720_watchdog_reset);
 +
 +static int sprd_adi_restart_ums9117(struct sys_off_data *data)
 +{
 +	struct sprd_adi *sadi = data->cb_data;
-+	unsigned long flags;
-+	int ret, unlock_ret;
 +
-+	if (!data->cmd || strcmp(data->cmd, "bootrom") || sadi->hwlock)
++	/* The high-priority reboot notifier has already armed the watchdog. */
++	if (sadi->bootrom_armed)
++		return NOTIFY_DONE;
++	return sprd_adi_arm_bootrom_reset(sadi, data->cmd);
++}
++
++/*
++ * device_shutdown() runs before sys-off handlers and takes tens of seconds on
++ * this phone, leaving the screen frozen long after `reboot`. Arm the same PMIC
++ * watchdog from a high-priority reboot notifier so the reset starts at once;
++ * the sys-off handler above then becomes a no-op for this path.
++ */
++static int sprd_adi_bootrom_reboot_notifier(struct notifier_block *nb,
++					    unsigned long action, void *cmd)
++{
++	struct sprd_adi *sadi = container_of(nb, struct sprd_adi, bootrom_nb);
++
++	if (action != SYS_RESTART || sadi->bootrom_armed || !cmd)
++		return NOTIFY_DONE;
++	if (strncmp(cmd, "autodloader", 11) && strncmp(cmd, "bootrom", 7))
 +		return NOTIFY_DONE;
 +
-+	ret = sprd_adi_user_lock(sadi, &flags);
-+	if (!ret) {
-+		ret = sc2720_arm_usb_loader_reset(sadi);
-+		unlock_ret = sprd_adi_user_unlock(sadi, flags);
-+		if (!ret)
-+			ret = unlock_ret;
-+	}
-+	if (ret) {
-+		dev_emerg(sadi->dev, "USB loader reset failed: %pe\n",
-+			  ERR_PTR(ret));
-+	} else {
-+		mdelay(SC2720_WDG_RESET_WAIT_MS);
-+		dev_emerg(sadi->dev, "USB loader reset did not complete\n");
-+	}
-+	return NOTIFY_STOP;
++	sadi->bootrom_armed = true;
++	sprd_adi_arm_bootrom_reset(sadi, cmd);
++	return NOTIFY_DONE;
++}
++
++static void sprd_adi_unregister_bootrom_notifier(void *data)
++{
++	struct sprd_adi *sadi = data;
++
++	unregister_reboot_notifier(&sadi->bootrom_nb);
++}
++
++/* Direct trigger: no reboot notifiers, no device_shutdown(), no long freeze. */
++static struct kobject *bootrom_kobj;
++static struct sprd_adi *bootrom_sadi;
++
++static ssize_t bootrom_store(struct kobject *kobj, struct kobj_attribute *attr,
++			     const char *buf, size_t count)
++{
++	struct sprd_adi *sadi = bootrom_sadi;
++
++	if (!sadi || !count)
++		return -ENODEV;
++	sadi->bootrom_armed = true;
++	sprd_adi_arm_bootrom_reset(sadi, "autodloader");
++	return count;
++}
++static struct kobj_attribute bootrom_attr = __ATTR_WO(bootrom);
++
++static void sprd_adi_remove_bootrom_sysfs(void *data)
++{
++	sysfs_remove_file(bootrom_kobj, &bootrom_attr.attr);
++	kobject_put(bootrom_kobj);
++	bootrom_kobj = NULL;
++	bootrom_sadi = NULL;
 +}
 +
  static void sprd_adi_hw_init(struct sprd_adi *sadi)
  {
  	struct device_node *np = sadi->dev->of_node;
-@@ -774,6 +917,7 @@ static const struct sprd_adi_data ums9117_data = {
+@@ -774,6 +974,7 @@ static const struct sprd_adi_data ums9117_data = {
  	.slave_offset = ADI_10BIT_SLAVE_OFFSET,
  	.slave_addr_size = ADI_10BIT_SLAVE_ADDR_SIZE,
  	.read_check = sprd_adi_read_check_r3,

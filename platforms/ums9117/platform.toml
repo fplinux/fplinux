@@ -395,6 +395,14 @@ source = "platforms/ums9117/linux/fragments/drivers/bluetooth/bluetooth-parent.M
 destination = "drivers/bluetooth/Makefile"
 
 [[linux.appends]]
+source = "platforms/ums9117/linux/fragments/drivers/modem/modem-parent.Kconfig"
+destination = "drivers/Kconfig"
+
+[[linux.appends]]
+source = "platforms/ums9117/linux/fragments/drivers/modem/modem-parent.Makefile"
+destination = "drivers/Makefile"
+
+[[linux.appends]]
 source = "platforms/ums9117/linux/fragments/drivers/clk/sc2720-clk.Kconfig"
 destination = "drivers/clk/Kconfig"
 
@@ -594,6 +602,9 @@ wait_seconds = 300
 [runtime.usb.linux_gadget]
 vendor_id = 0x0525
 product_id = 0xa4a6
+# The phone enumerates Linux USB-NCM promptly after a cold RAM load. If the
+# gadget does not reattach to the VM, the fix is to reattach/manually remount
+# USB, not to wait longer: a longer window only hides the VM passthrough issue.
 wait_seconds = 60
 
 [host]

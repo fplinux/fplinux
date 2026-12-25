@@ -209,7 +209,7 @@
 			clocks = <&aonapb_gate CLK_ADI_EB>;
 		};
 
-		efuse@40240000 {
+		efuse: efuse@40240000 {
 			compatible = "sprd,ums9117-efuse";
 			reg = <0x40240000 0x10000>;
 			#address-cells = <1>;
@@ -221,6 +221,13 @@
 
 			thm_cal: thermal-calibration@64 {
 				reg = <0x64 0x4>;
+			};
+
+			/* APCDAC slope/intercept word (efuse block 24) used by
+			 * the stock LTE ADX loader before DSP start.
+			 */
+			apcdac: apcdac@60 {
+				reg = <0x60 0x4>;
 			};
 		};
 

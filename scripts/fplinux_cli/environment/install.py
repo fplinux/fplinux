@@ -19,7 +19,7 @@ from .archives import extract_archive
 from .node_runtime import install_node_runtime, populate_npm_cache
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
 
 @dataclass(frozen=True)
@@ -46,6 +46,24 @@ def _install_file(source: Path, destination: Path, *, mode: int = 0o644) -> None
     destination.chmod(mode)
 
 
+def _apk_add(selectors: Sequence[str]) -> None:
+    """Install APK packages, tolerating unmapped setuid ownership warnings."""
+    command = ["apk", "add", "--no-network", "--no-cache", *selectors]
+    result = subprocess.run(
+        command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False
+    )
+    if result.stdout:
+        print(result.stdout, end="")
+    if result.returncode == 0:
+        return
+    lines = result.stdout.splitlines()
+    warnings = [line for line in lines if line.startswith("WARNING:")]
+    fatal_errors = [line for line in lines if "ERROR:" in line or "error:" in line]
+    if result.returncode != 2 or not warnings or fatal_errors:
+        raise subprocess.CalledProcessError(result.returncode, command, output=result.stdout)
+    print("ignoring non-fatal APK ownership warnings", file=sys.stderr)
+
+
 def _prepare_system(declarations: dict[str, Any]) -> None:
     repositories = dict.fromkeys(
         record["url"].rsplit("/", 2)[0]
@@ -54,7 +72,7 @@ def _prepare_system(declarations: dict[str, Any]) -> None:
     )
     Path("/etc/apk/repositories").write_text("\n".join(repositories) + "\n", encoding="utf-8")
     selectors = [package for group in declarations["selection"]["apk_groups"] for package in group]
-    subprocess.run(["apk", "add", "--no-network", "--no-cache", *selectors], check=True)
+    _apk_add(selectors)
     subprocess.run(
         [sys.executable, "-B", "-c", "from clang import cindex; cindex.Index.create()"],
         check=True,
@@ -194,7 +212,13 @@ def _install_node(tools: Mapping[str, ToolInput], resources: Path, temporary: Pa
 def _install_cross_aliases() -> None:
     directory = Path("/usr/local/bin")
     directory.mkdir(parents=True, exist_ok=True)
-    executables = {"cc": "clang", "c++": "clang++", "ld": "ld.lld"}
+    triplet = "armv7-alpine-linux-musleabihf"
+    # clang selects the target from the argv[0] prefix, but neither abuild nor
+    # clang supplies the target sysroot: abuild only uses CBUILDROOT for apk.
+    # Wrap the C/C++ drivers so configure/make links resolve the sysroot's
+    # crtbeginS.o and -lgcc (probe.py passes the same flags explicitly).
+    compilers = {"cc": "clang", "c++": "clang++"}
+    executables = {"ld": "ld.lld"}
     for name in (
         "ar",
         "nm",
@@ -208,11 +232,21 @@ def _install_cross_aliases() -> None:
     ):
         executables[name] = f"arm-none-eabi-{name}"
     for name, executable in executables.items():
-        (directory / f"armv7-alpine-linux-musleabihf-{name}").symlink_to(f"/usr/bin/{executable}")
-    machine = subprocess.check_output(
-        ["armv7-alpine-linux-musleabihf-cc", "-dumpmachine"], text=True
-    ).strip()
-    if machine != "armv7-alpine-linux-musleabihf":
+        (directory / f"{triplet}-{name}").symlink_to(f"/usr/bin/{executable}")
+    for name, executable in compilers.items():
+        wrapper = directory / f"{triplet}-{name}"
+        if wrapper.is_symlink() or wrapper.exists():
+            wrapper.unlink()
+        wrapper.write_text(
+            "#!/bin/sh\n"
+            f"exec /usr/bin/{executable} --target={triplet} "
+            '--sysroot="${CBUILDROOT:-/}" '
+            '"--gcc-toolchain=${CBUILDROOT:-/}/usr" "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+    machine = subprocess.check_output([f"{triplet}-cc", "-dumpmachine"], text=True).strip()
+    if machine != triplet:
         message = "the ARM compiler alias does not select the required target"
         raise SystemExit(message)
     subprocess.run(["arm-none-eabi-gcc", "--version"], check=True)

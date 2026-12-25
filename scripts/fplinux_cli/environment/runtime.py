@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import subprocess
 from typing import TYPE_CHECKING
 
@@ -123,6 +125,13 @@ def remove_environment_rootfs(path: Path, *, cache: Path | None = None) -> None:
     ):
         fail(f"refusing to remove an unrecognized environment directory: {path}")
     if not path.exists():
+        return
+    if os.geteuid() == 0:
+        # Real root: the subordinate user namespace is unnecessary and may be
+        # unavailable (containers, virtiofs). A stale bind-mount point can make
+        # one entry undeletable; the replacement generation does not depend on
+        # this tree, so do not fail the whole setup for it.
+        shutil.rmtree(path, ignore_errors=True)
         return
     try:
         result = subprocess.run(

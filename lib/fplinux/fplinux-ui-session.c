@@ -32,6 +32,8 @@ _Static_assert(FPLINUX_UI_SESSION_SSH_REQUEST == 51 &&
 	       "Session CBOR tags must match the schema");
 _Static_assert(FPLINUX_UI_SESSION_CLOCK_REPLY == 56,
 	       "Clock reply must not overlap the SSH tags");
+_Static_assert(FPLINUX_UI_SESSION_MODEM == 57,
+	       "Modem status must follow the clock reply tag");
 static const char *const message_names[] = {
 	[FPLINUX_UI_SESSION_HELLO] = "HELLO",
 	[FPLINUX_UI_SESSION_READY] = "READY",
@@ -90,6 +92,7 @@ static const char *const message_names[] = {
 	[FPLINUX_UI_SESSION_FILE_JOB] = "FILE_JOB",
 	[FPLINUX_UI_SESSION_STANDBY_PREPARE] = "STANDBY_PREPARE",
 	[FPLINUX_UI_SESSION_CLOCK_REPLY] = "CLOCK_REPLY",
+	[FPLINUX_UI_SESSION_MODEM] = "MODEM",
 };
 static const char *const bluetooth_actions[] = { "accept", "decline", "hide",
 						 "cancel", "close",   "open",
@@ -306,6 +309,7 @@ static void scene_from_message(struct fplinux_launcher_scene *scene,
 	scene->clock_presentation = m->clock_presentation;
 	scene->bluetooth_prompt = m->bluetooth_prompt;
 	scene->ring = m->clock_ring;
+	scene->modem = m->modem;
 }
 
 static void message_from_scene(struct fplinux_ui_session_message *m,
@@ -338,6 +342,7 @@ static void message_from_scene(struct fplinux_ui_session_message *m,
 	m->clock_presentation = scene->clock_presentation;
 	m->bluetooth_prompt = scene->bluetooth_prompt;
 	m->clock_ring = scene->ring;
+	m->modem = scene->modem;
 }
 
 static bool encode_ssh(CborEncoder *e,
@@ -467,6 +472,7 @@ static size_t packet_fields(enum fplinux_ui_session_message_type type)
 	case FPLINUX_UI_SESSION_BLUETOOTH_ACTION:
 	case FPLINUX_UI_SESSION_VIBRATE:
 	case FPLINUX_UI_SESSION_CLOCK:
+	case FPLINUX_UI_SESSION_MODEM:
 		return 3;
 	case FPLINUX_UI_SESSION_DOCUMENT_RESULT:
 		return 4;
@@ -486,6 +492,12 @@ static size_t packet_fields(enum fplinux_ui_session_message_type type)
 	default:
 		return 0;
 	}
+}
+
+static bool modem_valid(const struct fplinux_ui_session_modem *modem)
+{
+	return modem->signal >= -1 && modem->signal <= 5 &&
+	       text_valid(modem->operator_name, sizeof(modem->operator_name));
 }
 
 static bool encode_payload(CborEncoder *e,
@@ -663,6 +675,11 @@ static bool encode_payload(CborEncoder *e,
 		return m->serial &&
 		       cbor_encode_uint(e, m->serial) == CborNoError &&
 		       clock_cbor_request_encode_item(e, &m->clock_request);
+	case FPLINUX_UI_SESSION_MODEM:
+		return modem_valid(&m->modem) &&
+		       cbor_encode_int(e, m->modem.signal) == CborNoError &&
+		       put_text(e, m->modem.operator_name,
+				sizeof(m->modem.operator_name));
 	case FPLINUX_UI_SESSION_CLOCK_REPLY: {
 		const struct fplinux_ui_session_clock_reply *r =
 			&m->clock_reply;
@@ -940,6 +957,19 @@ static bool decode_payload(CborValue *v, struct fplinux_ui_session_message *m)
 			return false;
 		m->serial = number;
 		return clock_cbor_request_decode_item(v, &m->clock_request);
+	case FPLINUX_UI_SESSION_MODEM: {
+		int64_t signal;
+
+		if (!cbor_value_is_integer(v) ||
+		    cbor_value_get_int64_checked(v, &signal) != CborNoError ||
+		    signal < -1 || signal > 5 ||
+		    cbor_value_advance_fixed(v) != CborNoError)
+			return false;
+		m->modem.signal = (int)signal;
+		return get_text(v, m->modem.operator_name,
+				sizeof(m->modem.operator_name)) &&
+		       modem_valid(&m->modem);
+	}
 	case FPLINUX_UI_SESSION_CLOCK_REPLY: {
 		struct fplinux_ui_session_clock_reply *r = &m->clock_reply;
 		uint64_t kind, status;
@@ -1118,6 +1148,7 @@ int fplinux_ui_session_receive(int fd,
 	unsigned int fd_count = 0;
 	bool valid = true;
 
+	decoded.modem.signal = -1;
 	do {
 		memset(&header, 0, sizeof(header));
 		header.msg_iov = &iov;

@@ -85,6 +85,7 @@ ui_host_build_application() {
 		"$ui_host_ui/fplinux-ui-session-wifi.c" \
 		"$ui_host_shared/fplinux-clock-cbor.c" \
 		"$ui_host_shared/fplinux-clock-model.c" \
+		"$ui_host_ui/fplinux-ui-ambient.c" \
 		"$ui_host_ui/fplinux-ui-style.c" \
 		"$ui_host_ui/fplinux-ui-frame.c" \
 		"$ui_host_ui/fplinux-rgb565.c" \

@@ -25,24 +25,31 @@
 #define UMS9117_TIMER_RTC_BITS (BIT(4) | BIT(3))
 #define UMS9117_TIMER_CLK_BITS BIT(11)
 
+#define UMS9117_AP_APB_SIM0_EB BIT(0)
+#define UMS9117_AP_APB_REG_EB BIT(2)
+#define UMS9117_AP_APB_SIM0_32K_EB BIT(18)
+#define UMS9117_AP_APB_SIM_BITS \
+	(UMS9117_AP_APB_SIM0_EB | UMS9117_AP_APB_REG_EB | \
+	 UMS9117_AP_APB_SIM0_32K_EB)
+
 #define UMS9117_TIMER_CTL 0x10
 #define UMS9117_TIMER_CTL_ENABLE BIT(1)
 #define UMS9117_TIMER_INT 0x14
 #define UMS9117_TIMER_INT_ENABLE BIT(0)
 #define UMS9117_TIMER_INT_CLEAR BIT(3)
 
-static void __iomem *__init ums9117_time_map_node(const char *compatible)
+static void __iomem *__init ums9117_map_node(const char *compatible)
 {
 	struct device_node *node;
 	void __iomem *base;
 
 	node = of_find_compatible_node(NULL, NULL, compatible);
 	if (!node)
-		panic("UMS9117: missing %s timer resource", compatible);
+		panic("UMS9117: missing %s resource", compatible);
 	base = of_iomap(node, 0);
 	of_node_put(node);
 	if (!base)
-		panic("UMS9117: cannot map %s timer resource", compatible);
+		panic("UMS9117: cannot map %s resource", compatible);
 
 	return base;
 }
@@ -58,9 +65,10 @@ static void __init ums9117_enable_aon_gate(void __iomem *base, u32 reg,
 static void __init ums9117_init_time(void)
 {
 	void __iomem *aon_apb;
+	void __iomem *ap_apb;
 	void __iomem *timer;
 
-	aon_apb = ums9117_time_map_node("sprd,ums9117-aon-apb");
+	aon_apb = ums9117_map_node("sprd,ums9117-aon-apb");
 	ums9117_enable_aon_gate(aon_apb, UMS9117_AON_APB_EB0,
 				UMS9117_TIMER_EB0_BITS);
 	ums9117_enable_aon_gate(aon_apb, UMS9117_AON_APB_RTC_EB,
@@ -74,8 +82,17 @@ static void __init ums9117_init_time(void)
 				UMS9117_AON_APB_PIN_APB_EB);
 	iounmap(aon_apb);
 
+	/*
+	 * Keep the SIM0 controller and APB register block clocked.  The hosted
+	 * CP checks SIM0_EB before initialising the SIM controller and skips
+	 * the whole USIM path if it is clear.
+	 */
+	ap_apb = ums9117_map_node("sprd,ums9117-ap-apb");
+	ums9117_enable_aon_gate(ap_apb, 0, UMS9117_AP_APB_SIM_BITS);
+	iounmap(ap_apb);
+
 	/* Stop and clear the clockevent before its driver requests the IRQ. */
-	timer = ums9117_time_map_node("sprd,pike2-timer");
+	timer = ums9117_map_node("sprd,pike2-timer");
 	writel(readl(timer + UMS9117_TIMER_CTL) & ~UMS9117_TIMER_CTL_ENABLE,
 	       timer + UMS9117_TIMER_CTL);
 	writel(UMS9117_TIMER_INT_CLEAR, timer + UMS9117_TIMER_INT);

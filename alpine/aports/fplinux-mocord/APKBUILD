@@ -1,0 +1,53 @@
+# Maintainer: FPLinux contributors <fplinux@example.invalid>
+pkgname=fplinux-mocord
+pkgver=1
+pkgrel=0
+pkgdesc="Run the phone's stock MOCOR modem images as a Linux process"
+url="https://github.com/fplinux/fplinux"
+arch="armv7"
+license="GPL-2.0-only"
+depends="fplinux-base"
+makedepends_build="clang22 lld22 llvm22"
+makedepends_host="musl-dev linux-headers"
+subpackages="$pkgname-openrc"
+options="!check"
+source="
+	fplinux-mocord.c
+	mocord_at.h
+	mocord_trace.h
+	fplinux-mocord-launcher.sh
+	fplinux-mocord.initd
+"
+builddir="$srcdir"
+
+build() {
+	# The stock hooks build ARM code in .text with absolute symbol addresses,
+	# and stock longjmps off the hook stack, so no PIE and no fortify source.
+	# Link high: setup maps the on-chip RAM over 0x2000..0x20000, which would
+	# otherwise overwrite a 0x10000-based ELF's rodata (sibling uses 0x90000000).
+	export CFLAGS="$CFLAGS -Oz -flto=thin -fno-pie -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0"
+	export LDFLAGS="$LDFLAGS -no-pie -flto=thin -Wl,--thinlto-jobs=2 -Wl,--icf=safe -Wl,--image-base=0x90000000"
+	export AR=/usr/lib/llvm22/bin/llvm-ar
+	export RANLIB=/usr/lib/llvm22/bin/llvm-ranlib
+	"$CC" $CPPFLAGS $CFLAGS -std=c11 -Wall -Wextra -Werror -I"$srcdir" \
+		"$srcdir/fplinux-mocord.c" \
+		$LDFLAGS -Wl,--gc-sections -o fplinux-mocord
+}
+
+package() {
+	install -Dm755 "$builddir/fplinux-mocord" "$pkgdir/usr/bin/fplinux-mocord"
+	install -Dm755 "$srcdir/fplinux-mocord-launcher.sh" \
+		"$pkgdir/usr/libexec/fplinux/fplinux-mocord"
+	install -Dm755 "$srcdir/fplinux-mocord.initd" \
+		"$pkgdir/etc/init.d/fplinux-mocord"
+	mkdir -p "$pkgdir/etc/runlevels/default"
+	ln -s /etc/init.d/fplinux-mocord \
+		"$pkgdir/etc/runlevels/default/fplinux-mocord"
+}
+sha512sums="
+04f618abd23ac9f5044a0ad5f5b74575a96e5cadf2137b2dbddcd1913da048c2a84416597c70ac8d7f543fa869b4eb577d1ab684896956bfc26bc348c64c13ca  fplinux-mocord.c
+d8e433e511d25792a7ac76f8fd8ad242f7a98b3bbdac7f85605df1511f83fc65bd90b46ab49843b08a0906dbeca594cc8980a2a7ac16ea69a01e4b05eca361bc  mocord_at.h
+0e38204d029c2680402e5ddb2ded4176180595033d2af2280cb2862b03d4b447c1ce3ae56e84aa85f168e7da8ce61e1e5268a222bde4209dc2d7d1226d8d7aa7  mocord_trace.h
+9fed91d1f08ef52a1e57e6d488ef42fb6a25e890ead729783a627b4e9ff8fa1ae1ca7750e86f34951623fccea17c51444cd333c9915fa50752fd454dbba7deb7  fplinux-mocord-launcher.sh
+63f93734b1ce348a0bde38fd677e4ebc74dba90957532492153dc4297592fcc15f968c4a75f33bf8e27149f059db77d1c8613b99948e81731b329b742eb6ec84  fplinux-mocord.initd
+"

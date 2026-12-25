@@ -319,9 +319,16 @@ def _extract_groups(spec: DeviceDataSpec, nand: PhysicalNand) -> DeviceDataPrepa
     """Run only the target's declared runtime-data parser."""
     if spec.fitted_prefix is not None and spec.parser is not None:
         fitted = _load_source_module(spec.parser, "fplinux_selected_fitted", "fitted parser")
-        if not callable(getattr(fitted, "prepare_fitted_data", None)):
+        if callable(getattr(fitted, "prepare_device_data", None)):
+            extract = fitted.prepare_device_data
+        elif callable(getattr(fitted, "prepare_fitted_data", None)):
+            extract = functools.partial(
+                fitted.prepare_fitted_data,
+                prefix=spec.fitted_prefix,
+                groups=tuple(spec.groups),
+            )
+        else:
             fail("fitted parser does not expose prepare_fitted_data(nand, prefix=..., audio=...)")
-        extract = functools.partial(fitted.prepare_fitted_data, prefix=spec.fitted_prefix)
     elif spec.parser is not None:
         extract = _load_device_data_parser(spec.target, spec.parser).prepare_device_data
     else:
@@ -495,6 +502,17 @@ def _materialize_and_publish(  # noqa: PLR0913 -- admitted source, output and ho
                 f"preserved device-data group {name}",
             )
         admitted = materialize_device_data(staging, groups, selected)
+        from .cpio import build_device_data_squashfs, firmware_files  # noqa: PLC0415
+
+        present = capture_phone_data(spec.groups, staging, require_all=False)
+        image_files = firmware_files(present)
+        if image_files:
+            replace_file_atomically(
+                staging / "device-data.squashfs",
+                build_device_data_squashfs(image_files),
+                0o600,
+            )
+        from .cache import preparation_identity  # noqa: PLC0415 -- receipt publication boundary.
 
         _write_receipt(
             staging,

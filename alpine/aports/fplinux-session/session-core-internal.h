@@ -312,6 +312,9 @@ struct fplinux_session {
 	struct fplinux_ui_session_message last_active;
 	uint64_t last_active_clock_event;
 	bool last_active_sent;
+	/* Relayed modem status; -1/empty means unknown. */
+	struct fplinux_ui_session_modem modem;
+	uint64_t modem_poll_ms;
 	/* The display as last applied; a wake from OFF lights after a frame. */
 	enum fplinux_ui_session_display lit_display;
 	bool light_pending;

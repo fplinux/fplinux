@@ -8,7 +8,7 @@
 #include "fplinux-utf8.h"
 
 enum {
-	SCENE_FIELDS = 24,
+	SCENE_FIELDS = 25,
 	STATUS_FIELDS = 5,
 	CLOCK_FIELDS = 7,
 	PROMPT_FIELDS = 8,
@@ -274,6 +274,39 @@ static bool decode_prompt(CborValue *item,
 	return prompt_valid(prompt);
 }
 
+static bool encode_modem(CborEncoder *fields,
+			 const struct fplinux_ui_session_modem *modem)
+{
+	CborEncoder array;
+	size_t length = strnlen(modem->operator_name,
+				sizeof(modem->operator_name));
+
+	if (modem->signal < -1 || modem->signal > 5 ||
+	    length == sizeof(modem->operator_name) ||
+	    cbor_encoder_create_array(fields, &array, 2) != CborNoError ||
+	    cbor_encode_int(&array, modem->signal) != CborNoError ||
+	    cbor_encode_text_string(&array, modem->operator_name, length) !=
+		    CborNoError ||
+	    cbor_encoder_close_container_checked(fields, &array) != CborNoError)
+		return false;
+	return true;
+}
+
+static bool decode_modem(CborValue *item, struct fplinux_ui_session_modem *modem)
+{
+	CborValue fields;
+	int64_t signal;
+
+	if (!enter_array(item, &fields, 2) ||
+	    !read_int(&fields, -1, 5, &signal) ||
+	    !read_string(&fields, modem->operator_name,
+			 sizeof(modem->operator_name), false) ||
+	    !leave_array(item, &fields))
+		return false;
+	modem->signal = (int)signal;
+	return true;
+}
+
 bool fplinux_ui_session_scene_encode(CborEncoder *parent,
 				     const struct fplinux_launcher_scene *scene)
 {
@@ -317,6 +350,7 @@ bool fplinux_ui_session_scene_encode(CborEncoder *parent,
 	       (scene->ring.snooze_minutes ?
 			clock_cbor_ring_encode_item(&fields, &scene->ring) :
 			cbor_encode_null(&fields) == CborNoError) &&
+	       encode_modem(&fields, &scene->modem) &&
 	       cbor_encoder_close_container_checked(parent, &fields) ==
 		       CborNoError;
 }
@@ -360,6 +394,7 @@ bool fplinux_ui_session_scene_decode(CborValue *item,
 	    !(cbor_value_is_null(&fields) ?
 		      cbor_value_advance_fixed(&fields) == CborNoError :
 		      clock_cbor_ring_decode_item(&fields, &value.ring)) ||
+	    !decode_modem(&fields, &value.modem) ||
 	    !leave_array(item, &fields))
 		return false;
 	value.serial = (uint32_t)serial;

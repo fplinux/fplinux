@@ -27,23 +27,43 @@ from platforms.ums9117.host.device_data.bluetooth_firmware import (
 from platforms.ums9117.host.device_data.fm_radio import FM_RECORD_SIZES, prepare_fm_config
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Mapping
 
     from fplinux_cli.device_data.formats import AudioProfileContext, PreparedGroup
 
 
 def prepare_fitted_data(
-    nand: PhysicalNand, *, prefix: str, audio: AudioProfileContext
+    nand: PhysicalNand,
+    *,
+    prefix: str,
+    audio: AudioProfileContext,
+    groups: Collection[str] | None = None,
 ) -> DeviceDataPreparation:
     """Discover the required partitions and prepare the declared fitted data."""
-    result = DeviceDataPreparation({})
-    prepare_group(
-        result, "audio-profile", lambda: prepare_fixed_group(nand, prefix, audio, fm=False)
+    wanted = (
+        set(groups)
+        if groups is not None
+        else {"bluetooth", "audio-profile", "fm-radio"}
     )
-    prepare_group(result, "fm-radio", lambda: prepare_fixed_group(nand, prefix, audio, fm=True))
+    result = DeviceDataPreparation({})
+    if "audio-profile" in wanted:
+        prepare_group(
+            result, "audio-profile", lambda: prepare_fixed_group(nand, prefix, audio, fm=False)
+        )
+    if "fm-radio" in wanted:
+        prepare_group(result, "fm-radio", lambda: prepare_fixed_group(nand, prefix, audio, fm=True))
+    requirements = dict(REQUIRED_BLUETOOTH_PARTITIONS)
+    if "modem-dsp" in wanted:
+        from fplinux_cli.device_data.modem_dsp import REQUIRED_MODEM_DSP_PARTITIONS  # noqa: PLC0415
+
+        requirements.update(REQUIRED_MODEM_DSP_PARTITIONS)
+    if "mocord" in wanted:
+        from fplinux_cli.device_data.mocord import REQUIRED_MOCORD_PARTITIONS  # noqa: PLC0415
+
+        requirements.update(REQUIRED_MOCORD_PARTITIONS)
+    partitions = discover_partitions(nand, requirements).extents
 
     def bluetooth() -> PreparedGroup:
-        partitions = discover_partitions(nand, REQUIRED_BLUETOOTH_PARTITIONS).extents
         downloaded, protected = read_fixed_records(
             nand, partitions, {identifier: size for identifier, (_, size) in NV_FILES.items()}
         )
@@ -51,7 +71,37 @@ def prepare_fitted_data(
             nand, partitions, prefix=prefix, downloaded=downloaded, protected=protected
         )
 
-    prepare_group(result, "bluetooth", bluetooth)
+    if "bluetooth" in wanted:
+        prepare_group(result, "bluetooth", bluetooth)
+    if "lte-calibration" in wanted:
+        from fplinux_cli.device_data.lte_calibration import (  # noqa: PLC0415
+            LTE_CALIBRATION_RECORD_SIZES,
+            prepare_lte_calibration,
+        )
+
+        def lte_calibration() -> PreparedGroup:
+            downloaded, protected = read_fixed_records(
+                nand, partitions, LTE_CALIBRATION_RECORD_SIZES
+            )
+            return prepare_lte_calibration(downloaded, protected, prefix=prefix)
+
+        prepare_group(result, "lte-calibration", lte_calibration)
+    if "modem-dsp" in wanted:
+        from fplinux_cli.device_data.modem_dsp import prepare_modem_dsp  # noqa: PLC0415
+
+        prepare_group(
+            result,
+            "modem-dsp",
+            lambda: prepare_modem_dsp(nand, partitions, prefix=prefix),
+        )
+    if "mocord" in wanted:
+        from fplinux_cli.device_data.mocord import prepare_mocord  # noqa: PLC0415
+
+        prepare_group(
+            result,
+            "mocord",
+            lambda: prepare_mocord(nand, partitions, prefix=prefix),
+        )
     return result
 
 
