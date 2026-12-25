@@ -230,6 +230,20 @@ export MOCORD_RT=${MOCORD_RT:-50}
 export MOCORD_LATER_PRIO=1
 export MOCORD_SYSFS=1
 export MOCORD_TRACE=none
+# Optional controlled diagnostics from the SD card (mounted by the staging
+# block above): trace filter, rate, and table directory.
+if [ -r /mnt/card/fplinux-mocord.trace ]; then
+	export MOCORD_TRACE="$(cat /mnt/card/fplinux-mocord.trace)"
+fi
+if [ -r /mnt/card/fplinux-mocord.trace_rate ]; then
+	export MOCORD_TRACE_RATE="$(cat /mnt/card/fplinux-mocord.trace_rate)"
+fi
+if [ -d /mnt/card/fplinux-mocord-trace ]; then
+	export MOCORD_TRACE_DIR=/mnt/card/fplinux-mocord-trace
+fi
+if [ -r /mnt/card/fplinux-mocord.io_dbg ]; then
+	export MOCORD_IO_DBG="$(cat /mnt/card/fplinux-mocord.io_dbg)"
+fi
 export MOCORD_SAMPLE=2000
 # Keep stock's modem init from resetting the MUSB controller and USB PHY
 # that carry this console (see install_usb_fake in fplinux-mocord.c).
@@ -399,7 +413,14 @@ set -- "$@" \
 	park:MS_MTA_RECV park:MTA+Task+ park:MTA_READER+Task+ \
 	hook:0x80ae14ea:zero \
 	hook:0x80aa2e14:zero \
-	hook:0x80cdb1d6:cm_diag
+	hook:0x80cdb1d6:cm_diag \
+	hook:0x80c49f94:gpta_wait \
+	hook:0x80ca5ce6:srch_result \
+	hook:0x80c62978:srch_reset \
+	hook:0x80c9401c:srch_start \
+	hook:0x80d90dc6:m_dc6 \
+	hook:0x80c941ec:iram_req \
+	hook:0x80c925e2:flag_set
 if [ "$MOCORD_SIMTRACE" != 0 ]; then
 	set -- "$@" \
 		hook:0x80a0ccd2:simtr_ccd2 \

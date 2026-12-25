@@ -912,6 +912,14 @@ static uint64_t rtp_now(void)
 	return (uint64_t)t.tv_sec * 1000000u + t.tv_nsec / 1000 - rtp_base;
 }
 
+static uint32_t mono_ms(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint32_t)((uint64_t)t.tv_sec * 1000u + t.tv_nsec / 1000000u);
+}
+
 #define RTP_EV 4096
 enum { EV_RUN = 1, EV_IRQ, EV_INTOFF, EV_TICK, EV_LONG, EV_LONG2 };
 static struct {
@@ -1263,12 +1271,16 @@ static unsigned long nowr_hits;
  * changing them (run-65 asserted at drv_rf_ic_comanche.c:633 because GPTA was
  * reported busy) and the accesses to the GPTA window 0xE0010000..0xE0019000. */
 static int gpta_dbg;
+static int gpta_io_dbg;
 static unsigned long gpta_status_n, gpta_rd_n, gpta_wr_n;
 static unsigned long gpta_status_seen, gpta_status_unrel, gpta_status_dropped;
 static unsigned long gpta_rd_seen, gpta_rd_dropped;
 static unsigned long gpta_wr_seen, gpta_wr_init, gpta_wr_cfg, gpta_wr_dropped;
 static unsigned long wcdma_rd_seen, wcdma_rd_n, wcdma_rd_dropped;
 static unsigned long wcdma_wr_seen, wcdma_wr_n, wcdma_wr_dropped;
+/* Run-120 diagnostic: WCDMA search command/result window 0xE0590000..0xE05EFFFF. */
+static unsigned long e059_rd_seen, e059_rd_n, e059_rd_dropped;
+static unsigned long e059_wr_seen, e059_wr_n, e059_wr_dropped;
 
 static void guard_parse(const char *e)
 {
@@ -1502,7 +1514,7 @@ static void gpta_io_log(int load, uint32_t a, uint32_t v, int size,
 	int first = a >= 0xE0010000u && a < 0xE0010200u;
 	struct sigbuf b = { .fd = 1 };
 
-	if (!gpta_dbg)
+	if (!gpta_dbg || !gpta_io_dbg)
 		return;
 	if (status) {
 		gpta_status_seen++;
@@ -1588,7 +1600,7 @@ static void wcdma_io_log(int load, uint32_t a, uint32_t v, int size,
 	unsigned long *drop = load ? &wcdma_rd_dropped : &wcdma_wr_dropped;
 	struct sigbuf b = { .fd = 1 };
 
-	if (!gpta_dbg)
+	if (!gpta_dbg || !gpta_io_dbg)
 		return;
 	(*seen)++;
 	if (*n >= 2048) {
@@ -1597,6 +1609,39 @@ static void wcdma_io_log(int load, uint32_t a, uint32_t v, int size,
 	}
 	(*n)++;
 	sb_puts(&b, "  wcdma-io: ");
+	sb_putc(&b, load ? 'R' : 'W');
+	sb_u64(&b, (uint64_t)size * 8);
+	sb_putc(&b, ' ');
+	sb_hex(&b, a, 0, 1);
+	sb_puts(&b, load ? " -> " : " = ");
+	sb_hex(&b, v, 0, 1);
+	sb_puts(&b, " pc ");
+	sb_hex(&b, pc & ~1u, 0, 1);
+	sb_puts(&b, " lr ");
+	sb_hex(&b, lr, 0, 1);
+	sb_putc(&b, '\n');
+	sb_flush(&b);
+}
+
+static void e059_io_log(int load, uint32_t a, uint32_t v, int size,
+			uint32_t pc, uint32_t lr)
+{
+	unsigned long *seen = load ? &e059_rd_seen : &e059_wr_seen;
+	unsigned long *n = load ? &e059_rd_n : &e059_wr_n;
+	unsigned long *drop = load ? &e059_rd_dropped : &e059_wr_dropped;
+	struct sigbuf b = { .fd = 1 };
+
+	if (!gpta_dbg || !gpta_io_dbg)
+		return;
+	(*seen)++;
+	if (*n >= 8192) {
+		(*drop)++;
+		return;
+	}
+	(*n)++;
+	sb_puts(&b, "  e059-io t=");
+	sb_u64(&b, rtp ? rtp_now() / 1000 : 0);
+	sb_putc(&b, ' ');
 	sb_putc(&b, load ? 'R' : 'W');
 	sb_u64(&b, (uint64_t)size * 8);
 	sb_putc(&b, ' ');
@@ -1624,6 +1669,9 @@ static void gpta_dbg_report(void)
 	printf("  wcdma-io totals: rd seen %lu logged %lu dropped %lu; wr seen %lu logged %lu dropped %lu\n",
 	       wcdma_rd_seen, wcdma_rd_n, wcdma_rd_dropped, wcdma_wr_seen,
 	       wcdma_wr_n, wcdma_wr_dropped);
+	printf("  e059-io totals: rd seen %lu logged %lu dropped %lu; wr seen %lu logged %lu dropped %lu\n",
+	       e059_rd_seen, e059_rd_n, e059_rd_dropped, e059_wr_seen,
+	       e059_wr_n, e059_wr_dropped);
 }
 
 static int adi_pmic_range(uint32_t addr);
@@ -1781,6 +1829,8 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt,
 			gpta_io_log(1, a, v, size, mc->arm_pc, mc->arm_lr);
 		if (gpta_dbg && a >= 0xE00F2000u && a < 0xE00F2100u)
 			wcdma_io_log(1, a, v, size, mc->arm_pc, mc->arm_lr);
+		if (gpta_dbg && a >= 0xE0580000u && a < 0xE05F0000u)
+			e059_io_log(1, a, v, size, mc->arm_pc, mc->arm_lr);
 		if (tracing) {
 			struct sigbuf b = { .fd = 1 };
 
@@ -1849,6 +1899,8 @@ static void access_reg(mcontext_t *mc, int load, int size, int sign, int rt,
 			gpta_io_log(0, a, v, size, mc->arm_pc, mc->arm_lr);
 		if (gpta_dbg && a >= 0xE00F2000u && a < 0xE00F2100u)
 			wcdma_io_log(0, a, v, size, mc->arm_pc, mc->arm_lr);
+		if (gpta_dbg && a >= 0xE0580000u && a < 0xE05F0000u)
+			e059_io_log(0, a, v, size, mc->arm_pc, mc->arm_lr);
 		if (tracing) {
 			struct sigbuf b = { .fd = 1 };
 
@@ -2733,7 +2785,7 @@ static void stock_format(char *out, size_t cap, const char *fmt,
 		case 's': {
 			const char *sp = str(NEXT());
 
-			n += snprintf(out + n, cap - n, "%.80s", sp);
+			n += snprintf(out + n, cap - n, "%.200s", sp);
 			break;
 		}
 		case 'd':
@@ -3085,6 +3137,7 @@ static uint32_t diag_bank_for_mode(uint32_t mode)
 	}
 }
 
+static unsigned soft_dsp_assert_n;
 static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
 	uint32_t cur = *(volatile uint32_t *)0x81731F74u;
@@ -3100,6 +3153,15 @@ static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 		printf("   detail: %s\n", (char *)(uintptr_t)H_SPRINTF_BUF);
 	else if (d)
 		printf("   detail: %s\n", str(d));
+	if (soft_dsp_assert_n < 64 &&
+	    ((!strcmp(str(b), "dspintisr.c") && c == 0x24b) ||
+	     (!strcmp(str(b), "systeminfo.c") && c == 0xb90))) {
+		soft_dsp_assert_n++;
+		printf("   soft assert #%u (%s:%#x): returning without exit\n",
+		       soft_dsp_assert_n, str(b), c);
+		fflush(stdout);
+		return 0;
+	}
 	diag_exc_ctx("exc ctx1", 0x81790A3Cu);
 	diag_exc_ctx("exc ctx2", 0x817909B8u);
 	diag_bank("SVC", 0x81790A0Cu);
@@ -3470,19 +3532,20 @@ static void prod_parse_line(const char *line)
 	}
 	if (prod_cmd == PC_CSQ && !strncmp(line, "+CSQ:", 5)) {
 		unsigned a, b;
-		char tail;
 
-		if (sscanf(line + 5, "%u,%u%c", &a, &b, &tail) == 2 &&
-		    a <= 31) {
+		if (sscanf(line + 5, "%u,%u", &a, &b) == 2 && a <= 31) {
 			prod_csq_rssi = a;
 			prod_csq_valid = 1;
 		}
 	} else if (prod_cmd == PC_CREG && !strncmp(line, "+CREG:", 6)) {
 		unsigned n, stat;
-		char tail;
+		int ok;
 
-		if (sscanf(line + 6, "%u,%u%c", &n, &stat, &tail) == 2 ||
-		    (sscanf(line + 6, "%u%c", &stat, &tail) == 1)) {
+		if (strchr(line + 6, ','))
+			ok = sscanf(line + 6, "%u,%u", &n, &stat) == 2;
+		else
+			ok = sscanf(line + 6, "%u", &stat) == 1;
+		if (ok) {
 			prod_creg_stat = stat;
 			prod_creg_valid = 1;
 		}
@@ -3496,10 +3559,9 @@ static void prod_parse_line(const char *line)
 			prod_cops_mode = (int)mode;
 			if (e) {
 				unsigned act;
-				char tail;
 
 				/* act is optional in some +COPS? answers (2G) */
-				if (sscanf(e + 1, ",%u%c", &act, &tail) == 1)
+				if (sscanf(e + 1, ",%u", &act) == 1)
 					prod_cops_act = (int)act;
 			}
 			if (q && e && e > q + 1 &&
@@ -3757,6 +3819,13 @@ static uint32_t h_hw_counter(void);
 
 volatile int in_hook; /* used by hook_common (assembly) */
 uint32_t hook_caller_sp; /* the hooked function's caller: sp at entry - 16 */
+/* Run-125: hook_caller_sp is a single global and is overwritten by nested
+ * hooks (signals/emulated I/O) while an outer hook is running.  Save the
+ * frame pointer by in_hook depth so callers can read their own return
+ * address even if a nested hook runs before they finish logging. */
+#define HOOK_DEPTH_MAX 32
+uint32_t hook_frame_sp[HOOK_DEPTH_MAX];
+static uint32_t hook_lr_at_depth(void);
 volatile uint32_t irq_pending;
 
 static int fwd_fd = -1; /* /dev/mocirq once irqfwd has run */
@@ -5109,7 +5178,14 @@ static uint32_t off_lr, off_max_us, off_max_lr, off_hist[6];
 static uint32_t h_tx_intctl(uint32_t new_bits)
 {
 	uint32_t old = virq_off ? 0x80 : 0;
+	uint32_t lr = hook_lr_at_depth();
 
+	if (gpta_dbg && lr >= 0x80bf8000u && lr < 0x80bfc000u) {
+		printf("  txintctl-wslp t=%u lr=%#x new=%#x old=%#x in_hook=%d virq=%d\n",
+		       rtp ? (unsigned)(rtp_now() / 1000) : 0, lr, new_bits,
+		       old, in_hook, virq_off);
+		fflush(stdout);
+	}
 	wd_beat();
 	if (rtp) {
 		if (!old && (new_bits & 0x80)) {
@@ -5493,41 +5569,30 @@ static int adi_pmic_range(uint32_t addr)
 
 static int adi_pmic_rw(uint32_t addr)
 {
-	switch (addr) {
-	/* Shared DCDC control and dcdcgen trim.  Linux has no SC2720 DCDC
-	 * regulator; stock's read-modify-write uses the live control value. */
-	case 0x40608C1Cu:
-	case 0x40608C54u:
-	/* RF/PA LDOs: vddrfa1v8, dcdcwpa, vddwcn, vddwifipa, vddsim2. */
-	case 0x40608C60u: case 0x40608C64u: /* dcdcwpa */
-	case 0x40608C94u: case 0x40608C98u: /* vddrfa1v8 */
-	case 0x40608CACu: case 0x40608CB0u: /* vddwcn */
-	case 0x40608CD8u: case 0x40608CDCu: /* vddsim2 */
-	case 0x40608D1Cu: case 0x40608D20u: /* vddwifipa */
-	/* Other rails with no Linux owner: ID29/35 controls and emmccore. */
-	case 0x40608C9Cu: case 0x40608CE8u:
-	case 0x40608CF4u: case 0x40608CF8u:
-	/* SIM0/SIM1 rails. */
-	case 0x40608CC0u: case 0x40608CC4u:
-	case 0x40608CCCu: case 0x40608CD0u:
-	/* Shared aux/reg2 registers: bit masks for several rails. */
-	case 0x40608D50u:
-	case 0x40608D6Cu: case 0x40608D70u: case 0x40608D74u:
-	case 0x40608D78u: case 0x40608D7Cu: case 0x40608D80u:
-	/* RF/WCDMA controls the CP owns directly:
-	 *  - 0x40608c5c: ldo_phy.c bit7 pulse around dcdcwpa on/off and
-	 *    bit5 when LDO[23] (dcdcwpa) is turned off.
-	 *  - 0x40608e88: WCDMA RF init clears bit3 and sets bit5
-	 *    (0x80c258c2); dropping it leaves the RF LDO/switch unset.
-	 *  - 0x40608de8: CP requests the shared 26 MHz XTAL (bit8); Linux's
-	 *    clk-sc2720 only toggles the same bit, so pass the RMW through. */
-	case 0x40608C5Cu:
-	case 0x40608DE8u:
-	case 0x40608E88u:
-		return 1;
-	default:
-		return 0;
+	/* Run-118: pass the CP's RF/clock/LDO/efuse blocks through, but keep
+	 * the Linux-owned PMIC interrupt/RTC/EIC/charger/FGU blocks fake so
+	 * CP RMWs cannot clobber Linux's PMIC IRQ enable (0x80c8) or EIC
+	 * controller (0x8280..) and cause an irq/18-spi0.0 soft-lockup storm
+	 * (run-117).  The SD/USB rails also stay Linux-owned as before:
+	 * vddsdcore 0xd00/0xd04, vddsdio 0xd0c/0xd10, vddusb 0xd30/0xd34.
+	 * RTC 0x200..0x21c is emulated before this check. */
+	if (addr >= 0x40608300u && addr < 0x40608400u)
+		return 1; /* efuse controller + ldo_phy 0x380 */
+	if (addr >= 0x40608600u && addr < 0x40608700u)
+		return 1; /* early PMIC analog writes */
+	if (addr >= 0x40608C00u && addr < 0x40608E00u) {
+		switch (addr) {
+		case 0x40608D00u: case 0x40608D04u: /* vddsdcore */
+		case 0x40608D0Cu: case 0x40608D10u: /* vddsdio */
+		case 0x40608D30u: case 0x40608D34u: /* vddusb */
+			return 0;
+		default:
+			return 1;
+		}
 	}
+	if (addr == 0x40608E88u)
+		return 1; /* WCDMA RF init LDO/switch control */
+	return 0;
 }
 
 /* Bounded per-register ADI log: first access, any value change, and any
@@ -5858,9 +5923,9 @@ static unsigned ldo_off_kept;
 
 static uint32_t h_ldo_off(uint32_t id, uint32_t b, uint32_t c, uint32_t d)
 {
-	if (id == 14 || id == 31) {
-		if (ldo_off_kept++ < 16)
-			printf("  ldo_off: keep LDO[%u] powered (SD owned by Linux)\n",
+	if (id == 14 || id == 23 || id == 31) {
+		if (ldo_off_kept++ < 32)
+			printf("  ldo_off: keep LDO[%u] powered (Linux/WCDMA keepalive)\n",
 			       id);
 		return 0;
 	}
@@ -6156,6 +6221,644 @@ static uint32_t h_bml_read(uint32_t dest, uint32_t offset, uint32_t len)
 		return 0;
 	}
 	return 1;
+}
+
+/* Stock's WCDMA GPTA wrapper (drv_bb_gptm_act_wcdma.c) calls this no-arg
+ * helper after every GPTA register update; it polls GPTA status via
+ * 0xE0010008 (at *0x81742100 + 8) and caches it at 0x81aa9efc. The stock
+ * loop costs eight emulated-I/O SIGSEGV traps per call and runs 192 times
+ * during WCDMA init, holding the TX critical section for ~30 ms and
+ * tripping the 4.6 ms GSM DSP deadline. Do the same reads through the fast
+ * /dev/mem alias instead. */
+static uint32_t gpta_hw_read32(uint32_t addr)
+{
+	if (addr >= 0xC0000000u)
+		return prd(addr, 4);
+	return *(volatile uint32_t *)(uintptr_t)addr;
+}
+
+static uint32_t h_gpta_wait_ready(uint32_t a, uint32_t b, uint32_t c,
+				  uint32_t d)
+{
+	volatile uint32_t *cache =
+		(volatile uint32_t *)(uintptr_t)0x81aa9ef4u;
+	volatile uint32_t *basep =
+		(volatile uint32_t *)(uintptr_t)0x81742100u;
+	uint32_t mask =
+		*(volatile uint32_t *)(uintptr_t)(0x817424e8u + 4);
+	uint32_t status = 0;
+	unsigned long n = 0;
+	int warned = 0;
+
+	(void)a; (void)b; (void)c; (void)d;
+	for (int i = 0; i < 2; i++) {
+		uint32_t base = *basep;
+
+		status = gpta_hw_read32(base + 8);
+		cache[2] = status;
+	}
+	for (;;) {
+		uint32_t base = *basep;
+
+		status = gpta_hw_read32(base + 8);
+		cache[2] = status;
+		if (!(status & mask))
+			break;
+		cache[2] = gpta_hw_read32(base + 8);
+		n++;
+		if (!warned && n >= 50000u) {
+			warned = 1;
+			printf("  gpta-wait: base=%#x status=%#x mask=%#x busy at 50k\n",
+			       base, status, mask);
+		}
+		if (n >= 5000000u) {
+			printf("  gpta-wait: timeout base=%#x status=%#x mask=%#x lr=%#x\n",
+			       base, status, mask, hook_lr_at_depth());
+			break;
+		}
+	}
+	for (int i = 0; i < 5; i++) {
+		uint32_t base = *basep;
+
+		cache[2] = gpta_hw_read32(base + 8);
+	}
+	return 0;
+}
+
+/* Run-108 diagnostics: high-level WCDMA/WRRC callback traffic and the
+ * stock work-mode decision.  The WL1C API callback dispatches on the
+ * message type at [r0]; log the first calls and their first words so a
+ * missing cell-search response or an unhandled callback type is visible. */
+static unsigned wrcc_cb_n, workmode_n, rftemp_n;
+
+static uint32_t h_wrcc_cb(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = wrcc_cb_n++;
+	uint32_t w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+
+	if (gpta_dbg && n < 200 && a >= 0x80000000u && a < 0x88000000u) {
+		const volatile uint32_t *m = (const volatile uint32_t *)(uintptr_t)a;
+
+		w0 = m[0]; w1 = m[1]; w2 = m[2]; w3 = m[3];
+		printf("  wrcc-cb#%u ptr=%#x b=%#x id=%u w=%08x %08x %08x %08x\n",
+		       n, a, b, w0, w0, w1, w2, w3);
+	}
+	return call_thumb_orig(0x80DD911EU, (void *)h_wrcc_cb, a, b, c, d);
+}
+
+static uint32_t h_workmode_set(uint32_t v, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = workmode_n++;
+	uint32_t lr = ((const uint32_t *)(uintptr_t)hook_caller_sp)[3];
+
+	if (gpta_dbg && n < 64)
+		printf("  workmode-set#%u -> %u lr=%#x\n", n, v, lr);
+	return call_thumb_orig(0x8106B034U, (void *)h_workmode_set, v, b, c, d);
+}
+
+/* Run-122 diagnostics: search-result timing and search-context lifecycle.
+ * The WCDMA searcher hardware completes ~25 ms after the trigger, while the
+ * stock reader polls the result block after ~7 ms and again at ~20 ms.  A
+ * short stock-thread sleep before the reader makes that race deterministic. */
+static unsigned srch_result_n, srch_reset_n, srch_init_n, srch_store_n;
+static unsigned srch_step_n, srch_eval_n, srch_start_n, srch_req_n;
+static unsigned srch_msg_n, srch_wrap5a_n, srch_wrap5b_n, srch_wrap5c_n;
+static unsigned srch_disp_n, srch_iram_eval_n, srch_proc407a_n, srch_proc4012_n;
+static volatile unsigned srch_bank_msg_n;
+static int dc6_skip_reset;
+static volatile uint32_t srch_start_seq, srch_start_ms, srch_done_seq;
+static unsigned srch_svc_n;
+
+static void srch_ctx_log(const char *tag, unsigned n, uint32_t a,
+			 uint32_t b, uint32_t c, uint32_t d)
+{
+	volatile uint32_t *ctx = (volatile uint32_t *)(uintptr_t)0x81a0b9d0u;
+
+	if (!gpta_dbg || n >= 512)
+		return;
+	printf("  %s#%u t=%u a=%#x b=%#x c=%#x d=%#x lr=%#x ctx=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+	       tag, n, rtp ? (unsigned)(rtp_now() / 1000) : 0, a, b, c, d,
+	       hook_lr_at_depth(), ctx[0], ctx[1], ctx[2], ctx[3], ctx[4],
+	       ctx[5], ctx[6], ctx[7]);
+}
+
+static uint32_t h_srch_step(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = srch_step_n++;
+
+	srch_ctx_log("srch-step", n, a, b, c, d);
+	return call_thumb_orig(0x80C95774u, (void *)h_srch_step, a, b, c, d);
+}
+
+static uint32_t h_srch_eval(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = srch_eval_n++;
+
+	srch_ctx_log("srch-eval", n, a, b, c, d);
+	return call_thumb_orig(0x80C6F2DAu, (void *)h_srch_eval, a, b, c, d);
+}
+
+static uint32_t h_srch_start(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = srch_start_n++;
+	uint32_t r;
+
+	srch_ctx_log("srch-start", n, a, b, c, d);
+	r = call_thumb_orig(0x80C9401Cu, (void *)h_srch_start, a, b, c, d);
+	/* Run-129: the stock flow only invokes the search-result step once per
+	 * WRCC request, so stage 2/3 results are never read.  Record every
+	 * issued command and let the search service thread call the stock
+	 * result step after the hardware has filled the result block. */
+	srch_start_ms = mono_ms();
+	srch_start_seq++;
+	return r;
+}
+
+static uint32_t h_srch_req(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = srch_req_n++;
+
+	srch_ctx_log("srch-req", n, a, b, c, d);
+	return call_thumb_orig(0x80C68D32u, (void *)h_srch_req, a, b, c, d);
+}
+
+static uint32_t h_srch_result(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = srch_result_n++;
+
+	uint64_t t0;
+	uint32_t r;
+	sigset_t block, old;
+
+	if (gpta_dbg && n < 128)
+		printf("  srch-result#%u t=%u wait<=30ms a=%#x b=%#x lr=%#x\n",
+		       n, rtp ? (unsigned)(rtp_now() / 1000) : 0, a, b,
+		       hook_lr_at_depth());
+	/* Run-127: keep the result read from being preempted by a task switch
+	 * or interrupt while the hardware fills the block.
+	 * Run-136: the search service already waits 35 ms after srch-start, so
+	 * only wait for the remainder of the ~30 ms hardware-fill window when
+	 * this result read is entered early.  A full 30 ms spin on every stage
+	 * blocked the DSP interrupt for ~270 ms across the run-135 scan burst
+	 * and tripped dspintisr.c:0x24b. */
+	sigemptyset(&block);
+	sigaddset(&block, SIG_SWITCH);
+	sigaddset(&block, SIG_IRQ);
+	sigaddset(&block, SIG_TICK);
+	sigaddset(&block, SIG_HW);
+	sigprocmask(SIG_BLOCK, &block, &old);
+	t0 = rtp_now();
+	while (srch_start_ms &&
+	       (uint32_t)(mono_ms() - srch_start_ms) < 30u &&
+	       rtp_now() - t0 < 35000u)
+		;
+	r = call_thumb_orig(0x80CA5CE6u, (void *)h_srch_result, a, b, c, d);
+	sigprocmask(SIG_SETMASK, &old, NULL);
+	return r;
+}
+
+static uint32_t h_srch_reset(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = srch_reset_n++;
+
+	if (dc6_skip_reset) {
+		if (gpta_dbg && n < 128)
+			printf("  srch-reset#%u t=%u card=%u skipped (dc6 type2)\n",
+			       n, rtp ? (unsigned)(rtp_now() / 1000) : 0, a);
+		return 0;
+	}
+	if (gpta_dbg && n < 128) {
+		int d = in_hook;
+		uint32_t sp = (d > 0 && d < HOOK_DEPTH_MAX) ?
+				      hook_frame_sp[d] : hook_caller_sp;
+
+		printf("  srch-reset#%u t=%u card=%u lr=%#x d=%d sp=%#x",
+		       n, rtp ? (unsigned)(rtp_now() / 1000) : 0, a,
+		       hook_lr_at_depth(), d, sp);
+		if (sp >= 0x80000000u && sp < 0x84000000u) {
+			const uint32_t *w = (const uint32_t *)(uintptr_t)sp;
+
+			printf(" r4..r6=%08x %08x %08x", w[0], w[1], w[2]);
+			if (n < 64) {
+				int k = 0;
+
+				printf(" stack:");
+				for (int i = 4; i < 96 && k < 12; i++) {
+					uint32_t v = w[i];
+
+					if ((v & 1) && v >= 0x80a06000u &&
+					    v < 0x8158e090u) {
+						printf(" %#x", v & ~1u);
+						k++;
+					}
+				}
+			}
+		}
+		putchar('\n');
+	}
+	return call_thumb_orig(0x80C62978u, (void *)h_srch_reset, a, b, c, d);
+}
+
+static uint32_t h_srch_init(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = srch_init_n++;
+
+	if (gpta_dbg && n < 128)
+		printf("  srch-init#%u t=%u a=%#x b=%#x c=%#x d=%#x lr=%#x\n", n,
+		       rtp ? (unsigned)(rtp_now() / 1000) : 0, a, b, c, d,
+		       hook_lr_at_depth());
+	return call_thumb_orig(0x80C627EEu, (void *)h_srch_init, a, b, c, d);
+}
+
+static uint32_t h_srch_store(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = srch_store_n++;
+
+	if (gpta_dbg && n < 128) {
+		printf("  srch-store#%u t=%u card=%u src=%#x lr=%#x", n,
+		       rtp ? (unsigned)(rtp_now() / 1000) : 0, a, b,
+		       hook_lr_at_depth());
+		if (b >= 0x80000000u && b < 0xa0000000u && !(b & 3u)) {
+			const uint32_t *w = (const uint32_t *)(uintptr_t)b;
+
+			printf(" data=%08x %08x %08x %08x %08x %08x",
+			       w[0], w[1], w[2], w[3], w[4], w[5]);
+		}
+		putchar('\n');
+	}
+	return call_thumb_orig(0x80C970AAu, (void *)h_srch_store, a, b, c, d);
+}
+
+static unsigned m_c42_n, m_dc6_n, m_f88_n, m_710_n;
+static uint32_t h_m_c42(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = m_c42_n++;
+
+	if (gpta_dbg && n < 128)
+		printf("  mark-c42#%u t=%u lr=%#x\n", n,
+		       rtp ? (unsigned)(rtp_now() / 1000) : 0, hook_lr_at_depth());
+	return call_thumb_orig(0x80C6425Au, (void *)h_m_c42, a, b, c, d);
+}
+static uint32_t h_m_dc6(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = m_dc6_n++;
+	uint32_t r;
+	int type2 = 0, save = dc6_skip_reset;
+
+	if (a >= 0x80000000u && a < 0x88000000u && !(a & 3u)) {
+		const volatile uint32_t *w =
+			(const volatile uint32_t *)(uintptr_t)a;
+
+		type2 = (w[1] & 0xffff) == 2 && w[7] == 4;
+		if (gpta_dbg && n < 128)
+			printf("  mark-dc6#%u t=%u lr=%#x msg=%04x %04x %04x %04x %08x %08x %08x %08x %08x\n",
+			       n, rtp ? (unsigned)(rtp_now() / 1000) : 0,
+			       hook_lr_at_depth(), w[0] & 0xffff,
+			       w[1] & 0xffff, w[1] >> 16, w[0] >> 16,
+			       w[4], w[5], w[6], w[7], w[8]);
+	} else if (gpta_dbg && n < 128) {
+		printf("  mark-dc6#%u t=%u lr=%#x a=%#x\n", n,
+		       rtp ? (unsigned)(rtp_now() / 1000) : 0,
+		       hook_lr_at_depth(), a);
+	}
+	if (type2)
+		dc6_skip_reset = 1;
+	r = call_thumb_orig(0x80D90DC6u, (void *)h_m_dc6, a, b, c, d);
+	dc6_skip_reset = save;
+	return r;
+}
+static uint32_t h_m_f88(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = m_f88_n++;
+
+	if (gpta_dbg && n < 128)
+		printf("  mark-f88#%u t=%u lr=%#x\n", n,
+		       rtp ? (unsigned)(rtp_now() / 1000) : 0, hook_lr_at_depth());
+	return call_thumb_orig(0x80D90F88u, (void *)h_m_f88, a, b, c, d);
+}
+static uint32_t h_m_710(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = m_710_n++;
+
+	if (gpta_dbg && n < 128)
+		printf("  mark-710#%u t=%u lr=%#x\n", n,
+		       rtp ? (unsigned)(rtp_now() / 1000) : 0, hook_lr_at_depth());
+	return call_thumb_orig(0x80D09710u, (void *)h_m_710, a, b, c, d);
+}
+
+static unsigned iram_req_n, iram_cfg_n, iram_b0_n, iram_b1_n, iram_b2_n, iram_b3_n, iram_b4_n;
+static volatile uint32_t iram_req_seq, iram_req_ms, iram_req_mask;
+static volatile unsigned iram_eval_at_req;
+
+static uint32_t h_iram_req(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = iram_req_n++;
+
+	iram_req_mask = a;
+	iram_req_ms = mono_ms();
+	iram_eval_at_req = srch_iram_eval_n;
+	iram_req_seq++;
+	if (gpta_dbg && n < 64) {
+		const volatile uint32_t *tbl =
+			(const volatile uint32_t *)(uintptr_t)0x81a720bcu;
+
+		printf("  iram-req#%u t=%u r0=%#x r1=%#x r2=%#x r3=%#x lr=%#x state0=%08x act18=%08x flags0=%08x flags1=%08x\n",
+		       n, rtp ? (unsigned)(rtp_now() / 1000) : 0, a, b, c, d,
+		       hook_lr_at_depth(), tbl[0], tbl[6],
+		       *(const volatile uint32_t *)(uintptr_t)0x81a667d8u,
+		       *(const volatile uint32_t *)(uintptr_t)0x81a667dcu);
+	}
+	return call_thumb_orig(0x80C941ECu, (void *)h_iram_req, a, b, c, d);
+}
+
+static uint32_t h_iram_cfg(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = iram_cfg_n++;
+
+	if (gpta_dbg && n < 64) {
+		printf("  iram-cfg#%u t=%u r0=%#x r1=%#x r2=%#x lr=%#x",
+		       n, rtp ? (unsigned)(rtp_now() / 1000) : 0, a, b, c,
+		       hook_lr_at_depth());
+		if (a >= 0x80000000u && a < 0x88000000u && !(a & 1u))
+			printf(" p1=%04x %04x %04x %04x",
+			       *(const volatile uint16_t *)(uintptr_t)a,
+			       *(const volatile uint16_t *)(uintptr_t)(a + 2),
+			       *(const volatile uint16_t *)(uintptr_t)(a + 4),
+			       *(const volatile uint16_t *)(uintptr_t)(a + 6));
+		if (b >= 0x80000000u && b < 0xa0000000u) {
+			const volatile uint8_t *q = (const volatile uint8_t *)(uintptr_t)b;
+
+			printf(" p2=");
+			for (int i = 0; i < 32; i++)
+				printf("%02x", q[i]);
+		}
+		if (c >= 0x80000000u && c < 0x88000000u && !(c & 3u))
+			printf(" p3=%08x %08x f=%08x %08x %08x %08x",
+			       *(const volatile uint32_t *)(uintptr_t)c,
+			       *(const volatile uint32_t *)(uintptr_t)(c + 4),
+			       *(const volatile uint32_t *)(uintptr_t)(c + 8),
+			       *(const volatile uint32_t *)(uintptr_t)(c + 0x50),
+			       *(const volatile uint32_t *)(uintptr_t)(c + 0x98),
+			       *(const volatile uint32_t *)(uintptr_t)(c + 0xe0));
+		putchar('\n');
+	}
+	return call_thumb_orig(0x80DC46ECu, (void *)h_iram_cfg, a, b, c, d);
+}
+
+#define DEF_IRAM_BANK_HOOK(tag, addr) \
+static uint32_t h_iram_##tag(uint32_t a, uint32_t b, uint32_t c, uint32_t d) \
+{ \
+	unsigned n = iram_##tag##_n++; \
+	if (gpta_dbg && n < 64) \
+		printf("  iram-" #tag "#%u t=%u r0=%#x r1=%#x r2=%#x lr=%#x\n", \
+		       n, rtp ? (unsigned)(rtp_now() / 1000) : 0, a, b, c, \
+		       hook_lr_at_depth()); \
+	return call_thumb_orig(addr##u, (void *)h_iram_##tag, a, b, c, d); \
+}
+DEF_IRAM_BANK_HOOK(b0, 0x80DC52CC)
+DEF_IRAM_BANK_HOOK(b1, 0x80DC5398)
+DEF_IRAM_BANK_HOOK(b2, 0x80DC5462)
+DEF_IRAM_BANK_HOOK(b3, 0x80DC552C)
+DEF_IRAM_BANK_HOOK(b4, 0x80DC5648)
+
+/* Run-135 diagnostics: trace pending-result flag bit writes (0x81a667d8/0x81a667dc)
+ * to explain why the 5b/5c bank-completion wrapper can take its early-return
+ * path even though the IRAM bank request was issued. */
+static unsigned flag_set_n;
+static uint32_t h_flag_set(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	uint32_t card = c;
+	uint32_t lr = hook_lr_at_depth();
+	uint32_t before = card < 2 ?
+		*(volatile uint32_t *)(uintptr_t)(0x81a667d0u + card * 4u + 8u) : 0;
+	unsigned n = flag_set_n++;
+	uint32_t r = call_thumb_orig(0x80C925E2u, (void *)h_flag_set,
+				     a, b, c, d);
+	uint32_t after = card < 2 ?
+		*(volatile uint32_t *)(uintptr_t)(0x81a667d0u + card * 4u + 8u) : 0;
+
+	if (gpta_dbg && n < 1024 &&
+	    (b == 3 || b == 15 || b == 0xa || b == 0xd || b == 0x11 ||
+	     before != after))
+		printf("  flag-set#%u t=%u set=%u bit=%u card=%u %08x->%08x lr=%#x\n",
+		       n, rtp ? (unsigned)(rtp_now() / 1000) : 0, a, b, card,
+		       before, after, lr);
+	return r;
+}
+
+/* Run-139 diagnostics: trace the WCDMA-sleep path that precedes the
+ * post-LDO[23] guest freeze, and allow the watchdog to snapshot it. */
+static unsigned wslp_n;
+static uint32_t h_wslp_main(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = wslp_n++;
+	uint32_t t = rtp ? (unsigned)(rtp_now() / 1000) : 0;
+	uint32_t r;
+
+	printf("  wslp-main#%u enter t=%u a=%#x b=%#x lr=%#x in_hook=%d virq=%d\n",
+	       n, t, a, b, hook_lr_at_depth(), in_hook, virq_off);
+	fflush(stdout);
+	if (t > 20000u) {
+		printf("  wslp-main#%u skip t=%u (avoid post-sleep guest freeze)\n",
+		       n, t);
+		fflush(stdout);
+		return 0;
+	}
+	r = call_thumb_orig(0x80BF86C2u, (void *)h_wslp_main, a, b, c, d);
+	printf("  wslp-main#%u exit t=%u r=%#x in_hook=%d virq=%d\n",
+	       n, rtp ? (unsigned)(rtp_now() / 1000) : 0, r, in_hook, virq_off);
+	fflush(stdout);
+	return r;
+}
+
+#define DEF_WSLP_HOOK(tag, addr) \
+static unsigned wslp_##tag##_n; \
+static uint32_t h_wslp_##tag(uint32_t a, uint32_t b, uint32_t c, uint32_t d) \
+{ \
+	unsigned n = wslp_##tag##_n++; \
+	uint32_t r; \
+	if (gpta_dbg && n < 64) { \
+		printf("  wslp-%s#%u enter t=%u a=%#x lr=%#x in_hook=%d virq=%d\n", \
+		       #tag, n, rtp ? (unsigned)(rtp_now() / 1000) : 0, a, \
+		       hook_lr_at_depth(), in_hook, virq_off); \
+		fflush(stdout); \
+	} \
+	r = call_thumb_orig(addr##u, (void *)h_wslp_##tag, a, b, c, d); \
+	if (gpta_dbg && n < 64) { \
+		printf("  wslp-%s#%u exit t=%u r=%#x in_hook=%d virq=%d\n", \
+		       #tag, n, rtp ? (unsigned)(rtp_now() / 1000) : 0, r, \
+		       in_hook, virq_off); \
+		fflush(stdout); \
+	} \
+	return r; \
+}
+DEF_WSLP_HOOK(8296, 0x80BF8296)
+DEF_WSLP_HOOK(83ca, 0x80BF83CA)
+DEF_WSLP_HOOK(8628, 0x80BF8628)
+DEF_WSLP_HOOK(809c, 0x80BF809C)
+DEF_WSLP_HOOK(8966, 0x80BF8966)
+DEF_WSLP_HOOK(a3e6, 0x80BFA3E6)
+DEF_WSLP_HOOK(14b8e, 0x80C14B8E)
+
+static unsigned wslp_freeevt_n;
+static uint32_t h_wslp_freeevt(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = wslp_freeevt_n++;
+	uint32_t lr = hook_lr_at_depth();
+	uint32_t r;
+
+	if (gpta_dbg && n < 256 && lr >= 0x80bfa000u && lr < 0x80bfb000u)
+		printf("  wslp-freeevt#%u enter t=%u a=%#x lr=%#x\n", n,
+		       rtp ? (unsigned)(rtp_now() / 1000) : 0, a, lr);
+	r = call_thumb_orig(0x810A77C2u, (void *)h_wslp_freeevt,
+			    a, b, c, d);
+	if (gpta_dbg && n < 256 && lr >= 0x80bfa000u && lr < 0x80bfb000u) {
+		printf("  wslp-freeevt#%u exit t=%u r=%#x lr=%#x\n", n,
+		       rtp ? (unsigned)(rtp_now() / 1000) : 0, r, lr);
+		fflush(stdout);
+	}
+	return r;
+}
+
+/* Run-132 diagnostics: follow WL1C message delivery and search dispatch. */
+static uint32_t h_srch_msg(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = srch_msg_n++;
+
+	if (a >= 0x80000000u && a < 0x88000000u && !(a & 3u)) {
+		const volatile uint32_t *m = (const volatile uint32_t *)(uintptr_t)a;
+		uint32_t id = m[0];
+
+		if (id == 0x5b || id == 0x5c)
+			srch_bank_msg_n++;
+		if (gpta_dbg && n < 256) {
+			unsigned card = ((const volatile uint8_t *)(uintptr_t)a)[4];
+			const volatile uint32_t *tbl =
+				(const volatile uint32_t *)(uintptr_t)0x81a720bcu;
+			uint32_t fl = card < 2 ?
+				*(const volatile uint32_t *)(uintptr_t)
+					(0x81a667d0u + card * 4u + 8u) : 0;
+			uint8_t cb = card < 2 ?
+				((const volatile uint8_t *)(uintptr_t)0x8174121au)[card] : 0;
+
+			printf("  srch-msg#%u t=%u id=%#x card=%u f5=%u mask=%#x lr=%#x st0=%08x slots=%04x,%04x,%04x,%04x,%04x b20=%02x b29=%u fl=%08x cb=%02x\n",
+			       n, rtp ? (unsigned)(rtp_now() / 1000) : 0, id,
+			       card,
+			       ((const volatile uint8_t *)(uintptr_t)a)[5],
+			       m[2], hook_lr_at_depth(), tbl[0],
+			       tbl[2], tbl[3], tbl[4], tbl[5], tbl[6],
+			       ((const volatile uint8_t *)tbl)[0x20],
+			       ((const volatile uint8_t *)tbl)[0x29], fl, cb);
+		}
+	} else if (gpta_dbg && n < 256) {
+		printf("  srch-msg#%u t=%u p=%#x lr=%#x\n", n,
+		       rtp ? (unsigned)(rtp_now() / 1000) : 0, a,
+		       hook_lr_at_depth());
+	}
+	return call_thumb_orig(0x80C971C0u, (void *)h_srch_msg, a, b, c, d);
+}
+
+#define DEF_SRCH_WRAP_HOOK(tag, addr, counter, bank) \
+static uint32_t h_srch_wrap_##tag(uint32_t a, uint32_t b, uint32_t c, uint32_t d) \
+{ \
+	unsigned n = (counter)++; \
+	unsigned d0 = srch_disp_n, e0 = srch_iram_eval_n; \
+	uint32_t r, id = 0, msgmask = 0, card = 0, pre_sub = 0; \
+	if (a >= 0x80000000u && a < 0x88000000u && !(a & 3u)) { \
+		const volatile uint32_t *m = (const volatile uint32_t *)(uintptr_t)a; \
+		id = m[0]; msgmask = m[2]; \
+		card = ((const volatile uint8_t *)(uintptr_t)a)[4]; \
+		if (msgmask < 16) { \
+			unsigned idx = ((const volatile uint8_t *) \
+				(uintptr_t)0x814aff5cu)[msgmask]; \
+			pre_sub = *(const volatile uint32_t *)(uintptr_t) \
+				(0x81a720bcu + 8u + idx * 4u); \
+		} \
+		if (gpta_dbg && n < 128) \
+			printf("  srch-wrap-%s#%u t=%u id=%#x card=%u f5=%u mask=%#x pre=%#x lr=%#x\n", \
+			       #tag, n, rtp ? (unsigned)(rtp_now() / 1000) : 0, id, \
+			       card, ((const volatile uint8_t *)(uintptr_t)a)[5], \
+			       msgmask, pre_sub, hook_lr_at_depth()); \
+	} \
+	r = call_thumb_orig(addr##u, (void *)h_srch_wrap_##tag, a, b, c, d); \
+	if ((bank) && (srch_disp_n == d0) && \
+	    (id == 0x5b || id == 0x5c) && pre_sub == 3 && card < 2 && \
+	    msgmask == iram_req_mask && iram_req_ms && \
+	    (uint32_t)(mono_ms() - iram_req_ms) < 1000u && \
+	    srch_iram_eval_n == e0) { \
+		if (gpta_dbg && n < 128) \
+			printf("  srch-wrap-%s-force#%u t=%u card=%u mask=%#x subtype=3 lr=%#x\n", \
+			       #tag, n, rtp ? (unsigned)(rtp_now() / 1000) : 0, \
+			       card, msgmask, hook_lr_at_depth()); \
+		((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t)) \
+			(uintptr_t)0x80C9529Du)(card, msgmask, pre_sub, 0); \
+	} \
+	if (gpta_dbg && n < 128) \
+		printf("  srch-wrap-%s-done#%u t=%u disp=%u eval=%u\n", #tag, n, \
+		       rtp ? (unsigned)(rtp_now() / 1000) : 0, \
+		       srch_disp_n - d0, srch_iram_eval_n - e0); \
+	return r; \
+}
+DEF_SRCH_WRAP_HOOK(5a, 0x80C96E8C, srch_wrap5a_n, 0)
+DEF_SRCH_WRAP_HOOK(5b, 0x80C96F80, srch_wrap5b_n, 1)
+DEF_SRCH_WRAP_HOOK(5c, 0x80C97014, srch_wrap5c_n, 1)
+
+static uint32_t h_srch_disp(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = srch_disp_n++;
+
+	if (gpta_dbg && n < 256)
+		printf("  srch-disp#%u t=%u card=%u mask=%#x subtype=%#x lr=%#x\n",
+		       n, rtp ? (unsigned)(rtp_now() / 1000) : 0, a, b, c,
+		       hook_lr_at_depth());
+	return call_thumb_orig(0x80C9529Cu, (void *)h_srch_disp, a, b, c, d);
+}
+
+static uint32_t h_srch_iram_eval(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = srch_iram_eval_n++;
+	const volatile uint32_t *tbl = (const volatile uint32_t *)(uintptr_t)0x81a720bcu;
+
+	if (gpta_dbg && n < 256)
+		printf("  srch-iram-eval#%u t=%u mask=%#x card=%u lr=%#x tbl=%04x %04x %04x %04x %04x b29=%u\n",
+		       n, rtp ? (unsigned)(rtp_now() / 1000) : 0, a, b,
+		       hook_lr_at_depth(), tbl[2], tbl[3], tbl[4], tbl[5],
+		       tbl[6], ((const volatile uint8_t *)tbl)[0x29]);
+	return call_thumb_orig(0x80C95A26u, (void *)h_srch_iram_eval, a, b, c, d);
+}
+
+static uint32_t h_srch_proc407a(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = srch_proc407a_n++;
+
+	if (gpta_dbg && n < 128)
+		printf("  srch-407a#%u t=%u a=%#x b=%#x c=%#x d=%#x lr=%#x\n",
+		       n, rtp ? (unsigned)(rtp_now() / 1000) : 0, a, b, c, d,
+		       hook_lr_at_depth());
+	return call_thumb_orig(0x80DC407Au, (void *)h_srch_proc407a, a, b, c, d);
+}
+
+static uint32_t h_srch_proc4012(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = srch_proc4012_n++;
+
+	if (gpta_dbg && n < 128)
+		printf("  srch-4012#%u t=%u mask=%#x lr=%#x\n", n,
+		       rtp ? (unsigned)(rtp_now() / 1000) : 0, a,
+		       hook_lr_at_depth());
+	return call_thumb_orig(0x80DC4012u, (void *)h_srch_proc4012, a, b, c, d);
+}
+
+static uint32_t h_rf_temp(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+	unsigned n = rftemp_n++;
+	uint32_t lr = ((const uint32_t *)(uintptr_t)hook_caller_sp)[3];
+	uint32_t r;
+
+	r = call_thumb_orig(0x80A3C912U, (void *)h_rf_temp, a, b, c, d);
+	if (gpta_dbg && n < 64)
+		printf("  rf-temp#%u -> %d (%#x) lr=%#x\n", n, (int32_t)r, r, lr);
+	return r;
 }
 
 static uint32_t h_adi_read(uint32_t addr)
@@ -6550,6 +7253,77 @@ static void atc_entry(uint32_t arg)
 		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(60000);
 }
 
+/* Run-129: periodically advance WCDMA search stages.  The stock result step
+ * 0x80C95774(0,0) is normally called from a WL1C callback event only once per
+ * WRCC request; when the first result starts the next search stage the next
+ * result is otherwise left unread until the next 10 s request resets it. */
+static void search_entry(uint32_t arg)
+{
+	uint32_t iram_done_seq = 0;
+	unsigned iram_forced_n = 0;
+	(void)arg;
+	/* Let CP/RF init finish before this thread starts periodic polling;
+	 * a 5 ms wake during RFIC init exposed the g_rfic_type=-1 assert
+	 * (run 129). */
+	for (int i = 0; i < 18; i++)
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(1000);
+	for (;;) {
+		uint32_t seq = srch_start_seq;
+		uint32_t now = mono_ms();
+
+		if (seq != srch_done_seq &&
+		    (uint32_t)(now - srch_start_ms) >= 35) {
+			volatile uint32_t *ctx =
+				(volatile uint32_t *)(uintptr_t)0x81a0b9d0u;
+			uint32_t w0 = ctx[0];
+
+			if ((w0 & 0xffu) == 0 && ((w0 >> 8) & 0xffu) &&
+			    ((w0 >> 16) & 0xffu)) {
+				uint32_t idx = ctx[6], r;
+
+				srch_svc_n++;
+				if (gpta_dbg && srch_svc_n < 256)
+					printf("  srch-svc#%u t=%u seq=%u idx=%u\n",
+					       srch_svc_n, now, seq, idx);
+				fflush(stdout);
+				r = ((uint32_t (*)(uint32_t, uint32_t,
+						   uint32_t, uint32_t))(
+					     uintptr_t)0x80C95775u)(
+					0, 0, 0, 0);
+				if (gpta_dbg && srch_svc_n < 256)
+					printf("  srch-svc#%u -> %#x\n",
+					       srch_svc_n, r);
+			}
+			srch_done_seq = seq;
+		}
+		/* Run-134: natural completion message reaches the WL1C
+		 * wrapper, but the wrapper can take its early-return path.
+		 * If no e05a eval ran shortly after the request, dispatch the
+		 * recorded subtype 3 directly before the WRCC tick resets. */
+		{
+			uint32_t iseq = iram_req_seq;
+
+			if (iseq && iseq != iram_done_seq && iram_req_ms &&
+			    (uint32_t)(now - iram_req_ms) >= 100u &&
+			    srch_iram_eval_n == iram_eval_at_req) {
+				uint32_t mask = iram_req_mask;
+
+				if (gpta_dbg && iram_forced_n < 128)
+					printf("  iram-force#%u t=%u seq=%u direct subtype=3 mask=%#x bankmsg=%u\n",
+					       iram_forced_n++, now, iseq,
+					       mask, srch_bank_msg_n);
+				fflush(stdout);
+				((uint32_t (*)(uint32_t, uint32_t,
+					       uint32_t, uint32_t))(
+					uintptr_t)0x80C9529Du)(
+					0, mask, 3, 0);
+				iram_done_seq = iseq;
+			}
+		}
+		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(10);
+	}
+}
+
 static void bootstrap_entry(uint32_t arg)
 {
 	typedef uint32_t (*sci_create_fn)(const char *, const char *,
@@ -6604,6 +7378,13 @@ static void bootstrap_entry(uint32_t arg)
 		prio, 1, 1);
 	printf("  bootstrap: ATC thread returned %#x\n", r);
 	fflush(stdout);
+	if (!getenv("MOCORD_NO_SRCH_SVC")) {
+		r = ((sci_create_fn)SCI_CREATE_THREAD)(
+			"mocord srch", "mocord srch q", search_entry, 0, 0,
+			0x8000, 0x14, prio, 1, 1);
+		printf("  bootstrap: search thread returned %#x\n", r);
+		fflush(stdout);
+	}
 	for (;;)
 		((uint32_t (*)(uint32_t))TX_THREAD_SLEEP)(60000);
 }
@@ -6707,14 +7488,16 @@ static void producer_entry(uint32_t arg)
 		int cops_valid = prod_cops_valid;
 		int cops_mode = prod_cops_mode, cops_act = prod_cops_act;
 		char cops_name[64];
-		int cpin_ok = prod_send(PC_CPIN, "AT+CPIN?");
-		int cfun_ok = prod_send(PC_CFUN, "AT+CFUN?");
+		int cpin_ok, cfun_ok;
 		int level = -1;
 		char op[64] = "";
 
+		/* Copy +COPS before the next prod_send() clears its buffer. */
 		memcpy(cops_name, (const void *)prod_cops_name,
 		       sizeof(cops_name));
 		cops_name[sizeof(cops_name) - 1] = 0;
+		cpin_ok = prod_send(PC_CPIN, "AT+CPIN?");
+		cfun_ok = prod_send(PC_CFUN, "AT+CFUN?");
 		if (reg && csq_ok && csq_valid) {
 			long v = ((long)rssi - 2) * 5 / 28;
 
@@ -7219,11 +8002,13 @@ static int live_call_ok(uint32_t fn)
  * Live commands on the serve socket (a line starting with '!'):
  *   !call:ADDR[:A0..A3]   call a stock Thumb function from the serve thread
  *   !get:ADDR             read a word        !set:ADDR:VAL   write a word
+ *   !dump:ADDR:LEN:FILE   write a live memory range to FILE (len 4-aligned)
  * The result goes to the log and back to that client as "! ..." text.
  */
 static void serve_cmd(char *s, int who)
 {
 	char *f[6], out[120];
+	static uint8_t live_dumpbuf[0x4000];
 	int n = 0;
 
 	for (char *t = strtok(s, ":"); t && n < 6; t = strtok(NULL, ":"))
@@ -7334,6 +8119,54 @@ static void serve_cmd(char *s, int who)
 					out, sizeof(out),
 					"! fault writing %#x (sig %d at %#x)\r\n",
 					a, live_guard_sig, live_guard_fa);
+			}
+		}
+	} else if (n == 4 && !strcmp(f[0], "dump")) {
+		uint32_t a = 0, len = 0;
+		int bad = !parse_u32(f[1], &a) || !parse_u32(f[2], &len) ||
+			  !len || (len & 3u) || len > sizeof(live_dumpbuf) ||
+			  !live_read_ok(a) || !live_read_ok(a + len - 4);
+
+		if (bad) {
+			snprintf(out, sizeof(out),
+				 "! refused: bad dump %s:%s\r\n", f[1], f[2]);
+		} else {
+			int fd = open(f[3], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+			if (fd < 0) {
+				snprintf(out, sizeof(out),
+					 "! dump open %s: %s\r\n", f[3],
+					 strerror(errno));
+			} else {
+				ssize_t w = -1;
+
+				virq_off = 1;
+				live_guard_sig = 0;
+				live_guard_fa = 0;
+				live_guard_thread = TX_CUR;
+				if (!sigsetjmp(live_jb, 1)) {
+					live_guard = 1;
+					for (uint32_t off = 0; off < len; off += 4)
+						*(volatile uint32_t *)(live_dumpbuf + off) =
+							*(volatile uint32_t *)(uintptr_t)(a + off);
+					live_guard = 0;
+					live_guard_thread = 0;
+					virq_off = 0;
+					deliver_pending();
+					w = write(fd, live_dumpbuf, len);
+					snprintf(out, sizeof(out),
+						 "! dumped %#x+%#x to %s (%zd)\r\n",
+						 a, len, f[3], w);
+				} else {
+					live_guard = 0;
+					live_guard_thread = 0;
+					virq_off = 0;
+					deliver_pending();
+					snprintf(out, sizeof(out),
+						 "! fault in dump %#x (sig %d at %#x)\r\n",
+						 a, live_guard_sig, live_guard_fa);
+				}
+				close(fd);
 			}
 		}
 	} else if (n == 1 && !strcmp(f[0], "rtprof")) {
@@ -7785,6 +8618,8 @@ __asm__("	.text\n"
 	"	ldr sp, [lr]\n"
 	"2:	add r6, r6, #1\n"
 	"	str r6, [r5]\n"
+	"	ldr r5, =hook_frame_sp\n"
+	"	str r4, [r5, r6, lsl #2]\n"
 	"	ldr r6, =hook_fn\n"
 	"	str ip, [r6]\n"
 	"	bl hook_dispatch\n"
@@ -7813,6 +8648,17 @@ extern void hook_common(void);
 uint32_t hook_fn;
 uint64_t hook_dispatch(uint32_t a, uint32_t b, uint32_t c, uint32_t d);
 static unsigned long hook_slow_n;
+static uint32_t hook_lr_at_depth(void)
+{
+	int d = in_hook;
+
+	if (d > 0 && d < HOOK_DEPTH_MAX && hook_frame_sp[d])
+		return ((const uint32_t *)(uintptr_t)hook_frame_sp[d])[3];
+	if (hook_caller_sp)
+		return ((const uint32_t *)(uintptr_t)hook_caller_sp)[3];
+	return 0;
+}
+
 uint64_t hook_dispatch(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
 	uint32_t fn = hook_fn, sp = hook_caller_sp, f0;
@@ -7878,6 +8724,47 @@ static const struct {
 	{ "sio_read", h_sio_read, 1 },
 	{ "tx_timer_set", h_tx_timer_set, 0 },
 	{ "tick_read", h_tick_read, 0 },
+	{ "gpta_wait", h_gpta_wait_ready, 0 },
+	{ "wrcc_cb", h_wrcc_cb, 0 },
+	{ "workmode_set", h_workmode_set, 0 },
+	{ "rf_temp", h_rf_temp, 0 },
+	{ "srch_result", h_srch_result, 0 },
+	{ "srch_reset", h_srch_reset, 0 },
+	{ "srch_init", h_srch_init, 0 },
+	{ "srch_store", h_srch_store, 0 },
+	{ "srch_step", h_srch_step, 0 },
+	{ "srch_eval", h_srch_eval, 0 },
+	{ "srch_start", h_srch_start, 0 },
+	{ "srch_req", h_srch_req, 0 },
+	{ "srch_msg", h_srch_msg, 0 },
+	{ "srch_wrap5a", h_srch_wrap_5a, 0 },
+	{ "srch_wrap5b", h_srch_wrap_5b, 0 },
+	{ "srch_wrap5c", h_srch_wrap_5c, 0 },
+	{ "srch_disp", h_srch_disp, 0 },
+	{ "srch_iram_eval", h_srch_iram_eval, 0 },
+	{ "flag_set", h_flag_set, 0 },
+	{ "wslp_main", h_wslp_main, 0 },
+	{ "wslp_8296", h_wslp_8296, 0 },
+	{ "wslp_83ca", h_wslp_83ca, 0 },
+	{ "wslp_8628", h_wslp_8628, 0 },
+	{ "wslp_809c", h_wslp_809c, 0 },
+	{ "wslp_8966", h_wslp_8966, 0 },
+	{ "wslp_a3e6", h_wslp_a3e6, 0 },
+	{ "wslp_14b8e", h_wslp_14b8e, 0 },
+	{ "wslp_freeevt", h_wslp_freeevt, 0 },
+	{ "srch_407a", h_srch_proc407a, 0 },
+	{ "srch_4012", h_srch_proc4012, 0 },
+	{ "m_c42", h_m_c42, 0 },
+	{ "m_dc6", h_m_dc6, 0 },
+	{ "m_f88", h_m_f88, 0 },
+	{ "m_710", h_m_710, 0 },
+	{ "iram_req", h_iram_req, 0 },
+	{ "iram_cfg", h_iram_cfg, 0 },
+	{ "iram_b0", h_iram_b0, 0 },
+	{ "iram_b1", h_iram_b1, 0 },
+	{ "iram_b2", h_iram_b2, 0 },
+	{ "iram_b3", h_iram_b3, 0 },
+	{ "iram_b4", h_iram_b4, 0 },
 	{ "adi_read", h_adi_read, 0 },
 	{ "adi_read_raw", h_adi_read_raw, 0 },
 	{ "adi_write", h_adi_write, 0 },
@@ -7902,6 +8789,8 @@ static struct {
 	uint32_t at;
 	char name[20];
 	uint8_t orig[12];
+	void *stub; /* reinstall target: stub for raw=0, fn for raw=1/2 */
+	int raw;
 } hooked[128];
 static unsigned n_hooked;
 
@@ -7919,6 +8808,14 @@ static void hook_arm(uint32_t at, void *fn)
 	__builtin___clear_cache((char *)p, (char *)p + 8);
 }
 
+static void call_thumb_rehook(uint32_t at, unsigned i)
+{
+	if (hooked[i].raw == 2)
+		hook_arm(at & ~3u, hooked[i].stub);
+	else
+		hook(at, hooked[i].stub);
+}
+
 static uint32_t call_thumb_orig(uint32_t at, void *rehook,
 				uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 {
@@ -7926,6 +8823,7 @@ static uint32_t call_thumb_orig(uint32_t at, void *rehook,
 	unsigned i;
 	uint32_t ret;
 
+	(void)rehook;
 	for (i = 0; i < n_hooked; i++)
 		if (hooked[i].at == at || hooked[i].at == (at & ~1u))
 			break;
@@ -7935,7 +8833,7 @@ static uint32_t call_thumb_orig(uint32_t at, void *rehook,
 	__builtin___clear_cache((char *)p, (char *)p + 12);
 	ret = ((uint32_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(
 		       uintptr_t)(at | 1u))(a, b, c, d);
-	hook(at, rehook);
+	call_thumb_rehook(at, i);
 	return ret;
 }
 
@@ -7946,6 +8844,7 @@ static uint64_t call_thumb_orig64(uint32_t at, void *rehook,
 	unsigned i;
 	uint64_t ret;
 
+	(void)rehook;
 	for (i = 0; i < n_hooked; i++)
 		if (hooked[i].at == at || hooked[i].at == (at & ~1u))
 			break;
@@ -7955,7 +8854,7 @@ static uint64_t call_thumb_orig64(uint32_t at, void *rehook,
 	__builtin___clear_cache((char *)p, (char *)p + 12);
 	ret = ((uint64_t (*)(uint32_t, uint32_t, uint32_t, uint32_t))(
 		       uintptr_t)(at | 1u))(a, b, c, d);
-	hook(at, rehook);
+	call_thumb_rehook(at, i);
 	return ret;
 }
 
@@ -8696,15 +9595,21 @@ static void load_hooks(void)
 		hooked[n_hooked].at = addr;
 		snprintf(hooked[n_hooked].name, sizeof(hooked[0].name), "%s",
 			 name);
-		memcpy(hooked[n_hooked++].orig, (void *)(uintptr_t)addr, 12);
+		memcpy(hooked[n_hooked].orig, (void *)(uintptr_t)addr, 12);
 		make_hook_page_writable(addr);
+		hooked[n_hooked].raw = impls[i].raw;
 		if (impls[i].raw == 2) {
+			hooked[n_hooked].stub = impls[i].fn;
 			hook_arm(addr, impls[i].fn);
 		} else if (impls[i].raw == 1) {
+			hooked[n_hooked].stub = impls[i].fn;
 			hook(addr, impls[i].fn);
 		} else { /* ARM stub: ip = the hook, jump to hook_common */
-			hook(addr, make_hook_stub(impls[i].fn));
+			hooked[n_hooked].stub =
+				make_hook_stub(impls[i].fn);
+			hook(addr, hooked[n_hooked].stub);
 		}
+		n_hooked++;
 		n++;
 	}
 	fclose(f);
@@ -8727,6 +9632,8 @@ static void install_debug_hooks(void)
 	if (!e || !*e || !strcmp(e, "0"))
 		return;
 	gpta_dbg = 1;
+	e = getenv("MOCORD_IO_DBG");
+	gpta_io_dbg = e && *e ? atoi(e) : 0;
 	for (unsigned i = 0; i < sizeof(dbg) / sizeof(dbg[0]); i++) {
 		if (n_hooked == 128)
 			die("too many hooks");
@@ -8735,6 +9642,8 @@ static void install_debug_hooks(void)
 			 sizeof(hooked[0].name), "%s", dbg[i].name);
 		memcpy(hooked[n_hooked].orig,
 		       (void *)(uintptr_t)dbg[i].at, 12);
+		hooked[n_hooked].raw = 1;
+		hooked[n_hooked].stub = dbg[i].fn;
 		n_hooked++;
 		hook(dbg[i].at, dbg[i].fn);
 	}
@@ -8859,10 +9768,11 @@ static void sample_start(void)
  * busy-looped at RT priority.  MOCORD_WD_KEEP=1 logs forever instead of
  * SIGKILLing the main process after the timeout. */
 struct wd_hist {
-	uint32_t beat, snap;
-	unsigned long cpu;
+	uint32_t beat, snap, dbeat;
+	unsigned long cpu, dcpu;
 	unsigned stall;
 	int have;
+	char state;
 };
 
 struct wd_snap {
@@ -9014,6 +9924,9 @@ static void wd_one_line(pid_t pp, unsigned sec, int fd, int fd2,
 	h->beat = beat;
 	h->snap = sn.seq;
 	h->cpu = cpu;
+	h->dcpu = dcpu;
+	h->dbeat = dbeat;
+	h->state = state;
 	h->have = 1;
 	n = wd_appendf(b, sizeof(b), n,
 		       "[wd] t=%u state=%c cpu=%lu dcpu=%lu beat=%u dbeat=%u tx=%u snap=%u dsnap=%u stall=%u pc=%08x lr=%08x sp=%08x th=%08x cur=%08x exec=%08x virq=%u",
@@ -9117,6 +10030,18 @@ static void watchdog_start(void)
 			   O_WRONLY | O_CREAT | O_APPEND, 0644);
 		int rt_err = 0;
 		struct wd_hist h = { 0 };
+		uint32_t prev_beat = 0;
+		unsigned slow_secs = 0, demoted = 0;
+		int have_prev = 0;
+
+		/* Keep the watchdog from blocking forever on a stalled
+		 * ttyGS0 write when the FIFO-50 main thread spins. */
+		{
+			int fl = fcntl(1, F_GETFL, 0);
+
+			if (fl >= 0)
+				fcntl(1, F_SETFL, fl | O_NONBLOCK);
+		}
 
 		if (wp > 0) {
 			struct sched_param sp = { .sched_priority = wp };
@@ -9159,6 +10084,41 @@ static void watchdog_start(void)
 				nanosleep(&tiny, NULL);
 			}
 			wd_one_line(pp, s, fd, 1, &h);
+			if (have_prev) {
+				uint32_t db = h.beat - prev_beat;
+
+				if (db < 5000u)
+					slow_secs++;
+				else
+					slow_secs = 0;
+			}
+			prev_beat = h.beat;
+			have_prev = 1;
+			if (s >= 10u && slow_secs >= 4u && !demoted &&
+			    h.state == 'R' && h.dcpu >= 80 && h.dbeat < 1500u) {
+				struct sched_param sp0 = { .sched_priority = 0 };
+				char mb[160];
+				int mn;
+				int dr = (int)syscall(SYS_sched_setscheduler,
+					(pid_t)pp, SCHED_OTHER, &sp0);
+
+				if (dr == 0)
+					demoted = 1;
+				mn = snprintf(mb, sizeof(mb),
+					"[wd] demote%s main pid=%d at s=%u beat=%u slow=%u errno=%d\n",
+					dr ? " FAILED" : "", (int)pp, s, h.beat,
+					slow_secs, dr ? errno : 0);
+				if (fd >= 0 && mn > 0) {
+					ssize_t w = write(fd, mb, (size_t)mn);
+
+					(void)w;
+				}
+				if (mn > 0) {
+					ssize_t w = write(1, mb, (size_t)mn);
+
+					(void)w;
+				}
+			}
 		}
 		if (!keep)
 			kill(pp, SIGKILL);
@@ -9604,7 +10564,12 @@ static void setup(const char *fake)
 		struct sigaction snap = { .sa_flags = SA_SIGINFO | SA_ONSTACK |
 							    SA_RESTART };
 
-		sigemptyset(&snap.sa_mask);
+		/* Block every other signal while on_snap snapshots.  The
+		 * context-switching handlers use SA_NODEFER; if one interrupts
+		 * on_snap on the shared signal stack, its saved frame can be
+		 * resumed as a stock context and on_snap re-enters forever
+		 * (run-114: ~550k snapshots/s from t=11, CPU pinned). */
+		sigfillset(&snap.sa_mask);
 		snap.sa_sigaction = on_snap;
 		sigaction(SIGURG, &snap, NULL);
 	}
@@ -9728,13 +10693,19 @@ static void run(char *cmd)
 		snprintf(hooked[n_hooked].name, sizeof(hooked[0].name),
 			 "%s", f[2]);
 		memcpy(hooked[n_hooked].orig, (void *)(uintptr_t)at, 12);
-		n_hooked++;
-		if (impls[i].raw == 2)
+		hooked[n_hooked].raw = impls[i].raw;
+		if (impls[i].raw == 2) {
+			hooked[n_hooked].stub = impls[i].fn;
 			hook_arm(at, impls[i].fn);
-		else if (impls[i].raw == 1)
+		} else if (impls[i].raw == 1) {
+			hooked[n_hooked].stub = impls[i].fn;
 			hook(at, impls[i].fn);
-		else
-			hook(at, make_hook_stub(impls[i].fn));
+		} else {
+			hooked[n_hooked].stub =
+				make_hook_stub(impls[i].fn);
+			hook(at, hooked[n_hooked].stub);
+		}
+		n_hooked++;
 		printf("  hooked %#x as %s\n", at, f[2]);
 	} else if (n == 3 &&
 		   !strcmp(f[0],
