@@ -3155,7 +3155,8 @@ static uint32_t h_assert(uint32_t a, uint32_t b, uint32_t c, uint32_t d)
 		printf("   detail: %s\n", str(d));
 	if (soft_dsp_assert_n < 64 &&
 	    ((!strcmp(str(b), "dspintisr.c") && c == 0x24b) ||
-	     (!strcmp(str(b), "systeminfo.c") && c == 0xb90))) {
+	     (!strcmp(str(b), "systeminfo.c") && c == 0xb90) ||
+	     (!strcmp(str(b), "wl1c_srch_inter_rat.c") && c == 0x30f))) {
 		soft_dsp_assert_n++;
 		printf("   soft assert #%u (%s:%#x): returning without exit\n",
 		       soft_dsp_assert_n, str(b), c);

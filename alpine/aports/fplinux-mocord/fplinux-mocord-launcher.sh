@@ -23,12 +23,14 @@ sleep 120
 
 # Free the render/audio/OBEX/desktop services before stock's memory pools start
 # growing: run-41 died in kswapd0 with only ~8 MB available.  These services
-# are not needed for the modem and stay stopped (run-42 stopped them by hand).
-# Run-80 also stops the idle input/jack/brightness/bluetooth/dbus stack: each
-# service adds supervise-daemon + kmsg reader processes and periodic wakeups,
-# which compete with the modem on this single-core PREEMPT_NONE kernel.
+# are not needed while stock's CP initialises and stay stopped (run-42 stopped
+# them by hand).  Run-80 also stops the idle input/jack/brightness/bluetooth/
+# dbus stack: each service adds supervise-daemon + kmsg reader processes and
+# periodic wakeups, which compete with the modem on this single-core
+# PREEMPT_NONE kernel.  The launcher starts the graph session again once the
+# real modem values are published (see below).
 for svc in fplinux-session fplinux-audiod fplinux-obexd \
-	fplinux-brightness fplinux-input fplinux-jack bluetooth dbus; do
+	fplinux-input fplinux-brightness fplinux-jack bluetooth dbus; do
 	if [ -x "/etc/init.d/$svc" ]; then
 		rc-service "$svc" stop >/dev/null 2>&1 || :
 	fi
@@ -420,6 +422,7 @@ set -- "$@" \
 	hook:0x80c9401c:srch_start \
 	hook:0x80d90dc6:m_dc6 \
 	hook:0x80c941ec:iram_req \
+	hook:0x80bf86c2:wslp_main \
 	hook:0x80c925e2:flag_set
 if [ "$MOCORD_SIMTRACE" != 0 ]; then
 	set -- "$@" \
@@ -433,7 +436,38 @@ set -- "$@" \
 	txinit \
 	irqfwd \
 	timeout:0 \
-	later:1000:0x80ae1b56
+	later:1000:0x80ae1b56 \
+	later:1001:0x8106b086:0 \
+	later:1002:0x8106b034:20 \
+	later:1005:0x8106b086:0 \
+	later:10010:0x810706ea:0:0 \
+	at:25000:AT+CPIN? \
+	at:26000:AT+CSQ \
+	at:27000:AT+CREG? \
+	at:28000:AT+COPS? \
+	at:29000:AT+CFUN? \
+	at:30000:AT+SPTESTMODEM? \
+	at:40000:AT+CSQ \
+	at:41000:AT+CREG? \
+	at:42000:AT+COPS? \
+	at:50000:AT+CSQ \
+	at:51000:AT+CREG? \
+	at:52000:AT+COPS? \
+	at:60000:AT+CSQ \
+	at:61000:AT+CREG? \
+	at:62000:AT+COPS? \
+	at:80000:AT+CSQ \
+	at:81000:AT+CREG? \
+	at:82000:AT+COPS? \
+	at:100000:AT+CSQ \
+	at:101000:AT+CREG? \
+	at:102000:AT+COPS? \
+	at:130000:AT+CSQ \
+	at:131000:AT+CREG? \
+	at:132000:AT+COPS? \
+	at:160000:AT+CSQ \
+	at:161000:AT+CREG? \
+	at:162000:AT+COPS?
 # Extra tokens must follow later:1000: CP init returns after creating the
 # protocol tasks, and later_entry processes its list in argv order.  Tokens
 # placed before the fixed call would run first (they would sleep and issue
@@ -448,6 +482,54 @@ set -- "$@" \
 	txrun:0
 "$@" >> "$log" 2>&1 &
 modem_pid=$!
+
+# Bring the graph session back only after the CP has camped and the sysfs
+# producer has real serving values, so weston/launcher memory and CPU do not
+# perturb CP startup on this single-core phone (run 147 kept the session up
+# during CP init and stalled the search after the DSP assert).  The session
+# poller (fplinux-session) forwards these attributes to the launcher's
+# ACTIVE.modem, which renders the signal bars and operator name.  Fall back to
+# starting the session after 120 s so the lock screen still appears if the
+# modem never registers.
+ui_waiter_pid=
+ui_waiter() {
+	i=0
+	ready=0
+	while [ "$i" -lt 60 ]; do
+		level=$(cat "$modem/signal_level" 2>/dev/null || :)
+		name=$(cat "$modem/operator_name" 2>/dev/null || :)
+		case "$level" in
+		[0-5])
+			if [ -n "$name" ]; then
+				ready=$((ready + 1))
+			else
+				ready=0
+			fi
+			;;
+		*)
+			ready=0
+			;;
+		esac
+		if [ "$ready" -ge 7 ]; then
+			printf '%s modem ready level=%s operator=%s\n' \
+				"$(date -u +%FT%TZ 2>/dev/null || echo now)" \
+				"$level" "$name" >> /tmp/mocord-ui.log
+			return 0
+		fi
+		i=$((i + 1))
+		sleep 2
+	done
+	return 0
+}
+(
+	ui_waiter
+	for svc in fplinux-input fplinux-brightness fplinux-session; do
+		if [ -x "/etc/init.d/$svc" ]; then
+			rc-service "$svc" start >> /tmp/mocord-ui.log 2>&1 || :
+		fi
+	done
+) &
+ui_waiter_pid=$!
 cleanup() {
 	# Always stop the snapshot loop, including the set -e path where the
 	# modem exits nonzero (run-74 left PID 1084 orphaned writing to ttyGS0).
@@ -455,6 +537,10 @@ cleanup() {
 	# are also children and wait for our stdout to close, so an unqualified
 	# `wait` here deadlocks the launcher (run-75).
 	trap - EXIT
+	if [ -n "${ui_waiter_pid:-}" ]; then
+		kill "$ui_waiter_pid" 2>/dev/null || :
+		wait "$ui_waiter_pid" 2>/dev/null || :
+	fi
 	if [ -n "${snapshot_pid:-}" ]; then
 		kill "$snapshot_pid" 2>/dev/null || :
 		wait "$snapshot_pid" 2>/dev/null || :
