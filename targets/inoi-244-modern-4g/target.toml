@@ -8,8 +8,6 @@ hardware_codes = []
 compatible = "inoi,244-modern-4g"
 
 [nand]
-id = 0x21e5
-raw_page_bytes = 2112
 ecc_format = "ums9117-bch12"
 
 [display]
@@ -87,9 +85,6 @@ firmware = [
   { source = "inoi244-mocord-nv.bin", destination = "fplinux-mocord/nv.bin", size = 1048576 },
   { source = "inoi244-mocord-hooks.txt", destination = "fplinux-mocord/hooks.txt", size = 824 },
 ]
-
-[microsd]
-linux_patches = []
 
 [microsd.bootstrap]
 image = "inoi244_sd_stage0.bin"

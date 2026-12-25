@@ -181,16 +181,20 @@ def fitted_parser(
     ):
         fail("platform adapter does not declare a fitted parser module")
     relative = _parser_delivery_path(target, declarations["parser"])
+    groups = tuple(sorted(declarations.get("groups", {})))
     contents = dedent('''\
         # SPDX-License-Identifier: GPL-2.0-only
         """Prepare the declared fitted NAND data."""
 
         from functools import partial
 
-        from {module} import prepare_fitted_data
+        from {module} import prepare_fitted_data as _prepare_fitted_data
 
-        prepare_device_data = partial(prepare_fitted_data, prefix={prefix!r})
-        ''').format(module=module, prefix=prefix)
+        prepare_fitted_data = partial(
+            _prepare_fitted_data, prefix={prefix!r}, groups={groups!r}
+        )
+        prepare_device_data = prepare_fitted_data
+        ''').format(module=module, prefix=prefix, groups=groups)
     return relative, contents.encode("utf-8")
 
 

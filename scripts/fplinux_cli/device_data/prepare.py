@@ -319,9 +319,16 @@ def _extract_groups(spec: DeviceDataSpec, nand: PhysicalNand) -> DeviceDataPrepa
     """Run only the target's declared runtime-data parser."""
     if spec.fitted_prefix is not None and spec.parser is not None:
         fitted = _load_source_module(spec.parser, "fplinux_selected_fitted", "fitted parser")
-        if not callable(getattr(fitted, "prepare_fitted_data", None)):
+        if callable(getattr(fitted, "prepare_device_data", None)):
+            extract = fitted.prepare_device_data
+        elif callable(getattr(fitted, "prepare_fitted_data", None)):
+            extract = functools.partial(
+                fitted.prepare_fitted_data,
+                prefix=spec.fitted_prefix,
+                groups=tuple(spec.groups),
+            )
+        else:
             fail("fitted parser does not expose prepare_fitted_data(nand, prefix=..., audio=...)")
-        extract = functools.partial(fitted.prepare_fitted_data, prefix=spec.fitted_prefix)
     elif spec.parser is not None:
         extract = _load_device_data_parser(spec.target, spec.parser).prepare_device_data
     else:

@@ -40,6 +40,7 @@
 #include "session-bluetooth-power.h"
 #include "session-child.h"
 #include "session-clock.h"
+#include "session-modem.h"
 #include "session-power.h"
 #include "session-settings.h"
 #include "session-storage.h"
@@ -1032,6 +1033,7 @@ static void send_active(struct fplinux_session *session)
 			    &message.status_bar);
 	if (bluetooth_due(session))
 		message.bluetooth_prompt = session->bluetooth_prompt;
+	message.modem = session->modem;
 	fplinux_session_copy_value(
 		message.notice, sizeof(message.notice),
 		battery_notice_code(session->battery_notice));
@@ -2594,6 +2596,42 @@ static void show_vibration(struct fplinux_session *session, bool on)
 	fplinux_session_vibration_stop(&session->vibration);
 	session->has_vibrator = false;
 	session->vibrating = false;
+}
+
+/* ACTIVE remains launcher-only; other consumers receive a typed MODEM. */
+static void send_modem_to(struct fplinux_session *session,
+			  struct process *process,
+			  const struct fplinux_ui_session_modem *modem)
+{
+	struct fplinux_ui_session_message message;
+
+	if (!process || process == &session->launcher || !is_running(process) ||
+	    process->control_fd < 0 || process->policy.closing)
+		return;
+	memset(&message, 0, sizeof(message));
+	message.type = FPLINUX_UI_SESSION_MODEM;
+	message.modem = *modem;
+	fplinux_ui_session_send(process->control_fd, &message);
+}
+
+static void publish_modem(struct fplinux_session *session)
+{
+	for (unsigned int i = 1; i <= FPLINUX_UI_SESSION_TASK_MAX; ++i)
+		send_modem_to(session, process_at(session, i), &session->modem);
+}
+
+static void poll_modem(struct fplinux_session *session, uint64_t time)
+{
+	struct fplinux_ui_session_modem state;
+
+	if (!session->options.modem_dir || time < session->modem_poll_ms)
+		return;
+	session->modem_poll_ms = time + FPLINUX_SESSION_MODEM_POLL_MS;
+	fplinux_session_modem_read(session->options.modem_dir, &state);
+	if (!memcmp(&state, &session->modem, sizeof(state)))
+		return;
+	session->modem = state;
+	publish_modem(session);
 }
 
 static void advance_media(struct fplinux_session *session, uint64_t time,
@@ -4565,6 +4603,7 @@ static bool receive_message(struct fplinux_session *session, struct peer *peer,
 		process->control_fd = peer->fd;
 		process->connected = true;
 		send_config(session, process);
+		send_modem_to(session, process, &session->modem);
 		return true;
 	}
 	switch (message->type) {
@@ -5755,6 +5794,7 @@ static void advance(struct fplinux_session *session)
 	if (clock_due(session))
 		clear_held_scene(session);
 	poll_power(session, time);
+	poll_modem(session, time);
 	if (session->manual_standby.serial && !manual_standby_valid(session))
 		cancel_manual_standby(session, NULL);
 	finish_standby_resume(session, time, &earliest);
@@ -5813,7 +5853,9 @@ static void advance(struct fplinux_session *session)
 	    (bluetooth_due(session) ? session->bluetooth_prompt.id : 0) !=
 		    session->last_active.bluetooth_prompt.id ||
 	    memcmp(&status_bar, &session->last_active.status_bar,
-		   sizeof(status_bar)))
+		   sizeof(status_bar)) ||
+	    memcmp(&session->modem, &session->last_active.modem,
+		   sizeof(session->modem)))
 		send_active(session);
 	apply_lights(session);
 	publish_system_levels(session);
@@ -5853,6 +5895,8 @@ static void advance(struct fplinux_session *session)
 			 fplinux_session_power_deadline(&session->power));
 	if (session->options.power_supply_dir)
 		consider(&earliest, session->charger_poll_ms);
+	if (session->options.modem_dir)
+		consider(&earliest, session->modem_poll_ms);
 	if (autosleep_ready(session))
 		consider(&earliest, autosleep_due_ms(session));
 	if (session->settings_retry_ms)
@@ -6169,6 +6213,7 @@ fplinux_session_create(const struct fplinux_session_options *options)
 	if (!session)
 		return NULL;
 	session->options = *options;
+	session->modem.signal = -1;
 	if (!read_handoff_u32(options->features_path, &features) ||
 	    !read_handoff_u32(options->boot_purpose_path, &purpose) ||
 	    purpose != 0 || (features & ~SESSION_FEATURE_ALL))

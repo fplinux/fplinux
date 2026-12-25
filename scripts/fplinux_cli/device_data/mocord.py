@@ -15,7 +15,7 @@ import struct
 from typing import TYPE_CHECKING
 
 from fplinux_cli.device_data.formats import PreparedGroup, RequiredPartition
-from fplinux_cli.device_data.running_nv import read_running_nv_records
+from platforms.ums9117.host.device_data.running_nv import read_running_nv_records
 
 if TYPE_CHECKING:
     from fplinux_cli.device_data.formats import PhysicalNand

@@ -100,6 +100,8 @@ enum fplinux_ui_session_message_type {
 	FPLINUX_UI_SESSION_FILE_JOB,
 	FPLINUX_UI_SESSION_STANDBY_PREPARE,
 	FPLINUX_UI_SESSION_CLOCK_REPLY,
+	/* Manager-only cellular status for consumers other than the launcher. */
+	FPLINUX_UI_SESSION_MODEM,
 };
 
 enum fplinux_ui_ssh_auth {
@@ -562,6 +564,16 @@ struct fplinux_ui_status_bar {
  * The manager translates handler serials to the origin's request serial.
  * restart-required uses one ordinary close decision and at most one restart.
  */
+/*
+ * Source-agnostic cellular status supplied by the Linux modem stack. -1 means
+ * no signal measurement, 0..5 are bars; an empty operator means unknown.
+ * These values are published by a producer, never inferred by the session.
+ */
+struct fplinux_ui_session_modem {
+	int signal;
+	char operator_name[FPLINUX_UI_SESSION_NAME_BYTES];
+};
+
 struct fplinux_ui_session_message {
 	enum fplinux_ui_session_message_type type;
 	enum fplinux_ui_session_mode mode;
@@ -597,6 +609,7 @@ struct fplinux_ui_session_message {
 	enum fplinux_ui_session_close_response close_response;
 	struct fplinux_ui_status_bar status_bar;
 	char notice[FPLINUX_UI_SESSION_NAME_BYTES];
+	struct fplinux_ui_session_modem modem;
 	/* Correlates requests, replies and frame acknowledgements. */
 	uint32_t serial;
 	/* LAUNCH: one tightly packed RGB565 SCM_RIGHTS fd. */

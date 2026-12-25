@@ -26,6 +26,7 @@ launcher-scene = [
   clocks: clock-presentation,
   bluetooth: bluetooth-prompt,
   ring: clock-ring / null,
+  modem: modem,
 ]
 
 status-bar = [battery: -1..100, charging: bool, wifi: bool, alarm: bool, background_audio: bool]
@@ -49,3 +50,5 @@ bluetooth-prompt = [
   peer: bstr .size (0..255),
   filename: bstr .size (0..255),
 ]
+
+modem = [signal: -1..5, operator_name: tstr .size (0..31)]

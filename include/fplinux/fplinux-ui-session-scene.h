@@ -34,6 +34,7 @@ struct fplinux_launcher_scene {
 	struct fplinux_ui_session_clock_presentation clock_presentation;
 	struct fplinux_ui_bluetooth_prompt bluetooth_prompt;
 	struct clock_ring ring;
+	struct fplinux_ui_session_modem modem;
 };
 
 bool fplinux_ui_session_scene_encode(

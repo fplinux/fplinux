@@ -8,7 +8,7 @@ import struct
 import pytest
 from fplinux_cli.device_data import formats as device_data
 from fplinux_cli.device_data import mocord as mocord_data
-from fplinux_cli.device_data.running_nv import read_running_nv_records
+from platforms.ums9117.host.device_data.running_nv import read_running_nv_records
 
 from platforms.ums9117.host.device_data import bluetooth_firmware as bluetooth
 from tests.small.device_data.nv_fixtures import (

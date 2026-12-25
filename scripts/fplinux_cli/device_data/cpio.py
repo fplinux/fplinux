@@ -109,8 +109,13 @@ def build_device_data_squashfs(files: Mapping[str, bytes]) -> bytes:
 
 def create_device_data_initramfs(
     groups: Mapping[str, Sequence[FirmwareInput]],
+    *,
+    usb_transport: str | None = None,
+    preparation: bool = False,
 ) -> bytes:
-    """Package runtime firmware as newc."""
+    """Package runtime firmware, USB transport and an optional preparation marker as newc."""
+    if usb_transport not in (None, "ncm", "rndis"):
+        fail(f"unsupported USB transport: {usb_transport}")
     files: dict[str, bytes] = {}
     firmware = firmware_files(groups)
     if firmware:

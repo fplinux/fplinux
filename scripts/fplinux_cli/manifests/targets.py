@@ -323,7 +323,12 @@ def load_target(
             if VALUE_NAME.fullmatch(prefix) is None:
                 fail("target device_data fitted_prefix must be a filename prefix")
             fitted_groups = {"bluetooth", "audio-profile", "fm-radio"}
-            if "nand" not in config or set(device_data_groups) != fitted_groups:
+            extra_fitted = {"lte-calibration", "modem-dsp", "mocord"}
+            if (
+                "nand" not in config
+                or not fitted_groups <= set(device_data_groups)
+                or not set(device_data_groups) <= fitted_groups | extra_fitted
+            ):
                 fail("target fitted preparation requires NAND and the fitted groups")
         required = device_data.get("required_groups", list(device_data_groups))
         if (
